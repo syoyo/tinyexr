@@ -83,7 +83,7 @@ Completed initial slices:
    open proof boundary.
 
 Optional deeper follow-ups: wire the remaining BC6H mode layouts through the
-new field-fold/tail budget lemmas, full BC7 candidate swap/normalisation equivalence
+new field-fold/tail budget lemmas (only unsigned mode 0 remains), full BC7 candidate swap/normalisation equivalence
 (the interpolation/weight core is proved), LSQ and quantizer range algebra, a
 cost-returning YAML engine variant, and a universal analytic ULP proof for the
 accurate math tier.

@@ -38,6 +38,7 @@ import Texcomp.Bc6hEncodeProps
 import Texcomp.Bc6hBlockProps
 import Texcomp.Bc6hBitBudget
 import Texcomp.Bc6hBitBudgetWords
+import Texcomp.Bc6hModeWordBounds
 import Texcomp.Bc7Rdo
 import Texcomp.AstcDecim
 import Texcomp.AstcWeightInfill
