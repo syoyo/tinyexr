@@ -64,8 +64,8 @@ Completed initial slices:
    signed fields, candidate monotonicity and unconditional per-block/image
    16-byte output for all 25 modes; BC7 writer/packing/weight symmetry;
    ASTC HDR void extents, projection-weight bounds and LSQ length/range
-   preservation, generic BC6H 128-bit field-fold budgets; float-output image
-   lengths.
+   preservation, generic BC6H 128-bit field-fold budgets and all-mode word
+   bounds; float-output image lengths.
 2. **Tocio YAML fuel semantics:** `parseTotal_used_le` proves the returned value
    is remaining fuel bounded by the input fuel. A literal total-calls ≤
    branch-local-fuel theorem is not the current semantics; the C-faithful
@@ -83,7 +83,7 @@ Completed initial slices:
    open proof boundary.
 
 Optional deeper follow-ups: wire the remaining BC6H mode layouts through the
-new field-fold/tail budget lemmas (only unsigned mode 0 remains), full BC7 candidate swap/normalisation equivalence
+new field-fold/tail budget lemmas, full BC7 candidate swap/normalisation equivalence
 (the interpolation/weight core is proved), LSQ and quantizer range algebra, a
 cost-returning YAML engine variant, and a universal analytic ULP proof for the
 accurate math tier.

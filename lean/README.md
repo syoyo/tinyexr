@@ -118,7 +118,7 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Texcomp/*` | `Container` (DDS/KTX/ASTC-file headers + payloads + writer verdicts), BC1/BC3/BC4/BC5 decoders and BC1/BC4/BC5 encoders, BC6H block decoders and every BC6H block encoder (unsigned 0–13, signed 0–8/12/13), BC7 pack path/mode 6/seeds/full default-option encoder/decoder-driven RDO pass, ETC2 individual/T-mode/EAC, the ASTC LDR top-level block encoder (`AstcLdr`), ASTC LDR + HDR endpoint packers, colour quantizer, weight decimation, weight infill, the encoder block-mode filter, the partition cache, the block-mode candidate ranking, the endpoint/colour-quant plumbing and the projection/least-squares/SSE fit kernels, the partition search, the partition-RGB and dual-RGBA encoders, and the ISE bit packer. Every model has a C-vs-Lean differential gate (`make texcomp-*-diff`). |
 | `Texcomp/Bc6hEncodeProps.lean` | BC6H wire-writer cursor/range laws, exact 51-bit two-region tail budget for valid anchors, one-region byte layout, signed-field range/two's-complement identities, candidate-error monotonicity, 4x4 gather length, and image-output length under a per-block 16-byte contract. |
 | `Texcomp/Bc6hBlockProps.lean` | Sixteen-byte/byte-range contract for every one of the 25 unsigned and signed BC6H mode candidates, preservation of the invariant through guarded candidate selection, unconditional 16-byte per-block output, and unconditional image-output length. |
-| `Texcomp/Bc6hBitBudget.lean`, `Texcomp/Bc6hBitBudgetWords.lean`, `Texcomp/Bc6hModeWordBounds.lean` | Generic 128-bit field-fold budget (arbitrary start state, cursor advance, constant-tail width sum, two-region tail composition), partition-anchor bounds, and per-mode 128-bit word bounds for 24 of the 25 BC6H mode writers (all except unsigned mode 0). |
+| `Texcomp/Bc6hBitBudget.lean`, `Texcomp/Bc6hBitBudgetWords.lean`, `Texcomp/Bc6hModeWordBounds.lean` | Generic 128-bit field-fold budget (arbitrary start state, cursor advance, constant-tail width sum, two-region tail composition), partition-anchor bounds, and 128-bit word bounds for all 25 BC6H mode writers, including a parameterised helper for unsigned mode 0's fold-based best selector. |
 | `Texcomp/Bc7EncodeProps.lean` | BC7 bit-writer bounds, 16-byte candidate packing, byte range, finite weight-table reversal symmetry, endpoint/p-bit/weight-swapped channel reconstruction, reconstructed-colour length and byte bounds, and palette shape/count/channel-bound contracts. |
 | `Texcomp/AstcHdrVoidProps.lean`, `Texcomp/AstcHdrEncProps.lean`, `Texcomp/AstcHdrLsqProps.lean` | ASTC HDR void-extent length/mode fields, little-endian channel reconstruction and constant-RGBA decode; 6-bit range law for the HDR projection weight; length and 16-bit endpoint-range preservation for all three HDR LSQ kernels. |
 | `Texcomp/FloatOutputProps.lean` | Exact output lengths for BC6H half/float, BC7 float and ASTC HDR float image decompression, including zero dimensions and rejection paths. |
@@ -162,7 +162,7 @@ full Lean model and differential gates. No duplicate resizer model is planned.
 | tir measure/fill classification agreement | `Tir/Table.lean` | `measureScan_spec`, window trim/normalisation laws | `tir-diff` |
 | tir scalar kernel invariants | `Tir/Kernels.lean` | `hDotQ_identity`, `antiring_within`, `clamp_nonneg`, `normal_degenerate_fallback` | `tir-kernel-diff` |
 | accurate math dyadic exactness and ULP boundary | `Math/F32ULP.lean` | `log2f_pow2_exact`, `exp2f_int_exact`, `powf_pow2_one_exact`, `powf_one_eq` | `math-diff`, `math-accurate-ulp`, `math-pow-one-ulp` |
-| texcomp encoder wire/output contracts | `Texcomp/Bc6hEncodeProps.lean`, `Texcomp/Bc6hBlockProps.lean`, `Bc7EncodeProps.lean`, `AstcHdrVoidProps.lean`, `AstcHdrEncProps.lean`, `AstcHdrLsqProps.lean`, `Bc6hBitBudget.lean`, `Bc6hBitBudgetWords.lean`, `Bc6hModeWordBounds.lean`, `FloatOutputProps.lean` | `bc6hEncPut_lt`, `bc6hEncTail_pos`, `bc6hPackSignedN_lt`, `bc6hEncMode12Uf16_good`, `bc6hEncodeBlockUf16_length`, `bc6hFieldsFold_le128`, `bc6hAnchorBounds`, `bc6hEncMode10Uf16_word_lt`, `bc6hEncMode12Uf16_word_lt`, `bc6hCompressImage_length_uncond`, `bc7PackCandidate_length`, `bc7Weights4_sym`, `bc7ReconLerp_swap`, `bc7FillPalette_entry_length`, `astcDecodeBlockHdr_void`, `hdrProjW_bounds`, `hdrLsq_range`, `bc6hDecodeRgbaf_length` | `texcomp-bc6h-*-diff`, `texcomp-bc5-enc-img-diff`, `texcomp-bc7-pack-diff`, `texcomp-astc-{pack,hdr}-diff`, `texcomp-float-dec-diff` |
+| texcomp encoder wire/output contracts | `Texcomp/Bc6hEncodeProps.lean`, `Texcomp/Bc6hBlockProps.lean`, `Bc7EncodeProps.lean`, `AstcHdrVoidProps.lean`, `AstcHdrEncProps.lean`, `AstcHdrLsqProps.lean`, `Bc6hBitBudget.lean`, `Bc6hBitBudgetWords.lean`, `Bc6hModeWordBounds.lean`, `FloatOutputProps.lean` | `bc6hEncPut_lt`, `bc6hEncTail_pos`, `bc6hPackSignedN_lt`, `bc6hEncMode12Uf16_good`, `bc6hEncodeBlockUf16_length`, `bc6hFieldsFold_le128`, `bc6hAnchorBounds`, `bc6hEncMode10Uf16_word_lt`, `bc6hEncMode0Uf16_word_lt`, `bc6hEncMode12Uf16_word_lt`, `bc6hCompressImage_length_uncond`, `bc7PackCandidate_length`, `bc7Weights4_sym`, `bc7ReconLerp_swap`, `bc7FillPalette_entry_length`, `astcDecodeBlockHdr_void`, `hdrProjW_bounds`, `hdrLsq_range`, `bc6hDecodeRgbaf_length` | `texcomp-bc6h-*-diff`, `texcomp-bc5-enc-img-diff`, `texcomp-bc7-pack-diff`, `texcomp-astc-{pack,hdr}-diff`, `texcomp-float-dec-diff` |
 | tocio CSP/.cube allocation guards | `Tocio/LoaderBoundsCsp.lean` | `valuesFitC_sound`, `cube_valuesFit_sound`, `cube1d_count_bound`, `cube3d_count_bound` | `tocio-bounds-diff`, `tocio-csp-diff`, `tocio-lut-diff` |
 | tocio YAML depth boundary and remaining fuel | `Tocio/YamlFuelExact.lean`, `Tocio/YamlTotalBounds.lean` | `yamlEntryFuel_eq`, `parseYamlTotalV_deep128`, `parseYamlTotalV_deep130`, `parseTotal_used_le` | `tocio-yaml-diff` |
 | tocio emitted-statement semantics | `Tocio/CodegenSemantics.lean` | `eval_compile_matrix`, `eval_compile_range`, `eval_compile_lut1d`, `eval_compile_exponent`, `eval_compile_explin`, `eval_compile_log`, `eval_compile_cdl`, `eval_compile_fixedfunc` | `tocio-codegen-semantics-diff` |
@@ -606,10 +606,9 @@ bytes per block. `Bc6hBitBudget.lean` adds the next layer: a generic field-fold
 argument that any writer chain of total width ≤ 128 stays inside the 128-bit
 word, the anchor-index bound for the two-region tail, and a composition lemma
 for a 77-bit prefix plus the 51-bit tail. `Bc6hBitBudgetWords.lean` applies
-this to the one-region seed chain, mode 10 and 23 further mode writers
-(unsigned 1-9/12/13, signed 0-9/12/13). Unsigned mode 0's fold-based `best`
-selector still defeats the definitional-equality check needed to expose its
-field chain; its byte-shape contract is already proved in `Bc6hBlockProps`.
+this to the one-region seed chain and all 25 mode writers. Mode 0's
+fold-based `best` selector is exposed through a parameterised packing helper,
+so `change` infers the folded endpoints rather than reproducing the prelude.
 
 `Bc7EncodeProps.lean` proves the analogous bit-writer bound, unconditional
 16-byte BC7 candidate packing, byte range, the 2/3/4-bit weight tables'
@@ -766,7 +765,7 @@ namespace (census 4815 -> 4859; 81 approved native fixture checks). The BC7,
 BC6H and ASTC HDR proof slices raise the census to 4968; the all-mode BC6H
 block contract accounts for 78 of those theorems (census 4890 -> 4968), and
 the ASTC HDR LSQ laws raise it to 4981, and the BC6H bit-budget infrastructure
-to 4993, and the 24 per-mode word bounds to 5016, still with no unexpected
+to 4993, and the 25 per-mode word bounds to 5020, still with no unexpected
 axioms.
 Deliberately left out: `Tocio.FloatSemantics` (its `native_decide` fixtures are not on
 the approved list), the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are

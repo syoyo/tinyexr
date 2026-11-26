@@ -982,4 +982,91 @@ theorem bc6hEncMode8Sf16_word_lt (pix : List (List UInt32)) :
       · exact (bc6hAnchorBounds bestP).1
       · exact (bc6hAnchorBounds bestP).2
 
+
+/-! ### Unsigned mode 0: fold-based best selector
+
+Mode 0 computes its endpoint pair through a fold before packing. A
+parameterised helper exposes the packing chain so `change` can infer the
+folded endpoints instead of reproducing that prelude definitionally. -/
+
+def bc6hMode0PackWord (bestP : Nat) (bep : List (List Nat)) (bsel : List Nat) : Nat :=
+  let anchor := bc6hEncPart2Anchor.getD bestP 15
+  let step := fun (acc : Nat × Nat) (v n : Nat) =>
+    (acc.1 ||| ((v &&& ((1 <<< n) - 1)) <<< acc.2), acc.2 + n)
+  let epAt (r c : Nat) : Nat := (bep.getD r [0, 0, 0]).getD c 0
+  let (acc1, p1) := step (0, 2) ((epAt 2 1) >>> 4 &&& 1) 1
+  let (acc2, p2) := step (acc1, p1) ((epAt 2 2) >>> 4 &&& 1) 1
+  let (acc3, p3) := step (acc2, p2) ((epAt 3 2) >>> 4 &&& 1) 1
+  let (acc4, p4) := step (acc3, p3) (epAt 0 0) 10
+  let (acc5, p5) := step (acc4, p4) (epAt 0 1) 10
+  let (acc6, p6) := step (acc5, p5) (epAt 0 2) 10
+  let (acc7, p7) := step (acc6, p6)
+    (bc6hEncPackDelta5 (Int.ofNat (epAt 1 0) - Int.ofNat (epAt 0 0))) 5
+  let (acc8, p8) := step (acc7, p7) ((epAt 3 1) >>> 4 &&& 1) 1
+  let (acc9, p9) := step (acc8, p8) (epAt 2 1 &&& 0xF) 4
+  let (acc10, p10) := step (acc9, p9)
+    (bc6hEncPackDelta5 (Int.ofNat (epAt 1 1) - Int.ofNat (epAt 0 1))) 5
+  let (acc11, p11) := step (acc10, p10) (epAt 3 2 &&& 1) 1
+  let (acc12, p12) := step (acc11, p11) (epAt 3 1 &&& 0xF) 4
+  let (acc13, p13) := step (acc12, p12)
+    (bc6hEncPackDelta5 (Int.ofNat (epAt 1 2) - Int.ofNat (epAt 0 2))) 5
+  let (acc14, p14) := step (acc13, p13) ((epAt 3 2) >>> 1 &&& 1) 1
+  let (acc15, p15) := step (acc14, p14) (epAt 2 2 &&& 0xF) 4
+  let (acc16, p16) := step (acc15, p15)
+    (bc6hEncPackDelta5 (Int.ofNat (epAt 2 0) - Int.ofNat (epAt 0 0))) 5
+  let (acc17, p17) := step (acc16, p16) ((epAt 3 2) >>> 2 &&& 1) 1
+  let (acc18, p18) := step (acc17, p17)
+    (bc6hEncPackDelta5 (Int.ofNat (epAt 3 0) - Int.ofNat (epAt 0 0))) 5
+  let (acc19, p19) := step (acc18, p18) ((epAt 3 2) >>> 3 &&& 1) 1
+  let (acc20, p20) := step (acc19, p19) bestP 5
+  (List.range 16).foldl (fun (st : Nat × Nat) i =>
+    let nb := if i == 0 || i == anchor then 2 else 3
+    step st (bsel.getD i 0) nb) (acc20, p20) |>.1
+
+theorem bc6hMode0PackWord_lt (bestP : Nat) (bep : List (List Nat)) (bsel : List Nat) :
+    bc6hMode0PackWord bestP bep bsel < 2 ^ 128 := by
+  unfold bc6hMode0PackWord
+  change
+    (let st := [(0, 2),
+        ((((bep.getD 2 [0, 0, 0]).getD 1 0) >>> 4 &&& 1), 1),
+        ((((bep.getD 2 [0, 0, 0]).getD 2 0) >>> 4 &&& 1), 1),
+        ((((bep.getD 3 [0, 0, 0]).getD 2 0) >>> 4 &&& 1), 1),
+        ((bep.getD 0 [0, 0, 0]).getD 0 0, 10),
+        ((bep.getD 0 [0, 0, 0]).getD 1 0, 10),
+        ((bep.getD 0 [0, 0, 0]).getD 2 0, 10),
+        (bc6hEncPackDelta5 (Int.ofNat ((bep.getD 1 [0, 0, 0]).getD 0 0) - Int.ofNat ((bep.getD 0 [0, 0, 0]).getD 0 0)), 5),
+        ((((bep.getD 3 [0, 0, 0]).getD 1 0) >>> 4 &&& 1), 1),
+        (((bep.getD 2 [0, 0, 0]).getD 1 0) &&& 0xF, 4),
+        (bc6hEncPackDelta5 (Int.ofNat ((bep.getD 1 [0, 0, 0]).getD 1 0) - Int.ofNat ((bep.getD 0 [0, 0, 0]).getD 1 0)), 5),
+        (((bep.getD 3 [0, 0, 0]).getD 2 0) &&& 1, 1),
+        (((bep.getD 3 [0, 0, 0]).getD 1 0) &&& 0xF, 4),
+        (bc6hEncPackDelta5 (Int.ofNat ((bep.getD 1 [0, 0, 0]).getD 2 0) - Int.ofNat ((bep.getD 0 [0, 0, 0]).getD 2 0)), 5),
+        ((((bep.getD 3 [0, 0, 0]).getD 2 0) >>> 1 &&& 1), 1),
+        (((bep.getD 2 [0, 0, 0]).getD 2 0) &&& 0xF, 4),
+        (bc6hEncPackDelta5 (Int.ofNat ((bep.getD 2 [0, 0, 0]).getD 0 0) - Int.ofNat ((bep.getD 0 [0, 0, 0]).getD 0 0)), 5),
+        ((((bep.getD 3 [0, 0, 0]).getD 2 0) >>> 2 &&& 1), 1),
+        (bc6hEncPackDelta5 (Int.ofNat ((bep.getD 3 [0, 0, 0]).getD 0 0) - Int.ofNat ((bep.getD 0 [0, 0, 0]).getD 0 0)), 5),
+        ((((bep.getD 3 [0, 0, 0]).getD 2 0) >>> 3 &&& 1), 1)].foldl
+        (fun (s : Nat × Nat) (p : Nat × Nat) => bc6hEncPut s p.1 p.2) (0, 0)
+     bc6hEncTail st bestP (bc6hEncPart2Anchor.getD bestP 15) bsel) < 2 ^ 128
+  apply bc6hTailLayout_le128
+  · norm_num
+  · exact (bc6hAnchorBounds bestP).1
+  · exact (bc6hAnchorBounds bestP).2
+
+
+theorem bc6hEncMode0Uf16_word_lt (pix : List (List UInt32)) :
+    bc6hEncMode0Uf16 pix = none ∨
+      ∃ bits err, bc6hEncMode0Uf16 pix =
+        some ((List.range 16).map (fun i => (bits >>> (8 * i)) &&& 0xFF), err) ∧ bits < 2 ^ 128 := by
+  unfold bc6hEncMode0Uf16
+  dsimp only
+  split
+  · left; rfl
+  · rename_i acc bestP ep0 sel0 err0 heq
+    right
+    refine ⟨_, _, rfl, ?_⟩
+    change bc6hMode0PackWord bestP _ _ < 2 ^ 128
+    apply bc6hMode0PackWord_lt
+
 end Texcomp
