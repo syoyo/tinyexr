@@ -270,4 +270,162 @@ theorem bc7ReconColor_swap_sepalpha (c : Bc7Candidate) (subset sel asel ncolor n
     · simpa [bc7LerpChannel] using halpha
 
 
+
+theorem bc7ReconColor_swap_twice (c : Bc7Candidate) (subset sel ncolor nalpha sharedP : Nat)
+    (hsub : subset < 3)
+    (hc0 : 2 ≤ bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)
+    (hc1 : bc7ColorIndexBits.getD c.mode 0 + c.indexSelector ≤ 4)
+    (hsel : sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hnc : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hsep0 : bc7SepAlpha.getD c.mode 0 = 0)
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    bc7ReconColor (bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 sharedP)
+        subset ncolor nalpha 0 sharedP) subset sel 0 = bc7ReconColor c subset sel 0 := by
+  let c1 := bc7SwapSubset c subset ncolor nalpha 0 sharedP
+  have hsel1 : ncolor - 1 - sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) := by
+    rw [hnc]; omega
+  have hshare1 : sharedP != 0 → c1.pAt subset 0 = c1.pAt subset 1 := by
+    intro hs
+    dsimp [c1]
+    simpa [bc7SwapSubset, hs, Bc7Candidate.pAt] using hshared hs
+  have h2 := bc7ReconColor_swap_noalpha c subset sel 0 ncolor nalpha sharedP
+      hsub hc0 hc1 hsel hnc hsep0 hshared
+  have h1 := bc7ReconColor_swap_noalpha c1 subset (ncolor - 1 - sel) 0 ncolor nalpha sharedP
+      hsub hc0 hc1 hsel1 hnc hsep0 hshare1
+  have hcomp : ncolor - 1 - (ncolor - 1 - sel) = sel := by
+    rw [hnc]; omega
+  dsimp [c1] at h1
+  rw [hcomp] at h1
+  exact h1.trans h2
+
+
+
+/-- Alpha-only swap used by the second stage of normalisation. -/
+def bc7SwapAlphaSubset (c : Bc7Candidate) (subset nalph : Nat) : Bc7Candidate :=
+  let part := bc7PartitionFor c.mode c.partition
+  { c with
+    alphaSelectors := (List.range 16).map (fun i =>
+      if part.getD i 0 == subset then (nalph - 1) - c.alphaSelectors.getD i 0
+      else c.alphaSelectors.getD i 0)
+    lo := (List.range 3).map (fun s =>
+      (List.range 4).map (fun comp =>
+        if s == subset && comp == 3 then c.hiAt s 3 else c.loAt s comp))
+    hi := (List.range 3).map (fun s =>
+      (List.range 4).map (fun comp =>
+        if s == subset && comp == 3 then c.loAt s 3 else c.hiAt s comp)) }
+
+/-- Colour-only first stage of the packer's normalisation. -/
+def bc7ColourSwapSubset (c : Bc7Candidate) (subset ncolor sepA sharedP : Nat) : Bc7Candidate :=
+  let part := bc7PartitionFor c.mode c.partition
+  { c with
+    selectors := (List.range 16).map (fun i =>
+      if part.getD i 0 == subset then (ncolor - 1) - c.selectors.getD i 0
+      else c.selectors.getD i 0)
+    lo := (List.range 3).map (fun s =>
+      (List.range 4).map (fun comp =>
+        if s == subset && comp < (if sepA != 0 then 3 else 4) then c.hiAt s comp
+        else c.loAt s comp))
+    hi := (List.range 3).map (fun s =>
+      (List.range 4).map (fun comp =>
+        if s == subset && comp < (if sepA != 0 then 3 else 4) then c.loAt s comp
+        else c.hiAt s comp))
+    pbits := if sharedP != 0 then c.pbits
+      else (List.range 3).map (fun s =>
+        if s == subset then [c.pAt s 1, c.pAt s 0] else c.pbits.getD s []) }
+
+def bc7NormaliseSubset (c : Bc7Candidate) (subset : Nat) : Bc7Candidate :=
+  let cidxBits := bc7ColorIndexBits.getD c.mode 0 + c.indexSelector
+  let ncolor := 1 <<< cidxBits
+  let sepA := bc7SepAlpha.getD c.mode 0
+  let sharedP := bc7SharedPbits.getD c.mode 0
+  let anchor := bc7AnchorForSubset c.mode c.partition subset
+  let flip := ((c.selectors.getD anchor 0) &&& (ncolor >>> 1)) != 0
+  let c1 := if flip then bc7ColourSwapSubset c subset ncolor sepA sharedP else c
+  let nalph := 1 <<< (bc7AlphaIndexBits.getD c1.mode 0 - c1.indexSelector)
+  if sepA != 0 && ((c1.alphaSelectors.getD anchor 0) &&& (nalph >>> 1)) != 0 then
+    bc7SwapAlphaSubset c1 subset nalph
+  else c1
+
+def bc7NormaliseCandidate (c : Bc7Candidate) : Bc7Candidate :=
+  (List.range (bc7NumSubsets.getD c.mode 1)).foldl bc7NormaliseSubset c
+
+/-- The packer's inline normalisation loop is exactly the fold of our
+normalisation transform (the anchor list is built alongside). -/
+private def bc7PackerStep (st : Bc7Candidate × List Nat) (subset : Nat) : Bc7Candidate × List Nat :=
+  let (cand, anchors) := st
+  let part := bc7PartitionFor cand.mode cand.partition
+  let subsets := bc7NumSubsets.getD cand.mode 1
+  let cidxBits := bc7ColorIndexBits.getD cand.mode 0 + cand.indexSelector
+  let ncolor := 1 <<< cidxBits
+  let sepA := bc7SepAlpha.getD cand.mode 0
+  let sharedP := bc7SharedPbits.getD cand.mode 0
+  let anchor := bc7AnchorForSubset cand.mode cand.partition subset
+  let flip := ((cand.selectors.getD anchor 0) &&& (ncolor >>> 1)) != 0
+  let cand := if flip then
+      { cand with
+        selectors := (List.range 16).map (fun i =>
+          if part.getD i 0 == subset then (ncolor - 1) - cand.selectors.getD i 0
+          else cand.selectors.getD i 0)
+        lo := (List.range 3).map (fun s =>
+          (List.range 4).map (fun comp =>
+            if s == subset && comp < (if sepA != 0 then 3 else 4) then cand.hiAt s comp
+            else cand.loAt s comp))
+        hi := (List.range 3).map (fun s =>
+          (List.range 4).map (fun comp =>
+            if s == subset && comp < (if sepA != 0 then 3 else 4) then cand.loAt s comp
+            else cand.hiAt s comp))
+        pbits := if sharedP != 0 then cand.pbits
+          else (List.range 3).map (fun s =>
+            if s == subset then [cand.pAt s 1, cand.pAt s 0] else cand.pbits.getD s []) }
+    else cand
+  let aBits := bc7AlphaIndexBits.getD cand.mode 0
+  let nalpha := 1 <<< (aBits - cand.indexSelector)
+  let cand := if sepA != 0 && ((cand.alphaSelectors.getD anchor 0) &&& (nalpha >>> 1)) != 0 then
+      { cand with
+        alphaSelectors := (List.range 16).map (fun i =>
+          if part.getD i 0 == subset then (nalpha - 1) - cand.alphaSelectors.getD i 0
+          else cand.alphaSelectors.getD i 0)
+        lo := (List.range 3).map (fun s =>
+          (List.range 4).map (fun comp =>
+            if s == subset && comp == 3 then cand.hiAt s 3 else cand.loAt s comp))
+        hi := (List.range 3).map (fun s =>
+          (List.range 4).map (fun comp =>
+            if s == subset && comp == 3 then cand.loAt s 3 else cand.hiAt s comp)) }
+    else cand
+  (cand, anchors ++ [anchor])
+
+theorem packerStep_eq (c : Bc7Candidate) (subset : Nat) (anchors : List Nat) :
+    bc7PackerStep (c, anchors) subset =
+      (bc7NormaliseSubset c subset, anchors ++ [bc7AnchorForSubset c.mode c.partition subset]) := by
+  by_cases hflip : ((c.selectors.getD (bc7AnchorForSubset c.mode c.partition subset) 0) &&&
+      (1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) >>> 1)) != 0
+  · have hflip' : (c.selectors[bc7AnchorForSubset c.mode c.partition subset]?.getD 0 &&&
+        (1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector) >>> 1) != 0) = true := by
+      simpa [List.getD_eq_getElem?_getD] using hflip
+    by_cases hsepA : bc7SepAlpha.getD c.mode 0 != 0
+    · have hsepA' : (bc7SepAlpha[c.mode]?.getD 0 != 0) = true := by
+        simpa [List.getD_eq_getElem?_getD] using hsepA
+      by_cases haf : ((bc7ColourSwapSubset c subset (1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+          (bc7SepAlpha.getD c.mode 0) (bc7SharedPbits.getD c.mode 0)).alphaSelectors.getD
+          (bc7AnchorForSubset c.mode c.partition subset) 0 &&&
+          (1 <<< (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector) >>> 1)) != 0
+      · have haf' : (c.alphaSelectors[bc7AnchorForSubset c.mode c.partition subset]?.getD 0 &&&
+            (1 <<< (bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector) >>> 1) != 0) = true := by
+          simpa [bc7ColourSwapSubset, List.getD_eq_getElem?_getD] using haf
+        simp [bc7PackerStep, bc7NormaliseSubset, bc7ColourSwapSubset, bc7SwapAlphaSubset,
+          hflip, hflip', hsepA, hsepA', haf, haf', List.getD_eq_getElem?_getD]
+      · have haf' : (c.alphaSelectors[bc7AnchorForSubset c.mode c.partition subset]?.getD 0 &&&
+            (1 <<< (bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector) >>> 1) != 0) = false := by
+          simpa [bc7ColourSwapSubset, List.getD_eq_getElem?_getD] using haf
+        simp [bc7PackerStep, bc7NormaliseSubset, bc7ColourSwapSubset, bc7SwapAlphaSubset,
+          hflip, hflip', hsepA, hsepA', haf, haf', List.getD_eq_getElem?_getD]
+    · simp [bc7PackerStep, bc7NormaliseSubset, bc7ColourSwapSubset, bc7SwapAlphaSubset,
+        hflip, hflip', hsepA, List.getD_eq_getElem?_getD]
+  · have hflip' : ¬(c.selectors[bc7AnchorForSubset c.mode c.partition subset]?.getD 0 &&&
+        (1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector) >>> 1) != 0) = true := by
+      simpa [List.getD_eq_getElem?_getD] using hflip
+    simp [bc7PackerStep, bc7NormaliseSubset, bc7ColourSwapSubset, bc7SwapAlphaSubset,
+      hflip, hflip', List.getD_eq_getElem?_getD]
+
+
 end Texcomp
