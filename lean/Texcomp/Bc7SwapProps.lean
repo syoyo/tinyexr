@@ -1,0 +1,273 @@
+/-
+  TinyEXR - BC7 endpoint/selector swap equivalence.
+
+  `tc_pack_candidate` normalises each subset by swapping lo/hi endpoints,
+  complementing selectors and (for separate-alpha modes) alpha selectors, and
+  swapping p-bits unless they are shared. This module isolates that swap as
+  `bc7SwapSubset` and proves it preserves reconstructed colours: the
+  interpolation weight reverses with the complemented selector, while the
+  endpoint and p-bit roles exchange.
+
+  Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
+  SPDX-License-Identifier: BSD-3-Clause
+-/
+
+import Texcomp.Bc7EncodeProps
+import Mathlib.Tactic
+
+namespace Texcomp
+
+
+set_option linter.unusedVariables false
+set_option maxRecDepth 10000
+set_option maxHeartbeats 2000000
+set_option linter.unusedSimpArgs false
+
+theorem bc7WeightsForBits_le (bits s : Nat) (hb0 : 2 ≤ bits) (hb1 : bits ≤ 4)
+    (hs : s < 2 ^ bits) :
+    (bc7WeightsForBits bits).getD s 0 ≤ 64 := by
+  interval_cases bits <;> interval_cases s <;> decide +revert
+
+def bc7SwapSubset (c : Bc7Candidate) (subset ncolor nalpha sepA sharedP : Nat) : Bc7Candidate :=
+  let part := bc7PartitionFor c.mode c.partition
+  let c1 : Bc7Candidate :=
+    { c with
+      selectors := (List.range 16).map (fun i =>
+        if part.getD i 0 == subset then (ncolor - 1) - c.selectors.getD i 0
+        else c.selectors.getD i 0)
+      lo := (List.range 3).map (fun s =>
+        (List.range 4).map (fun comp =>
+          if s == subset && comp < (if sepA != 0 then 3 else 4) then c.hiAt s comp
+          else c.loAt s comp))
+      hi := (List.range 3).map (fun s =>
+        (List.range 4).map (fun comp =>
+          if s == subset && comp < (if sepA != 0 then 3 else 4) then c.loAt s comp
+          else c.hiAt s comp))
+      pbits := if sharedP != 0 then c.pbits
+        else (List.range 3).map (fun s =>
+          if s == subset then [c.pAt s 1, c.pAt s 0] else c.pbits.getD s []) }
+  if sepA != 0 then
+    { c1 with
+      alphaSelectors := (List.range 16).map (fun i =>
+        if part.getD i 0 == subset then (nalpha - 1) - c1.alphaSelectors.getD i 0
+        else c1.alphaSelectors.getD i 0)
+      lo := (List.range 3).map (fun s =>
+        (List.range 4).map (fun comp =>
+          if s == subset && comp == 3 then c1.hiAt s 3 else c1.loAt s comp))
+      hi := (List.range 3).map (fun s =>
+        (List.range 4).map (fun comp =>
+          if s == subset && comp == 3 then c1.loAt s 3 else c1.hiAt s comp)) }
+  else c1
+
+@[simp] theorem bc7SwapSubset_mode (c : Bc7Candidate) (subset ncolor nalpha sepA sharedP : Nat) :
+    (bc7SwapSubset c subset ncolor nalpha sepA sharedP).mode = c.mode := by
+  unfold bc7SwapSubset
+  split <;> rfl
+
+@[simp] theorem bc7SwapSubset_indexSelector (c : Bc7Candidate) (subset ncolor nalpha sepA sharedP : Nat) :
+    (bc7SwapSubset c subset ncolor nalpha sepA sharedP).indexSelector = c.indexSelector := by
+  unfold bc7SwapSubset
+  split <;> rfl
+
+theorem swap_channel (c : Bc7Candidate) (subset comp sel ncolor nalpha sepA sharedP : Nat)
+    (hsub : subset < 3) (hcomp : comp < 3)
+    (hb0 : 2 ≤ bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)
+    (hb1 : bc7ColorIndexBits.getD c.mode 0 + c.indexSelector ≤ 4)
+    (hsel : sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hw : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    let sw := bc7SwapSubset c subset ncolor nalpha sepA sharedP
+    let w := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0
+    let w' := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD (ncolor - 1 - sel) 0
+    let prec := bc7ColorPrecision.getD c.mode 0
+    let hasP := bc7HasPbits.getD c.mode 0
+    bc7LerpChannel (sw.loAt subset comp) (sw.hiAt subset comp) (sw.pAt subset 0) (sw.pAt subset 1) prec hasP w' =
+      bc7LerpChannel (c.loAt subset comp) (c.hiAt subset comp) (c.pAt subset 0) (c.pAt subset 1) prec hasP w := by
+  subst ncolor
+  dsimp only
+  have hw' : (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD
+      (1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) - 1 - sel) 0 =
+      64 - (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0 := by
+    simpa [Nat.shiftLeft_eq, Nat.pow_two] using
+      (bc7WeightsForBits_sym (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) sel hb0 hb1 hsel)
+  rw [hw']
+  have hcomp4 : comp < 4 := by omega
+  have hne3 : comp ≠ 3 := by omega
+  by_cases hsepA : sepA != 0
+  · by_cases hsP : sharedP != 0
+    · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+        List.getD_eq_getElem?_getD, hsub, hcomp, hcomp4, hne3, hsP, hsepA]
+      have hpe : (c.pbits[subset]?.getD [])[0]?.getD 0 = (c.pbits[subset]?.getD [])[1]?.getD 0 := by
+        simpa [Bc7Candidate.pAt, List.getD_eq_getElem?_getD] using hshared hsP
+      rw [hpe]
+      apply bc7LerpChannel_swap
+      exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+    · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+        List.getD_eq_getElem?_getD, hsub, hcomp, hcomp4, hne3, hsP, hsepA]
+      apply bc7LerpChannel_swap
+      exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+  · by_cases hsP : sharedP != 0
+    · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+        List.getD_eq_getElem?_getD, hsub, hcomp, hcomp4, hne3, hsP, hsepA]
+      have hpe : (c.pbits[subset]?.getD [])[0]?.getD 0 = (c.pbits[subset]?.getD [])[1]?.getD 0 := by
+        simpa [Bc7Candidate.pAt, List.getD_eq_getElem?_getD] using hshared hsP
+      rw [hpe]
+      apply bc7LerpChannel_swap
+      exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+    · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+        List.getD_eq_getElem?_getD, hsub, hcomp, hcomp4, hne3, hsP, hsepA]
+      apply bc7LerpChannel_swap
+      exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+
+
+theorem bc7ReconColor_swap_noalpha (c : Bc7Candidate) (subset sel asel ncolor nalpha sharedP : Nat)
+    (hsub : subset < 3)
+    (hb0 : 2 ≤ bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)
+    (hb1 : bc7ColorIndexBits.getD c.mode 0 + c.indexSelector ≤ 4)
+    (hsel : sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hnc : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hsep : bc7SepAlpha.getD c.mode 0 = 0)
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    bc7ReconColor (bc7SwapSubset c subset ncolor nalpha 0 sharedP) subset (ncolor - 1 - sel) asel =
+      bc7ReconColor c subset sel asel := by
+  have hsel' : ncolor - 1 - sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) := by
+    rw [hnc]
+    omega
+  have hrgb :
+      (List.range 3).map (fun comp =>
+        let sw := bc7SwapSubset c subset ncolor nalpha 0 sharedP
+        let w' := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD (ncolor - 1 - sel) 0
+        bc7LerpChannel (sw.loAt subset comp) (sw.hiAt subset comp) (sw.pAt subset 0) (sw.pAt subset 1)
+          (bc7ColorPrecision.getD c.mode 0) (bc7HasPbits.getD c.mode 0) w') =
+      (List.range 3).map (fun comp =>
+        let w := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0
+        bc7LerpChannel (c.loAt subset comp) (c.hiAt subset comp) (c.pAt subset 0) (c.pAt subset 1)
+          (bc7ColorPrecision.getD c.mode 0) (bc7HasPbits.getD c.mode 0) w) := by
+    apply List.map_congr_left
+    intro comp hcomp'
+    exact swap_channel c subset comp sel ncolor nalpha 0 sharedP hsub (by simpa using hcomp') hb0 hb1 hsel hnc hshared
+  have hsep' : bc7SepAlpha[c.mode]?.getD 0 = 0 := by
+    simpa [List.getD_eq_getElem?_getD] using hsep
+  by_cases hm : c.mode < 4
+  · simpa [bc7ReconColor, hm, bc7LerpChannel] using hrgb
+  · -- alpha plane with sepA = 0 uses the colour weight and comp 3
+    have halpha :
+        (let sw := bc7SwapSubset c subset ncolor nalpha 0 sharedP
+         let w' := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD (ncolor - 1 - sel) 0
+         bc7LerpChannel (sw.loAt subset 3) (sw.hiAt subset 3) (sw.pAt subset 0) (sw.pAt subset 1)
+           (bc7AlphaPrecision.getD c.mode 0) (if bc7HasPbits.getD c.mode 0 != 0 then 1 else 0) w') =
+        (let w := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0
+         bc7LerpChannel (c.loAt subset 3) (c.hiAt subset 3) (c.pAt subset 0) (c.pAt subset 1)
+           (bc7AlphaPrecision.getD c.mode 0) (if bc7HasPbits.getD c.mode 0 != 0 then 1 else 0) w) := by
+      -- comp 3 swap with sepA = 0: same proof as swap_channel but comp < 4
+      subst ncolor
+      dsimp only
+      have hw' : (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD
+          (1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) - 1 - sel) 0 =
+          64 - (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0 := by
+        simpa [Nat.shiftLeft_eq, Nat.pow_two] using
+          (bc7WeightsForBits_sym (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector) sel hb0 hb1 hsel)
+      rw [hw']
+      by_cases hsP : sharedP != 0
+      · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+          List.getD_eq_getElem?_getD, hsub, hsP]
+        have hpe : (c.pbits[subset]?.getD [])[0]?.getD 0 = (c.pbits[subset]?.getD [])[1]?.getD 0 := by
+          simpa [Bc7Candidate.pAt, List.getD_eq_getElem?_getD] using hshared hsP
+        rw [hpe]
+        apply bc7LerpChannel_swap
+        exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+      · simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+          List.getD_eq_getElem?_getD, hsub, hsP]
+        apply bc7LerpChannel_swap
+        exact bc7WeightsForBits_le _ _ hb0 hb1 hsel
+    simp [bc7ReconColor, hm, bc7LerpChannel, hsep, hsep', List.getD_eq_getElem?_getD]
+    constructor
+    · simpa [bc7LerpChannel] using hrgb
+    · simpa [bc7LerpChannel] using halpha
+
+theorem swap_alpha_channel (c : Bc7Candidate) (subset asel ncolor nalpha sharedP : Nat)
+    (hsub : subset < 3)
+    (hb0 : 2 ≤ bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector)
+    (hb1 : bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector ≤ 4)
+    (hasel : asel < 2 ^ (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector))
+    (hna : nalpha = 1 <<< (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector))
+    (hsepA : bc7SepAlpha.getD c.mode 0 != 0) :
+    let sw := bc7SwapSubset c subset ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP
+    let aw := bc7WeightsForBits (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector)
+    let w := aw.getD asel 0
+    let w' := aw.getD (nalpha - 1 - asel) 0
+    bc7LerpChannel (sw.loAt subset 3) (sw.hiAt subset 3) (sw.pAt subset 0) (sw.pAt subset 1)
+      (bc7AlphaPrecision.getD c.mode 0) 0 w' =
+    bc7LerpChannel (c.loAt subset 3) (c.hiAt subset 3) (c.pAt subset 0) (c.pAt subset 1)
+      (bc7AlphaPrecision.getD c.mode 0) 0 w := by
+  subst nalpha
+  dsimp only
+  have hw' : (bc7WeightsForBits (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector)).getD
+      (1 <<< (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector) - 1 - asel) 0 =
+      64 - (bc7WeightsForBits (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector)).getD asel 0 := by
+    simpa [Nat.shiftLeft_eq, Nat.pow_two] using
+      (bc7WeightsForBits_sym (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector) asel hb0 hb1 hasel)
+  rw [hw']
+  have hab0b : (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector != 0) = true := by
+    simpa using (Nat.ne_of_gt (lt_of_lt_of_le (by decide : 0 < 2) hb0))
+  have habneq : bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector ≠ 0 :=
+    Nat.ne_of_gt (lt_of_lt_of_le (by decide : 0 < 2) hb0)
+  have hsepA' : bc7SepAlpha[c.mode]?.getD 0 != 0 := by
+    simpa [List.getD_eq_getElem?_getD] using hsepA
+  simp [bc7SwapSubset, Bc7Candidate.loAt, Bc7Candidate.hiAt, Bc7Candidate.pAt,
+        List.getD_eq_getElem?_getD, hsub, hsepA, hsepA']
+  apply bc7LerpChannel_swap
+  exact bc7WeightsForBits_le _ _ hb0 hb1 hasel
+
+
+theorem bc7ReconColor_swap_sepalpha (c : Bc7Candidate) (subset sel asel ncolor nalpha sharedP : Nat)
+    (hsub : subset < 3)
+    (hc0 : 2 ≤ bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)
+    (hc1 : bc7ColorIndexBits.getD c.mode 0 + c.indexSelector ≤ 4)
+    (hsel : sel < 2 ^ (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hnc : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (ha0 : 2 ≤ bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector)
+    (ha1 : bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector ≤ 4)
+    (hasel : asel < 2 ^ (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector))
+    (hna : nalpha = 1 <<< (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector))
+    (hsepA : bc7SepAlpha.getD c.mode 0 != 0)
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    bc7ReconColor (bc7SwapSubset c subset ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP)
+        subset (ncolor - 1 - sel) (nalpha - 1 - asel) = bc7ReconColor c subset sel asel := by
+  have hab0b : (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector != 0) = true := by
+    simpa using (Nat.ne_of_gt (lt_of_lt_of_le (by decide : 0 < 2) ha0))
+  have habneq : bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector ≠ 0 :=
+    Nat.ne_of_gt (lt_of_lt_of_le (by decide : 0 < 2) ha0)
+  have hsepA' : bc7SepAlpha[c.mode]?.getD 0 != 0 := by
+    simpa [List.getD_eq_getElem?_getD] using hsepA
+  have hsepAneq0 : bc7SepAlpha.getD c.mode 0 ≠ 0 := by simpa using hsepA
+  have habneq' : bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector ≠ 0 := by
+    simpa [List.getD_eq_getElem?_getD] using habneq
+  have hsepAneq : bc7SepAlpha[c.mode]?.getD 0 ≠ 0 := by
+    simpa [List.getD_eq_getElem?_getD] using hsepAneq0
+  have hrgb :
+      (List.range 3).map (fun comp =>
+        let sw := bc7SwapSubset c subset ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP
+        let w' := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD (ncolor - 1 - sel) 0
+        bc7LerpChannel (sw.loAt subset comp) (sw.hiAt subset comp) (sw.pAt subset 0) (sw.pAt subset 1)
+          (bc7ColorPrecision.getD c.mode 0) (bc7HasPbits.getD c.mode 0) w') =
+      (List.range 3).map (fun comp =>
+        let w := (bc7WeightsForBits (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector)).getD sel 0
+        bc7LerpChannel (c.loAt subset comp) (c.hiAt subset comp) (c.pAt subset 0) (c.pAt subset 1)
+          (bc7ColorPrecision.getD c.mode 0) (bc7HasPbits.getD c.mode 0) w) := by
+    apply List.map_congr_left
+    intro comp hcomp'
+    exact swap_channel c subset comp sel ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP
+      hsub (by simpa using hcomp') hc0 hc1 hsel hnc hshared
+  have halpha := swap_alpha_channel c subset asel ncolor nalpha sharedP hsub ha0 ha1 hasel hna hsepA
+  by_cases hm : c.mode < 4
+  · have hsep0 : bc7SepAlpha.getD c.mode 0 = 0 := by interval_cases c.mode <;> decide
+    rw [hsep0] at hsepA
+    contradiction
+  · simp [bc7ReconColor, hm, bc7LerpChannel, hsepA, hsepA', hsepAneq, hab0b, habneq, habneq', List.getD_eq_getElem?_getD]
+    constructor
+    · simpa [bc7LerpChannel] using hrgb
+    · simpa [bc7LerpChannel] using halpha
+
+
+end Texcomp
