@@ -610,4 +610,65 @@ theorem palette_entry_swap_sepalpha_mode5 (c : Bc7Candidate)
   simpa [hm, his, hnc4, hna4, hcomp, h3sel] using heq
 
 
+
+theorem palette_reverse_lt4 (c : Bc7Candidate) (subset ncolor nalpha sharedP : Nat)
+    (hsubn : subset < bc7NumSubsets.getD c.mode 1) (hsub : subset < 3)
+    (hm : c.mode < 4) (his : c.indexSelector = 0)
+    (hnc : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    (bc7FillPalette (bc7SwapSubset c subset ncolor nalpha 0 sharedP)).getD subset [] =
+      List.reverse ((bc7FillPalette c).getD subset []) := by
+  let sw := bc7SwapSubset c subset ncolor nalpha 0 sharedP
+  have halpha : bc7AlphaIndexBits.getD c.mode 0 = 0 := by interval_cases c.mode <;> decide
+  have halpha' : bc7AlphaIndexBits[c.mode]?.getD 0 = 0 := by
+    rw [← List.getD_eq_getElem?_getD]
+    exact halpha
+  have hmode : sw.mode = c.mode := by simp [sw]
+  have hsubn2 : subset < bc7NumSubsets.getD sw.mode 1 := by rw [hmode]; exact hsubn
+  have hlen1 : ((bc7FillPalette c).getD subset []).length = ncolor := by
+    rw [palette_at c subset hsubn]
+    simp [halpha, halpha', his, hnc, Nat.one_shiftLeft]
+  have hlen2 : ((bc7FillPalette sw).getD subset []).length = ncolor := by
+    rw [palette_at sw subset hsubn2]
+    simp [sw, halpha, halpha', his, hnc, Nat.one_shiftLeft]
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < ncolor
+  · have hi1 : i < ((bc7FillPalette sw).getD subset []).length := by rw [hlen2]; exact hi
+    have hi2 : i < ((bc7FillPalette c).getD subset []).length := by rw [hlen1]; exact hi
+    let sel := ncolor - 1 - i
+    have hsel : sel < ncolor := by dsimp [sel]; omega
+    have hentry := palette_entry_swap_lt4 c subset sel ncolor nalpha sharedP
+      hsubn hsub hm his halpha hsel hnc hshared
+    have hidx : ncolor - 1 - sel = i := by dsimp [sel]; omega
+    have hswget : ((bc7FillPalette sw).getD subset []).getD i [] =
+        ((bc7FillPalette c).getD subset []).getD (ncolor - 1 - i) [] := by
+      rw [← hidx]
+      have hidx2 : ncolor - 1 - (ncolor - 1 - sel) = sel := by omega
+      rw [hidx2]
+      simpa [sw] using hentry
+    have hrev : ((bc7FillPalette c).getD subset []).reverse[i]? =
+        ((bc7FillPalette c).getD subset [])[ncolor - 1 - i]? := by
+      rw [List.getElem?_reverse hi2, hlen1]
+    have hswsome : ((bc7FillPalette sw).getD subset [])[i]? =
+        some (((bc7FillPalette sw).getD subset []).getD i []) := by
+      rw [List.getElem?_eq_some_iff]
+      exact ⟨hi1, List.getElem_eq_getD (l := (bc7FillPalette sw).getD subset []) (i := i) (h := hi1) []⟩
+    have hrevsome : ((bc7FillPalette c).getD subset [])[ncolor - 1 - i]? =
+        some (((bc7FillPalette c).getD subset []).getD (ncolor - 1 - i) []) := by
+      have hi3 : ncolor - 1 - i < ((bc7FillPalette c).getD subset []).length := by rw [hlen1]; omega
+      rw [List.getElem?_eq_some_iff]
+      exact ⟨hi3, List.getElem_eq_getD (l := (bc7FillPalette c).getD subset []) (i := ncolor - 1 - i) (h := hi3) []⟩
+    rw [hrev, hswsome, hrevsome, hswget]
+  · have hi1 : ((bc7FillPalette sw).getD subset []).length ≤ i := by rw [hlen2]; exact Nat.le_of_not_lt hi
+    have hi2 : ((bc7FillPalette c).getD subset []).length ≤ i := by rw [hlen1]; exact Nat.le_of_not_lt hi
+    have hswnone : ((bc7FillPalette sw).getD subset [])[i]? = none := List.getElem?_eq_none hi1
+    have hrevnone : ((bc7FillPalette c).getD subset []).reverse[i]? = none := by
+      have hi2r : ((bc7FillPalette c).getD subset []).reverse.length ≤ i := by
+        rw [List.length_reverse]
+        exact hi2
+      exact List.getElem?_eq_none hi2r
+    rw [hswnone, hrevnone]
+
+
 end Texcomp
