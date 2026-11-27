@@ -473,6 +473,15 @@ b44-table-diff: lib lean-tools
 	./lean/.lake/build/bin/b44tablecheck build/lean-gen/b44_table_vectors.txt
 	@echo "b44-table-diff: OK"
 
+.PHONY: b44-interior-diff
+b44-interior-diff: lib lean-tools
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/b44_interior_vectors.c \
+	  build/libtinyexr3.a -lm -pthread -o build/b44_interior_vectors
+	./build/b44_interior_vectors > build/lean-gen/b44_interior_vectors.txt
+	cd lean && $(LAKE) build ExrSpec b44interiorcheck
+	./lean/.lake/build/bin/b44interiorcheck build/lean-gen/b44_interior_vectors.txt
+	@echo "b44-interior-diff: OK"
+
 .PHONY: texcomp-float-dec-diff
 texcomp-float-dec-diff: $(TEXCOMP_OBJ) lean-tools
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O2 -g \

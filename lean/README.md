@@ -45,6 +45,7 @@ make texcomp-bc-img-diff # BC4/BC5/ETC2/EAC/BC7 image decoders: C vs Lean (900 v
 make texcomp-bc5-enc-img-diff # BC3/BC5/EAC/BC7/BC6H public compressors: C vs Lean (800 vectors)
 make texcomp-float-dec-diff # BC6H rgb16f/rgbaf, BC7 rgbaf, ASTC-HDR rgbaf: C vs Lean (293 vectors)
 make b44-table-diff  # B44 perceptual table boundary entries: C vs Lean (3340 vectors)
+make b44-interior-diff  # B44 perceptual table interior: C vs Lean (21901 vectors)
 make texcomp-astc-hdrenc-diff # ASTC HDR block + full-image compressors (already gated)
 make lean-validation-sanitize # sanitized codec vectors and malformed-vector regressions
 ```
@@ -402,10 +403,11 @@ This independent probe is a local check, not an additional CI oracle.
   Canonical construction, source activity, bitmap coverage, traversal inverses
   and wire budgets are all derived internally. Frequency length generation
   may still return failure for profiles exceeding the supported 58-bit cap.
-* **B44 perceptual tables (`p_linear` channels) are not re-modelled.** The
+* **B44 perceptual tables (`p_linear` channels) are modelled and gated.** The
   t-transform, quantization, block packing and reconstruction are proven and
-  bit-exact; the two 65536-entry `exp`/`log` double tables are validated by the
-  C-side table test against libm (≤1 ulp), which is the agreed fallback bar.
+  bit-exact; `Exr/B44Interior.lean` reproduces the half conversions and the
+  `exp`/`log` transforms with IEEE bit patterns, and `make b44-interior-diff`
+  checks all 21901 interior entries byte-for-byte against the C table.
 * **Extraction is a subprocess oracle, not a linked static library.** The Lean
   executables (`exrcheck`, `exrgen`, `codecgen`) drive the C harnesses. Linking a
   Lean runtime into the ASan test binaries was judged brittle; this is the
@@ -782,11 +784,11 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   `bc7SwapSubset_twice_sep` for the separated-alpha branch. Both require
   well-formed 3x4 endpoint rows, 2-entry p-bits, 16 selectors and in-range
   selector/alpha-selector values.
-* The B44/B44A perceptual tables are proved closed-form only for the
-  non-finite, saturated and sign-invalid index classes
-  (`Exr/B44Tables.lean`). The transcendental interior is pinned
-  byte-for-byte against the C table by `make b44-table-diff`, not derived
-  from a Lean formalization of the private `double` exp/log kernels.
+* The B44/B44A perceptual tables are proved closed-form for the non-finite,
+  saturated and sign-invalid index classes (`Exr/B44Tables.lean`). The interior
+  is an executable IEEE model (`Exr/B44Interior.lean`) checked byte-for-byte
+  against the C table by `make b44-interior-diff`; it is not a closed-form
+  derivation of the private `double` exp/log kernels.
 * `Tocio/YamlCost.lean` provides an exact call counter and a concrete corpus
   check (`yamlCost_corpus`); the universal `calls <= fuel + 1` theorem is
   not yet established. The fuel-bounded engine's depth/fuel invariants in

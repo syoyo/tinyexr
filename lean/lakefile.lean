@@ -97,6 +97,11 @@ lean_exe deflatecheck where
 lean_exe deflateenccheck where
   root := `DeflateEncCheck
 
+/-- B44/B44A perceptual table interior differential checker (C vs Lean). -/
+@[default_target]
+lean_exe b44interiorcheck where
+  root := `B44InteriorCheck
+
 /-- JPH wrapper differential checker (C vectors vs Lean model). -/
 @[default_target]
 lean_exe jphcheck where

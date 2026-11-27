@@ -23,12 +23,12 @@ Repository: `/mnt/disk01/work/tinyexr`, branch `release`. Read `AGENTS.md`,
   future status/proof work stays local until the user explicitly permits a push.
 - Run `make lean-status` for current file/line/theorem counts and
   `make lean-axiom-check` for the transitive axiom census.
-- Latest close-out: 338 Lean files, 60,187 lines and 1,684 source-level
+- Latest close-out: 340 Lean files, 60,294 lines and 1,684 source-level
   theorem/lemma declarations; axiom audit 5,149 first-party theorems;
-  81/81 differential targets green.
-- Current boundaries: B44 exp/log table interiors are pinned by `b44-table-diff`
-  rather than derived; the Tocio exact-call counter has a corpus check but no
-  universal bound theorem yet.
+  82/82 differential targets green.
+- Current boundaries: B44 interiors are an executable IEEE model gated by
+  `b44-interior-diff`, not a closed-form derivation; the Tocio exact-call
+  counter has a corpus check but no universal bound theorem yet.
 - EXR core/codecs, DEFLATE decode, JPH wrapper, Tir, texcomp image drivers,
   Tocio engine/codegen and shared scalar math are all modelled and gated.
 - BC6H/BC7 wire and output contracts, BC7 weight reversal/endpoint-swap

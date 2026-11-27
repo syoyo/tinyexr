@@ -19,7 +19,7 @@ implementation, its compiler, or memory safety for every possible input.
 | Container | Structural parser/emitter inverses, including arbitrary preserved attributes, reordered headers, offset-table layout and mixed flat/deep multipart files. Chunk-header reads and declared payload extents are bounded. |
 | Sizes and deep data | Sampled-channel geometry, row/block sizes, cumulative-count/difference inverses and deep count/sample-size consistency. Compressed deep payloads remain opaque to structural validation. |
 | PXR24 | Plane packing, float truncation/reconstruction and mixed-channel block sizing. |
-| B44/B44A | Quantization, block packing and reconstruction, including flat blocks and bit-field bounds. Perceptual lookup tables are tested separately rather than re-proved. |
+| B44/B44A | Quantization, block packing and reconstruction, including flat blocks and bit-field bounds. Boundary table classes are proved closed-form; the interior is a bit-exact IEEE model gated by `b44-interior-diff`. |
 | RLE and ZIP wrapper | Interleave and predictor inverses, greedy RLE round trip and raw fallback; Adler-32 and ZIP wrapper structure/checksum. DEFLATE stored/fixed/dynamic payload decoding is modelled (encoder-side LZ77 choices remain outside). |
 | PIZ | Complete successful encoder/decoder round trip through bitmap framing, frequency-derived canonical Huffman coding, both wavelet modes, sampled channel/lane traversal, LUT restoration, reordering and raw fallback. |
 | Texcomp | Container headers/sizes and full DDS/KTX payload round trips; BC1/3/4/5/6H/7, ETC2/EAC and ASTC LDR/HDR/UASTC block models plus public image encode/decode drivers; uni transcodes. Every image path is byte-exact against C through the `texcomp-*-diff` gates. Proof hardening now covers BC6H/BC7 wire-writer and size contracts, BC6H signed fields, candidate monotonicity and image-length contracts, BC7 weight reversal plus endpoint-swap interpolation/palette shape, all 25 BC6H mode candidates and unconditional per-block/image output lengths, ASTC HDR void extents, projection-weight bounds and LSQ length/range preservation, generic BC6H 128-bit field-fold budgets, per-mode word bounds for all 25 writers, BC7 endpoint/selector swap reconstruction equivalence, and float-output image lengths. |
@@ -194,7 +194,7 @@ validation checks, not library proofs.
   `eval_compile_cdl`.
 - DWAA/DWAB are intentionally unsupported; no DWA formalization or codec work
   is planned. HTJ2K/JPH internals are separately owned.
-- Dynamic-Huffman decode is modelled; encoder-side LZ77 choices remain a boundary. B44 table interior derivation and a proof connecting
+- Dynamic-Huffman decode is modelled; encoder-side LZ77 choices remain a boundary. A closed-form B44 table interior derivation and a proof connecting
   C execution semantics to Lean remain outside the proved model.
 - Structural acceptance does not imply every compressed payload is valid.
   Differential/sanitizer gates supply independent implementation evidence.
