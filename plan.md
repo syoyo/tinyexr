@@ -82,11 +82,16 @@ Completed initial slices:
    normals. A universal analytic arbitrary-mantissa ULP theorem remains the
    open proof boundary.
 
-Optional deeper follow-ups: wire the remaining BC6H mode layouts through the
-new field-fold/tail budget lemmas, full BC7 candidate swap/normalisation equivalence
-(the interpolation/weight core is proved), LSQ and quantizer range algebra, a
-cost-returning YAML engine variant, and a universal analytic ULP proof for the
-accurate math tier.
+Completed follow-ups (no longer pending): all BC6H mode layouts are wired
+through the field-fold/tail budget lemmas, and BC7 candidate swap/normalisation
+equivalence is proved at the reconstruction/palette level (including direct
+`bc7FillPalette` entry equivalence and per-step packer agreement).
+
+Optional deeper follow-ups: strict structural field-level idempotence of the
+BC7 swap, whole-palette permutation theorems, PIZ canonical Huffman
+construction, B44 perceptual-table interior, DEFLATE encoder-side LZ77 match
+selection, a cost-returning YAML engine variant, and a universal analytic ULP
+proof for the accurate math tier.
 
 ### Accepted boundaries
 
