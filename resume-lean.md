@@ -23,11 +23,10 @@ Repository: `/mnt/disk01/work/tinyexr`, branch `release`. Read `AGENTS.md`,
   future status/proof work stays local until the user explicitly permits a push.
 - Run `make lean-status` for current file/line/theorem counts and
   `make lean-axiom-check` for the transitive axiom census.
-- Latest close-out: 338 Lean files, 60,004 lines and 1,673 source-level
-  theorem/lemma declarations; axiom audit 5,126 first-party theorems;
+- Latest close-out: 338 Lean files, 60,187 lines and 1,684 source-level
+  theorem/lemma declarations; axiom audit 5,149 first-party theorems;
   81/81 differential targets green.
-- Current boundaries: strict BC7 swap idempotence is proved for non-separated-alpha
-  candidates only; B44 exp/log table interiors are pinned by `b44-table-diff`
+- Current boundaries: B44 exp/log table interiors are pinned by `b44-table-diff`
   rather than derived; the Tocio exact-call counter has a corpus check but no
   universal bound theorem yet.
 - EXR core/codecs, DEFLATE decode, JPH wrapper, Tir, texcomp image drivers,
