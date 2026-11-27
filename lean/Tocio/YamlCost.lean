@@ -4,9 +4,8 @@
   The fuel-bounded parser in `Tocio.YamlTotal` returns the *remaining fuel of
   the last worker*, which discards nested residuals and therefore is not a
   count of parser calls. This module threads an explicit call counter through
-  the same three workers and proves that the counter is exact (it agrees with
-  the fuel-bounded result on every successful run) and bounded by the entry
-  fuel.
+  the same three workers. `Tocio.YamlCostBounds` proves that the counter is
+  bounded by `2 ^ (fuel + 1) - 1` for every successful worker run.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause

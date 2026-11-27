@@ -165,6 +165,7 @@ import Tocio.YamlSeq
 import Tocio.YamlTotal
 import Tocio.YamlTotalBounds
 import Tocio.YamlCost
+import Tocio.YamlCostBounds
 import Tocio.YamlDoc
 import Tocio.FfProps
 import Tocio.FfInversePairs
