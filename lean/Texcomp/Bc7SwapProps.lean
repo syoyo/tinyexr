@@ -535,4 +535,79 @@ theorem palette_entry_swap_lt4 (c : Bc7Candidate) (subset sel ncolor nalpha shar
   simpa [hnc, his, hselc, hsel2b, hsel'2, hcomp, hcomp2, Nat.one_shiftLeft, bc7ReconColor, hm] using heq
 
 
+
+theorem palette_entry_swap_sepalpha_mode5 (c : Bc7Candidate)
+    (subset sel ncolor nalpha sharedP : Nat)
+    (hsubn : subset < bc7NumSubsets.getD c.mode 1) (hsub : subset < 3)
+    (hm : c.mode = 5) (his : c.indexSelector = 0)
+    (hsel : sel < ncolor)
+    (hnc : ncolor = 1 <<< (bc7ColorIndexBits.getD c.mode 0 + c.indexSelector))
+    (hna : nalpha = 1 <<< (bc7AlphaIndexBits.getD c.mode 0 - c.indexSelector))
+    (hshared : sharedP != 0 → c.pAt subset 0 = c.pAt subset 1) :
+    ((bc7FillPalette (bc7SwapSubset c subset ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP)).getD subset []).getD (ncolor - 1 - sel) [] =
+      ((bc7FillPalette c).getD subset []).getD sel [] := by
+  let sw := bc7SwapSubset c subset ncolor nalpha (bc7SepAlpha.getD c.mode 0) sharedP
+  have hmode : sw.mode = c.mode := by simp [sw]
+  have hsubn2 : subset < bc7NumSubsets.getD sw.mode 1 := by rw [hmode]; exact hsubn
+  rw [palette_at sw subset hsubn2, palette_at c subset hsubn]
+  have hsepA : bc7SepAlpha.getD c.mode 0 != 0 := by rw [hm]; decide
+  have hsepA' : bc7SepAlpha[c.mode]?.getD 0 != 0 := by
+    rw [← List.getD_eq_getElem?_getD]
+    exact hsepA
+  have hnc4 : ncolor = 4 := by rw [hnc, hm, his]; norm_num [bc7ColorIndexBits]
+  have hna4 : nalpha = 4 := by rw [hna, hm, his]; norm_num [bc7AlphaIndexBits]
+  have hsel' : ncolor - 1 - sel < ncolor := by omega
+  have hsel4 : sel < 4 := by omega
+  have hsel'4 : ncolor - 1 - sel < 4 := by omega
+  have hcomp : ncolor - 1 - (ncolor - 1 - sel) = sel := by omega
+  have hmax : max (1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector))
+      (if c.indexSelector < bc7AlphaIndexBits[c.mode]?.getD 0 then
+        1 <<< (bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector)
+       else 1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector)) = ncolor := by
+    norm_num [hm, his, hnc4, bc7ColorIndexBits, bc7AlphaIndexBits, Nat.one_shiftLeft]
+  have hi1' : (List.range (max (1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector))
+      (if c.indexSelector < bc7AlphaIndexBits[c.mode]?.getD 0 then
+        1 <<< (bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector)
+       else 1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector))))[ncolor - 1 - sel]? = some (ncolor - 1 - sel) := by
+    rw [hmax]
+    exact List.getElem?_range hsel'
+  have hi2' : (List.range (max (1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector))
+      (if c.indexSelector < bc7AlphaIndexBits[c.mode]?.getD 0 then
+        1 <<< (bc7AlphaIndexBits[c.mode]?.getD 0 - c.indexSelector)
+       else 1 <<< (bc7ColorIndexBits[c.mode]?.getD 0 + c.indexSelector))))[sel]? = some sel := by
+    rw [hmax]
+    exact List.getElem?_range hsel
+  have hi1c : (List.range 4)[3 - sel]? = some (3 - sel) := List.getElem?_range (by omega)
+  have hi2c : (List.range 4)[sel]? = some sel := List.getElem?_range hsel4
+  have hc2 : 2 ^ bc7ColorIndexBits[5]?.getD 0 = 4 := by norm_num [bc7ColorIndexBits]
+  have ha2 : 2 ^ bc7AlphaIndexBits[5]?.getD 0 = 4 := by norm_num [bc7AlphaIndexBits]
+  have hmax2 : max (2 ^ bc7ColorIndexBits[5]?.getD 0)
+      (if 0 < bc7AlphaIndexBits[5]?.getD 0 then 2 ^ bc7AlphaIndexBits[5]?.getD 0
+       else 2 ^ bc7ColorIndexBits[5]?.getD 0) = 4 := by
+    norm_num [bc7ColorIndexBits, bc7AlphaIndexBits]
+  have hi2b : (List.range (max (2 ^ bc7ColorIndexBits[5]?.getD 0)
+      (if 0 < bc7AlphaIndexBits[5]?.getD 0 then 2 ^ bc7AlphaIndexBits[5]?.getD 0
+       else 2 ^ bc7ColorIndexBits[5]?.getD 0)))[sel]? = some sel := by
+    rw [hmax2]
+    exact List.getElem?_range hsel4
+  have hi1b : (List.range (max (2 ^ bc7ColorIndexBits[5]?.getD 0)
+      (if 0 < bc7AlphaIndexBits[5]?.getD 0 then 2 ^ bc7AlphaIndexBits[5]?.getD 0
+       else 2 ^ bc7ColorIndexBits[5]?.getD 0)))[3 - sel]? = some (3 - sel) := by
+    rw [hmax2]
+    exact List.getElem?_range (by omega : 3 - sel < 4)
+  simp [sw, hm, his, hsepA, hsepA', hnc4, hna4, Nat.one_shiftLeft,
+    hsel4, hsel'4, hcomp, hi1', hi2', hi1b, hi2b, hi1c, hi2c, hc2, ha2]
+  have h3sel : 3 - sel < 4 := by omega
+  simp [hsel4, h3sel]
+  have heq := bc7ReconColor_swap_sepalpha c subset sel sel ncolor nalpha sharedP
+    hsub
+    (by rw [hm, his]; norm_num [bc7ColorIndexBits])
+    (by rw [hm, his]; norm_num [bc7ColorIndexBits])
+    (by simpa [hnc4, hm, his, bc7ColorIndexBits, Nat.one_shiftLeft] using hsel4) hnc
+    (by rw [hm, his]; norm_num [bc7AlphaIndexBits])
+    (by rw [hm, his]; norm_num [bc7AlphaIndexBits])
+    (by simpa [hna4, hm, his, bc7AlphaIndexBits, Nat.one_shiftLeft] using hsel4) hna hsepA hshared
+  simpa [hm, his, hnc4, hna4, hcomp, h3sel] using heq
+
+
 end Texcomp
