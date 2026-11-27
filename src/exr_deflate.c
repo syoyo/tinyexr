@@ -1461,6 +1461,30 @@ static size_t lz_parse(const exr_allocator *a, const uint8_t *src, size_t n,
     return ntok;
 }
 
+uint32_t exr_deflate_debug_hash(const uint8_t *p, int shift) {
+    return enc_hash(p, shift);
+}
+
+size_t exr_deflate_debug_match_len(const uint8_t *a, const uint8_t *b, size_t maxlen) {
+    return enc_match_len(a, b, maxlen);
+}
+
+size_t exr_deflate_debug_tokens(const exr_allocator *a, const uint8_t *src,
+                                size_t n, uint16_t *lens, uint16_t *dists, size_t cap) {
+    tok *toks = (tok *)exr_malloc(a, sizeof(tok) * (n ? n : 1));
+    size_t ntok, i;
+    if (!toks) return (size_t)-1;
+    ntok = lz_parse(a, src, n, toks);
+    if (ntok != (size_t)-1) {
+        for (i = 0; i < ntok && i < cap; ++i) {
+            lens[i] = toks[i].len;
+            dists[i] = toks[i].dist;
+        }
+    }
+    exr_free(a, toks);
+    return ntok;
+}
+
 exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
                             size_t n, uint8_t **out_data, size_t *out_size) {
     tok *toks = NULL;

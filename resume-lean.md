@@ -23,9 +23,9 @@ Repository: `/mnt/disk01/work/tinyexr`, branch `release`. Read `AGENTS.md`,
   future status/proof work stays local until the user explicitly permits a push.
 - Run `make lean-status` for current file/line/theorem counts and
   `make lean-axiom-check` for the transitive axiom census.
-- Latest close-out: 335 Lean files, 59,402 lines and 1,651 source-level
-  theorem/lemma declarations; axiom audit 5,082 first-party theorems;
-  80/80 differential targets green.
+- Latest close-out: 337 Lean files, 59,888 lines and 1,672 source-level
+  theorem/lemma declarations; axiom audit 5,100 first-party theorems;
+  81/81 differential targets green.
 - EXR core/codecs, DEFLATE decode, JPH wrapper, Tir, texcomp image drivers,
   Tocio engine/codegen and shared scalar math are all modelled and gated.
 - BC6H/BC7 wire and output contracts, BC7 weight reversal/endpoint-swap

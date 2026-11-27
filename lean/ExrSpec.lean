@@ -12,6 +12,7 @@
 import Math.F32
 import Math.F32ULP
 import Exr.DeflateDynamic
+import Exr.DeflateEncoder
 import Exr.B44Tables
 import Exr.Bytes
 import Texcomp.Container

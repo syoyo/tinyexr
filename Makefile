@@ -425,6 +425,16 @@ deflate-diff: lib lean-tools
 	./lean/.lake/build/bin/deflatecheck build/lean-gen/deflate_vectors.txt
 	@echo "deflate-diff: OK"
 
+.PHONY: deflate-enc-diff
+deflate-enc-diff: lib lean-tools
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/deflate_enc_vectors.c \
+	  build/libtinyexr3.a -lm -pthread -o build/deflate_enc_vectors
+	./build/deflate_enc_vectors > build/lean-gen/deflate_enc_vectors.txt
+	cd lean && $(LAKE) build ExrSpec deflateenccheck
+	./lean/.lake/build/bin/deflateenccheck build/lean-gen/deflate_enc_vectors.txt
+	@echo "deflate-enc-diff: OK"
+
 .PHONY: jph-diff
 jph-diff: lean-tools
 	mkdir -p build/lean-gen

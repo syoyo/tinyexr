@@ -1169,6 +1169,14 @@ void exr_predictor_encode(uint8_t *p, size_t n);
 exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
                             size_t n, uint8_t **out_data, size_t *out_size);
 
+/* Debug hooks for the Lean DEFLATE-encoder LZ77 differential gate. They expose
+ * the in-tree encoder's hash, scalar common-prefix length and greedy token
+ * stream without changing the compressor itself. */
+uint32_t exr_deflate_debug_hash(const uint8_t *p, int shift);
+size_t exr_deflate_debug_match_len(const uint8_t *a, const uint8_t *b, size_t maxlen);
+size_t exr_deflate_debug_tokens(const exr_allocator *a, const uint8_t *src,
+                                size_t n, uint16_t *lens, uint16_t *dists, size_t cap);
+
 /* Adler-32 (zlib trailer). */
 uint32_t exr_adler32(const uint8_t *data, size_t n, uint32_t adler);
 

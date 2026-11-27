@@ -92,6 +92,11 @@ lean_exe headervalidatecheck where
 lean_exe deflatecheck where
   root := `DeflateCheck
 
+/-- DEFLATE encoder LZ77 differential checker (C vs Lean). -/
+@[default_target]
+lean_exe deflateenccheck where
+  root := `DeflateEncCheck
+
 /-- JPH wrapper differential checker (C vectors vs Lean model). -/
 @[default_target]
 lean_exe jphcheck where
