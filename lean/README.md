@@ -774,6 +774,25 @@ Deliberately left out: `Tocio.FloatSemantics` (its `native_decide` fixtures are 
 the approved list), the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are
 superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
 
+
+### Current proof boundaries
+
+* `bc7SwapSubset_twice_nonSep` proves strict field-level double-swap
+  idempotence for non-separated-alpha candidates (3x4 endpoint rows, 2-entry
+  p-bits, 16 selectors and in-range selector values). The separated-alpha
+  branch (`sepA != 0`) has entry-level reversal proofs but not yet a
+  full-record theorem; its additional alpha-selector/component-3 swap is
+  covered by the semantic `bc7ReconColor_swap_twice` family.
+* The B44/B44A perceptual tables are proved closed-form only for the
+  non-finite, saturated and sign-invalid index classes
+  (`Exr/B44Tables.lean`). The transcendental interior is pinned
+  byte-for-byte against the C table by `make b44-table-diff`, not derived
+  from a Lean formalization of the private `double` exp/log kernels.
+* `Tocio/YamlCost.lean` provides an exact call counter and a concrete corpus
+  check (`yamlCost_corpus`); the universal `calls <= fuel + 1` theorem is
+  not yet established. The fuel-bounded engine's depth/fuel invariants in
+  `Tocio/YamlTotalBounds.lean` remain the general guarantee.
+
 ### Tocio: documented boundaries
 
 * The total YAML parser's fuel charges one unit per parsed *line*, while
