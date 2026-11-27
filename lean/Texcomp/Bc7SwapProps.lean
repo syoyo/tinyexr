@@ -671,4 +671,152 @@ theorem palette_reverse_lt4 (c : Bc7Candidate) (subset ncolor nalpha sharedP : N
     rw [hswnone, hrevnone]
 
 
+
+@[simp] theorem getD_map_range {α : Type} (f : Nat → α) (i n : Nat) (d : α) (hi : i < n) :
+    ((List.range n).map f).getD i d = f i := by
+  simp [List.getD_eq_getElem?_getD, hi]
+
+theorem selectors_swap_twice (c : Bc7Candidate) (subset ncolor nalpha : Nat)
+    (hsub : subset < 3) (hsel : ∀ i, c.selectors.getD i 0 < ncolor) (hslen : c.selectors.length = 16) :
+    (bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).selectors =
+      c.selectors := by
+  let part := bc7PartitionFor c.mode c.partition
+  simp [bc7SwapSubset, hsub, getD_map_range, List.getElem?_eq_some_iff]
+  apply List.ext_getElem?
+  intro i
+  by_cases hi : i < 16
+  · simp [List.getElem?_range hi, getD_map_range]
+    have hp_eq : (bc7PartitionFor c.mode c.partition)[i]?.getD 0 = part.getD i 0 := by
+      simp [part, List.getD_eq_getElem?_getD]
+    by_cases hp : part.getD i 0 = subset
+    · have hp' : (bc7PartitionFor c.mode c.partition)[i]?.getD 0 = subset := by rwa [hp_eq]
+      simp [hp, hp', List.getElem?_eq_some_iff, hslen, hi]
+      have hle2 : c.selectors[i] ≤ ncolor - 1 := by
+        have : c.selectors[i] < ncolor := by
+          simpa [List.getD_eq_getElem?_getD, show i < c.selectors.length by omega] using hsel i
+        omega
+      rw [Nat.sub_sub_self hle2]
+    · have hp' : ¬(bc7PartitionFor c.mode c.partition)[i]?.getD 0 = subset := by rw [hp_eq]; exact hp
+      simp [hp, hp', List.getElem?_eq_some_iff, hslen, hi]
+  · have hi16 : 16 ≤ i := by omega
+    have hselNone : c.selectors[i]? = none := List.getElem?_eq_none (by omega)
+    simp [hi16, hselNone]
+
+theorem swap_lo_entry2 (c : Bc7Candidate) (subset s comp ncolor nalpha : Nat)
+    (hsub : subset < 3) (hs : s < 3) (hsep0 : bc7SepAlpha.getD c.mode 0 = 0) (hc : comp < 4) :
+    ((bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).lo.getD s []).getD comp 0 =
+      (c.lo.getD s []).getD comp 0 := by
+  simp [bc7SwapSubset, hsub, hsep0, getD_map_range, Bc7Candidate.hiAt,
+    Bc7Candidate.loAt, hs, hc]
+  by_cases hseq : s = subset <;> simp [hseq]
+
+theorem swap_hi_entry2 (c : Bc7Candidate) (subset s comp ncolor nalpha : Nat)
+    (hsub : subset < 3) (hs : s < 3) (hsep0 : bc7SepAlpha.getD c.mode 0 = 0) (hc : comp < 4) :
+    ((bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).hi.getD s []).getD comp 0 =
+      (c.hi.getD s []).getD comp 0 := by
+  simp [bc7SwapSubset, hsub, hsep0, getD_map_range, Bc7Candidate.hiAt,
+    Bc7Candidate.loAt, hs, hc]
+  by_cases hseq : s = subset <;> simp [hseq]
+
+theorem list_eq_of_getD_eq {α : Type} (d : α) (n : Nat) (l1 l2 : List α)
+    (h1 : l1.length = n) (h2 : l2.length = n) (he : ∀ i, i < n → l1.getD i d = l2.getD i d) : l1 = l2 := by
+  apply List.ext_getElem (by omega)
+  intro i hi1 h2i
+  rw [List.getElem_eq_getD (l := l1) d, List.getElem_eq_getD (l := l2) d]
+  exact he i (by omega)
+
+
+theorem swap_lo_row_length (c : Bc7Candidate) (subset s ncolor nalpha sepA sharedP : Nat) (hs : s < 3) :
+    ((bc7SwapSubset c subset ncolor nalpha sepA sharedP).lo.getD s []).length = 4 := by
+  by_cases hsep : sepA = 0 <;> simp [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD, hs, hsep]
+
+theorem swap_hi_row_length (c : Bc7Candidate) (subset s ncolor nalpha sepA sharedP : Nat) (hs : s < 3) :
+    ((bc7SwapSubset c subset ncolor nalpha sepA sharedP).hi.getD s []).length = 4 := by
+  by_cases hsep : sepA = 0 <;> simp [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD, hs, hsep]
+
+theorem swap_pbits_row_len0 (c : Bc7Candidate) (subset s ncolor nalpha : Nat)
+    (hsub : subset < 3) (hs : s < 3)
+    (hprow : (c.pbits.getD s []).length = 2) :
+    ((bc7SwapSubset c subset ncolor nalpha 0 0).pbits.getD s []).length = 2 := by
+  by_cases hseq : s = subset
+  · subst s
+    simp [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD,
+      List.getElem?_range hsub]
+  · simpa [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD, hs, hseq] using hprow
+
+theorem lo_swap_twice (c : Bc7Candidate) (subset ncolor nalpha : Nat)
+    (hsub : subset < 3) (hsep0 : bc7SepAlpha.getD c.mode 0 = 0)
+    (hlolen : c.lo.length = 3) (hlorow : ∀ s, s < 3 → (c.lo.getD s []).length = 4) :
+    (bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).lo = c.lo := by
+  apply list_eq_of_getD_eq [] 3
+  · simp [bc7SwapSubset]
+  · exact hlolen
+  · intro s hs
+    apply list_eq_of_getD_eq 0 4
+    · exact swap_lo_row_length (bc7SwapSubset c subset ncolor nalpha 0 0) subset s ncolor nalpha 0 0 hs
+    · exact hlorow s hs
+    · intro comp hc
+      exact swap_lo_entry2 c subset s comp ncolor nalpha hsub hs hsep0 hc
+
+theorem hi_swap_twice (c : Bc7Candidate) (subset ncolor nalpha : Nat)
+    (hsub : subset < 3) (hsep0 : bc7SepAlpha.getD c.mode 0 = 0)
+    (hhilen : c.hi.length = 3) (hhirow : ∀ s, s < 3 → (c.hi.getD s []).length = 4) :
+    (bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).hi = c.hi := by
+  apply list_eq_of_getD_eq [] 3
+  · simp [bc7SwapSubset]
+  · exact hhilen
+  · intro s hs
+    apply list_eq_of_getD_eq 0 4
+    · exact swap_hi_row_length (bc7SwapSubset c subset ncolor nalpha 0 0) subset s ncolor nalpha 0 0 hs
+    · exact hhirow s hs
+    · intro comp hc
+      exact swap_hi_entry2 c subset s comp ncolor nalpha hsub hs hsep0 hc
+
+theorem swap_pbits_entry2 (c : Bc7Candidate) (subset s k ncolor nalpha : Nat)
+    (hsub : subset < 3) (hs : s < 3) (hk : k < 2)
+    (hprow : (c.pbits.getD s []).length = 2) :
+    ((bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).pbits.getD s []).getD k 0 =
+      (c.pbits.getD s []).getD k 0 := by
+  by_cases hseq : s = subset
+  · subst s
+    interval_cases k <;> simp [bc7SwapSubset, getD_map_range, Bc7Candidate.pAt, hsub, hs, hprow]
+  · simp [bc7SwapSubset, getD_map_range, Bc7Candidate.pAt, hsub, hs, hseq]
+
+theorem pbits_swap_twice (c : Bc7Candidate) (subset ncolor nalpha : Nat)
+    (hsub : subset < 3)
+    (hplen : c.pbits.length = 3) (hprow : ∀ s, s < 3 → (c.pbits.getD s []).length = 2) :
+    (bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0).pbits = c.pbits := by
+  apply list_eq_of_getD_eq [] 3
+  · simp [bc7SwapSubset]
+  · exact hplen
+  · intro s hs
+    apply list_eq_of_getD_eq 0 2
+    · have hp1 : ((bc7SwapSubset c subset ncolor nalpha 0 0).pbits.getD s []).length = 2 := by
+        by_cases hseq : s = subset
+        · subst s
+          simp [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD, List.getElem?_range hsub]
+        · simpa [bc7SwapSubset, getD_map_range, List.getD_eq_getElem?_getD, hs, hseq] using hprow s hs
+      exact swap_pbits_row_len0 (bc7SwapSubset c subset ncolor nalpha 0 0) subset s ncolor nalpha hsub hs hp1
+    · exact hprow s hs
+    · intro k hk
+      exact swap_pbits_entry2 c subset s k ncolor nalpha hsub hs hk (hprow s hs)
+
+theorem bc7SwapSubset_twice_nonSep (c : Bc7Candidate) (subset ncolor nalpha : Nat)
+    (hsub : subset < 3) (hsep0 : bc7SepAlpha.getD c.mode 0 = 0)
+    (hsel : ∀ i, c.selectors.getD i 0 < ncolor) (hslen : c.selectors.length = 16)
+    (hlolen : c.lo.length = 3) (hlorow : ∀ s, s < 3 → (c.lo.getD s []).length = 4)
+    (hhilen : c.hi.length = 3) (hhirow : ∀ s, s < 3 → (c.hi.getD s []).length = 4)
+    (hplen : c.pbits.length = 3) (hprow : ∀ s, s < 3 → (c.pbits.getD s []).length = 2) :
+    bc7SwapSubset (bc7SwapSubset c subset ncolor nalpha 0 0) subset ncolor nalpha 0 0 = c := by
+  have hlo := lo_swap_twice c subset ncolor nalpha hsub hsep0 hlolen hlorow
+  have hhi := hi_swap_twice c subset ncolor nalpha hsub hsep0 hhilen hhirow
+  have hpb := pbits_swap_twice c subset ncolor nalpha hsub hplen hprow
+  have hse := selectors_swap_twice c subset ncolor nalpha hsub hsel hslen
+  cases c
+  rw [Bc7Candidate.mk.injEq]
+  exact ⟨by simp [bc7SwapSubset_mode], by simp [bc7SwapSubset],
+    by simp [bc7SwapSubset_indexSelector], by simp [bc7SwapSubset],
+    hlo, hhi, hpb, hse, by simp [bc7SwapSubset, hsep0]⟩
+
+
 end Texcomp
