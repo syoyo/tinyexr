@@ -497,8 +497,10 @@ integration remain follow-up work; NONE row validation is now connected below.
 `sampledCount`, `sampledChannelBytes`, `sampledRowBytes` and `sampledBlockBytes`
 account for absolute sample coordinates and vertical subsampling. The previous
 `rowBytes`/`blockPayloadBytes` equations describe full-resolution channels;
-`sampledRowBytes_le` establishes their upper-bound relationship. These functions
-are not yet connected to a full chunk-layout inversion theorem.
+`sampledRowBytes_le` establishes their upper-bound relationship. Monotonicity
+in the image width is now proved for `sampledCount`, `sampledChannelBytes`,
+`sampledRowBytes` and `sampledBlockBytes`; a full chunk-layout inversion theorem
+remains open.
 
 `exrgen` now honors its seed, varying odd/non-square extents and partial edge tiles
 for seeds other than 1. Historical seed-1 bytes remain stable. The regression gate
@@ -770,10 +772,10 @@ namespace (census 4815 -> 4859; 81 approved native fixture checks). The BC7,
 BC6H and ASTC HDR proof slices raise the census to 4968; the all-mode BC6H
 block contract accounts for 78 of those theorems (census 4890 -> 4968), and
 the ASTC HDR LSQ laws raise it to 4981, and the BC6H bit-budget infrastructure
-to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, the full LZ77/B44-kernel slices and their finite-domain theorems to 5178, still with no
+to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, the full LZ77/B44-kernel slices and their finite-domain theorems to 5178, the audited Tocio float semantics and sampled-layout monotonicity to 5194, still with no
 unexpected axioms.
-Deliberately left out: `Tocio.FloatSemantics` (its `native_decide` fixtures are not on
-the approved list), the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are
+`Tocio.FloatSemantics` is now included in the audited build. Deliberately left
+out: the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are
 superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
 
 
