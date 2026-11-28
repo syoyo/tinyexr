@@ -581,4 +581,45 @@ theorem sampledCount_negative_origin : sampledCount (-3) 7 2 = 3 := by decide
 
 theorem sampledCount_empty : sampledCount 0 0 2 = 0 := by decide
 
+
+lemma sampledCount_succ_ge (origin : Int) (width sampling : Nat) :
+    sampledCount origin width sampling ≤ sampledCount origin (width + 1) sampling := by
+  unfold sampledCount
+  split
+  · omega
+  · rw [List.range_succ, List.filter_append]
+    simp only [List.length_append]
+    omega
+
+theorem sampledCount_mono (origin : Int) (width width' sampling : Nat) (h : width ≤ width') :
+    sampledCount origin width sampling ≤ sampledCount origin width' sampling := by
+  induction h with
+  | refl => rfl
+  | step h ih => exact le_trans ih (sampledCount_succ_ge origin _ sampling)
+
+theorem sampledChannelBytes_mono_width (c : Channel) (origin : Int) (width width' : Nat) (y : Int)
+    (h : width ≤ width') :
+    sampledChannelBytes c origin width y ≤ sampledChannelBytes c origin width' y := by
+  unfold sampledChannelBytes
+  split
+  · exact Nat.mul_le_mul_right _ (sampledCount_mono origin width width' _ h)
+  · omega
+
+theorem sampledRowBytes_mono_width (cs : List Channel) (origin : Int) (width width' : Nat) (y : Int)
+    (h : width ≤ width') :
+    sampledRowBytes cs origin width y ≤ sampledRowBytes cs origin width' y := by
+  induction cs with
+  | nil => simp [sampledRowBytes]
+  | cons c cs ih =>
+      simp only [sampledRowBytes, List.map_cons, List.sum_cons]
+      exact Nat.add_le_add (sampledChannelBytes_mono_width c origin width width' y h) ih
+theorem sampledBlockBytes_mono_width (cs : List Channel) (x y : Int) (width width' lines : Nat)
+    (h : width ≤ width') :
+    sampledBlockBytes cs x y width lines ≤ sampledBlockBytes cs x y width' lines := by
+  induction lines with
+  | zero => simp [sampledBlockBytes]
+  | succ lines ih =>
+      simpa [sampledBlockBytes, List.range_succ] using
+        Nat.add_le_add ih (sampledRowBytes_mono_width cs x width width' (y + (lines : Int)) h)
+
 end Exr
