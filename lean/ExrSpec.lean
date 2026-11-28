@@ -90,6 +90,7 @@ import Texcomp.AstcHdrPack
 import Texcomp.AstcHdrVoidProps
 import Tocio.Math
 import Tocio.FloatBridge
+import Tocio.FloatSemantics
 import Tocio.FloatModel
 import Tocio.Ops
 import Tocio.FixedFunc
