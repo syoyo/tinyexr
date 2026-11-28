@@ -15,6 +15,7 @@ import Exr.DeflateDynamic
 import Exr.DeflateEncoder
 import Exr.B44Tables
 import Exr.B44Interior
+import Exr.B44Kernel
 import Exr.Bytes
 import Texcomp.Container
 import Texcomp.Bc1Encode

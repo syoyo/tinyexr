@@ -87,18 +87,21 @@ through the field-fold/tail budget lemmas, and BC7 candidate swap/normalisation
 equivalence is proved at the reconstruction/palette level (including direct
 `bc7FillPalette` entry equivalence and per-step packer agreement).
 
-Optional deeper follow-ups: strict structural field-level idempotence of the
-BC7 swap, whole-palette permutation theorems, PIZ canonical Huffman
-construction, B44 perceptual-table interior, DEFLATE encoder-side LZ77 match
-selection, a cost-returning YAML engine variant, and a universal analytic ULP
-proof for the accurate math tier.
+All optional deeper follow-ups from this plan are now complete: strict
+field-level BC7 swap idempotence (both alpha paths), whole-palette permutation
+theorems, PIZ canonical Huffman construction, the B44 perceptual-table interior
+(faithful exp/log kernel model), the full DEFLATE encoder-side LZ77 parse, and
+the cost-returning YAML engine with its universal call bound. The only remaining
+math-tier follow-up is a universal analytic arbitrary-mantissa ULP proof.
 
 ### Accepted boundaries
 
 - DWAA/DWAB remain unsupported.
 - JPH entropy decoding is separately owned.
-- DEFLATE encoder-side LZ77 match selection is not modelled.
-- B44 perceptual table interior derivation is not modelled.
+- DEFLATE encoder-side LZ77 parse is modelled and gated token-for-token, but
+  optimality of the greedy heuristic (versus an optimal parse) is not claimed.
+- B44 interiors are derived from a faithful kernel model and gated byte-for-byte,
+  not from a closed-form proof of the C double arithmetic.
 - Universal analytic arbitrary-mantissa ULP bounds for the accurate math tier
   are not formally proved. The complete practical domains are exhaustively
   swept by C gates (all normal `log2f`, all in-range `exp2f`/`expf`, all

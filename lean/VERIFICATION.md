@@ -20,7 +20,7 @@ implementation, its compiler, or memory safety for every possible input.
 | Sizes and deep data | Sampled-channel geometry, row/block sizes, cumulative-count/difference inverses and deep count/sample-size consistency. Compressed deep payloads remain opaque to structural validation. |
 | PXR24 | Plane packing, float truncation/reconstruction and mixed-channel block sizing. |
 | B44/B44A | Quantization, block packing and reconstruction, including flat blocks and bit-field bounds. Boundary table classes are proved closed-form; the interior is a bit-exact IEEE model gated by `b44-interior-diff`. |
-| RLE and ZIP wrapper | Interleave and predictor inverses, greedy RLE round trip and raw fallback; Adler-32 and ZIP wrapper structure/checksum. DEFLATE stored/fixed/dynamic payload decoding is modelled (encoder-side LZ77 choices remain outside). |
+| RLE and ZIP wrapper | Interleave and predictor inverses, greedy RLE round trip and raw fallback; Adler-32 and ZIP wrapper structure/checksum. DEFLATE decoding and the encoder's full greedy LZ77 token stream are modelled and gated. |
 | PIZ | Complete successful encoder/decoder round trip through bitmap framing, frequency-derived canonical Huffman coding, both wavelet modes, sampled channel/lane traversal, LUT restoration, reordering and raw fallback. |
 | Texcomp | Container headers/sizes and full DDS/KTX payload round trips; BC1/3/4/5/6H/7, ETC2/EAC and ASTC LDR/HDR/UASTC block models plus public image encode/decode drivers; uni transcodes. Every image path is byte-exact against C through the `texcomp-*-diff` gates. Proof hardening now covers BC6H/BC7 wire-writer and size contracts, BC6H signed fields, candidate monotonicity and image-length contracts, BC7 weight reversal plus endpoint-swap interpolation/palette shape, all 25 BC6H mode candidates and unconditional per-block/image output lengths, ASTC HDR void extents, projection-weight bounds and LSQ length/range preservation, generic BC6H 128-bit field-fold budgets, per-mode word bounds for all 25 writers, BC7 endpoint/selector swap reconstruction equivalence, and float-output image lengths. |
 | Shared math | `Math.F32` models the libm-free accurate/exact tier with binary64 intermediates for `log2f`/`exp2f`/`logf`/`powf`; `Math.F32ULP` proves bit-distance metric laws, exactness on all 254 normal powers, and the direct `powf(x,1)=x` branch. Exhaustive C validation covers every normal `log2f`, every in-range `exp2f`/`expf`, and every positive-normal `powf(x,1)` input, with ≤1 ULP versus glibc and 0 ULP against the correctly-rounded oracle at every disagreement. A universal analytic mantissa bound remains a documented boundary. |
@@ -87,7 +87,8 @@ the status/tooling and proof-hardening update was revalidated on 2026-11-25.
 | --- | --- |
 | `make texcomp-bc5-enc-img-diff` | 800 image-compressor vectors: BC5 rg8/rgba8 (unorm + snorm), BC3 rgba8, EAC R11/RG11, BC7 rgba8 (default options) and BC6H rgb32f (uf16/sf16), C vs Lean byte-exact, 0 mismatches. |
 | `make texcomp-astc-hdrenc-diff` / `-astc-hdrimg-diff` | 240 ASTC HDR block vectors + 24 full HDR images, C vs Lean byte-exact, 0 mismatches (already-gated coverage of `tc_astc_hdr_compress_rgbaf/rgbf`). |
-| `make b44-table-diff` | 3340 table-boundary vectors (saturation, non-finite and negative half indices), C table vs Lean closed-form boundary model, 0 mismatches; transcendental interior remains a documented boundary. |
+| `make b44-table-diff` | 3340 table-boundary vectors (saturation, non-finite and negative half indices), C table vs Lean closed-form boundary model, 0 mismatches. |
+| `make b44-interior-diff` | 21901 interior table entries checked byte-for-byte against both the IEEE model and the faithful C exp/log kernel model (`Exr/B44Kernel.lean`), 0 mismatches. |
 | `make texcomp-float-dec-diff` | 293 full-output vectors for `tc_bc6h_decompress_rgb16f/_rgbaf`, `tc_bc7_decompress_rgbaf` and `tc_astc_hdr_decompress_rgbaf` (odd dimensions, random blocks), C vs Lean byte-exact, 0 mismatches; the gate exposed and fixed the `unorm16ToSf16(0xffff)` threshold in `Texcomp.AstcHdr`. |
 | `make texcomp-bc-img-diff` | 900 full-image vectors: 400 BC4/BC5 (widths/heights 1–17 incl. partial blocks) and 500 ETC2 RGB/RGBA, EAC R11/RG11 and BC7, C vs Lean byte-exact, 0 mismatches. Also re-runs `texcomp-bc135-diff` (1536 blocks, 0 mismatches) after the BC4 rounding fix. |
 | `make tir-kernel-diff` | 4096 bit-exact scalar-kernel/conversion vectors (16 per random seed), 0 mismatches; `rangeCompress`/`rangeExpand`/`normalize3` now mirror `ExrMath` definitions, not libm externs. |
@@ -104,13 +105,14 @@ the status/tooling and proof-hardening update was revalidated on 2026-11-25.
 | `make image-budget-diff` | 240 channel/window geometries, C `exr_flat_planes_size` vs Lean `flatPlanesSize`, 0 mismatches. |
 | `make header-validate-diff` | 240 randomized/mutated headers, C `exr_header_validate` vs Lean `headerValid`, 0 mismatches. |
 | `make reader-state-diff` | 6 malformed-file trials (parse + retry, read_part + retry), error latch and empty part state, 0 mismatches. |
-| `make deflate-diff` | 9 streams: 6 stored/fixed (literal-only, 9-bit codes, LZ77 match, multi-block) plus 3 dynamic-Huffman BTYPE=2 streams from `exr_deflate_zlib`, C decoder vs Lean, 0 mismatches; encoder-side LZ77 choices remain a boundary. |
+| `make deflate-diff` | 9 streams: 6 stored/fixed (literal-only, 9-bit codes, LZ77 match, multi-block) plus 3 dynamic-Huffman BTYPE=2 streams from `exr_deflate_zlib`, C decoder vs Lean, 0 mismatches. |
+| `make deflate-enc-diff` | 1941 vectors: 4-byte hash, scalar match length and exact greedy hash-chain token streams from the in-tree encoder, C vs Lean token-for-token, 0 mismatches. |
 | `make tir-streaming-diff` | 6 resize geometries, 188 trace lines, C vs Lean, 0 mismatches; serial vs interleaved output byte-identical in all 6. |
 | `make jph-diff` | 4 real HTJ2K EXR fixtures (2 regression + 2 fuzz corpus), marker sequence + SIZ/COD/QCD geometry + profile verdict, C vs Lean, 0 mismatches. |
 | `make tir-diff` | 3240 C classification vectors (10 widths × 9 filters × 3 edge modes × 2 registrations × 3 scales × 2 sigmas), 0 mismatches; `make resize-c11-gate` and `make resize-test` green (777 tests). |
 | `make lean-diff-all` | All 80 discovered `*-diff` targets passed sequentially with zero mismatches. |
 | `make lean-status` | 338 Lean files, 60,187 lines and 1,684 source-level theorem/lemma declarations; axiom audit 5,149 first-party theorems; 81 differential targets discovered. |
-| `make lean-tools lean-axiom-check` | Full build passed; 5172 first-party theorems (EXR + ExrMath + Texcomp + Tocio + Tir + Math), 179 with bit-vector certificate dependencies, 81 with approved native checks; no unexpected axioms. |
+| `make lean-tools lean-axiom-check` | Full build passed; 5176 first-party theorems (EXR + ExrMath + Texcomp + Tocio + Tir + Math), 179 with bit-vector certificate dependencies, 82 with approved native checks; no unexpected axioms. |
 | Focused proof-hardening gates | BC6H kernels 4215/0, BC6H block drivers 480/0, BC7 pack candidates 640/0, ASTC HDR pack 400/0, ASTC HDR decode 256/0, float-output wrappers 293/0 and YAML documents 48/0 mismatches. These revalidate the executable definitions behind the new structural theorems. |
 | `make texcomp-lean-check tocio-lean-check` | New-module builds passed. |
 | `make texcomp-bc6h-diff` | 1028 BC6H blocks (all 14 modes, signed + unsigned), C vs Lean byte-exact. |
@@ -194,8 +196,7 @@ validation checks, not library proofs.
   `eval_compile_cdl`.
 - DWAA/DWAB are intentionally unsupported; no DWA formalization or codec work
   is planned. HTJ2K/JPH internals are separately owned.
-- Dynamic-Huffman decode is modelled; encoder-side LZ77 choices remain a boundary. A closed-form B44 table interior derivation and a proof connecting
-  C execution semantics to Lean remain outside the proved model.
+- Dynamic-Huffman decode, the encoder's greedy LZ77 parse and the B44 table interior (via a faithful kernel model) are all modelled and gated. Optimal LZ77 parsing and a closed-form proof of the C double kernel results remain outside the model.
 - Structural acceptance does not imply every compressed payload is valid.
   Differential/sanitizer gates supply independent implementation evidence.
 - Tocio is covered by engine-level differential gates: `make tocio-lean-diff`

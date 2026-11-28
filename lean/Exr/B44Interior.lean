@@ -4,9 +4,9 @@
   The C implementation builds both 65536-entry half-indexed tables from
   private double-precision exp/log kernels followed by half quantization.
   This module reproduces the half conversion with IEEE bit patterns and
-  evaluates the same exp/log transforms with doubles, so the interior can
-  be differentially checked against the C table rather than treated as an
-  opaque constant.
+  evaluates the same exp/log transforms with doubles. `Exr/B44Kernel.lean`
+  additionally derives the entries from a faithful model of the C kernels;
+  both models are checked byte-for-byte by `make b44-interior-diff`.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause

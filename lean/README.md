@@ -66,7 +66,7 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Tocio/MatrixModel.lean` / `Tocio/LutModel.lean` | Rational-algebra laws: matrix identity/associativity/inverse cancellation and LUT node exactness / interpolation bounds. |
 | `Exr/HeaderValidate.lean` | Shared header-validation predicate used by reader and writer (fields enumerated by the differential vectors). |
 | `Exr/DeflateEncoder.lean` | Executable scalar model of the in-tree DEFLATE encoder's 4-byte Fibonacci hash and common-prefix match length; `hash4_lt` bounds hashed chain entries by the selected table width. |
-| `Exr/Deflate.lean` | Bit-level DEFLATE decoder: stored, fixed and dynamic-Huffman blocks, LZ77 overlap copy, canonical code construction and zlib framing/Adler validation; encoder-side LZ77 choices remain a boundary. |
+| `Exr/Deflate.lean` | Bit-level DEFLATE decoder: stored, fixed and dynamic-Huffman blocks, LZ77 overlap copy, canonical code construction and zlib framing/Adler validation. Encoder-side parsing is modelled separately in `Exr/DeflateEncoder.lean` and `Exr/DeflateLzParse.lean`. |
 | `Exr/Jph.lean` | Wrapper-level HTJ2K model: marker scanner, SIZ geometry/tile count, COD/QCD profile checks and the marker-walk validator; entropy decoder out of scope. |
 | `Exr/Version.lean` | magic `0x01312F76`; version field with the five legal flag combinations (tiled / long names / non-image / multipart); `ofBits`/`toBits` round trip and injectivity. |
 | `Exr/Attribute.lean` | `PixelType`/`Compression`/`LineOrder` enums with round trips; `Channel` + `StrictlySorted`; cstring reader with bounds; `RawAttr.parse`/`parseAll` + `parse_bounds`/`parseAll_terminates`; typed decoders (box2i/box2f/compression/lineOrder/float/double/int/v2f/v3f/m33f/m44f/chromaticities/tiledesc/string/text/int32List/chlist) with size/range theorems; `Emittable` + `parse_wire` with its prefix/suffix-aware generalization `parse_emit_at`; `wireAll`/`wireAll_size`/`foldl_wireAll` and `parseAll_emit` (list-level round trip for arbitrary prefixes and suffixes); the prefix-aware `readCString_emit_at`. |
@@ -88,7 +88,7 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Exr/PizEntropy.lean` | Canonical symbol/RLE parser, exact output/alphabet bounds, arbitrary event-stream inversion, and the complete greedy entropy-bit writer/parser inverse under checked codebook construction. |
 | `Exr/PizLayout.lean` | Sampled planar/canonical channel ordering, negative-origin sampling, allocation and per-lane wavelet access bounds; address permutation and both executable reorder inverses. |
 | `Exr/PizBlock.lean` | Outer bitmap/Huffman framing, composed wavelet/LUT/reorder decoder, exact output size and intermediate access bounds. |
-| `Exr/PizPacketEmit.lean` | Actual packet emitter/parser inverse, sliced tables, header fields, table padding/alignment and entropy bit budgets. Canonical construction is an explicit premise of the intermediate `parse_emit_nonempty`, but the top-level `Exr/PizGeneratedRoundtrip.decode_encode` derives it from the accepted frequency profile via `Exr.Piz.Canonical.frequency_build_exists`. |
+| `Exr/PizPacketEmit.lean` | Actual packet emitter/parser inverse, sliced tables, header fields, table padding/alignment and entropy bit budgets. The arbitrary-table lemma `parse_emit_nonempty` keeps a checked-codebook premise (prefix-freeness is not implied by its other hypotheses); every frequency-driven path derives it internally via `Exr.Piz.Canonical.frequency_build_exists`. |
 | `Exr/PizPacket.lean` | Composed 20-byte Huffman header, length-table and entropy parser; actual byte alignment, bit budgets, output lengths/alphabet bounds; zero-output semantics and documented ignored fields. |
 | `Exr/PizBits.lean` | Bounded MSB-first field reads, arbitrary-width field/value inverses, byte-packing inverse including terminal padding, and read/length bounds. |
 | `Exr/PizTable.lean` | Huffman literal/short/long-zero-run table parser; token and greedy-emitter byte inverses with arbitrary suffixes; exact decoded length, length ≤58 and input-consumption bounds. |
@@ -290,11 +290,11 @@ This independent probe is a local check, not an additional CI oracle.
 
 * **DWAA / DWAB are not modelled** and stay `EXR_ERROR_UNSUPPORTED` in the C
   codec dispatch (per `AGENTS.md`). HTJ2K internals are untouched.
-* **DEFLATE decoder is modelled; encoder-side LZ77 choices are not.** The
-  model covers stored, fixed and dynamic-Huffman blocks, overlap copies,
-  canonical code construction and the zlib/Adler wrapper (`deflate-diff`).
-  The in-tree encoder's particular match-selection strategy remains outside
-  the proved model: every valid stream it emits satisfies the decoder laws.
+* **DEFLATE encoder parse is modelled, optimality is not.** The model covers
+  stored, fixed and dynamic-Huffman decoding (`deflate-diff`), the 4-byte hash
+  and common-prefix primitives (`deflate-enc-diff`), and the full greedy
+  hash-chain token stream token-for-token (`deflate-enc-diff`). This reproduces
+  C's choices; it does not claim they are an optimal LZ77 parse.
 * **RLE size-based dispatch.** tinyexr's reader treats a compressed payload
   whose length equals the uncompressed size as stored-verbatim (a memcpy
   fast path in `exr_decompress_block`); `rleDecodeFull` mirrors that exact
@@ -770,7 +770,7 @@ namespace (census 4815 -> 4859; 81 approved native fixture checks). The BC7,
 BC6H and ASTC HDR proof slices raise the census to 4968; the all-mode BC6H
 block contract accounts for 78 of those theorems (census 4890 -> 4968), and
 the ASTC HDR LSQ laws raise it to 4981, and the BC6H bit-budget infrastructure
-to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, still with no
+to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, the full LZ77/B44-kernel slices to 5176, still with no
 unexpected axioms.
 Deliberately left out: `Tocio.FloatSemantics` (its `native_decide` fixtures are not on
 the approved list), the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are
@@ -786,14 +786,19 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   selector/alpha-selector values.
 * The B44/B44A perceptual tables are proved closed-form for the non-finite,
   saturated and sign-invalid index classes (`Exr/B44Tables.lean`). The interior
-  is an executable IEEE model (`Exr/B44Interior.lean`) checked byte-for-byte
-  against the C table by `make b44-interior-diff`; it is not a closed-form
-  derivation of the private `double` exp/log kernels.
+  is derived from a faithful model of C's private `double` exp/log kernels
+  (`Exr/B44Kernel.lean`), with boundary agreement lemmas, and checked
+  byte-for-byte by `make b44-interior-diff`; it is not a closed-form proof of
+  the C double-arithmetic results.
 * `Tocio/YamlCost.lean` provides an exact call counter and a concrete corpus
   check (`yamlCost_corpus`); `Tocio/YamlCostBounds.lean` proves the universal
   bound `calls <= 2^(fuel+1) - 1` by mutual induction and lifts it to the
   document parser (`parseYamlCostV_calls_le`). A mapping worker may run two
   children with the same fuel, so the bound is exponential rather than linear.
+* PIZ canonical acceptance is derived internally on every frequency-driven
+  path (`decode_emitFrequencyTable`, `decode_encode`). The only remaining
+  checked-codebook premise is in `Packet.parse_emit_nonempty`, which accepts
+  arbitrary tables where prefix-freeness is independent of its other premises.
 
 ### Tocio: documented boundaries
 
