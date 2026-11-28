@@ -28,16 +28,15 @@ theorem decode_emitWithTable_bounded (ctx : Layout.Context) (raw : List UInt16)
   · exact Packet.emit_size_bound first marker table _ (by omega) hsamples
 
 /-- With the exact generator histogram/minimum/maximum computation, all
-full-block source, marker, slicing and size conditions follow internally.
-The checked canonical constructor is an explicit premise in this intermediate
-lemma; `decode_encode` below derives it from the accepted frequency profile. -/
+full-block source, marker, slicing, size and canonical-codebook conditions
+follow internally: the checked constructor is derived from the accepted
+frequency profile by `Canonical.frequency_build_exists`. -/
 theorem decode_emitFrequencyTable (ctx : Layout.Context) (raw : List UInt16) (result : List Nat)
-    (trie : Codebook.Trie) (hn : raw ≠ []) (hctx : ctx.Valid)
+    (hn : raw ≠ []) (hctx : ctx.Valid)
     (hs : raw.length = Layout.wordCount ctx.planes) (hsize : raw.length ≤ 33554431)
     (he : Frequency.lengths (Frequency.countSymbols
       ((coefficients ctx (Bitmap.make raw).toList raw).toList.map UInt16.toNat)
-      (((coefficients ctx (Bitmap.make raw).toList raw).toList.map UInt16.toNat).foldl max 0+1)).toList = some result)
-    (hb : Codebook.build result = some trie) :
+      (((coefficients ctx (Bitmap.make raw).toList raw).toList.map UInt16.toNat).foldl max 0+1)).toList = some result) :
     decode ctx (emitWithTable ctx raw
       (((coefficients ctx (Bitmap.make raw).toList raw).toList.map UInt16.toNat).foldl min 65536)
       (((coefficients ctx (Bitmap.make raw).toList raw).toList.map UInt16.toNat).foldl max 0+1)
@@ -79,6 +78,7 @@ theorem decode_emitFrequencyTable (ctx : Layout.Context) (raw : List UInt16) (re
     have hcap := Frequency.lengths_bound frequencies result he depth (List.mem_of_mem_drop hd)
     omega
   have hsource := Frequency.generated_source_valid symbols result hnonempty he
+  obtain ⟨trie, hb⟩ := Canonical.frequency_build_exists frequencies result he
   apply decode_emitWithTable_bounded ctx raw first (largest+1) (result.drop first) trie hctx hs hsize hf hm hslice htable
   · rw [hrestore]; exact hb
   · exact hsource
@@ -116,6 +116,6 @@ theorem decode_encode (ctx : Layout.Context) (raw : List UInt16) (encoded : Byte
       simp [hf] at he
       subst encoded
       obtain ⟨trie,hb⟩ := Canonical.frequency_build_exists _ result hf
-      exact decode_emitFrequencyTable ctx raw result trie hn hctx hs hsize hf hb
+      exact decode_emitFrequencyTable ctx raw result hn hctx hs hsize hf
 
 end Exr.Piz.Block
