@@ -372,6 +372,85 @@ theorem WellFormed.row_sum_le_total {c : DeepChunk} {width : Nat} {cs : List Cha
   rw [← h.2.1]
   simpa [List.map_drop, List.map_take] using hle
 
+
+/-- Decode `n` little-endian Int32 values starting at byte index `4*i`. -/
+def decodeCountsGo (v : Bytes) (i n : Nat) (acc : List Int32) : Option (List Int32) :=
+  match n with
+  | 0 => some acc.reverse
+  | n + 1 =>
+      match getI32LE v (4 * i) with
+      | none => none
+      | some w => decodeCountsGo v (i + 1) n (w :: acc)
+
+lemma decodeCountsGo_length (v : Bytes) (i n : Nat) (acc xs : List Int32) :
+    decodeCountsGo v i n acc = some xs → xs.length = n + acc.length := by
+  induction n generalizing i acc with
+  | zero =>
+      intro h
+      simp [decodeCountsGo] at h
+      cases h
+      simp
+  | succ n ih =>
+      cases hget : getI32LE v (4 * i) with
+      | none =>
+          simp [decodeCountsGo, hget]
+      | some w =>
+          simp only [decodeCountsGo, hget]
+          intro h
+          have ht := ih (i + 1) (w :: acc) h
+          simp only [List.length_cons] at ht ⊢
+          omega
+
+def decodeCounts (v : Bytes) : Option (List Int32) :=
+  if v.size % 4 == 0 then decodeCountsGo v 0 (v.size / 4) [] else none
+
+lemma decodeCounts_mod4 {v : Bytes} {xs : List Int32}
+    (h : decodeCounts v = some xs) : v.size % 4 = 0 := by
+  unfold decodeCounts at h
+  split at h
+  · rename_i hc
+    simpa using hc
+  · contradiction
+
+lemma decodeCounts_length {v : Bytes} {xs : List Int32}
+    (h : decodeCounts v = some xs) : xs.length = v.size / 4 := by
+  unfold decodeCounts at h
+  split at h
+  · have := decodeCountsGo_length v 0 (v.size / 4) [] xs h
+    simpa using this
+  · contradiction
+
+/-- If the inflated offset-table payload decodes to the chunk's cumulative
+    count table, its byte length is exactly the model's uncompressed size. -/
+theorem WellFormed.inflated_offsets_size {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (h : c.WellFormed width cs counts) {offsets : Bytes}
+    (hd : decodeCounts offsets = some (cumCounts counts)) :
+    offsets.size = offsetTableBytes width c.nlines := by
+  have hlen := decodeCounts_length hd
+  have hcumGo : ∀ (prev : Int32) (cs : List Int32),
+      (cumCountsGo prev cs).length = cs.length := by
+    intro prev cs
+    induction cs generalizing prev with
+    | nil => rfl
+    | cons x xs ih => simp [cumCountsGo, ih]
+  have hcum : (cumCounts counts).length = counts.length := by
+    unfold cumCounts
+    exact hcumGo 0 counts
+  rw [hcum] at hlen
+  rw [h.1] at hlen
+  have hmod := decodeCounts_mod4 hd
+  rw [offsetTableBytes_eq]
+  omega
+
+/-- If the inflated sample payload has the chunk's unpacked sample size, its
+    length is the product of the sample count and the channel pixel size. -/
+theorem WellFormed.inflated_sample_size {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (h : c.WellFormed width cs counts) {samples : List UInt8}
+    (hlen : samples.length = c.unpackedSampleSize) :
+    samples.length = c.totalSamples * pixelSize cs := by
+  rw [hlen]
+  exact h.2.2.1
+
 end DeepChunk
 
 end Deep
