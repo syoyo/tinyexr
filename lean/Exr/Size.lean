@@ -622,4 +622,118 @@ theorem sampledBlockBytes_mono_width (cs : List Channel) (x y : Int) (width widt
       simpa [sampledBlockBytes, List.range_succ] using
         Nat.add_le_add ih (sampledRowBytes_mono_width cs x width width' (y + (lines : Int)) h)
 
+
+lemma sum_range_mul (f : Nat → Nat) (q l : Nat) :
+    (∑ k ∈ Finset.range (q * l), f k) =
+      ∑ i ∈ Finset.range q, ∑ j ∈ Finset.range l, f (i * l + j) := by
+  induction q with
+  | zero => simp
+  | succ q ih =>
+      rw [Nat.succ_mul, Finset.sum_range_add, ih, Finset.sum_range_succ]
+
+lemma list_sum_range_eq_finset (f : Nat → Nat) (n : Nat) :
+    ((List.range n).map f).sum = ∑ i ∈ Finset.range n, f i := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+      rw [List.range_succ, List.map_append, List.sum_append, Finset.sum_range_succ, ih]
+      simp
+
+lemma list_flatMap_int_sum (f : Int → Nat) (n : Nat) :
+    (List.map f (List.flatMap (fun a : Nat => pure (a : Int)) (List.range n))).sum =
+      ∑ i ∈ Finset.range n, f (i : Int) := by
+  change (List.map f (List.flatMap (fun a : Nat => [(a : Int)]) (List.range n))).sum = _
+  rw [← List.map_eq_flatMap]
+  rw [List.map_map]
+  change ((List.range n).map (fun i => f (Int.ofNat i))).sum = _
+  exact list_sum_range_eq_finset (fun i => f (Int.ofNat i)) n
+
+lemma sampledBlockBytes_full (cs : List Channel) (origin : Int) (width y lpb : Nat) :
+    sampledBlockBytes cs origin (y : Int) width lpb =
+      ∑ j ∈ Finset.range lpb, sampledRowBytes cs origin width ((y + j : Nat) : Int) := by
+  unfold sampledBlockBytes
+  rw [List.bind_eq_flatMap]
+  exact list_flatMap_int_sum (fun row => sampledRowBytes cs origin width ((y : Int) + row)) lpb
+
+theorem sampledBlockBytes_chunks_sum (cs : List Channel) (origin : Int) (width height lpb : Nat)
+    (hlpb : 1 ≤ lpb) :
+    (∑ i ∈ Finset.range (Tiles.scanlineChunks height lpb),
+        sampledBlockBytes cs origin ((i * lpb : Nat) : Int) width (chunkLines height lpb i)) =
+      ∑ y ∈ Finset.range height, sampledRowBytes cs origin width (y : Int) := by
+  set q := height / lpb with hq
+  set r := height % lpb with hr
+  have hmod' : height = q * lpb + r := by rw [hq, hr, Nat.mul_comm q lpb, Nat.div_add_mod]
+  have hplt : r < lpb := Nat.mod_lt height (by omega)
+  have hchunks : Tiles.scanlineChunks height lpb = q + (if r = 0 then 0 else 1) := by
+    have h1 : height + lpb - 1 = (r + lpb - 1) + lpb * q := by
+      rw [hmod', Nat.mul_comm q lpb]
+      omega
+    unfold Tiles.scanlineChunks
+    rw [h1, Nat.add_mul_div_left (r + lpb - 1) q hlpb]
+    rcases eq_or_ne r 0 with h0 | hr0'
+    · rw [h0, Nat.zero_add]
+      have h2 : (lpb - 1) / lpb = 0 := Nat.div_eq_of_lt (by omega)
+      rw [h2]
+      simp
+    · rw [ite_eq_right hr0']
+      have h2 : (r + lpb - 1) / lpb = 1 := by
+        have hlow : 1 ≤ (r + lpb - 1) / lpb := by
+          rw [Nat.le_div_iff_mul_le hlpb]
+          omega
+        have hhigh : (r + lpb - 1) / lpb < 2 := by
+          rw [Nat.div_lt_iff_lt_mul hlpb]
+          omega
+        omega
+      rw [h2]
+      omega
+  have hchunk_full : ∀ i, i < q → chunkLines height lpb i = lpb := by
+    intro i hi
+    unfold chunkLines
+    have hqmul : height = lpb * q + r := by rw [hmod', Nat.mul_comm q lpb]
+    have hge : lpb ≤ height - lpb * i := by
+      rw [hqmul]
+      have h2 : lpb * i + lpb ≤ lpb * q + r := by
+        have h1 : lpb * (i + 1) ≤ lpb * q := Nat.mul_le_mul_left lpb (Nat.succ_le_of_lt hi)
+        rw [Nat.mul_succ] at h1
+        omega
+      exact Nat.le_sub_of_add_le (by simpa [Nat.add_comm, Nat.add_left_comm, Nat.add_assoc] using h2)
+    omega
+  by_cases hr0 : r = 0
+  · rw [hchunks, ite_eq_left hr0, add_zero]
+    rw [Finset.sum_congr rfl (fun i hi => by
+      have hiq : i < q := by simpa using hi
+      rw [hchunk_full i hiq, sampledBlockBytes_full])]
+    have hm := sum_range_mul (fun y => sampledRowBytes cs origin width (y : Int)) q lpb
+    rw [← hm]
+    rw [hmod', hr0]
+    simp
+  · rw [hchunks, ite_eq_right hr0]
+    rw [Finset.sum_range_succ]
+    rw [Finset.sum_congr rfl (fun i hi => by
+      have hiq : i < q := by simpa using hi
+      rw [hchunk_full i hiq, sampledBlockBytes_full])]
+    have hlast : chunkLines height lpb q = r := by
+      unfold chunkLines
+      have hmul : height - lpb * q = r := by rw [hmod', Nat.mul_comm q lpb]; omega
+      rw [hmul]
+      exact Nat.min_eq_right (Nat.le_of_lt hplt)
+    rw [hlast, sampledBlockBytes_full]
+    have hm := sum_range_mul (fun y => sampledRowBytes cs origin width (y : Int)) q lpb
+    rw [← hm]
+    rw [hmod', Finset.sum_range_add]
+
+
+/-- The sampled scan-line payload is bounded by the full-resolution payload. -/
+theorem sampledBlockBytes_chunks_le (cs : List Channel) (origin : Int) (width height lpb : Nat)
+    (hlpb : 1 ≤ lpb) :
+    (∑ i ∈ Finset.range (Tiles.scanlineChunks height lpb),
+        sampledBlockBytes cs origin ((i * lpb : Nat) : Int) width (chunkLines height lpb i)) ≤
+      height * rowBytes cs width := by
+  rw [sampledBlockBytes_chunks_sum cs origin width height lpb hlpb]
+  induction height with
+  | zero => simp
+  | succ h ih =>
+      rw [Finset.sum_range_succ, Nat.succ_mul]
+      exact Nat.add_le_add ih (sampledRowBytes_le cs origin width (h : Int))
+
 end Exr
