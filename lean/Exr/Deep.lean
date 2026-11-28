@@ -328,6 +328,50 @@ theorem WellFormed.rowSums_total {c : DeepChunk} {width : Nat} {cs : List Channe
   have hm := list_sum_rows (counts.map Int32.toInt) width c.nlines (by simpa using h.1)
   simpa [List.map_drop, List.map_take] using hm
 
+
+lemma list_sum_nonneg_of_all (l : List Int) (h : ∀ x ∈ l, 0 ≤ x) : 0 ≤ l.sum := by
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+      simp only [List.sum_cons]
+      exact add_nonneg (h x (by simp)) (ih (fun y hy => h y (by simp [hy])))
+
+lemma take_sum_le_drop_sum (l : List Int) (h : ∀ x ∈ l, 0 ≤ x) (a b : Nat) :
+    ((l.drop a).take b).sum ≤ (l.drop a).sum := by
+  have hdecomp := congrArg List.sum (List.take_append_drop b (l.drop a))
+  simp only [List.sum_append] at hdecomp
+  have hrest : 0 ≤ ((l.drop a).drop b).sum := by
+    apply list_sum_nonneg_of_all
+    intro x hx
+    exact h x (List.mem_of_mem_drop (List.mem_of_mem_drop hx))
+  omega
+
+lemma list_sum_nonneg_prefix_le (l : List Int) (h : ∀ x ∈ l, 0 ≤ x) (a b : Nat) :
+    ((l.drop a).take b).sum ≤ l.sum := by
+  have h1 := take_sum_le_drop_sum l h a b
+  have hprefix : 0 ≤ (l.take a).sum := by
+    apply list_sum_nonneg_of_all
+    intro x hx
+    exact h x (List.mem_of_mem_take hx)
+  have hdrop : 0 ≤ (l.drop a).sum := by
+    apply list_sum_nonneg_of_all
+    intro x hx
+    exact h x (List.mem_of_mem_drop hx)
+  have hdecomp := congrArg List.sum (List.take_append_drop a l)
+  simp only [List.sum_append] at hdecomp
+  omega
+
+theorem WellFormed.row_sum_le_total {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (h : c.WellFormed width cs counts) (row : Nat) :
+    (((counts.drop (row * width)).take width).map Int32.toInt).sum ≤ (c.totalSamples : Int) := by
+  have hnonneg : ∀ x ∈ counts.map Int32.toInt, 0 ≤ x := by
+    intro x hx
+    obtain ⟨v, hv, rfl⟩ := List.mem_map.mp hx
+    simpa using h.2.2.2.1 v hv
+  have hle := list_sum_nonneg_prefix_le (counts.map Int32.toInt) hnonneg (row * width) width
+  rw [← h.2.1]
+  simpa [List.map_drop, List.map_take] using hle
+
 end DeepChunk
 
 end Deep
