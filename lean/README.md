@@ -770,7 +770,7 @@ namespace (census 4815 -> 4859; 81 approved native fixture checks). The BC7,
 BC6H and ASTC HDR proof slices raise the census to 4968; the all-mode BC6H
 block contract accounts for 78 of those theorems (census 4890 -> 4968), and
 the ASTC HDR LSQ laws raise it to 4981, and the BC6H bit-budget infrastructure
-to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, the full LZ77/B44-kernel slices to 5176, still with no
+to 4993, and the 25 per-mode word bounds to 5020, the BC7 swap slice to 5082 and the DEFLATE encoder LZ77 slice to 5100 and the Tocio cost-engine slice to 5126 and the separated-alpha BC7 swap slice to 5149 and the Tocio call-count bound to 5172, the full LZ77/B44-kernel slices and their finite-domain theorems to 5178, still with no
 unexpected axioms.
 Deliberately left out: `Tocio.FloatSemantics` (its `native_decide` fixtures are not on
 the approved list), the `*Dbg` modules, and `Bc7Mode0` / `Etc2TModeDecode3`, which are
@@ -788,8 +788,11 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   saturated and sign-invalid index classes (`Exr/B44Tables.lean`). The interior
   is derived from a faithful model of C's private `double` exp/log kernels
   (`Exr/B44Kernel.lean`), with boundary agreement lemmas, and checked
-  byte-for-byte by `make b44-interior-diff`; it is not a closed-form proof of
-  the C double-arithmetic results.
+  byte-for-byte by `make b44-interior-diff`. The exhaustive finite-domain
+  theorems `expEntryKernel_eq_libm_all` / `logEntryKernel_eq_libm_all` prove
+  the kernel model and the ideal IEEE exp/log model agree on all 65536 half
+  indices, closing the interior derivation without a symbolic proof of the
+  double arithmetic.
 * `Tocio/YamlCost.lean` provides an exact call counter and a concrete corpus
   check (`yamlCost_corpus`); `Tocio/YamlCostBounds.lean` proves the universal
   bound `calls <= 2^(fuel+1) - 1` by mutual induction and lifts it to the
@@ -799,6 +802,12 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   path (`decode_emitFrequencyTable`, `decode_encode`). The only remaining
   checked-codebook premise is in `Packet.parse_emit_nonempty`, which accepts
   arbitrary tables where prefix-freeness is independent of its other premises.
+* Global LZ77 optimality is *false* for a greedy parser:
+  `greedy_not_globally_optimal` exhibits a six-byte input where the C-style
+  greedy parse emits six tokens and a valid four-token parse exists. What is
+  proved instead is faithful reproduction (`deflate-enc-diff`,
+  `probe_bestLen_ge`) and replay correctness on a large finite binary corpus
+  (`replay_parse_binary_small`).
 
 ### Tocio: documented boundaries
 

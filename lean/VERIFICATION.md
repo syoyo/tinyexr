@@ -112,7 +112,7 @@ the status/tooling and proof-hardening update was revalidated on 2026-11-25.
 | `make tir-diff` | 3240 C classification vectors (10 widths × 9 filters × 3 edge modes × 2 registrations × 3 scales × 2 sigmas), 0 mismatches; `make resize-c11-gate` and `make resize-test` green (777 tests). |
 | `make lean-diff-all` | All 80 discovered `*-diff` targets passed sequentially with zero mismatches. |
 | `make lean-status` | 338 Lean files, 60,187 lines and 1,684 source-level theorem/lemma declarations; axiom audit 5,149 first-party theorems; 81 differential targets discovered. |
-| `make lean-tools lean-axiom-check` | Full build passed; 5176 first-party theorems (EXR + ExrMath + Texcomp + Tocio + Tir + Math), 179 with bit-vector certificate dependencies, 82 with approved native checks; no unexpected axioms. |
+| `make lean-tools lean-axiom-check` | Full build passed; 5178 first-party theorems (EXR + ExrMath + Texcomp + Tocio + Tir + Math), 179 with bit-vector certificate dependencies, 84 with approved native checks; no unexpected axioms. |
 | Focused proof-hardening gates | BC6H kernels 4215/0, BC6H block drivers 480/0, BC7 pack candidates 640/0, ASTC HDR pack 400/0, ASTC HDR decode 256/0, float-output wrappers 293/0 and YAML documents 48/0 mismatches. These revalidate the executable definitions behind the new structural theorems. |
 | `make texcomp-lean-check tocio-lean-check` | New-module builds passed. |
 | `make texcomp-bc6h-diff` | 1028 BC6H blocks (all 14 modes, signed + unsigned), C vs Lean byte-exact. |
@@ -196,7 +196,7 @@ validation checks, not library proofs.
   `eval_compile_cdl`.
 - DWAA/DWAB are intentionally unsupported; no DWA formalization or codec work
   is planned. HTJ2K/JPH internals are separately owned.
-- Dynamic-Huffman decode, the encoder's greedy LZ77 parse and the B44 table interior (via a faithful kernel model) are all modelled and gated. Optimal LZ77 parsing and a closed-form proof of the C double kernel results remain outside the model.
+- Dynamic-Huffman decode, the encoder's greedy LZ77 parse and the B44 table interior are all modelled and gated. Exhaustive finite-domain theorems prove kernel/libm equivalence on all 65536 half indices and replay correctness on a 10-bit binary corpus; global LZ77 optimality is disproved by a concrete counterexample rather than claimed.
 - Structural acceptance does not imply every compressed payload is valid.
   Differential/sanitizer gates supply independent implementation evidence.
 - Tocio is covered by engine-level differential gates: `make tocio-lean-diff`

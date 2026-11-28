@@ -98,10 +98,12 @@ math-tier follow-up is a universal analytic arbitrary-mantissa ULP proof.
 
 - DWAA/DWAB remain unsupported.
 - JPH entropy decoding is separately owned.
-- DEFLATE encoder-side LZ77 parse is modelled and gated token-for-token, but
-  optimality of the greedy heuristic (versus an optimal parse) is not claimed.
-- B44 interiors are derived from a faithful kernel model and gated byte-for-byte,
-  not from a closed-form proof of the C double arithmetic.
+- Global LZ77 optimality is false for a greedy parser and is disproved by a
+  concrete counterexample; faithful reproduction and replay correctness are
+  proved/gated instead.
+- B44 interiors are derived from a faithful kernel model, gated byte-for-byte,
+  and proved equivalent to the ideal IEEE model on all 65536 half indices;
+  a symbolic proof of the C double arithmetic is not claimed.
 - Universal analytic arbitrary-mantissa ULP bounds for the accurate math tier
   are not formally proved. The complete practical domains are exhaustively
   swept by C gates (all normal `log2f`, all in-range `exp2f`/`expf`, all

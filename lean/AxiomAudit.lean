@@ -51,7 +51,11 @@ run_cmd do
           "ExrGen.generate_deepscanline_parses", "ExrGen.generate_multipart_parses",
           "ExrGen.generate_scanline_valid", "ExrGen.generate_tiled_valid",
           "ExrGen.generate_multipart_valid", "ExrGen.generate_multipart_valid_openexr",
-          "ExrMath.log2f_pow2_exact", "ExrMath.exp2f_int_exact"]
+          "ExrMath.log2f_pow2_exact", "ExrMath.exp2f_int_exact",
+          "Exr.B44.Kernel.expEntryKernel_eq_libm_all",
+          "Exr.B44.Kernel.logEntryKernel_eq_libm_all",
+          "Exr.Deflate.Encoder.LZ.greedy_not_globally_optimal",
+          "Exr.Deflate.Encoder.LZ.replay_parse_binary_small"]
         -- Tocio/Math concrete checks (Float arithmetic and exhaustive fixture
         -- witnesses) use native_decide locally, same pattern as the ExrGen
         -- fixture checks: the axiom must be owned by the theorem itself. These
