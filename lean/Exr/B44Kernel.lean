@@ -124,4 +124,18 @@ theorem logEntryKernel_of_neg (i : Nat)
   simp [hx, h1, h2]
 
 
+
+
+/-- Exhaustive finite-domain equivalence: on all 65536 half indices the
+    faithful kernel model and the libm-based IEEE model agree after half
+    quantization. This is a closed-form (finite-domain) proof that the C
+    kernel computation realizes the ideal exp/log transform for the table. -/
+theorem expEntryKernel_eq_libm_all :
+    ∀ i : Fin 65536, expEntryKernel (UInt16.ofNat i.val) = expEntry (UInt16.ofNat i.val) := by
+  native_decide
+
+theorem logEntryKernel_eq_libm_all :
+    ∀ i : Fin 65536, logEntryKernel (UInt16.ofNat i.val) = logEntry (UInt16.ofNat i.val) := by
+  native_decide
+
 end Exr.B44.Kernel
