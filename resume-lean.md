@@ -23,12 +23,12 @@ Repository: `/mnt/disk01/work/tinyexr`, branch `release`. Read `AGENTS.md`,
   future status/proof work stays local until the user explicitly permits a push.
 - Run `make lean-status` for current file/line/theorem counts and
   `make lean-axiom-check` for the transitive axiom census.
-- Latest close-out: 343 Lean files, 60,878 lines and 1,702 source-level
-  theorem/lemma declarations; axiom audit 5,194 first-party theorems;
+- Latest close-out: 343 Lean files, 60,992 lines and 1,708 source-level
+  theorem/lemma declarations; axiom audit 5,210 first-party theorems;
   82/82 differential targets green.
 - Current boundaries: global LZ77 optimality is disproved (greedy is a
   heuristic); replay correctness and kernel/libm equivalence are proved on
-  finite domains; full chunk-layout inversion remains open.
+  finite domains; general compressed deep-payload integration remains open.
 - EXR core/codecs, DEFLATE decode, JPH wrapper, Tir, texcomp image drivers,
   Tocio engine/codegen and shared scalar math are all modelled and gated.
 - BC6H/BC7 wire and output contracts, BC7 weight reversal/endpoint-swap
