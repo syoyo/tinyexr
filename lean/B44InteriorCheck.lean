@@ -5,8 +5,10 @@
   SPDX-License-Identifier: BSD-3-Clause
 -/
 import Exr.B44Interior
+import Exr.B44Kernel
 
 open Exr.B44.Interior
+open Exr.B44.Kernel
 
 def b44Fields (s : String) : List String := (s.splitOn " ").filter (fun f => f != "")
 
@@ -21,8 +23,10 @@ def b44CheckLine (line : String) : Bool :=
   let f := b44Fields line
   if f.length < 3 then true else
   let i := UInt16.ofNat (b44Hex (f.getD 0 ""))
-  expEntry i == UInt16.ofNat (b44Hex (f.getD 1 "")) &&
-  logEntry i == UInt16.ofNat (b44Hex (f.getD 2 ""))
+  let expectedExp := UInt16.ofNat (b44Hex (f.getD 1 ""))
+  let expectedLog := UInt16.ofNat (b44Hex (f.getD 2 ""))
+  expEntry i == expectedExp && logEntry i == expectedLog &&
+  expEntryKernel i == expectedExp && logEntryKernel i == expectedLog
 
 def main (args : List String) : IO Unit := do
   let path := args.getD 0 "/tmp/opencode/b44_interior_vectors.txt"

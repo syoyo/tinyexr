@@ -3,9 +3,9 @@
 
   `src/exr_b44.c` builds two 65536-entry half-indexed tables from private
   double exp/log kernels. This module proves the *closed-form special cases*
-  (non-finite, saturated and sign-invalid entries) exactly; the transcendental
-  interior remains a documented boundary pinned by the C table test.
-  `make b44-table-diff` compares those entries byte-for-byte.
+  (non-finite, saturated and sign-invalid entries) exactly. The interior is
+  derived from a faithful kernel model in `Exr/B44Kernel.lean` and checked
+  byte-for-byte by `make b44-interior-diff`.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause
