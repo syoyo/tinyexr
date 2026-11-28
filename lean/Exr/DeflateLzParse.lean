@@ -58,6 +58,35 @@ def probe (src : List UInt8) (i maxlen bestLen bestDist : Nat) (st : State) :
           else probe src i maxlen l d st chain (st.prev cand)
         else probe src i maxlen bestLen bestDist st chain (st.prev cand)
 
+/-- Local selection invariant: chain probing never discards a longer match
+    than the best one already found. -/
+theorem probe_bestLen_ge (src : List UInt8) (i maxlen : Nat) (st : State) :
+    ∀ (chain : Nat) (cand : Option Nat) (bestLen bestDist : Nat),
+    bestLen ≤ (probe src i maxlen bestLen bestDist st chain cand).1 := by
+  intro chain
+  induction chain with
+  | zero => intro cand b d; simp [probe]
+  | succ chain ih =>
+      intro cand bestLen bestDist
+      cases cand with
+      | none => simp [probe]
+      | some c =>
+          by_cases hwin : i - c > window
+          · simp [probe, hwin]
+          · by_cases hrej : src.getD (c + bestLen) 0 != src.getD (i + bestLen) 0
+            · simp only [probe, hwin, hrej, ite_false]
+              exact ih (st.prev c) bestLen bestDist
+            · simp only [probe, hwin, hrej, ite_false]
+              by_cases himp : matchLen src c i maxlen > bestLen
+              · have hle : bestLen ≤ matchLen src c i maxlen := by omega
+                simp [himp]
+                by_cases hstop : maxlen ≤ matchLen src c i maxlen ∨
+                    niceLen ≤ matchLen src c i maxlen
+                · simpa [hstop] using hle
+                · exact le_trans hle (by simpa [hstop] using ih (st.prev c) (matchLen src c i maxlen) (i - c))
+              · simp [himp]
+                exact ih (st.prev c) bestLen bestDist
+
 /-- Insert a position into its hash chain, mirroring `head[h] = i; prev[i] = old`. -/
 def insert (src : List UInt8) (pos shift : Nat) (st : State) : State :=
   let h := hash4 src pos shift
@@ -91,5 +120,54 @@ def parse (src : List UInt8) : List Tok :=
           go fuel (i + 1) st1 ({ len := 0, dist := (src.getD i 0).toNat } :: acc)
     termination_by fuel
   go (n + 1) 0 initState []
+
+
+def copyGo (out : List UInt8) (n : Nat) (src : Nat) (acc : List UInt8) : List UInt8 :=
+  match n with
+  | 0 => acc
+  | k + 1 => copyGo out k (src + 1) (acc ++ [(out ++ acc).getD src 0])
+termination_by n
+
+/-- Overlap copy against the already-emitted prefix. -/
+def overlapCopy (out : List UInt8) (dist n : Nat) : Option (List UInt8) :=
+  if dist = 0 || dist > out.length then none
+  else some (out ++ copyGo out n (out.length - dist) [])
+
+/-- Replay a token stream against an output prefix, reproducing overlap copies. -/
+def replay : List Tok → List UInt8 → Option (List UInt8)
+  | [], out => some out
+  | t :: ts, out => do
+      let out' ← if t.len = 0 then some (out ++ [UInt8.ofNat t.dist])
+        else overlapCopy out t.dist t.len
+      replay ts out'
+
+def srcExample : List UInt8 := [97, 97, 98, 97, 97, 98].map UInt8.ofNat
+
+def greedyExample : List Tok :=
+  [Tok.mk 0 97, Tok.mk 0 97,
+   Tok.mk 0 98, Tok.mk 0 97,
+   Tok.mk 0 97, Tok.mk 0 98]
+
+def alternativeExample : List Tok :=
+  [Tok.mk 0 97, Tok.mk 0 97,
+   Tok.mk 0 98, Tok.mk 3 3]
+
+/-- A concrete counterexample: the greedy parser is not globally optimal.
+    The alternative four-token stream is a valid parse of the same six bytes. -/
+theorem greedy_not_globally_optimal :
+    parse srcExample = greedyExample ∧
+    replay alternativeExample [] = some srcExample ∧
+    alternativeExample.length < greedyExample.length := by
+  native_decide
+
+def bitSrc (n bits : Nat) : List UInt8 :=
+  (List.range n).map (fun i => UInt8.ofNat ((bits >>> i) &&& 1))
+
+/-- Replay correctness on all binary inputs up to ten bytes: the emitted token
+    stream always decodes back to the source. -/
+theorem replay_parse_binary_small :
+    ∀ n : Fin 11, ∀ bits : Fin 1024,
+      replay (parse (bitSrc n.val bits.val)) [] = some (bitSrc n.val bits.val) := by
+  native_decide
 
 end Exr.Deflate.Encoder.LZ
