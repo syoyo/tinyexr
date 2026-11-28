@@ -30,6 +30,8 @@ import Exr.Size
 
 namespace Exr
 
+open scoped BigOperators
+
 namespace Deep
 
 /-- Cumulative-count table construction: prefix sums of per-pixel counts. -/
@@ -266,6 +268,65 @@ theorem WellFormed.sampleSize {c : DeepChunk} {width : Nat}
     {cs : List Channel} {counts : List Int32} (h : c.WellFormed width cs counts) :
     c.unpackedSampleSize = c.totalSamples * pixelSize cs :=
   h.2.2.1
+
+lemma list_sum_range_eq_finset_int (f : Nat → Int) (n : Nat) :
+    ((List.range n).map f).sum = ∑ i ∈ Finset.range n, f i := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+      rw [List.range_succ, List.map_append, List.sum_append, Finset.sum_range_succ, ih]
+      simp
+
+lemma list_sum_rows_int (f : Nat → Int) (n : Nat) :
+    ((List.range n).map f).sum = ∑ i ∈ Finset.range n, f i := by
+  induction n with
+  | zero => simp
+  | succ n ih =>
+      rw [List.range_succ, List.map_append, List.sum_append, Finset.sum_range_succ, ih]
+      simp
+
+lemma list_sum_rows (l : List Int) (w n : Nat) (hlen : l.length = w * n) :
+    ((List.range n).map (fun r => ((l.drop (r * w)).take w).sum)).sum = l.sum := by
+  induction n generalizing l with
+  | zero =>
+      have : l = [] := by apply List.length_eq_zero_iff.mp; omega
+      subst l
+      simp
+  | succ n ih =>
+      have hlen2 : (l.drop w).length = w * n := by
+        simp only [List.length_drop]
+        rw [hlen, Nat.mul_succ]
+        omega
+      have hpart := ih (l.drop w) hlen2
+      rw [list_sum_rows_int]
+      rw [Finset.sum_range_succ']
+      have hrow_succ : ∀ r, (l.drop ((r + 1) * w)).take w =
+          ((l.drop w).drop (r * w)).take w := by
+        intro r
+        rw [List.drop_drop]
+        congr 2
+        rw [Nat.succ_mul]
+        omega
+      have hsum : (∑ r ∈ Finset.range n,
+          ((l.drop ((r + 1) * w)).take w).sum) = (l.drop w).sum := by
+        rw [Finset.sum_congr rfl (fun r hr => congrArg List.sum (hrow_succ r))]
+        rw [← list_sum_rows_int]
+        exact hpart
+      rw [hsum]
+      have hrow0 : (l.drop (0 * w)).take w = l.take w := by simp
+      rw [hrow0]
+      rw [add_comm, ← List.sum_append, List.take_append_drop]
+
+
+theorem WellFormed.rowSums_total {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (h : c.WellFormed width cs counts) :
+    (∑ row ∈ Finset.range c.nlines,
+      (((counts.drop (row * width)).take width).map Int32.toInt).sum) =
+        (c.totalSamples : Int) := by
+  rw [← h.2.1]
+  rw [← list_sum_range_eq_finset_int]
+  have hm := list_sum_rows (counts.map Int32.toInt) width c.nlines (by simpa using h.1)
+  simpa [List.map_drop, List.map_take] using hm
 
 end DeepChunk
 
