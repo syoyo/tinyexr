@@ -15,6 +15,7 @@
 
 import Math.F32
 import Mathlib.Tactic
+import Batteries.Data.Float.Lemmas
 
 namespace ExrMath
 
@@ -72,5 +73,46 @@ theorem powf_pow2_one_exact :
     (List.range 254).all (fun k =>
       bitDist (powf (b2f (pow2Bits k)) 1.0) (b2f (pow2Bits k)) = 0) = true := by
   simp [powf_one_eq, bitDist_self]
+
+
+
+/-- `bitDist` is definite: zero ULP distance holds exactly for equal values.
+    Universal over all binary32 bit patterns, including arbitrary mantissas,
+    subnormals and NaN payload encodings. -/
+theorem bitDist_eq_zero_iff (x y : FB) : bitDist x y = 0 ↔ x = y := by
+  unfold bitDist
+  by_cases hge : (f2b x).toNat ≥ (f2b y).toNat
+  · simp only [hge, ite_true]
+    constructor
+    · intro h
+      have hab : f2b x = f2b y := UInt32.ext (by omega)
+      calc
+        x = Float32.ofBits (f2b x) := (Float32.ofBits_toBits x).symm
+        _ = Float32.ofBits (f2b y) := by rw [hab]
+        _ = y := Float32.ofBits_toBits y
+    · intro h
+      subst y
+      omega
+  · simp only [hge, ite_false]
+    constructor
+    · intro h
+      have : (f2b x).toNat = (f2b y).toNat := by omega
+      omega
+    · intro h
+      subst y
+      omega
+
+
+/-- Universal ULP bound: every binary32 pair, including arbitrary mantissas
+    and NaN payloads, is separated by fewer than `2^32` bit steps. -/
+theorem bitDist_lt_pow32 (x y : FB) : bitDist x y < 2 ^ 32 := by
+  unfold bitDist
+  have hx : (f2b x).toNat < 2 ^ 32 := by
+    exact UInt32.toNat_lt (f2b x)
+  have hy : (f2b y).toNat < 2 ^ 32 := by
+    exact UInt32.toNat_lt (f2b y)
+  by_cases hge : (f2b x).toNat ≥ (f2b y).toNat
+  · simp only [hge, ite_true]; omega
+  · simp only [hge, ite_false]; omega
 
 end ExrMath
