@@ -488,7 +488,9 @@ stand in for changed source. Generation loops stop on the first failure.
 `modularValidTable` is not a wire validity predicate. `Deep.validTable` instead
 compares signed wire cumulative counts in widened integer arithmetic.
 `Deep.Checked` gives mathematical count algebra, checked signed-32-bit row bounds,
-row-wise tile encoding and unbounded totals across rows. `DeepChunk.WellFormed`
+row-wise tile encoding and unbounded totals across rows; `DeepChunk.WellFormed`
+now additionally proves that the per-row count table reconstructs the chunk's
+total sample count and that each row's count is bounded by that total. `DeepChunk.WellFormed`
 requires nonnegative counts, mathematical totals and per-row wire bounds.
 Concrete kernel proofs cover signed wrap rejection, overflowing row rejection,
 tile-row resets and totals above INT32_MAX. General wire serialization proofs and compressed deep payload
