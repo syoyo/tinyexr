@@ -5,6 +5,7 @@
   SPDX-License-Identifier: BSD-3-Clause
 -/
 import Exr.DeflateEncoder
+import Exr.DeflateLzParse
 
 open Exr.Deflate.Encoder
 
@@ -29,6 +30,19 @@ def encParseTok (s : String) : Option (Nat × Nat) :=
   match s.splitOn ":" with
   | [a, b] => some (encNat a, encNat b)
   | _ => none
+
+def encParseToks (fields : List String) : Option (List Tok) :=
+  fields.foldr (fun f acc =>
+    match encParseTok f, acc with
+    | some (l, d), some ts => some ({ len := l, dist := d } :: ts)
+    | _, _ => none) (some [])
+
+/-- Exact token-stream equality: the whole greedy hash-chain parse must agree
+    with the C encoder token for token. -/
+def encTokensExact (raw : List UInt8) (fields : List String) : Bool :=
+  match encParseToks fields with
+  | none => false
+  | some ts => LZ.parse raw == ts
 
 def encTokensValid (raw : List UInt8) : List String → Nat → Bool
   | [], pos => pos == raw.length
@@ -65,7 +79,7 @@ def encCheckLine (line : String) : Bool :=
       let maxlen := encNat (f.getD 4 "")
       let expected := encNat (f.getD 5 "")
       matchLen raw a b maxlen == expected
-  | "T" => encTokensValid (encParseBytes (f.getD 1 "")) (f.drop 2) 0
+  | "T" => encTokensExact (encParseBytes (f.getD 1 "")) (f.drop 2)
   | _ => true
 
 def main (args : List String) : IO Unit := do

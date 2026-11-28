@@ -16,7 +16,7 @@ set_option linter.unusedVariables false
 structure Tok where
   len : Nat
   dist : Nat
-  deriving Repr, DecidableEq
+  deriving Repr, DecidableEq, BEq
 
 def minMatch : Nat := 3
 def maxMatch : Nat := 258
