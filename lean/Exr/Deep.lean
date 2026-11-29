@@ -451,6 +451,43 @@ theorem WellFormed.inflated_sample_size {c : DeepChunk} {width : Nat} {cs : List
   rw [hlen]
   exact h.2.2.1
 
+
+/-- Emit a count table as little-endian Int32 bytes, in order. -/
+def emitCountsGo (acc : Bytes) : List Int32 → Bytes
+  | [] => acc
+  | x :: xs => emitCountsGo (putI32LE x acc) xs
+
+def emitCounts (xs : List Int32) : Bytes := emitCountsGo ByteArray.empty xs
+
+lemma emitCountsGo_size (acc : Bytes) : ∀ xs,
+    (emitCountsGo acc xs).size = acc.size + 4 * xs.length := by
+  intro xs
+  induction xs generalizing acc with
+  | nil => simp [emitCountsGo]
+  | cons x xs ih =>
+      simp [emitCountsGo, ih, putI32LE, putU32LE, ByteArray.size_push]
+      omega
+
+lemma emitCounts_size (xs : List Int32) : (emitCounts xs).size = 4 * xs.length := by
+  simpa [emitCounts] using emitCountsGo_size ByteArray.empty xs
+
+
+/-- A well-formed chunk's emitted cumulative-count table has exactly the
+    model's uncompressed offset-table byte length. -/
+theorem WellFormed.emit_offsets_size {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (h : c.WellFormed width cs counts) :
+    (emitCounts (cumCounts counts)).size = offsetTableBytes width c.nlines := by
+  rw [emitCounts_size]
+  have hcum : (cumCounts counts).length = counts.length := by
+    have hcumGo : ∀ (prev : Int32) (cs' : List Int32),
+        (cumCountsGo prev cs').length = cs'.length := by
+      intro prev cs'
+      induction cs' generalizing prev with
+      | nil => rfl
+      | cons x xs ih => simp [cumCountsGo, ih]
+    exact hcumGo 0 counts
+  rw [hcum, h.1, offsetTableBytes_eq]
+
 end DeepChunk
 
 end Deep
