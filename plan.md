@@ -79,10 +79,11 @@ Completed initial slices:
    exactness on all 254 normal powers, and `powf(x,1)=x`. Exhaustive practical
    sweeps report at most 1 ULP versus glibc and 0 ULP against the correctly
    rounded oracle at every disagreement; `powf(x,1)` is exact on all positive
-   normals. `Math/F32ULP` now also proves universal ULP metric laws over
-   arbitrary mantissas (`bitDist_eq_zero_iff`, `bitDist_lt_pow32`); an
-   analytic 1-ULP accuracy theorem for the transcendental tier remains the
-   open proof boundary.
+   normals. `Math/F32ULP` proves universal ULP metric laws over arbitrary
+   mantissas (`bitDist_eq_zero_iff`, `bitDist_lt_pow32`), and
+   `Math/F32ULPFinite` proves finite-domain analytic 1-ULP theorems over
+   large mantissa grids; a closed-form theorem over the whole domain remains
+   the open proof boundary because `Float.toFloat32` is opaque.
 
 Completed follow-ups (no longer pending): all BC6H mode layouts are wired
 through the field-fold/tail budget lemmas, and BC7 candidate swap/normalisation
@@ -94,7 +95,7 @@ field-level BC7 swap idempotence (both alpha paths), whole-palette permutation
 theorems, PIZ canonical Huffman construction, the B44 perceptual-table interior
 (faithful exp/log kernel model), the full DEFLATE encoder-side LZ77 parse, and
 the cost-returning YAML engine with its universal call bound. The only remaining
-math-tier follow-up is an analytic 1-ULP accuracy proof for the transcendental tier.
+math-tier follow-up is a closed-form analytic 1-ULP proof over the whole transcendental domain.
 
 ### Accepted boundaries
 
@@ -106,7 +107,7 @@ math-tier follow-up is an analytic 1-ULP accuracy proof for the transcendental t
 - B44 interiors are derived from a faithful kernel model, gated byte-for-byte,
   and proved equivalent to the ideal IEEE model on all 65536 half indices;
   a symbolic proof of the C double arithmetic is not claimed.
-- Universal analytic 1-ULP accuracy bounds for the accurate math tier
+- Closed-form analytic 1-ULP accuracy bounds for the accurate math tier
   are not formally proved. The complete practical domains are exhaustively
   swept by C gates (all normal `log2f`, all in-range `exp2f`/`expf`, all
   positive-normal `powf(x,1)` and a structured/general `powf` grid); formal
