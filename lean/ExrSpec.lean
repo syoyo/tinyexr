@@ -11,6 +11,7 @@
 
 import Math.F32
 import Math.F32ULP
+import Math.F32ULPFinite
 import Exr.DeflateDynamic
 import Exr.DeflateEncoder
 import Exr.B44Tables
