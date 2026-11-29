@@ -488,6 +488,109 @@ theorem WellFormed.emit_offsets_size {c : DeepChunk} {width : Nat} {cs : List Ch
     exact hcumGo 0 counts
   rw [hcum, h.1, offsetTableBytes_eq]
 
+
+def emitBytes : List Int32 → Bytes
+  | [] => ByteArray.empty
+  | x :: xs => putI32LE x ByteArray.empty ++ emitBytes xs
+
+lemma emitBytes_size : ∀ xs : List Int32, (emitBytes xs).size = 4 * xs.length
+  | [] => by simp [emitBytes]
+  | x :: xs => by
+      simp [emitBytes, putI32LE, putU32LE, ByteArray.size_push, emitBytes_size xs]
+      omega
+
+lemma getI32LE_emitBytes : ∀ (xs : List Int32) (i : Nat), i < xs.length →
+    getI32LE (emitBytes xs) (4 * i) = some (xs.getD i 0)
+  | [], i, hi => by simp at hi
+  | x :: xs, i, hi => by
+      cases i with
+      | zero =>
+          simp only [emitBytes, Nat.mul_zero]
+          unfold getI32LE
+          rw [getU32LE_append_left]
+          · simp only [putI32LE]
+            change (do let v ← getU32LE (putU32LE x.toUInt32 ByteArray.empty) ByteArray.empty.size
+                       pure v.toInt32) = some x
+            rw [getU32LE_putU32LE]
+            simp
+          · simp [putI32LE, putU32LE, ByteArray.size_push]
+      | succ i =>
+          have hi' : i < xs.length := by simpa using hi
+          simp only [emitBytes]
+          have hidx : 4 * (i + 1) = (putI32LE x ByteArray.empty).size + 4 * i := by
+            simp [putI32LE, putU32LE, ByteArray.size_push]
+            omega
+          rw [hidx]
+          unfold getI32LE
+          rw [getU32LE_append_right']
+          have h := getI32LE_emitBytes xs i hi'
+          simpa [getI32LE] using h
+
+lemma decodeCountsGo_append_shift (a b : Bytes) (k : Nat) (ha : a.size = 4 * k) :
+    ∀ (n j : Nat) (acc : List Int32),
+      decodeCountsGo (a ++ b) (k + j) n acc = decodeCountsGo b j n acc := by
+  intro n
+  induction n with
+  | zero =>
+      intro j acc
+      simp [decodeCountsGo]
+  | succ n ih =>
+      intro j acc
+      unfold decodeCountsGo
+      have hidx : 4 * (k + j) = a.size + 4 * j := by rw [ha, Nat.mul_add]
+      unfold getI32LE
+      rw [hidx, getU32LE_append_right']
+      cases hget : getU32LE b (4 * j) with
+      | none => simp
+      | some w =>
+          simp
+          have h := ih (j + 1) (w.toInt32 :: acc)
+          simpa [Nat.add_assoc] using h
+
+lemma decodeCountsGo_emitBytes_acc (xs : List Int32) (acc : List Int32) :
+    decodeCountsGo (emitBytes xs) 0 xs.length acc = some (acc.reverse ++ xs) := by
+  induction xs generalizing acc with
+  | nil => simp [decodeCountsGo]
+  | cons x xs ih =>
+      simp only [emitBytes, List.length_cons]
+      unfold decodeCountsGo
+      have hg : getI32LE (putI32LE x ByteArray.empty ++ emitBytes xs) 0 = some x := by
+        unfold getI32LE
+        rw [getU32LE_append_left]
+        · simp only [putI32LE]
+          change (do let v ← getU32LE (putU32LE x.toUInt32 ByteArray.empty) ByteArray.empty.size
+                     pure v.toInt32) = some x
+          rw [getU32LE_putU32LE]
+          simp
+        · simp [putI32LE, putU32LE, ByteArray.size_push]
+      rw [hg]
+      change decodeCountsGo (putI32LE x ByteArray.empty ++ emitBytes xs) 1 xs.length (x :: acc) =
+        some (acc.reverse ++ x :: xs)
+      have hs : (putI32LE x ByteArray.empty).size = 4 * 1 := by
+        simp [putI32LE, putU32LE, ByteArray.size_push]
+      have hshift := decodeCountsGo_append_shift (putI32LE x ByteArray.empty) (emitBytes xs) 1 hs xs.length 0 (x :: acc)
+      simp at hshift
+      rw [hshift]
+      rw [ih (x :: acc)]
+      simp [List.reverse_cons]
+
+theorem decodeCounts_emitBytes (xs : List Int32) : decodeCounts (emitBytes xs) = some xs := by
+  unfold decodeCounts
+  have hmod : (emitBytes xs).size % 4 = 0 := by rw [emitBytes_size]; omega
+  have hdiv : (emitBytes xs).size / 4 = xs.length := by rw [emitBytes_size]; omega
+  rw [ite_eq_left (by simp [hmod])]
+  rw [hdiv]
+  simpa using decodeCountsGo_emitBytes_acc xs []
+
+
+
+/-- A well-formed chunk's emitted cumulative-count buffer decodes back to
+    the exact cumulative count table. -/
+theorem WellFormed.offset_roundtrip {c : DeepChunk} {width : Nat} {cs : List Channel}
+    {counts : List Int32} (_h : c.WellFormed width cs counts) :
+    decodeCounts (emitBytes (cumCounts counts)) = some (cumCounts counts) :=
+  decodeCounts_emitBytes (cumCounts counts)
+
 end DeepChunk
 
 end Deep
