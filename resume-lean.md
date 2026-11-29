@@ -23,8 +23,8 @@ Repository: `/mnt/disk01/work/tinyexr`, branch `release`. Read `AGENTS.md`,
   future status/proof work stays local until the user explicitly permits a push.
 - Run `make lean-status` for current file/line/theorem counts and
   `make lean-axiom-check` for the transitive axiom census.
-- Latest close-out: 343 Lean files, 61,255 lines and 1,726 source-level
-  theorem/lemma declarations; axiom audit 5,256 first-party theorems;
+- Latest close-out: 343 Lean files, 61,358 lines and 1,732 source-level
+  theorem/lemma declarations; axiom audit 5,269 first-party theorems;
   82/82 differential targets green.
 - Current boundaries: global LZ77 optimality is disproved (greedy is a
   heuristic); replay correctness and kernel/libm equivalence are proved on

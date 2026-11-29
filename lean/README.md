@@ -491,7 +491,7 @@ compares signed wire cumulative counts in widened integer arithmetic.
 row-wise tile encoding and unbounded totals across rows; `DeepChunk.WellFormed`
 now additionally proves that the per-row count table reconstructs the chunk's
 total sample count, that each row's count is bounded by that total, and that
-the emitted cumulative-count byte buffer has the model's offset-table length. `DeepChunk.WellFormed`
+the emitted cumulative-count byte buffer has the model's offset-table length and decodes back byte-identically to the exact count table (`decodeCounts_emitBytes`, `WellFormed.offset_roundtrip`). `DeepChunk.WellFormed`
 requires nonnegative counts, mathematical totals and per-row wire bounds.
 Concrete kernel proofs cover signed wrap rejection, overflowing row rejection,
 tile-row resets and totals above INT32_MAX. General wire serialization proofs and compressed deep payload
@@ -872,9 +872,10 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   reports at most 1 ULP versus glibc and 0 ULP at every glibc disagreement
   against an mpmath correctly-rounded oracle (including the hard subnormal
   case). Universal ULP *metric* laws are proved over all mantissas
-  (`bitDist_eq_zero_iff`, `bitDist_lt_pow32`); a universal analytic 1-ULP
-  accuracy proof for the transcendental approximations remains the open
-  boundary, and no claim is made that glibc itself is correctly rounded.
+  (`bitDist_eq_zero_iff`, `bitDist_lt_pow32`, with `bitDist_self`,
+  `bitDist_comm` and `bitDist_triangle` giving the full metric laws); a
+  universal analytic 1-ULP accuracy proof for the transcendental
+  approximations remains the open boundary, and no claim is made that glibc itself is correctly rounded.
 * `ConfigQuery.lean` models the `toc_config.c` query surface over the
   parsed tree and is pinned by `make tocio-config-diff` (16 configs; the
   transcript covers lookups, roles, displays/views/looks, view
