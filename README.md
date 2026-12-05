@@ -448,7 +448,3 @@ validation story.
 
 3-clause BSD. See [Third-party licenses](#third-party-licenses) and
 [NOTICE](NOTICE) for third-party notices.
-
-# Author(s)
-
-Syoyo Fujita (syoyo@lighttransport.com)
