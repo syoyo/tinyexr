@@ -15,7 +15,10 @@ validation results are recorded in [Formalization and verification status](VERIF
 ## Build / validate
 
 ```sh
-make lean-check     # lake exe cache get && lake build (+ exrcheck/exrgen/codecgen)
+make lean-cache     # hydrate the pinned Mathlib cache on setup or dependency updates
+make lean-check     # compile ExrSpec and the three core oracle tools
+# `lake build` (no args) builds only the ExrSpec library; the 81 checker
+# executables are built on demand by the *-diff targets (`lake build <exe>`)
 make lean-status    # per-area file/LOC/theorem counts + current axiom audit
 make lean-diff-all  # run every *-diff target sequentially
 make lean-diff      # Lean structural oracle vs tinyexr v3 vs OpenEXR corpus
@@ -494,8 +497,7 @@ total sample count, that each row's count is bounded by that total, and that
 the emitted cumulative-count byte buffer has the model's offset-table length and decodes back byte-identically to the exact count table (`decodeCounts_emitBytes`, `WellFormed.offset_roundtrip`). `DeepChunk.WellFormed`
 requires nonnegative counts, mathematical totals and per-row wire bounds.
 Concrete kernel proofs cover signed wrap rejection, overflowing row rejection,
-tile-row resets and totals above INT32_MAX. General wire serialization proofs and compressed deep payload
-integration remain follow-up work; NONE row validation is now connected below.
+tile-row resets and totals above INT32_MAX. General wire serialization proofs and integration of other compressed deep payloads remain follow-up work.
 
 `sampledCount`, `sampledChannelBytes`, `sampledRowBytes` and `sampledBlockBytes`
 account for absolute sample coordinates and vertical subsampling. The previous
@@ -523,8 +525,7 @@ theorems, so its total is broader than a manual count of named public lemmas.
 packed payload bounds, multipart identifiers, scanline coordinates and tile
 coordinate/level/index correspondence. `--strict --chunks` combines both modes.
 `Chunk.parse_bounds` proves successful bounded parsing places the complete
-declared payload inside the input. Compressed bytes remain opaque to this mode. NONE count tables and sample
-byte totals are checked; general pixel decoding and physical line-order
+declared payload inside the input. NONE and deep RLE count tables and sample byte totals are checked. Deep RLE expansion uses the declared output budget and handles the raw and nominal edge-tile fallbacks. Other compressed payloads are checked for packed byte bounds; general pixel decoding and physical line-order
 conformance are separate validation tasks. Regression tests cover all generated seeded
 structures and corrupted chunk coordinates, part IDs, sizes and truncations.
 

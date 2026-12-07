@@ -62,9 +62,9 @@ jobs:
 
       # lean-action auto-detects the mathlib dependency pinned in
       # lean/lake-manifest.json, runs `lake exe cache get`, and builds
-      # lean-toolchain's Lean (4.35.0).  The Lakefile marks the three oracle
-      # tools as default targets, so this also builds exrcheck/exrgen/codecgen.
-      - name: Build Lean formalization and oracle tools
+      # lean-toolchain's Lean (4.35.0). The default target builds ExrSpec.
+      # The differential gates build the core oracle tools on demand.
+      - name: Build Lean formalization
         uses: leanprover/lean-action@v1
         with:
           lake-package-directory: lean
@@ -304,5 +304,5 @@ jobs:
       - name: Freestanding core gate (no libc, custom allocator)
         run: make freestanding-gate
 
-      - name: Freestanding gate with opt-in zstd decode
+      - name: Freestanding gate with opt-in zstd encode and decode
         run: make freestanding-zstd-gate

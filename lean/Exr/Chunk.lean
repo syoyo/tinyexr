@@ -4,6 +4,7 @@
   SPDX-License-Identifier: BSD-3-Clause
 -/
 import Exr.Deep
+import Exr.Rle
 
 namespace Exr.Chunk
 
@@ -17,7 +18,7 @@ structure Info where
   payloadEnd : Nat
   deriving Repr
 
-/-- Read the four chunk-header layouts. Compressed bytes remain opaque. -/
+/-- Read the four chunk-header layouts and record the packed payload ranges. -/
 def readHeader (b : Bytes) (h : Header) (multipart : Bool) (offset : Nat) : Option Info := do
   let (part, pos) ← if multipart then do
       let p ← getI32LE b offset
@@ -136,23 +137,64 @@ theorem count_rows_reset :
 theorem count_rows_reject_wrap :
     readCountRows (Emit.u32Bytes 2147483647 ++ Emit.u32Bytes 2147483648) 0 2 1 = none := by decide
 
-/-- NONE payload sizes use the sampling-aware row model. Other compression
-    payloads remain opaque, with bounds checked by `parse`. -/
+/-- A deep RLE stream may be stored raw, or compressed to a bounded prefix. -/
+private def deepRleBytes (stored : Bytes) (budget : Nat) : Option Bytes :=
+  (Rle.decodeDeep stored.data.toList budget).map fun bytes => ByteArray.mk bytes.toArray
+
+/-- Each input row is cumulative starting at zero. Flattening preserves the
+    row boundaries in the serialized byte order. -/
+theorem deepRle_count_roundtrip (rows : List (List Int32)) :
+    let raw := Deep.DeepChunk.emitBytes rows.flatten
+    let packed := ByteArray.mk (Rle.rleCompress raw.data.toList).toArray
+    (deepRleBytes packed raw.size).bind Deep.DeepChunk.decodeCounts = some rows.flatten := by
+  let raw := Deep.DeepChunk.emitBytes rows.flatten
+  have hsize : raw.size = raw.data.toList.length := rfl
+  change (deepRleBytes (ByteArray.mk (Rle.rleCompress raw.data.toList).toArray) raw.size).bind
+    Deep.DeepChunk.decodeCounts = some rows.flatten
+  rw [deepRleBytes, List.toList_toArray, hsize, Rle.decodeDeep_rleCompress, Option.map_some,
+    Array.toArray_toList]
+  exact Deep.DeepChunk.decodeCounts_emitBytes _
+
+theorem deepRle_sample_budget {chunk : Deep.DeepChunk} {width : Nat}
+    {channels : List Channel} {counts : List Int32}
+    (valid : chunk.WellFormed width channels counts) {packed samples : List UInt8}
+    (decoded : Rle.decodeDeep packed chunk.unpackedSampleSize = some samples) :
+    samples.length = chunk.totalSamples * pixelSize channels :=
+  valid.inflated_sample_size (Rle.decodeDeep_length _ _ _ decoded)
+
+private def deepPayloadSizeOK (b : Bytes) (h : Header) (info : Info)
+    (width lines : Nat) : Bool := Id.run do
+  let countBytes := width * lines * 4
+  let fullCountBytes := match h.tileDesc with
+    | some td => td.xSize * td.ySize * 4
+    | none => countBytes
+  let total ← match (if info.packedOffsets = countBytes ||
+      (info.packedOffsets = fullCountBytes && countBytes ≤ fullCountBytes) then
+    readCountRows b info.payloadStart width lines
+  else if h.compression = .rle then do
+    let packed ← slice? b info.payloadStart info.packedOffsets
+    let counts ← deepRleBytes packed countBytes
+    readCountRows counts 0 width lines
+  else none) with
+    | some n => pure n
+    | none => return false
+  let expected := total * pixelSize h.channels
+  if info.unpackedSamples != expected then return false
+  if h.compression = .none then return info.packedSamples == expected
+  if expected = 0 || info.packedSamples = expected then return true
+  let samples ← match slice? b (info.payloadStart + info.packedOffsets) info.packedSamples with
+    | some bytes => pure bytes
+    | none => return false
+  return (Rle.expandPrefix samples.data.toList expected).isSome
+
+/-- Validate NONE and deep RLE payloads. Other codecs have their packed byte
+    ranges checked by `parse`. -/
 def payloadSizeOK (b : Bytes) (h : Header) (index : Nat) (info : Info) : Bool :=
-  if h.compression != .none then true else
+  if h.compression != .none && !(h.isDeep && h.compression == .rle) then true else
   match extent h index info with
   | none => false
   | some (width, lines) =>
-    if h.isDeep then
-      let fullCountBytes := match h.tileDesc with
-        | some td => td.xSize * td.ySize * 4
-        | none => width * lines * 4
-      if info.packedOffsets != width * lines * 4 && info.packedOffsets != fullCountBytes then false else
-      match readCountRows b info.payloadStart width lines with
-      | none => false
-      | some total =>
-        let expected := total * pixelSize h.channels
-        info.packedSamples == expected && info.unpackedSamples == expected
+    if h.isDeep then deepPayloadSizeOK b h info width lines
     else
       let expected := if h.isTiled then width * lines * pixelSize h.channels else
         match info.coords with

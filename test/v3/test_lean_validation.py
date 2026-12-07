@@ -236,6 +236,74 @@ class ValidationTests(unittest.TestCase):
                     result = subprocess.run([diff.DEFAULT_LEAN, "--chunks", str(output)], capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_deep_rle_chunk_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "uncompressed.exr"
+            path = Path(directory) / "rle.exr"
+            for kind in ("deepscanline", "deeptiled"):
+                with self.subTest(kind=kind):
+                    subprocess.run([str(ROOT / "lean/.lake/build/bin/exrgen"),
+                                    str(src), "42", kind], check=True, capture_output=True)
+                    subprocess.run([str(ROOT / "build/rewrite_harness"),
+                                    str(src), str(path), "RLE"], check=True, capture_output=True)
+                    original = path.read_bytes()
+                    cursor = 8
+                    while original[cursor]:
+                        cursor = original.index(0, cursor) + 1
+                        cursor = original.index(0, cursor) + 1
+                        cursor += 4 + struct.unpack_from("<I", original, cursor)[0]
+                    chunk = struct.unpack_from("<Q", original, cursor + 1)[0]
+                    sizes = chunk + (4 if kind == "deepscanline" else 16)
+                    offsets, samples, decoded = struct.unpack_from("<QQQ", original, sizes)
+                    self.assertLess(samples, decoded)
+                    self.assertTrue(diff.harness_facts(str(path))["load_ok"])
+                    result = subprocess.run([diff.DEFAULT_LEAN, "--chunks", str(path)],
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    changed = bytearray(original)
+                    struct.pack_into("<Q", changed, sizes + 16, decoded + 1)
+                    path.write_bytes(changed)
+                    result = subprocess.run([diff.DEFAULT_LEAN, "--chunks", str(path)],
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    changed = bytearray(original)
+                    # The first run asks for 128 literals, beyond this payload.
+                    self.assertLess(samples, 128)
+                    changed[sizes + 24 + offsets] = 128
+                    path.write_bytes(changed)
+                    result = subprocess.run([diff.DEFAULT_LEAN, "--chunks", str(path)],
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stdout)
+
+    def test_deep_rle_raw_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rle-raw.exr"
+            # The tiled fixture carries nominal-sized edge count tables.
+            # The scanline fixture has empty sample streams.
+            for kind in ("deeptiled-edge", "deepscanline"):
+                with self.subTest(kind=kind):
+                    data = bytearray((ROOT / f"test/unit/regression/leangen-{kind}.exr").read_bytes())
+                    cursor = 8
+                    while data[cursor]:
+                        end = data.index(0, cursor)
+                        name = data[cursor:end]
+                        cursor = data.index(0, end + 1) + 1
+                        size = struct.unpack_from("<I", data, cursor)[0]
+                        cursor += 4
+                        if name == b"compression":
+                            self.assertEqual(size, 1)
+                            self.assertEqual(data[cursor], 0)
+                            data[cursor] = 1  # RLE with raw fallback
+                            break
+                        cursor += size
+                    else:
+                        self.fail("fixture has no compression attribute")
+                    path.write_bytes(data)
+                    self.assertTrue(diff.harness_facts(str(path))["load_ok"])
+                    result = subprocess.run([diff.DEFAULT_LEAN, "--chunks", str(path)],
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stdout)
+
     def test_compact_legacy_deep_edge_tables_remain_readable(self):
         data = (ROOT / "test/unit/regression/leangen-deeptiled-edge.exr").read_bytes()
         cursor, count = 8, 0

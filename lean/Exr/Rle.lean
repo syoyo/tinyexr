@@ -239,6 +239,24 @@ theorem predictorEncode_decode (xs : List UInt8) :
     show x :: predictorEncodeGo x (predictorDecodeGo x rest) = x :: rest
     rw [predictorEncodeGo_decodeGo]
 
+theorem predictorEncode_length (xs : List UInt8) :
+    (predictorEncode xs).length = xs.length := by
+  have go (ys : List UInt8) (prev : UInt8) :
+      (predictorEncodeGo prev ys).length = ys.length := by
+    induction ys generalizing prev with
+    | nil => rfl
+    | cons y ys ih => simp [predictorEncodeGo, ih]
+  cases xs <;> simp [predictorEncode, go]
+
+theorem predictorDecode_length (xs : List UInt8) :
+    (predictorDecode xs).length = xs.length := by
+  have go (ys : List UInt8) (prev : UInt8) :
+      (predictorDecodeGo prev ys).length = ys.length := by
+    induction ys generalizing prev with
+    | nil => rfl
+    | cons y ys ih => simp [predictorDecodeGo, ih]
+  cases xs <;> simp [predictorDecode, go]
+
 /-! ## Run-length expansion -/
 
 /-- Run-length decode: a signed count byte; bytes >= 128 denote a literal
@@ -261,6 +279,67 @@ decreasing_by
   all_goals
     (simp only [List.length_drop, List.length_cons]
      omega)
+
+/-- Expand exactly the requested byte count. Like the C decoder, stop once
+    the destination is full, even if there are remaining source bytes. -/
+def expandPrefix : List UInt8 → Nat → Option (List UInt8)
+  | _, 0 => some []
+  | b :: v :: tl, n + 1 =>
+    if 128 ≤ b.toNat then
+      let len := 256 - b.toNat
+      let buf := (v :: tl).take len
+      if buf.length = len && len ≤ n + 1 then
+        (expandPrefix ((v :: tl).drop len) (n + 1 - len)).map (buf ++ ·)
+      else none
+    else
+      let len := b.toNat + 1
+      if len ≤ n + 1 then
+        (expandPrefix tl (n + 1 - len)).map (List.replicate len v ++ ·)
+      else none
+  | _, _ => none
+termination_by src _ => src.length
+decreasing_by
+  all_goals (simp only [List.length_drop, List.length_cons]; omega)
+
+theorem expandPrefix_length (src : List UInt8) (n : Nat) (out : List UInt8)
+    (h : expandPrefix src n = some out) : out.length = n := by
+  fun_induction expandPrefix src n generalizing out <;> simp_all
+  · rename_i b v tl n len buf hl fit ih
+    obtain ⟨rest, hrest, rfl⟩ := h
+    rw [List.length_append, ih rest hrest]
+    omega
+  · rename_i b v tl n len hl fit ih
+    obtain ⟨rest, hrest, rfl⟩ := h
+    rw [List.length_append, List.length_replicate, ih rest hrest]
+    omega
+
+theorem expandPrefix_of_expand (src out : List UInt8)
+    (h : rleExpand src = some out) : expandPrefix src out.length = some out := by
+  fun_induction rleExpand src generalizing out <;> simp_all
+  · simp [expandPrefix]
+  · rename_i b v tl hb len buf hlen ih
+    obtain ⟨rest, hrest, rfl⟩ := h
+    have hp : 0 < len := by
+      have := b.toNat_lt
+      dsimp [len]
+      omega
+    have he : len + rest.length = (len + rest.length - 1) + 1 := by omega
+    have hsub : (len + rest.length - 1) + 1 - len = rest.length := by omega
+    have hfit : len ≤ (len + rest.length - 1) + 1 := by omega
+    rw [List.length_append, hlen, he, expandPrefix]
+    simp only [ite_eq_left hb, show ((v :: tl).take (256 - b.toNat)).length =
+      256 - b.toNat from hlen, decide_true, show 256 - b.toNat ≤
+      (len + rest.length - 1) + 1 from hfit, Bool.and_self, ite_true]
+    change (expandPrefix ((v :: tl).drop len)
+      ((len + rest.length - 1) + 1 - len)).map (buf ++ ·) = some (buf ++ rest)
+    rw [hsub, ih rest hrest, Option.map_some]
+  · rename_i b v tl hb ih
+    obtain ⟨rest, hrest, rfl⟩ := h
+    have he : b.toNat + 1 + rest.length = (b.toNat + rest.length) + 1 := by omega
+    have hsub : b.toNat + rest.length + 1 - (b.toNat + 1) = rest.length := by omega
+    have hfit : b.toNat + 1 ≤ b.toNat + rest.length + 1 := by omega
+    rw [List.length_append, List.length_replicate, he, expandPrefix]
+    simp [Nat.not_le.mpr hb, hfit, hsub, ih rest hrest]
 
 /-! ## Greedy run-length encoding -/
 
@@ -557,6 +636,47 @@ theorem rleRoundTrip (xs : List UInt8) :
   · rw [ite_eq_right henc]
     unfold rleDecodeFull
     rw [ite_eq_left rfl]
+/-- Decode a deep RLE byte stream with the C reader's exact output budget. -/
+def decodeDeep (stored : List UInt8) (n : Nat) : Option (List UInt8) :=
+  if n = 0 then some []
+  else if stored.length = n then some stored
+  else (expandPrefix stored n).map (fun p => interleaveDecode (predictorDecode p))
+
+theorem decodeDeep_length (stored out : List UInt8) (n : Nat)
+    (h : decodeDeep stored n = some out) : out.length = n := by
+  unfold decodeDeep at h
+  split at h
+  · simp_all
+  · split at h
+    · simp_all
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨predicted, hpredicted, rfl⟩ := h
+      rw [interleaveDecode_length, predictorDecode_length]
+      exact expandPrefix_length _ _ _ hpredicted
+
+theorem decodeDeep_rleCompress (xs : List UInt8) :
+    decodeDeep (rleCompress xs) xs.length = some xs := by
+  cases xs with
+  | nil => simp [decodeDeep]
+  | cons v xs =>
+    let src := v :: xs
+    let predicted := predictorEncode (interleaveEncode src)
+    have hlen : predicted.length = src.length := by
+      simp [predicted, predictorEncode_length, interleaveEncode_length]
+    change decodeDeep (rleCompress src) src.length = some src
+    unfold rleCompress
+    change decodeDeep (if (rleEncode predicted).length < src.length then
+      rleEncode predicted else src) src.length = some src
+    have nonempty : src.length ≠ 0 := by simp [src]
+    by_cases fits : (rleEncode predicted).length < src.length
+    · have h := expandPrefix_of_expand _ _ (rleExpand_rleEncode predicted)
+      rw [hlen] at h
+      rw [ite_eq_left fits, decodeDeep, ite_eq_right nonempty,
+        ite_eq_right (Nat.ne_of_lt fits), h, Option.map_some]
+      change some (interleaveDecode (predictorDecode (predictorEncode (interleaveEncode src)))) = some src
+      rw [predictorDecode_encode, interleaveDecode_encode]
+    · rw [ite_eq_right fits, decodeDeep, ite_eq_right nonempty, ite_eq_left rfl]
+
 end Rle
 
 end Exr

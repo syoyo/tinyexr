@@ -12,6 +12,12 @@ The Lean model has machine-checked proofs. TinyEXR v3 C is validated against
 that model by executable differential tests; this is not a proof of the C
 implementation, its compiler, or memory safety for every possible input.
 
+Deep RLE chunk validation composes the exact-length RLE decoder with deep offset
+serialization and sample budgets. `deepRle_count_roundtrip` recovers the
+serialized cumulative rows and `deepRle_sample_budget` proves the decoded
+sample byte count. The OpenEXR gate exercises C-written compressed scanline and
+tiled payloads, raw edge-tile tables, and zero-sample chunks.
+
 ## Completed proof coverage
 
 | Area | Proven model behavior |

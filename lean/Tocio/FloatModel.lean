@@ -361,7 +361,7 @@ theorem mPow2_exact :
       let bits := UInt32.ofNat ((k + 1) <<< 23)
       let e := mSmallIntToF32 ((Int.ofNat (k + 1)) - 127)
       mLog2f (mBits bits) = e ∧ mPowf (mBits bits) mC1 = mBits bits) = true := by
-  decide
+  decide +kernel
 
 
 /-- ULP distance between two model values (bit-pattern distance; the
@@ -385,6 +385,6 @@ theorem mPowf_one_ulp_bound :
       let b15 := UInt32.ofNat (e ||| 0x400000)
       ulpDist (mPowf (mBits b125) mC1) (mBits b125) ≤ 16 ∧
       ulpDist (mPowf (mBits b15) mC1) (mBits b15) ≤ 16) = true := by
-  decide
+  decide +kernel
 
 end Tocio
