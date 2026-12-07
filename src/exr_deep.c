@@ -521,15 +521,26 @@ static exr_result deep_compress(const exr_allocator *a, exr_compression comp,
         return EXR_SUCCESS;
     }
     case EXR_COMPRESSION_RLE:
-        return exr_rle_compress(a, src, n, out, out_size);
+        { exr_out_buf ob = {0,0,EXR_SUCCESS}; exr_result rc = exr_rle_compress(a, src, n, &ob); *out = ob.data; *out_size = ob.size; return rc; }
     case EXR_COMPRESSION_ZIP:
-    case EXR_COMPRESSION_ZIPS:
-        return exr_zip_compress(a, src, n, out, out_size);
+    case EXR_COMPRESSION_ZIPS: {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_zip_compress(a, src, n, &compressed);
+        *out = compressed.data;
+        *out_size = compressed.size;
+        return rc;
+    }
     case EXR_COMPRESSION_ZSTD:
 #ifdef EXR_NO_ZSTD
         return EXR_ERROR_UNSUPPORTED;
 #else
-        return exr_zstd_compress(a, src, n, out, out_size);
+    {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_zstd_compress(a, src, n, &compressed);
+        *out = compressed.data;
+        *out_size = compressed.size;
+        return rc;
+    }
 #endif
     default:
         return EXR_ERROR_UNSUPPORTED;

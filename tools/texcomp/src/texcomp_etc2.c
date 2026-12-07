@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "safec.h"
 #include "texcomp.h"
-#include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -37,8 +38,7 @@ static const uint32_t tc_etc2_planar_flags[64] = {
 
 void tc_etc2_options_init(tc_etc2_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
-    opt->alpha = 1;
+    *opt = (tc_etc2_options){.alpha = 1};
 }
 
 size_t tc_etc2_rgb_compressed_size(uint32_t width, uint32_t height) {
@@ -460,22 +460,20 @@ static uint64_t tc_encode_etc2_rgb(const uint8_t block[16][4]) {
 tc_result tc_etc2_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                  uint32_t height, size_t stride,
                                  const tc_etc2_options *opt,
-                                 uint8_t *out_etc2, size_t out_size) {
-    tc_etc2_options defopt;
-    uint32_t bx, by, x, y, xx, yy;
+                                 uint8_t *__counted_by_or_null(out_size) out_etc2, size_t out_size) {
+    int with_alpha = opt ? opt->alpha : 1;
+    size_t bx, by, x, y, xx, yy;
     uint8_t block[16][4];
     uint8_t alpha[16];
     size_t need, off = 0;
 
-    if (!opt) {
-        tc_etc2_options_init(&defopt);
-        opt = &defopt;
-    }
     if (!rgba || !out_etc2 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
-    need = opt->alpha ? tc_etc2_rgba_compressed_size(width, height)
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
+    need = with_alpha ? tc_etc2_rgba_compressed_size(width, height)
                       : tc_etc2_rgb_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    const uint8_t *pixels = tc_input_span(rgba, image_size);
 
     for (by = 0; by < height; by += 4u) {
         for (bx = 0; bx < width; bx += 4u) {
@@ -486,7 +484,7 @@ tc_result tc_etc2_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rgba + (size_t)y * stride + (size_t)x * 4u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 4u;
                     /* ETC numbers texels down columns first (index = x*4 + y),
                      * which is what the bit packing below assumes: the selector
                      * for texel i goes to bit i, and the flip/planar axes are
@@ -496,11 +494,11 @@ tc_result tc_etc2_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     alpha[xx * 4u + yy] = src[3];
                 }
             }
-            if (opt->alpha) {
-                tc_wr_u64(out_etc2 + off, tc_encode_eac_alpha(alpha));
+            if (with_alpha) {
+                tc_store_block_word(out_etc2 + off, tc_encode_eac_alpha(alpha));
                 off += 8u;
             }
-            tc_wr_u64(out_etc2 + off, tc_encode_etc2_rgb(block));
+            tc_store_block_word(out_etc2 + off, tc_encode_etc2_rgb(block));
             off += 8u;
         }
     }

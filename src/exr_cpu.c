@@ -68,7 +68,7 @@ static uint32_t detect_caps(void) {
 #endif /* EXR_X86 */
 
 static uint32_t cpu_caps_cached(void) {
-    static volatile long state = 0;
+    static exr_atomic_long state = 0;
     static uint32_t caps = 0;
     int owner;
     if (exr_once_load(&state) == 2) return caps;
@@ -153,7 +153,7 @@ static void util_set_simd(int level) {
 }
 
 void exr_simd_init(void) {
-    static volatile long state = 0;
+    static exr_atomic_long state = 0;
     uint32_t caps;
     int owner;
     if (exr_once_load(&state) == 2) return;

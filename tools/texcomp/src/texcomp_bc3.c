@@ -5,27 +5,42 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "safec.h"
 #include "texcomp.h"
-#include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
+__unsafe static void bc3_encode_pair(const uint8_t block[16][4], const uint8_t alpha[16],
+                                      uint8_t *__counted_by(16) encoded) {
+    tc_encode_bc4_block(alpha, encoded);
+    tc_encode_bc1_color_block(block, 0, encoded + 8u);
+}
+
+__unsafe static void bc3_decode_pair(const uint8_t *__counted_by(16) encoded,
+                                      uint8_t alpha[16], uint8_t block[16][4]) {
+    tc_decode_bc4_block(encoded, alpha);
+    tc_decode_bc1_color_block(encoded + 8u, 0, block);
+}
+
 tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride,
-                                const tc_bc3_options *opt, uint8_t *out_bc3,
+                                const tc_bc3_options *opt, uint8_t *__counted_by_or_null(out_size) out_bc3,
                                 size_t out_size) {
-    uint32_t bx, by, x, y, xx, yy;
+    size_t bx, by, x, y, xx, yy;
     uint8_t block[16][4];
     uint8_t alpha[16];
     size_t need, off = 0;
     (void)opt;
 
     if (!rgba || !out_bc3 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc3_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    const uint8_t *pixels = tc_input_span(rgba, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -36,7 +51,7 @@ tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rgba + (size_t)y * stride + (size_t)x * 4u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 4u;
                     block[yy * 4u + xx][0] = src[0];
                     block[yy * 4u + xx][1] = src[1];
                     block[yy * 4u + xx][2] = src[2];
@@ -46,8 +61,7 @@ tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
             }
             /* DXT5: 8-byte BC4 alpha block followed by the 8-byte colour block
              * (always 4-colour mode, so no endpoint-order constraint). */
-            tc_encode_bc4_block(alpha, out_bc3 + off);
-            tc_encode_bc1_color_block(block, 0, out_bc3 + off + 8u);
+            bc3_encode_pair(block, alpha, out_bc3 + off);
             off += 16u;
         }
     }
@@ -58,21 +72,22 @@ tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
 
 tc_result tc_bc3_decompress_rgba8(const uint8_t *bc3, uint32_t width,
                                   uint32_t height, size_t stride,
-                                  uint8_t *out_rgba, size_t out_size) {
-    uint32_t bxc, bx, by, xx, yy;
+                                  uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
+    size_t bxc, bx, by, xx, yy;
     if (!bc3 || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
-    if (out_size < (size_t)(height - 1u) * stride + (size_t)width * 4u)
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    size_t compressed_size = tc_bc3_compressed_size(width, height);
+    if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    bxc = (width + 3u) / 4u;
+    const uint8_t *blocks = tc_input_span(bc3, compressed_size);
+    bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint8_t px[16][4], alpha[16];
             /* DXT5 block: 8-byte BC4 alpha, then the 8-byte colour block (which
              * is always 4-colour in BC3 -- hence dxt1 = 0). */
             size_t bi = ((size_t)(by / 4u) * bxc + bx / 4u) * 16u;
-            tc_decode_bc4_block(bc3 + bi, alpha);
-            tc_decode_bc1_color_block(bc3 + bi + 8u, 0, px);
+            bc3_decode_pair(blocks + bi, alpha, px);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {
                     uint8_t *d = out_rgba + (size_t)(by + yy) * stride +

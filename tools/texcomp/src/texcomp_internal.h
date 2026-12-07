@@ -9,6 +9,10 @@
 #ifndef TINYEXR_TEXCOMP_INTERNAL_H_
 #define TINYEXR_TEXCOMP_INTERNAL_H_
 
+#ifdef __SAFE_C__
+#pragma clang safe_c legacy
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -76,9 +80,6 @@ void tc_decode_bc4_block_snorm(const uint8_t in[8], int8_t v[16]);
  * texcomp_bc6h_decode.c; the public float/half surface decoders wrap it. */
 void tc_bc6h_decode_block_half(const uint8_t blk[16], int is_signed,
                                uint16_t out[16][3]);
-
-/* EAC alpha block (defined in texcomp_eac.c), reused by texcomp_etc2.c. */
-uint64_t tc_encode_eac_alpha(const uint8_t alpha[16]);
 
 /* IEEE float -> binary16 bits (defined in texcomp_bc6h.c), reused by the
  * ASTC HDR encoder for FP16 constant-colour (void-extent) blocks. */

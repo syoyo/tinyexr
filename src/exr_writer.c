@@ -2186,8 +2186,11 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
     if (w->gpu_jph_fn &&
         (w->scomp == EXR_COMPRESSION_HTJ2K256 ||
          w->scomp == EXR_COMPRESSION_HTJ2K32)) {
-        rc = exr_jph_compress_gpu(&cx, block, blk_size, &payload, &payload_size,
+        exr_out_buf gpu = {0};
+        rc = exr_jph_compress_gpu(&cx, block, blk_size, &gpu,
                                   w->gpu_jph_fn, w->gpu_jph_user);
+        payload = _Take(gpu.data);
+        payload_size = gpu.size;
     }
 #endif
     if (rc == EXR_ERROR_UNSUPPORTED) /* not HTJ2K, or a non-i32 block: CPU path */

@@ -18,1346 +18,119 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-#include "exr_internal.h"
+#include "exr_out_buf.h"
+#include "exr_jph_profile.h"
+#include "exr_jph_readers.h"
+#include "exr_jph_entropy_reader.h"
+#include "exr_jph_block.h"
+#include "exr_jph_scalar.h"
+#include "exr_jph_workspace.h"
+#include "exr_jph_writer.h"
+#include "exr_jph_packet_encode.h"
+#include "exr_safec_helpers.h"
 
 #include <limits.h>
 
-#if defined(EXR_NEON)
-#include <arm_neon.h>
-#endif
-
-#if defined(EXR_X86)
-#include <immintrin.h>
-#if defined(__GNUC__) || defined(__clang__)
-#define JPH_TARGET_AVX2 __attribute__((target("avx2")))
-#else
-#define JPH_TARGET_AVX2
-#endif
-#include "exr_jph_avx2_inline.h"
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#define JPH_MAYBE_UNUSED __attribute__((unused))
-#else
-#define JPH_MAYBE_UNUSED
-#endif
-
-enum {
-    JPH_MARK_SOC = 0xff4f,
-    JPH_MARK_CAP = 0xff50,
-    JPH_MARK_SIZ = 0xff51,
-    JPH_MARK_COD = 0xff52,
-    JPH_MARK_COC = 0xff53,
-    JPH_MARK_TLM = 0xff55,
-    JPH_MARK_PRF = 0xff56,
-    JPH_MARK_PLM = 0xff57,
-    JPH_MARK_PLT = 0xff58,
-    JPH_MARK_CPF = 0xff59,
-    JPH_MARK_QCD = 0xff5c,
-    JPH_MARK_QCC = 0xff5d,
-    JPH_MARK_RGN = 0xff5e,
-    JPH_MARK_POC = 0xff5f,
-    JPH_MARK_PPM = 0xff60,
-    JPH_MARK_PPT = 0xff61,
-    JPH_MARK_CRG = 0xff63,
-    JPH_MARK_COM = 0xff64,
-    JPH_MARK_DFS = 0xff72,
-    JPH_MARK_ADS = 0xff73,
-    JPH_MARK_NLT = 0xff76,
-    JPH_MARK_ATK = 0xff79,
-    JPH_MARK_SOT = 0xff90,
-    JPH_MARK_SOD = 0xff93,
-    JPH_MARK_EOC = 0xffd9
-};
-
 typedef struct {
-    const uint8_t *p;
-    const uint8_t *end;
-} JphReader;
-
-typedef struct {
-    uint32_t xsiz, ysiz, xosiz, yosiz;
-    uint32_t xtsiz, ytsiz, xtosiz, ytosiz;
-    uint32_t psot;
-    const uint8_t *sot_start;
-    const uint8_t *tile_data;
-    size_t tile_data_size;
-    uint16_t rsiz, csiz;
-    uint8_t *ssiz;
-    uint8_t *xrsiz;
-    uint8_t *yrsiz;
-    uint8_t *nlt_type;
-    uint8_t qcd_exp[16];
-    uint8_t qcd_count;
-    uint8_t qcd_guard_bits;
-    /* Optional per-component quantization (QCC). Each array is [csiz]; a
-     * qcc_count[c] of 0 means component c uses the default QCD. Mixed-precision
-     * files (e.g. 16-bit half channels plus a 32-bit float Z) carry a QCC for
-     * the wider component. */
-    uint8_t (*qcc_exp)[16];
-    uint8_t *qcc_count;
-    uint8_t *qcc_guard_bits;
-    uint8_t num_decomps;
-    uint8_t mc_trans;
-    int saw_siz, saw_cap, saw_cod, saw_qcd, saw_sot;
-    int saw_sod, saw_qcc;
-} JphProfile;
-
-typedef struct {
-    uint32_t w, h;
-} JphSize;
-
-typedef struct {
-    uint32_t w, h;
-    uint32_t cb_w, cb_h;
-    uint32_t kmax;
-    uint8_t exists;
-} JphBandGeom;
-
-typedef struct {
-    uint32_t bx0, bx1, by0, by1;
-} JphBandWindow;
-
-typedef struct {
-    uint32_t num_w, num_h;
-    uint32_t cur_x, cur_y;
-    JphSize res_size;
-    JphBandGeom bands[4];
-    JphBandWindow windows[4];
-    uint32_t window_x, window_y;
-    uint8_t bands_valid;
-    uint8_t windows_valid;
-} JphPrecinctState;
-
-typedef struct {
-    uint32_t comp;
-    uint32_t res;
-    uint32_t band;
-    uint32_t x0;
-    uint32_t y0;
-    uint32_t missing_msbs;
-    uint32_t active_passes;
-    uint32_t length0;
-    uint32_t length1;
-    uint32_t width;
-    uint32_t height;
-    /* Geometry is computed while parsing the packet. Keeping it with the
-     * segment avoids rebuilding all four bands for every codeblock callback. */
-    JphBandGeom band_geom;
-    uint32_t plane_row_off;
-    uint32_t plane_col_off;
-    const uint8_t *data;
-    size_t data_size;
-} JphCodeblockSeg;
-
-typedef struct {
-    JphCodeblockSeg *items;
+    JphBuffer_decode_record records;
     size_t count;
-    size_t cap;
-} JphCodeblockList;
+    size_t tile_offset;
+    exr_jph_gpu_block_decode_fn _Nullable gpu_fn;
+    void *_Unchecked _Nullable gpu_user;
+} JphCollectState;
 
-typedef exr_result (*JphCodeblockCallback)(void *user,
-                                           const JphCodeblockSeg *seg);
+static exr_result jph_decode_codeblock(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, JphDecodeWorkspace *ws, const JphHtTables *htab,
+    int use_avx2, const JphCodeblockSeg *seg,
+    const uint8_t *__counted_by(size) data, size_t size);
+static exr_result jph_collect_codeblock(const exr_allocator *a, const JphProfile *jp,
+    const JphPlanes *planes, JphCollectState *collect, const JphCodeblockSeg *seg,
+    size_t offset, size_t size);
 
-typedef struct {
-    const uint8_t *magsgn;
-    size_t magsgn_size;
-    const uint8_t *mel;
-    size_t mel_size;
-    const uint8_t *vlc;
-    size_t vlc_size;
-    const uint8_t *refine;
-    size_t refine_size;
-    uint32_t scup;
-} JphCodeblockStreams;
-
-typedef struct {
-    int32_t *data;
-    uint32_t w;
-    uint32_t h;
-} JphComponentPlane;
-
-/* Decode-side coefficient plane. Reversible 5/3 detail coefficients of a B-bit
- * component need up to ~B+2 bits, so 32-bit (float/uint) components overflow an
- * int32 plane; the decode path therefore carries int64 coefficients and only
- * narrows to the final 16/32-bit sample at store time. */
-typedef struct {
-    int64_t *data;
-    /* For all-HALF parts the reversible 5/3 coefficients fit int32, so the
-     * encode pipeline carries them in a narrower int32 plane and the codeblock
-     * encoder reads it natively (no int32->int64 widening). When data32 is
-     * non-NULL it is the source of truth and `data` is unused. */
-    int32_t *data32;
-    uint32_t w;
-    uint32_t h;
-} JphPlane64;
-
-/* Dual-width decode plane: when every component is HALF (<=16-bit) the reversible
- * coefficients fit int32, so we use the narrower (and pre-float, proven) int32
- * pipeline + the exported i32 transforms; otherwise int64. Exactly one of
- * d32/d64 is non-NULL. The int32 path halves coefficient-plane bandwidth, which
- * is the dominant cost of the pixel-store and wavelet stages. */
-typedef struct {
-    int32_t *d32;
-    int64_t *d64;
-    uint32_t w;
-    uint32_t h;
-} JphPlaneD;
-
-static uint16_t jph_be16(const uint8_t *p) {
-    return (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
-}
-
-static uint32_t jph_be32(const uint8_t *p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-}
-
-static int jph_read_u8(JphReader *r, uint8_t *v) {
-    if (r->p >= r->end) return 0;
-    *v = *r->p++;
-    return 1;
-}
-
-static int jph_read_be16(JphReader *r, uint16_t *v) {
-    if ((size_t)(r->end - r->p) < 2) return 0;
-    *v = jph_be16(r->p);
-    r->p += 2;
-    return 1;
-}
-
-static int jph_read_be32(JphReader *r, uint32_t *v) {
-    if ((size_t)(r->end - r->p) < 4) return 0;
-    *v = jph_be32(r->p);
-    r->p += 4;
-    return 1;
-}
-
-static exr_result jph_skip_segment(JphReader *r) {
-    uint16_t len;
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len < 2) return EXR_ERROR_CORRUPT;
-    if ((size_t)(r->end - r->p) < (size_t)(len - 2)) return EXR_ERROR_CORRUPT;
-    r->p += (size_t)(len - 2);
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_next_marker(JphReader *r, uint16_t *marker) {
-    uint8_t b;
-    while (jph_read_u8(r, &b)) {
-        if (b == 0xff) {
-            do {
-                if (!jph_read_u8(r, &b)) return EXR_ERROR_CORRUPT;
-            } while (b == 0xff);
-            if (b == 0x00) continue;
-            *marker = (uint16_t)(0xff00u | b);
-            return EXR_SUCCESS;
-        }
-    }
-    return EXR_ERROR_CORRUPT;
-}
-
-static exr_result jph_find_eoc(JphReader *r, const uint8_t **payload_end) {
-    uint8_t b;
-    while (jph_read_u8(r, &b)) {
-        if (b == 0xff) {
-            do {
-                if (!jph_read_u8(r, &b)) return EXR_ERROR_CORRUPT;
-            } while (b == 0xff);
-            if (b == 0x00) continue;
-            if ((uint16_t)(0xff00u | b) == JPH_MARK_EOC) {
-                *payload_end = r->p - 2;
-                return EXR_SUCCESS;
-            }
-            return EXR_ERROR_UNSUPPORTED;
-        }
-    }
-    return EXR_ERROR_CORRUPT;
-}
-
-void exr_jph_bitreader_init(exr_jph_bitreader *br, const uint8_t *data,
-                            size_t size) {
-    if (!br) return;
-    br->p = data;
-    br->end = data ? data + size : data;
-    br->bits = 0;
-    br->bit_count = 0;
-    br->prev_ff = 0;
-}
-
-static exr_result jph_bitreader_fill(exr_jph_bitreader *br, unsigned need) {
-    while (br->bit_count < need) {
-        uint8_t byte;
-        unsigned nbits = 8;
-        if (!br || !br->p || br->p >= br->end) return EXR_ERROR_CORRUPT;
-        byte = *br->p++;
-        if (br->prev_ff) {
-            if (byte & 0x80u) return EXR_ERROR_CORRUPT;
-            nbits = 7;
-            byte = (uint8_t)(byte & 0x7fu);
-        }
-        if (br->bit_count + nbits > 64u) return EXR_ERROR_CORRUPT;
-        br->bits = (br->bits << nbits) | (uint64_t)byte;
-        br->bit_count += nbits;
-        br->prev_ff = (byte == 0xffu && nbits == 8u);
-    }
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_bitreader_read(exr_jph_bitreader *br, unsigned nbits,
-                                  uint32_t *out) {
-    exr_result rc;
-    uint64_t mask;
-    if (!br || !out || nbits > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    if (nbits == 0) {
-        *out = 0;
-        return EXR_SUCCESS;
-    }
-    rc = jph_bitreader_fill(br, nbits);
-    if (rc != EXR_SUCCESS) return rc;
-    mask = (nbits == 32u) ? UINT64_C(0xffffffff) : ((UINT64_C(1) << nbits) - 1u);
-    *out = (uint32_t)((br->bits >> (br->bit_count - nbits)) & mask);
-    br->bit_count -= nbits;
-    if (br->bit_count == 0) br->bits = 0;
-    else br->bits &= ((UINT64_C(1) << br->bit_count) - 1u);
-    return EXR_SUCCESS;
-}
-
-/* Packet headers use the tag trees as a stream of single bits.  Keep the
- * public/general reader above as the source of truth, but avoid its variable
- * width mask and call overhead in the decoder's validated hot path. */
-static inline exr_result jph_packet_read_bit(exr_jph_bitreader *br,
-                                             uint32_t *out) {
-    uint8_t byte;
-    unsigned nbits;
-    if (!br || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    if (br->bit_count == 0u) {
-        if (!br->p || br->p >= br->end) return EXR_ERROR_CORRUPT;
-        byte = *br->p++;
-        nbits = 8u;
-        if (br->prev_ff) {
-            if (byte & 0x80u) return EXR_ERROR_CORRUPT;
-            byte = (uint8_t)(byte & 0x7fu);
-            nbits = 7u;
-        }
-        br->bits = byte;
-        br->bit_count = nbits;
-        br->prev_ff = (byte == 0xffu && nbits == 8u);
-    }
-    *out = (uint32_t)((br->bits >> (br->bit_count - 1u)) & 1u);
-    --br->bit_count;
-    if (br->bit_count == 0u) br->bits = 0u;
-    else br->bits &= (UINT64_C(1) << br->bit_count) - 1u;
-    return EXR_SUCCESS;
-}
-
-void exr_jph_bitreader_align(exr_jph_bitreader *br) {
-    unsigned drop;
-    if (!br) return;
-    drop = br->bit_count & 7u;
-    if (drop) {
-        br->bit_count -= drop;
-        if (br->bit_count == 0) br->bits = 0;
-        else br->bits &= ((UINT64_C(1) << br->bit_count) - 1u);
-    }
-}
-
-void exr_jph_ht_forward_init(exr_jph_ht_forward_reader *r,
-                             const uint8_t *data, size_t size,
-                             uint8_t fill_byte) {
-    if (!r) return;
-    r->p = data;
-    r->end = data ? data + size : data;
-    r->bits = 0;
-    r->bit_count = 0;
-    r->fill_byte = fill_byte;
-    r->prev_ff = 0;
-}
-
-static exr_result jph_ht_forward_fill(exr_jph_ht_forward_reader *r,
-                                      unsigned need) {
-    while (r->bit_count < need) {
-        uint8_t byte;
-        unsigned nbits = 8;
-        int have_data = 0;
-        if (!r) return EXR_ERROR_INVALID_ARGUMENT;
-        if (r->p && r->p < r->end) {
-            byte = *r->p++;
-            have_data = 1;
-        } else {
-            byte = r->fill_byte;
-        }
-        if (r->prev_ff) {
-            if (have_data && (byte & 0x80u)) return EXR_ERROR_CORRUPT;
-            byte &= 0x7fu;
-            nbits = 7;
-        }
-        if (r->bit_count + nbits > 64u) return EXR_ERROR_CORRUPT;
-        r->bits |= (uint64_t)byte << r->bit_count;
-        r->bit_count += nbits;
-        r->prev_ff = (nbits == 8u && byte == 0xffu);
-    }
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_ht_forward_read(exr_jph_ht_forward_reader *r,
-                                   unsigned nbits, uint32_t *out) {
-    exr_result rc;
-    uint64_t mask;
-    if (!r || !out || nbits > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    if (nbits == 0) {
-        *out = 0;
-        return EXR_SUCCESS;
-    }
-    rc = jph_ht_forward_fill(r, nbits);
-    if (rc != EXR_SUCCESS) return rc;
-    mask = (nbits == 32u) ? UINT64_C(0xffffffff) : ((UINT64_C(1) << nbits) - 1u);
-    *out = (uint32_t)(r->bits & mask);
-    r->bits >>= nbits;
-    r->bit_count -= nbits;
-    return EXR_SUCCESS;
-}
-
-void exr_jph_ht_reverse_init(exr_jph_ht_reverse_reader *r,
-                             const uint8_t *data, size_t size,
-                             int initial_unstuff, int zero_fill) {
-    if (!r) return;
-    r->start = data;
-    r->p = data ? data + size : data;
-    r->bits = 0;
-    r->bit_count = 0;
-    r->unstuff = initial_unstuff != 0;
-    r->zero_fill = zero_fill != 0;
-}
-
-static exr_result jph_ht_reverse_fill(exr_jph_ht_reverse_reader *r,
-                                      unsigned need) {
-    while (r->bit_count < need) {
-        uint8_t byte = 0;
-        unsigned nbits = 8;
-        if (!r) return EXR_ERROR_INVALID_ARGUMENT;
-        if (r->p && r->p > r->start) byte = *--r->p;
-        else if (!r->zero_fill) byte = 0;
-        if (r->unstuff && ((byte & 0x7fu) == 0x7fu)) {
-            if (byte & 0x80u) return EXR_ERROR_CORRUPT;
-            nbits = 7;
-        }
-        if (r->bit_count + nbits > 64u) return EXR_ERROR_CORRUPT;
-        r->bits |= (uint64_t)(byte & ((1u << nbits) - 1u)) << r->bit_count;
-        r->bit_count += nbits;
-        r->unstuff = byte > 0x8fu;
-    }
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_ht_reverse_read(exr_jph_ht_reverse_reader *r,
-                                   unsigned nbits, uint32_t *out) {
-    exr_result rc;
-    uint64_t mask;
-    if (!r || !out || nbits > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    if (nbits == 0) {
-        *out = 0;
-        return EXR_SUCCESS;
-    }
-    rc = jph_ht_reverse_fill(r, nbits);
-    if (rc != EXR_SUCCESS) return rc;
-    mask = (nbits == 32u) ? UINT64_C(0xffffffff) : ((UINT64_C(1) << nbits) - 1u);
-    *out = (uint32_t)(r->bits & mask);
-    r->bits >>= nbits;
-    r->bit_count -= nbits;
-    return EXR_SUCCESS;
-}
-
-void exr_jph_mel_init(exr_jph_mel_reader *r, const uint8_t *data,
-                      size_t size) {
-    if (!r) return;
-    r->p = data;
-    r->end = data ? data + size : data;
-    r->bits = 0;
-    r->bit_count = 0;
-    r->prev_ff = 0;
-    r->k = 0;
-}
-
-static exr_result jph_mel_read_bits(exr_jph_mel_reader *r, unsigned nbits,
-                                    uint32_t *out) {
-    uint64_t mask;
-    if (!r || !out || nbits > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    while (r->bit_count < nbits) {
-        uint8_t byte;
-        unsigned add_bits = 8;
-        if (r->p && r->p < r->end) {
-            byte = *r->p++;
-            if (r->p == r->end) byte |= 0x0fu;
-        } else {
-            byte = 0xffu;
-        }
-        if (r->prev_ff) {
-            if (byte > 0x8fu) return EXR_ERROR_CORRUPT;
-            byte &= 0x7fu;
-            add_bits = 7;
-        }
-        if (r->bit_count + add_bits > 64u) return EXR_ERROR_CORRUPT;
-        r->bits = (r->bits << add_bits) | (uint64_t)byte;
-        r->bit_count += add_bits;
-        r->prev_ff = (add_bits == 8u && byte == 0xffu);
-    }
-    if (nbits == 0) {
-        *out = 0;
-        return EXR_SUCCESS;
-    }
-    mask = (nbits == 32u) ? UINT64_C(0xffffffff) : ((UINT64_C(1) << nbits) - 1u);
-    *out = (uint32_t)((r->bits >> (r->bit_count - nbits)) & mask);
-    r->bit_count -= nbits;
-    if (r->bit_count == 0) r->bits = 0;
-    else r->bits &= ((UINT64_C(1) << r->bit_count) - 1u);
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_mel_get_run(exr_jph_mel_reader *r, uint32_t *zero_run,
-                               int *has_one) {
-    static const uint8_t mel_exp[13] = {
-        0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5
-    };
-    uint32_t bit = 0, v = 0;
-    uint8_t eval;
-    exr_result rc;
-    if (!r || !zero_run || !has_one || r->k < 0 || r->k > 12)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    eval = mel_exp[r->k];
-    rc = jph_mel_read_bits(r, 1, &bit);
-    if (rc != EXR_SUCCESS) return rc;
-    if (bit) {
-        *zero_run = (1u << eval) - 1u;
-        *has_one = 0;
-        if (r->k < 12) r->k++;
-        return EXR_SUCCESS;
-    }
-    if (eval) {
-        rc = jph_mel_read_bits(r, eval, &v);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    *zero_run = v;
-    *has_one = 1;
-    if (r->k > 0) r->k--;
-    return EXR_SUCCESS;
-}
-
-static uint32_t jph_bit_length_u32(uint32_t v) {
-    uint32_t n = 0;
-    while (v) {
-        n++;
-        v >>= 1u;
-    }
-    return n;
-}
-
-exr_result exr_jph_packet_read_pass_count(exr_jph_bitreader *br,
-                                          uint32_t *raw_passes,
-                                          uint32_t *active_passes,
-                                          uint32_t *placeholder_groups) {
-    uint32_t bit = 0, passes = 1, groups;
-    exr_result rc;
-    if (!br || !raw_passes || !active_passes || !placeholder_groups)
-        return EXR_ERROR_INVALID_ARGUMENT;
-
-    rc = exr_jph_bitreader_read(br, 1, &bit);
-    if (rc != EXR_SUCCESS) return rc;
-    if (bit) {
-        passes = 2;
-        rc = exr_jph_bitreader_read(br, 1, &bit);
-        if (rc != EXR_SUCCESS) return rc;
-        if (bit) {
-            rc = exr_jph_bitreader_read(br, 2, &bit);
-            if (rc != EXR_SUCCESS) return rc;
-            passes = 3u + bit;
-            if (bit == 3u) {
-                rc = exr_jph_bitreader_read(br, 5, &bit);
-                if (rc != EXR_SUCCESS) return rc;
-                passes = 6u + bit;
-                if (bit == 31u) {
-                    rc = exr_jph_bitreader_read(br, 7, &bit);
-                    if (rc != EXR_SUCCESS) return rc;
-                    passes = 37u + bit;
-                }
-            }
-        }
-    }
-
-    groups = (passes - 1u) / 3u;
-    *raw_passes = passes;
-    *placeholder_groups = groups;
-    *active_passes = passes - groups * 3u;
-    if (*active_passes == 0u || *active_passes > 3u) return EXR_ERROR_CORRUPT;
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_packet_read_pass_lengths(exr_jph_bitreader *br,
-                                            uint32_t active_passes,
-                                            uint32_t placeholder_groups,
-                                            uint32_t lengths[2]) {
-    uint32_t bit = 1, lblock = 3, nbits, v;
-    exr_result rc;
-    if (!br || !lengths) return EXR_ERROR_INVALID_ARGUMENT;
-    if (active_passes == 0u || active_passes > 3u)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    lengths[0] = 0;
-    lengths[1] = 0;
-
-    while (bit) {
-        rc = exr_jph_bitreader_read(br, 1, &bit);
-        if (rc != EXR_SUCCESS) return rc;
-        if (bit) {
-            lblock++;
-            if (lblock > 32u) return EXR_ERROR_CORRUPT;
-        }
-    }
-
-    nbits = lblock + jph_bit_length_u32(placeholder_groups + 1u) - 1u;
-    if (nbits > 32u) return EXR_ERROR_CORRUPT;
-    rc = exr_jph_bitreader_read(br, nbits, &v);
-    if (rc != EXR_SUCCESS) return rc;
-    if (v < 2u || v >= 65535u) return EXR_ERROR_CORRUPT;
-    lengths[0] = v;
-
-    if (active_passes > 1u) {
-        nbits = lblock + (active_passes > 2u ? 1u : 0u);
-        if (nbits > 32u) return EXR_ERROR_CORRUPT;
-        rc = exr_jph_bitreader_read(br, nbits, &v);
-        if (rc != EXR_SUCCESS) return rc;
-        if (v >= 2047u) return EXR_ERROR_CORRUPT;
-        lengths[1] = v;
-    }
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_tag_tree_init(const exr_allocator *a,
-                                 exr_jph_tag_tree *tree, uint32_t width,
-                                 uint32_t height) {
-    uint32_t w = width, h = height, level = 0;
-    size_t total = 0;
-    if (!tree) return EXR_ERROR_INVALID_ARGUMENT;
-    if (!a) a = exr_default_allocator();
-    memset(tree, 0, sizeof(*tree));
-    if (width == 0 || height == 0) return EXR_ERROR_INVALID_ARGUMENT;
-    while (1) {
-        size_t nodes;
-        if (level >= EXR_JPH_TAGTREE_MAX_LEVELS) return EXR_ERROR_CORRUPT;
-        tree->width[level] = w;
-        tree->height[level] = h;
-        tree->offset[level] = total;
-        if (exr_mul_ovf((size_t)w, (size_t)h, &nodes) ||
-            exr_add_ovf(total, nodes, &total))
-            return EXR_ERROR_CORRUPT;
-        level++;
-        if (w == 1u && h == 1u) break;
-        w = (w + 1u) / 2u;
-        h = (h + 1u) / 2u;
-    }
-    tree->num_levels = level;
-    tree->node_count = total;
-    tree->value = (uint32_t *)exr_calloc(a, total, sizeof(uint32_t));
-    tree->known = (uint8_t *)exr_calloc(a, total, 1);
-    if (!tree->value || !tree->known) {
-        exr_jph_tag_tree_free(a, tree);
-        return EXR_ERROR_OUT_OF_MEMORY;
-    }
-    return EXR_SUCCESS;
-}
-
-void exr_jph_tag_tree_free(const exr_allocator *a, exr_jph_tag_tree *tree) {
-    if (!tree) return;
-    if (!a) a = exr_default_allocator();
-    exr_free(a, tree->value);
-    exr_free(a, tree->known);
-    memset(tree, 0, sizeof(*tree));
-}
-
-exr_result exr_jph_tag_tree_decode(exr_jph_tag_tree *tree,
-                                   exr_jph_bitreader *br, uint32_t leaf_x,
-                                   uint32_t leaf_y, uint32_t threshold,
-                                   uint32_t *out_value) {
-    uint32_t xs[EXR_JPH_TAGTREE_MAX_LEVELS];
-    uint32_t ys[EXR_JPH_TAGTREE_MAX_LEVELS];
-    uint32_t level, low = 0;
-    if (!tree || !br || !out_value || !tree->value || !tree->known)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if (tree->num_levels == 0 || leaf_x >= tree->width[0] ||
-        leaf_y >= tree->height[0])
-        return EXR_ERROR_INVALID_ARGUMENT;
-
-    xs[0] = leaf_x;
-    ys[0] = leaf_y;
-    for (level = 1; level < tree->num_levels; ++level) {
-        xs[level] = xs[level - 1u] >> 1u;
-        ys[level] = ys[level - 1u] >> 1u;
-    }
-
-    for (level = tree->num_levels; level > 0; --level) {
-        uint32_t li = level - 1u;
-        size_t idx = tree->offset[li] +
-                     (size_t)ys[li] * tree->width[li] + xs[li];
-        if (idx >= tree->node_count) return EXR_ERROR_CORRUPT;
-        if (tree->value[idx] < low) tree->value[idx] = low;
-        while (tree->value[idx] < threshold && !tree->known[idx]) {
-            uint32_t bit = 0;
-            exr_result rc = exr_jph_bitreader_read(br, 1, &bit);
-            if (rc != EXR_SUCCESS) return rc;
-            if (bit) tree->known[idx] = 1;
-            else tree->value[idx]++;
-        }
-        low = tree->value[idx];
-    }
-    *out_value = low;
-    return EXR_SUCCESS;
-}
-
-/* The packet parser has already checked the band and codeblock geometry, so
- * the leaf coordinates and tree storage are known-valid here.  Keeping this
- * private variant inline removes the public API validation and lets the
- * compiler fold the small path/index loops into the precinct traversal. */
-static inline exr_result jph_packet_tag_tree_decode_path(
-    exr_jph_tag_tree *tree, exr_jph_bitreader *br,
-    const size_t path[EXR_JPH_TAGTREE_MAX_LEVELS], uint32_t threshold,
-    uint32_t *out_value) {
-    uint32_t level, low = 0u;
-
-    for (level = tree->num_levels; level > 0u; --level) {
-        uint32_t li = level - 1u;
-        size_t idx = path[li];
-        if (tree->value[idx] < low) tree->value[idx] = low;
-        while (tree->value[idx] < threshold && !tree->known[idx]) {
-            uint32_t bit;
-            exr_result rc = jph_packet_read_bit(br, &bit);
-            if (rc != EXR_SUCCESS) return rc;
-            if (bit) tree->known[idx] = 1u;
-            else tree->value[idx]++;
-        }
-        low = tree->value[idx];
-    }
-    *out_value = low;
-    return EXR_SUCCESS;
-}
-
-static uint32_t jph_divceil_u32(uint32_t a, uint32_t b) {
-    return b ? (a / b + ((a % b) != 0)) : 0;
-}
-
-static uint32_t jph_ceil_div_pow2_u32(uint32_t v, uint32_t shift) {
-    while (shift--) v = (v + 1u) >> 1u;
-    return v;
-}
-
-static int64_t jph_floor_div_pow2(int64_t v, unsigned shift) {
-    int64_t d = (int64_t)1 << shift;
-    if (v >= 0) return v / d;
-    return -(((-v) + d - 1) / d);
-}
-
-static exr_result jph_i64_to_i32(int64_t v, int32_t *out) {
-    if (v < (int64_t)INT32_MIN || v > (int64_t)INT32_MAX)
-        return EXR_ERROR_CORRUPT;
-    *out = (int32_t)v;
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_inverse_rct_i32(int32_t *c0, int32_t *c1, int32_t *c2,
-                                   size_t count) {
-    size_t i = 0;
-    if ((!c0 || !c1 || !c2) && count) return EXR_ERROR_INVALID_ARGUMENT;
-#if defined(EXR_X86)
-    if (exr_cpu_caps() & EXR_SIMD_AVX2)
-        i = jph_inverse_rct_i32_avx2(c0, c1, c2, count);
-    else if (exr_cpu_caps() & EXR_SIMD_SSE2)
-        i = jph_inverse_rct_i32_sse2(c0, c1, c2, count);
-#endif
-    for (; i < count; ++i) {
-        int64_t y = c0[i];
-        int64_t db = c1[i];
-        int64_t dr = c2[i];
-        int64_t g = y - jph_floor_div_pow2(db + dr, 2);
-        int64_t r = dr + g;
-        int64_t b = db + g;
-        exr_result rc = jph_i64_to_i32(r, &c0[i]);
-        if (rc != EXR_SUCCESS) return rc;
-        rc = jph_i64_to_i32(g, &c1[i]);
-        if (rc != EXR_SUCCESS) return rc;
-        rc = jph_i64_to_i32(b, &c2[i]);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Scalar reference: if v<0, v = ~v - biasm1 (== -v-bias for bit_depth<=31). */
-void jph_nlt_type3_i32_scalar(int32_t *data, size_t count, int32_t biasm1) {
-    size_t i;
-    for (i = 0; i < count; ++i)
-        if (data[i] < 0) data[i] = ~data[i] - biasm1;
-}
-
-exr_result exr_jph_apply_nlt_type3_i32(int32_t *data, size_t count,
-                                       uint32_t bit_depth) {
-    size_t i;
-    int64_t bias;
-    if (!data && count) return EXR_ERROR_INVALID_ARGUMENT;
-    if (bit_depth == 0 || bit_depth > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    bias = ((int64_t)1 << (bit_depth - 1u)) + 1;
-    /* For bit_depth <= 31, -v-bias always lands in int32 (~v in [0,2^31-1],
-     * minus a non-negative bias-1), so it equals ~v-(bias-1) computed purely in
-     * int32 - no range check needed; dispatch to SIMD. */
-    if (bit_depth <= 31u) {
-        int32_t biasm1 = (int32_t)(bias - 1);
-#if defined(EXR_X86)
-        uint32_t caps = exr_cpu_caps();
-        if (caps & EXR_SIMD_AVX2) {
-            jph_nlt_type3_i32_avx2(data, count, biasm1);
-            return EXR_SUCCESS;
-        }
-        if (caps & EXR_SIMD_SSE2) {
-            jph_nlt_type3_i32_sse2(data, count, biasm1);
-            return EXR_SUCCESS;
-        }
-#elif defined(EXR_NEON)
-        jph_nlt_type3_i32_neon(data, count, biasm1);
-        return EXR_SUCCESS;
-#endif
-        jph_nlt_type3_i32_scalar(data, count, biasm1);
-        return EXR_SUCCESS;
-    }
-    /* bit_depth == 32 (not reached on the all-HALF int32 fast path). */
-    for (i = 0; i < count; ++i) {
-        int64_t v = data[i];
-        if (v < 0) {
-            exr_result rc = jph_i64_to_i32(-v - bias, &data[i]);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_inverse_53_i32(const int32_t *low, size_t low_count,
-                                  const int32_t *high, size_t high_count,
-                                  int32_t *out, size_t out_count) {
-    size_t i;
-    size_t expected_low = (out_count + 1u) / 2u;
-    size_t expected_high = out_count / 2u;
-
-    if (!out && out_count) return EXR_ERROR_INVALID_ARGUMENT;
-    if (low_count != expected_low || high_count != expected_high)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if ((!low && low_count) || (!high && high_count))
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if (out_count == 0) return EXR_SUCCESS;
-    if (high_count == 0) {
-        out[0] = low[0];
-        return EXR_SUCCESS;
-    }
-
-    for (i = 0; i < low_count; ++i) {
-        int64_t dl = high[i > 0 ? i - 1u : 0u];
-        int64_t dr = high[i < high_count ? i : high_count - 1u];
-        int64_t even = (int64_t)low[i] - jph_floor_div_pow2(dl + dr + 2, 2);
-        exr_result rc = jph_i64_to_i32(even, &out[2u * i]);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    for (i = 0; i < high_count; ++i) {
-        int64_t e0 = out[2u * i];
-        int64_t e1 = (i + 1u < low_count) ? out[2u * (i + 1u)] : e0;
-        int64_t odd = (int64_t)high[i] + jph_floor_div_pow2(e0 + e1, 1);
-        exr_result rc = jph_i64_to_i32(odd, &out[2u * i + 1u]);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Row-wise (column-parallel) vertical inverse reversible 5/3, int32. This is the
- * source of truth for the SIMD jph_inverse_53_vert_i32_avx2: it must stay
- * bit-identical. `temp` holds `lh` contiguous low-rows [0..lh) then `hh`
- * high-rows [lh..lh+hh), each `rw` wide (stride rw). The rh = lh+hh
- * reconstructed rows are written interleaved into `data` (stride `width`): even
- * output row 2i is the predict of low row i, odd output row 2i+1 the update of
- * high row i. Per column this is exactly exr_jph_inverse_53_i32; running it
- * row-wise over all columns avoids the strided gather/scatter (and the natural
- * SIMD axis is the column, so it vectorizes cleanly). Returns EXR_ERROR_CORRUPT
- * iff any reconstructed sample leaves int32 (matching the 1D kernel). */
-exr_result exr_jph_inverse_53_vert_i32(const int32_t *temp, size_t rw,
-                                       size_t lh, size_t hh,
-                                       int32_t *data, size_t width) {
-    size_t i, c;
-    if ((!temp || !data) && rw) return EXR_ERROR_INVALID_ARGUMENT;
-    if (lh == 0u) return EXR_SUCCESS; /* rh == 0; lh >= 1 whenever rh >= 1 */
-    if (hh == 0u) {                   /* rh == 1: copy low row 0 verbatim */
-        for (c = 0u; c < rw; ++c) data[c] = temp[c];
-        return EXR_SUCCESS;
-    }
-    /* Phase 1: even output rows -> data[2i]. */
-    for (i = 0u; i < lh; ++i) {
-        const int32_t *lo = temp + i * rw;
-        const int32_t *hL = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
-        const int32_t *hR = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
-        int32_t *dst = data + (2u * i) * width;
-        for (c = 0u; c < rw; ++c) {
-            int64_t e = (int64_t)lo[c] -
-                        jph_floor_div_pow2((int64_t)hL[c] + (int64_t)hR[c] + 2, 2);
-            exr_result rc = jph_i64_to_i32(e, &dst[c]);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-    /* Phase 2: odd output rows -> data[2i+1], reading even rows back from data.
-     * Every even of the whole plane has passed the int32 range check above, so
-     * each read-back equals its exact int64 value -- bit-identical to the 1D
-     * kernel, which likewise reads narrowed evens back for the update. */
-    for (i = 0u; i < hh; ++i) {
-        const int32_t *hi = temp + (lh + i) * rw;
-        const int32_t *e0p = data + (2u * i) * width;
-        const int32_t *e1p = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
-        int32_t *dst = data + (2u * i + 1u) * width;
-        for (c = 0u; c < rw; ++c) {
-            int64_t o = (int64_t)hi[c] +
-                        jph_floor_div_pow2((int64_t)e0p[c] + (int64_t)e1p[c], 1);
-            exr_result rc = jph_i64_to_i32(o, &dst[c]);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-static size_t jph_ceil_div_pow2_size(size_t v, unsigned shift) {
-    while (shift--) v = (v + 1u) / 2u;
-    return v;
-}
-
-typedef struct {
-    uint16_t *scratch;
-    size_t scratch_cap;
-    uint32_t *v_n32;
-    size_t v_n32_cap;
-    uint32_t *buf32;
-    size_t buf32_cap;
-    int32_t *inv53_temp32;
-    size_t inv53_temp32_cap;
-    int64_t *inv53_ev64;
-    size_t inv53_ev64_cap;
-    int64_t *inv53_od64;
-    size_t inv53_od64_cap;
-    uint64_t *magsgn_bits;
-    size_t magsgn_bits_cap;
-    uint64_t *sigprop_bits;
-    size_t sigprop_bits_cap;
-    uint16_t *scratch64;
-    size_t scratch64_cap;
-    uint64_t *v_n64;
-    size_t v_n64_cap;
-} JphDecodeWorkspace;
-
-typedef struct JphHtTables JphHtTables;
-
-typedef struct {
+typedef struct exr_jph_context_state {
     JphDecodeWorkspace decode_ws;
-    JphPlaneD *planes;
-    uint16_t planes_count;
-    int planes_i32;
-    int planes_valid;
-    JphPrecinctState *precincts;
-    size_t precincts_cap;
+    JphPlanes planes;
+    JphBuffer_precinct precincts;
     JphCodeblockList codeblocks;
     exr_jph_tag_tree inc_tree;
     exr_jph_tag_tree mmsb_tree;
-    JphPlane64 *enc_planes;
-    uint16_t enc_planes_count;
-    int enc_planes_i32;
+    JphPlanes enc_planes;
 } JphContextState;
 
-static exr_result jph_ws_reserve_raw(const exr_allocator *a, void **ptr,
-                                     size_t *cap, size_t count,
-                                     size_t elem_size);
-static void jph_free_component_planes(const exr_allocator *a,
-                                      JphPlaneD *planes, uint16_t num_planes);
-
-static exr_result jph_inverse_53_2d_i32_ws(const exr_allocator *a, int32_t *data,
-                                           size_t width, size_t height,
-                                           unsigned levels,
-                                           JphDecodeWorkspace *ws,
-                                           int bounded) {
-    unsigned level;
-    int use_simd = 0;
-#if !defined(EXR_X86)
-    /* `bounded` selects the int32 vs int64-intermediate AVX2 variant; the NEON
-     * and scalar paths use a single (always-safe) implementation. */
-    (void)bounded;
-#endif
-    if (!a) a = exr_default_allocator();
-    if (!data && width && height) return EXR_ERROR_INVALID_ARGUMENT;
-    if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
-#if defined(EXR_X86)
-    use_simd = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#elif defined(EXR_NEON)
-    use_simd = 1;
-#endif
-    if (ws) {
-        size_t max_temp_count, max_scratch_len;
-        exr_result rc;
-        if (exr_mul_ovf(width, height, &max_temp_count))
-            return EXR_ERROR_CORRUPT;
-        max_scratch_len = width > height ? width : height;
-        rc = jph_ws_reserve_raw(a, (void **)&ws->inv53_temp32,
-                                &ws->inv53_temp32_cap, max_temp_count,
-                                sizeof(int32_t));
-        if (rc != EXR_SUCCESS) return rc;
-        if (use_simd) {
-            rc = jph_ws_reserve_raw(a, (void **)&ws->inv53_ev64,
-                                    &ws->inv53_ev64_cap, max_scratch_len,
-                                    sizeof(int64_t));
-            if (rc != EXR_SUCCESS) return rc;
-            rc = jph_ws_reserve_raw(a, (void **)&ws->inv53_od64,
-                                    &ws->inv53_od64_cap, max_scratch_len,
-                                    sizeof(int64_t));
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-
-    for (level = levels; level > 0; --level) {
-        size_t rw = jph_ceil_div_pow2_size(width, level - 1u);
-        size_t rh = jph_ceil_div_pow2_size(height, level - 1u);
-        size_t lw = (rw + 1u) / 2u, hw = rw / 2u;
-        size_t lh = (rh + 1u) / 2u, hh = rh / 2u;
-        size_t temp_count, temp_bytes, scratch_len, sb64;
-        int32_t *temp = NULL;
-        int64_t *ev = NULL, *od = NULL; /* SIMD 1D row-pass scratch */
-        size_t y;
-        exr_result rc = EXR_SUCCESS;
-
-        if (rw == 0 || rh == 0) return EXR_ERROR_CORRUPT;
-        if (exr_mul_ovf(rw, rh, &temp_count) ||
-            exr_mul_ovf(temp_count, sizeof(int32_t), &temp_bytes))
-            return EXR_ERROR_CORRUPT;
-        scratch_len = rw > rh ? rw : rh;
-        if (exr_mul_ovf(scratch_len, sizeof(int64_t), &sb64))
-            return EXR_ERROR_CORRUPT;
-
-        if (ws) {
-            temp = ws->inv53_temp32;
-            if (use_simd) {
-                ev = ws->inv53_ev64;
-                od = ws->inv53_od64;
-            }
-        } else {
-            temp = (int32_t *)exr_malloc(a, temp_bytes);
-            if (use_simd) {
-                ev = (int64_t *)exr_malloc(a, sb64);
-                od = (int64_t *)exr_malloc(a, sb64);
-            }
-        }
-        if (!temp || (use_simd && (!ev || !od))) {
-            if (!ws) {
-                exr_free(a, temp);
-                exr_free(a, ev);
-                exr_free(a, od);
-            }
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-
-        /* Horizontal (row) pass: each row is contiguous low|high. */
-#if defined(EXR_X86)
-        if (use_simd && bounded) {
-            rc = jph_inverse_53_i32_bounded_rows_avx2(
-                data, width, rw, rh, temp, (int32_t *)(void *)ev,
-                (int32_t *)(void *)od);
-        } else
-#endif
-        for (y = 0; y < rh; ++y) {
-            const int32_t *row = data + y * width;
-#if defined(EXR_X86)
-            if (use_simd) {
-                if (bounded)
-                    rc = jph_inverse_53_i32_bounded_fast_avx2(
-                        row, lw, row + lw, hw, temp + y * rw, rw,
-                        (int32_t *)(void *)ev, (int32_t *)(void *)od);
-                else
-                    rc = jph_inverse_53_i32_avx2(row, lw, row + lw, hw,
-                                                 temp + y * rw, rw, ev, od);
-            }
-            else
-#elif defined(EXR_NEON)
-            if (use_simd)
-                rc = jph_inverse_53_i32_neon(row, lw, row + lw, hw,
-                                             temp + y * rw, rw, ev, od);
-            else
-#endif
-                rc = exr_jph_inverse_53_i32(row, lw, row + lw, hw,
-                                            temp + y * rw, rw);
-            if (rc != EXR_SUCCESS) goto done_level;
-        }
-        /* Vertical (column) pass, row-wise across all columns -- no gather/
-         * scatter. temp's lh low-rows / hh high-rows -> interleaved data rows. */
-#if defined(EXR_X86)
-        if (use_simd) {
-            if (bounded)
-                rc = jph_inverse_53_vert_i32_bounded_avx2(temp, rw, lh, hh,
-                                                          data, width);
-            else
-                rc = jph_inverse_53_vert_i32_avx2(temp, rw, lh, hh, data,
-                                                  width);
-        }
-        else
-#elif defined(EXR_NEON)
-        if (use_simd)
-            rc = jph_inverse_53_vert_i32_neon(temp, rw, lh, hh, data, width);
-        else
-#endif
-            rc = exr_jph_inverse_53_vert_i32(temp, rw, lh, hh, data, width);
-
-done_level:
-        if (!ws) {
-            exr_free(a, temp);
-            exr_free(a, ev);
-            exr_free(a, od);
-        }
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
+/* Convert the legacy codec context's borrowed fields at the boundary. */
+__unsafe static const exr_allocator *_Static jph_default_allocator(void) {
+    static const exr_allocator empty = {0};
+    const exr_allocator *a = exr_default_allocator();
+    return a ? a : &empty;
 }
 
-exr_result exr_jph_inverse_53_2d_i32(const exr_allocator *a, int32_t *data,
-                                     size_t width, size_t height,
-                                     unsigned levels) {
-    return jph_inverse_53_2d_i32_ws(a, data, width, height, levels, NULL, 0);
+__unsafe static const exr_allocator *jph_allocator(const exr_codec_ctx *ctx) {
+    return ctx->alloc ? ctx->alloc : jph_default_allocator();
 }
 
-/* ---- int64 decode variants -----------------------------------------------
- * These mirror the exported i32 transforms above but keep full int64 width so
- * that >=32-bit-precision components (whose reversible-wavelet coefficients can
- * exceed int32) decode losslessly. The final samples fit in 16/32 bits and are
- * narrowed back to int32 at store time. */
-EXR_NO_SANITIZE_SIO
-exr_result jph_inverse_53_i64(const int64_t *low, size_t low_count,
-                              const int64_t *high, size_t high_count,
-                              int64_t *out, size_t out_count) {
-    size_t i;
-    size_t expected_low = (out_count + 1u) / 2u;
-    size_t expected_high = out_count / 2u;
-    if (!out && out_count) return EXR_ERROR_INVALID_ARGUMENT;
-    if (low_count != expected_low || high_count != expected_high)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if ((!low && low_count) || (!high && high_count))
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if (out_count == 0) return EXR_SUCCESS;
-    if (high_count == 0) {
-        out[0] = low[0];
-        return EXR_SUCCESS;
-    }
-    for (i = 0; i < low_count; ++i) {
-        int64_t dl = high[i > 0 ? i - 1u : 0u];
-        int64_t dr = high[i < high_count ? i : high_count - 1u];
-        out[2u * i] = low[i] - jph_floor_div_pow2(dl + dr + 2, 2);
-    }
-    for (i = 0; i < high_count; ++i) {
-        int64_t e0 = out[2u * i];
-        int64_t e1 = (i + 1u < low_count) ? out[2u * (i + 1u)] : e0;
-        out[2u * i + 1u] = high[i] + jph_floor_div_pow2(e0 + e1, 1);
-    }
-    return EXR_SUCCESS;
+static const exr_allocator *jph_cached_allocator(const exr_context *ctx) {
+    return &ctx->alloc;
 }
 
-/* Row-wise (column-parallel) vertical inverse 5/3, int64. Source of truth for
- * jph_inverse_53_vert_i64_avx2. Mirrors exr_jph_inverse_53_vert_i32 but stays
- * full int64 (no narrowing / range check): `temp` holds lh low-rows then hh
- * high-rows (stride rw); writes the rh interleaved rows into `data` (stride
- * width). Per column this is exactly jph_inverse_53_i64. */
-EXR_NO_SANITIZE_SIO
-exr_result jph_inverse_53_vert_i64(const int64_t *temp, size_t rw,
-                                   size_t lh, size_t hh,
-                                   int64_t *data, size_t width) {
-    size_t i, c;
-    if (lh == 0u) return EXR_SUCCESS;
-    if (hh == 0u) { /* rh == 1: copy low row 0 */
-        for (c = 0u; c < rw; ++c) data[c] = temp[c];
-        return EXR_SUCCESS;
-    }
-    /* Phase 1: even rows -> data[2i]. */
-    for (i = 0u; i < lh; ++i) {
-        const int64_t *lo = temp + i * rw;
-        const int64_t *hL = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
-        const int64_t *hR = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
-        int64_t *dst = data + (2u * i) * width;
-        for (c = 0u; c < rw; ++c)
-            dst[c] = lo[c] - jph_floor_div_pow2(hL[c] + hR[c] + 2, 2);
-    }
-    /* Phase 2: odd rows -> data[2i+1], reading even rows back from data. */
-    for (i = 0u; i < hh; ++i) {
-        const int64_t *hi = temp + (lh + i) * rw;
-        const int64_t *e0p = data + (2u * i) * width;
-        const int64_t *e1p = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
-        int64_t *dst = data + (2u * i + 1u) * width;
-        for (c = 0u; c < rw; ++c)
-            dst[c] = hi[c] + jph_floor_div_pow2(e0p[c] + e1p[c], 1);
-    }
-    return EXR_SUCCESS;
+__unsafe static exr_context *_Nullable jph_codec_context(const exr_codec_ctx *ctx) {
+    return ctx->context;
 }
 
-static exr_result jph_inverse_53_2d_i64(const exr_allocator *a, int64_t *data,
-                                        size_t width, size_t height,
-                                        unsigned levels) {
-    unsigned level;
-    int use_simd = 0;
-    if (!a) a = exr_default_allocator();
-    if (!data && width && height) return EXR_ERROR_INVALID_ARGUMENT;
-    if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
-#if defined(EXR_X86)
-    use_simd = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#elif defined(EXR_NEON)
-    use_simd = 1;
-#endif
-
-    for (level = levels; level > 0; --level) {
-        size_t rw = jph_ceil_div_pow2_size(width, level - 1u);
-        size_t rh = jph_ceil_div_pow2_size(height, level - 1u);
-        size_t lw = (rw + 1u) / 2u, hw = rw / 2u;
-        size_t lh = (rh + 1u) / 2u, hh = rh / 2u;
-        size_t temp_count, temp_bytes, scratch_len, scratch_bytes;
-        int64_t *temp = NULL, *ev = NULL, *od = NULL;
-        size_t y;
-        exr_result rc = EXR_SUCCESS;
-
-        if (rw == 0 || rh == 0) return EXR_ERROR_CORRUPT;
-        if (exr_mul_ovf(rw, rh, &temp_count) ||
-            exr_mul_ovf(temp_count, sizeof(int64_t), &temp_bytes))
-            return EXR_ERROR_CORRUPT;
-        scratch_len = rw > rh ? rw : rh;
-        if (exr_mul_ovf(scratch_len, sizeof(int64_t), &scratch_bytes))
-            return EXR_ERROR_CORRUPT;
-
-        temp = (int64_t *)exr_malloc(a, temp_bytes);
-        if (use_simd) {
-            ev = (int64_t *)exr_malloc(a, scratch_bytes);
-            od = (int64_t *)exr_malloc(a, scratch_bytes);
-        }
-        if (!temp || (use_simd && (!ev || !od))) {
-            exr_free(a, temp); exr_free(a, ev); exr_free(a, od);
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-
-        /* Horizontal (row) pass: each row is contiguous low|high. */
-        for (y = 0; y < rh; ++y) {
-            const int64_t *row = data + y * width;
-#if defined(EXR_X86)
-            if (use_simd)
-                rc = jph_inverse_53_i64_avx2(row, lw, row + lw, hw,
-                                             temp + y * rw, rw, ev, od);
-            else
-#elif defined(EXR_NEON)
-            if (use_simd)
-                rc = jph_inverse_53_i64_neon(row, lw, row + lw, hw,
-                                             temp + y * rw, rw, ev, od);
-            else
-#endif
-                rc = jph_inverse_53_i64(row, lw, row + lw, hw, temp + y * rw, rw);
-            if (rc != EXR_SUCCESS) goto done_level64;
-        }
-        /* Vertical (column) pass, row-wise across all columns -- no gather. */
-#if defined(EXR_X86)
-        if (use_simd)
-            rc = jph_inverse_53_vert_i64_avx2(temp, rw, lh, hh, data, width);
-        else
-#elif defined(EXR_NEON)
-        if (use_simd)
-            rc = jph_inverse_53_vert_i64_neon(temp, rw, lh, hh, data, width);
-        else
-#endif
-            rc = jph_inverse_53_vert_i64(temp, rw, lh, hh, data, width);
-
-done_level64:
-        exr_free(a, temp);
-        exr_free(a, ev);
-        exr_free(a, od);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
+__unsafe static const exr_channel *_Nullable __counted_by_or_null(count)
+jph_channels(const exr_codec_ctx *ctx, size_t count) {
+    if (ctx->num_channels < 0 || (size_t)ctx->num_channels != count) return NULL;
+    return ctx->channels;
 }
 
-static exr_result jph_inverse_rct_i64(int64_t *c0, int64_t *c1, int64_t *c2,
-                                      size_t count) {
-    size_t i;
-    if ((!c0 || !c1 || !c2) && count) return EXR_ERROR_INVALID_ARGUMENT;
-    for (i = 0; i < count; ++i) {
-        int64_t y = c0[i];
-        int64_t db = c1[i];
-        int64_t dr = c2[i];
-        int64_t g = y - jph_floor_div_pow2(db + dr, 2);
-        c0[i] = dr + g; /* r */
-        c1[i] = g;      /* g */
-        c2[i] = db + g; /* b */
-    }
-    return EXR_SUCCESS;
+__unsafe static int jph_add_ovf(size_t a, size_t b, size_t *sum) {
+    return exr_add_ovf(a, b, sum);
 }
 
-/* Scalar reference (source of truth) for the NLT type-3 involution. */
-void jph_nlt_type3_i64_scalar(int64_t *data, size_t count, int64_t bias) {
-    size_t i;
-    for (i = 0; i < count; ++i) {
-        if (data[i] < 0) data[i] = -data[i] - bias;
-    }
+__unsafe static int jph_mul_ovf(size_t a, size_t b, size_t *product) {
+    return exr_mul_ovf(a, b, product);
 }
 
-static exr_result jph_apply_nlt_type3_i64(int64_t *data, size_t count,
-                                          uint32_t bit_depth) {
-    int64_t bias;
-    if (!data && count) return EXR_ERROR_INVALID_ARGUMENT;
-    if (bit_depth == 0 || bit_depth > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    bias = ((int64_t)1 << (bit_depth - 1u)) + 1;
-#if defined(EXR_X86)
-    {
-        uint32_t caps = exr_cpu_caps();
-        if (caps & EXR_SIMD_AVX2) {
-            jph_nlt_type3_i64_avx2(data, count, bias);
-            return EXR_SUCCESS;
-        }
-        if (caps & EXR_SIMD_SSE2) {
-            jph_nlt_type3_i64_sse2(data, count, bias);
-            return EXR_SUCCESS;
-        }
-    }
-#elif defined(EXR_NEON)
-    jph_nlt_type3_i64_neon(data, count, bias);
-    return EXR_SUCCESS;
-#endif
-    jph_nlt_type3_i64_scalar(data, count, bias);
-    return EXR_SUCCESS;
+__unsafe static exr_result jph_uncompressed_size(
+    const exr_channel *__counted_by(count) channels, int32_t count,
+    JphPixelWindow window, size_t *size) {
+    return exr_block_uncompressed_size(channels, count, window.x, window.y,
+                                       window.width, window.lines, size);
 }
 
 static exr_result jph_validate_siz_component(const exr_codec_ctx *ctx,
                                              const JphProfile *jp,
-                                             const uint16_t *map,
+                                             const uint16_t *__counted_by(map_count) map, size_t map_count,
                                              uint16_t c) {
     const exr_channel *ch;
+    const JphComponent *components = jp->components;
+    if (!components || c >= jp->csiz || c >= map_count) return EXR_ERROR_CORRUPT;
     uint16_t file_c = map[c];
-    uint32_t bit_depth = (uint32_t)(jp->ssiz[c] & 0x7fu) + 1u;
-    int is_signed = (jp->ssiz[c] & 0x80u) != 0;
+    uint32_t bit_depth = (uint32_t)(components[c].ssiz & 0x7fu) + 1u;
+    int is_signed = (components[c].ssiz & 0x80u) != 0;
     uint32_t want_bits, want_signed, recon_w, recon_h;
 
-    if (file_c >= (uint16_t)ctx->num_channels) return EXR_ERROR_CORRUPT;
-    ch = &ctx->channels[file_c];
+    const exr_channel *channels = jph_channels(ctx, map_count);
+    if (!channels || file_c >= map_count) return EXR_ERROR_CORRUPT;
+    ch = &channels[file_c];
     want_bits = (ch->pixel_type == EXR_PIXEL_HALF) ? 16u : 32u;
     want_signed = (ch->pixel_type == EXR_PIXEL_UINT) ? 0u : 1u;
     if (bit_depth != want_bits || (uint32_t)is_signed != want_signed)
         return EXR_ERROR_UNSUPPORTED;
-    if (jp->xrsiz[c] == 0 || jp->yrsiz[c] == 0) return EXR_ERROR_CORRUPT;
-    if ((int32_t)jp->xrsiz[c] != ch->x_sampling ||
-        (int32_t)jp->yrsiz[c] != ch->y_sampling)
+    if (components[c].xrsiz == 0 || components[c].yrsiz == 0) return EXR_ERROR_CORRUPT;
+    if ((int32_t)components[c].xrsiz != ch->x_sampling ||
+        (int32_t)components[c].yrsiz != ch->y_sampling)
         return EXR_ERROR_UNSUPPORTED;
 
-    recon_w = jph_divceil_u32(jp->xsiz, jp->xrsiz[c]) -
-              jph_divceil_u32(jp->xosiz, jp->xrsiz[c]);
-    recon_h = jph_divceil_u32(jp->ysiz, jp->yrsiz[c]) -
-              jph_divceil_u32(jp->yosiz, jp->yrsiz[c]);
+    recon_w = jph_divceil_u32(jp->xsiz, components[c].xrsiz) -
+              jph_divceil_u32(jp->xosiz, components[c].xrsiz);
+    recon_h = jph_divceil_u32(jp->ysiz, components[c].yrsiz) -
+              jph_divceil_u32(jp->yosiz, components[c].yrsiz);
     {
         int32_t chunk_w = exr_num_samples(ctx->x,
-                                           ctx->x + ctx->width - 1,
+                                           (int64_t)ctx->x + ctx->width - 1,
                                            ch->x_sampling);
         int32_t chunk_h = exr_num_samples(ctx->y,
-                                           ctx->y + ctx->num_lines - 1,
+                                           (int64_t)ctx->y + ctx->num_lines - 1,
                                            ch->y_sampling);
         if (chunk_w < 0 || chunk_h < 0) return EXR_ERROR_CORRUPT;
         if ((int32_t)recon_w != chunk_w || (int32_t)recon_h != chunk_h)
@@ -1366,482 +139,7 @@ static exr_result jph_validate_siz_component(const exr_codec_ctx *ctx,
     return EXR_SUCCESS;
 }
 
-static exr_result jph_parse_siz(const exr_allocator *a, JphReader *r,
-                                JphProfile *jp) {
-    uint16_t len, csiz;
-    size_t i, remain;
 
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len < 38) return EXR_ERROR_CORRUPT;
-    if ((size_t)(r->end - r->p) < (size_t)(len - 2)) return EXR_ERROR_CORRUPT;
-    remain = (size_t)(len - 2);
-
-    if (remain < 36) return EXR_ERROR_CORRUPT;
-    jp->rsiz = jph_be16(r->p); r->p += 2;
-    jp->xsiz = jph_be32(r->p); r->p += 4;
-    jp->ysiz = jph_be32(r->p); r->p += 4;
-    jp->xosiz = jph_be32(r->p); r->p += 4;
-    jp->yosiz = jph_be32(r->p); r->p += 4;
-    jp->xtsiz = jph_be32(r->p); r->p += 4;
-    jp->ytsiz = jph_be32(r->p); r->p += 4;
-    jp->xtosiz = jph_be32(r->p); r->p += 4;
-    jp->ytosiz = jph_be32(r->p); r->p += 4;
-    csiz = jph_be16(r->p); r->p += 2;
-    remain -= 36;
-
-    if (csiz == 0) return EXR_ERROR_CORRUPT;
-    if (remain != (size_t)csiz * 3u) return EXR_ERROR_CORRUPT;
-    jp->ssiz = (uint8_t *)exr_malloc(a, csiz ? csiz : 1);
-    jp->xrsiz = (uint8_t *)exr_malloc(a, csiz ? csiz : 1);
-    jp->yrsiz = (uint8_t *)exr_malloc(a, csiz ? csiz : 1);
-    jp->nlt_type = (uint8_t *)exr_calloc(a, csiz ? csiz : 1, 1);
-    jp->qcc_exp = (uint8_t (*)[16])exr_calloc(a, csiz ? csiz : 1, 16);
-    jp->qcc_count = (uint8_t *)exr_calloc(a, csiz ? csiz : 1, 1);
-    jp->qcc_guard_bits = (uint8_t *)exr_calloc(a, csiz ? csiz : 1, 1);
-    if (!jp->ssiz || !jp->xrsiz || !jp->yrsiz || !jp->nlt_type ||
-        !jp->qcc_exp || !jp->qcc_count || !jp->qcc_guard_bits)
-        return EXR_ERROR_OUT_OF_MEMORY;
-    for (i = 0; i < csiz; ++i) {
-        jp->ssiz[i] = r->p[0];
-        jp->xrsiz[i] = r->p[1];
-        jp->yrsiz[i] = r->p[2];
-        r->p += 3;
-    }
-    jp->csiz = csiz;
-    jp->saw_siz = 1;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_cap(JphReader *r, JphProfile *jp) {
-    uint16_t len;
-    uint32_t pcap;
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len < 6 || ((len - 6u) & 1u)) return EXR_ERROR_CORRUPT;
-    if ((size_t)(r->end - r->p) < (size_t)(len - 2)) return EXR_ERROR_CORRUPT;
-    pcap = jph_be32(r->p);
-    if ((pcap & 0x00020000u) == 0) return EXR_ERROR_UNSUPPORTED;
-    r->p += (size_t)(len - 2);
-    jp->saw_cap = 1;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_cod(JphReader *r, JphProfile *jp) {
-    uint16_t len, layers;
-    uint8_t scod, prog, mc, ndecomp, bw, bh, style, wavelet;
-
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if ((size_t)(r->end - r->p) < (size_t)(len - 2)) return EXR_ERROR_CORRUPT;
-    if (len < 12) return EXR_ERROR_CORRUPT;
-    scod = r->p[0];
-    prog = r->p[1];
-    layers = jph_be16(r->p + 2);
-    mc = r->p[4];
-    ndecomp = r->p[5];
-    bw = r->p[6];
-    bh = r->p[7];
-    style = r->p[8];
-    wavelet = r->p[9];
-    r->p += 10;
-    if (len != (uint16_t)(12u + ((scod & 1u) ? (1u + ndecomp) : 0u)))
-        return EXR_ERROR_CORRUPT;
-    if (scod != 0u) return EXR_ERROR_UNSUPPORTED;
-    if (prog != 2u || layers != 1u) return EXR_ERROR_UNSUPPORTED;
-    if (!(mc == 0u || mc == 1u)) return EXR_ERROR_UNSUPPORTED;
-    if (ndecomp != 5u || bw != 5u || bh != 3u) return EXR_ERROR_UNSUPPORTED;
-    if (style != 0x40u || wavelet != 1u) return EXR_ERROR_UNSUPPORTED;
-    jp->num_decomps = ndecomp;
-    jp->mc_trans = mc;
-    jp->saw_cod = 1;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_quant(JphReader *r, JphProfile *jp, int is_qcc) {
-    uint16_t len, comp_idx = 0;
-    size_t payload, comp_bytes = 0, pos;
-    uint8_t sq;
-
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len < (is_qcc ? 4u : 3u)) return EXR_ERROR_CORRUPT;
-    if ((size_t)(r->end - r->p) < (size_t)(len - 2)) return EXR_ERROR_CORRUPT;
-    payload = (size_t)(len - 2);
-    if (is_qcc) {
-        if (!jp->saw_siz) return EXR_ERROR_CORRUPT;
-        comp_bytes = (jp->csiz < 257u) ? 1u : 2u;
-        if (payload < comp_bytes + 1u) return EXR_ERROR_CORRUPT;
-        comp_idx = comp_bytes == 1u ? (uint16_t)r->p[0] : jph_be16(r->p);
-        if (comp_idx >= jp->csiz) return EXR_ERROR_CORRUPT;
-        r->p += comp_bytes;
-        payload -= comp_bytes;
-        jp->saw_qcc = 1;
-    }
-    sq = r->p[0];
-    r->p++;
-    payload--;
-    if ((sq & 0x1fu) != 0u) return EXR_ERROR_UNSUPPORTED;
-    if ((sq >> 5) > 7u) return EXR_ERROR_CORRUPT;
-    pos = 0;
-    while (pos < payload) {
-        uint8_t sp = r->p[pos];
-        uint8_t expn = (uint8_t)(sp >> 3);
-        if (expn == 0) return EXR_ERROR_CORRUPT;
-        pos++;
-    }
-    if (payload == 0 || payload > sizeof(jp->qcd_exp))
-        return EXR_ERROR_CORRUPT;
-    if (is_qcc) {
-        if (!jp->qcc_exp || !jp->qcc_count || !jp->qcc_guard_bits)
-            return EXR_ERROR_CORRUPT;
-        memcpy(jp->qcc_exp[comp_idx], r->p, payload);
-        jp->qcc_count[comp_idx] = (uint8_t)payload;
-        jp->qcc_guard_bits[comp_idx] = (uint8_t)(sq >> 5);
-    } else {
-        memcpy(jp->qcd_exp, r->p, payload);
-        jp->qcd_count = (uint8_t)payload;
-        jp->qcd_guard_bits = (uint8_t)(sq >> 5);
-    }
-    r->p += payload;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_nlt(JphReader *r, const JphProfile *jp) {
-    uint16_t len, comp;
-    uint8_t bd, type;
-    uint32_t bit_depth;
-    int is_signed;
-    uint16_t i;
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len != 6u) return EXR_ERROR_UNSUPPORTED;
-    if ((size_t)(r->end - r->p) < 4) return EXR_ERROR_CORRUPT;
-    comp = jph_be16(r->p);
-    bd = r->p[2];
-    type = r->p[3];
-    r->p += 4;
-    if (!(type == 0u || type == 3u)) return EXR_ERROR_UNSUPPORTED;
-    if (comp != 0xffffu && (!jp->saw_siz || comp >= jp->csiz))
-        return EXR_ERROR_CORRUPT;
-    if (!jp->saw_siz || !jp->nlt_type) return EXR_ERROR_CORRUPT;
-    bit_depth = (uint32_t)(bd & 0x7fu) + 1u;
-    is_signed = (bd & 0x80u) != 0;
-    if (comp == 0xffffu) {
-        for (i = 0; i < jp->csiz; ++i) {
-            uint32_t siz_bits = (uint32_t)(jp->ssiz[i] & 0x7fu) + 1u;
-            int siz_signed = (jp->ssiz[i] & 0x80u) != 0;
-            if (bit_depth != siz_bits || is_signed != siz_signed)
-                return EXR_ERROR_UNSUPPORTED;
-            if (type == 3u && !is_signed) return EXR_ERROR_UNSUPPORTED;
-            jp->nlt_type[i] = type;
-        }
-    } else {
-        uint32_t siz_bits = (uint32_t)(jp->ssiz[comp] & 0x7fu) + 1u;
-        int siz_signed = (jp->ssiz[comp] & 0x80u) != 0;
-        if (bit_depth != siz_bits || is_signed != siz_signed)
-            return EXR_ERROR_UNSUPPORTED;
-        if (type == 3u && !is_signed) return EXR_ERROR_UNSUPPORTED;
-        jp->nlt_type[comp] = type;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_sot(JphReader *r, JphProfile *jp) {
-    uint16_t len, isot;
-    uint32_t psot;
-    uint8_t tpsot, tnsot;
-    if (!jph_read_be16(r, &len)) return EXR_ERROR_CORRUPT;
-    if (len != 10u) return EXR_ERROR_CORRUPT;
-    if (!jph_read_be16(r, &isot) || !jph_read_be32(r, &psot) ||
-        !jph_read_u8(r, &tpsot) || !jph_read_u8(r, &tnsot))
-        return EXR_ERROR_CORRUPT;
-    if (isot != 0u || tpsot != 0u || tnsot > 1u) return EXR_ERROR_UNSUPPORTED;
-    if (psot != 0u && psot < 14u) return EXR_ERROR_CORRUPT;
-    jp->psot = psot;
-    jp->saw_sot = 1;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_finish_tile_payload(JphReader *r, JphProfile *jp) {
-    const uint8_t *payload_start = r->p;
-    const uint8_t *payload_end = NULL;
-    JphReader er;
-    uint16_t marker = 0u;
-
-    if (jp->psot != 0u) {
-        const uint8_t *tile_end;
-        if (!jp->sot_start) return EXR_ERROR_CORRUPT;
-        if ((size_t)(r->end - jp->sot_start) < (size_t)jp->psot)
-            return EXR_ERROR_CORRUPT;
-        tile_end = jp->sot_start + jp->psot;
-        if (tile_end < payload_start) return EXR_ERROR_CORRUPT;
-        jp->tile_data = payload_start;
-        jp->tile_data_size = (size_t)(tile_end - payload_start);
-        r->p = tile_end;
-        er = *r;
-        if (jph_next_marker(&er, &marker) != EXR_SUCCESS)
-            return EXR_ERROR_CORRUPT;
-        if (marker != JPH_MARK_EOC) return EXR_ERROR_UNSUPPORTED;
-        r->p = er.p;
-    } else {
-        exr_result rc;
-        er = *r;
-        rc = jph_find_eoc(&er, &payload_end);
-        if (rc != EXR_SUCCESS) return rc;
-        if (!payload_end || payload_end < payload_start) return EXR_ERROR_CORRUPT;
-        jp->tile_data = payload_start;
-        jp->tile_data_size = (size_t)(payload_end - payload_start);
-        r->p = er.p;
-    }
-    if (jp->tile_data_size == 0) return EXR_ERROR_CORRUPT;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_bitreader_terminate_packet(exr_jph_bitreader *br) {
-    exr_jph_bitreader_align(br);
-    if (br->prev_ff) {
-        uint8_t byte;
-        if (!br->p || br->p >= br->end) return EXR_ERROR_CORRUPT;
-        byte = *br->p++;
-        if (byte & 0x80u) return EXR_ERROR_CORRUPT;
-        br->prev_ff = 0;
-    }
-    br->bits = 0;
-    br->bit_count = 0;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_codeblock_list_append(const exr_allocator *a,
-                                            JphCodeblockList *list,
-                                            JphCodeblockSeg seg) {
-    JphCodeblockSeg *new_items;
-    size_t new_cap, new_bytes, old_bytes;
-    if (!a || !list) return EXR_ERROR_INVALID_ARGUMENT;
-    if (list->count == list->cap) {
-        if (list->cap > (SIZE_MAX / 2u)) return EXR_ERROR_CORRUPT;
-        new_cap = list->cap ? list->cap * 2u : 16u;
-        if (exr_mul_ovf(new_cap, sizeof(*new_items), &new_bytes))
-            return EXR_ERROR_CORRUPT;
-        new_items = (JphCodeblockSeg *)exr_malloc(a, new_bytes);
-        if (!new_items) return EXR_ERROR_OUT_OF_MEMORY;
-        if (list->items) {
-            if (exr_mul_ovf(list->count, sizeof(*list->items), &old_bytes)) {
-                exr_free(a, new_items);
-                return EXR_ERROR_CORRUPT;
-            }
-            memcpy(new_items, list->items, old_bytes);
-            exr_free(a, list->items);
-        }
-        list->items = new_items;
-        list->cap = new_cap;
-    }
-    list->items[list->count++] = seg;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_tag_tree_prepare(const exr_allocator *a,
-                                       exr_jph_tag_tree *tree,
-                                       uint32_t width, uint32_t height) {
-    if (!tree) return EXR_ERROR_INVALID_ARGUMENT;
-    if (tree->value && tree->known && tree->width[0] == width &&
-        tree->height[0] == height) {
-        memset(tree->value, 0, tree->node_count * sizeof(*tree->value));
-        memset(tree->known, 0, tree->node_count);
-        return EXR_SUCCESS;
-    }
-    exr_jph_tag_tree_free(a, tree);
-    return exr_jph_tag_tree_init(a, tree, width, height);
-}
-
-#if defined(EXR_X86)
-JPH_TARGET_AVX2 static exr_result jph_validate_forward_stuffing_avx2(
-    const uint8_t *data, size_t size, uint8_t max_after_ff) {
-    size_t i = 0u;
-    int prev_ff = 0;
-    const __m256i ff = _mm256_set1_epi8((char)0xff);
-    if (size < 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    while (i + 32u <= size) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(data + i));
-        uint32_t marks = (uint32_t)_mm256_movemask_epi8(
-            _mm256_cmpeq_epi8(v, ff));
-        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
-        while (marks) {
-            uint32_t j = (uint32_t)__builtin_ctz(marks);
-            if (i + (size_t)j + 1u < size &&
-                data[i + (size_t)j + 1u] > max_after_ff)
-                return EXR_ERROR_CORRUPT;
-            marks &= marks - 1u;
-        }
-        prev_ff = data[i + 31u] == 0xffu;
-        i += 32u;
-    }
-    for (; i < size; ++i) {
-        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
-        prev_ff = data[i] == 0xffu;
-    }
-    return EXR_SUCCESS;
-}
-#endif
-
-static exr_result jph_validate_forward_stuffing(const uint8_t *data,
-                                                size_t size,
-                                                uint8_t max_after_ff) {
-    size_t i = 0u;
-    int prev_ff = 0;
-    if (!data && size) return EXR_ERROR_INVALID_ARGUMENT;
-#if defined(EXR_X86)
-    if (size >= 32u && (exr_cpu_caps() & EXR_SIMD_AVX2) != 0u)
-        return jph_validate_forward_stuffing_avx2(data, size, max_after_ff);
-#endif
-
-    /* Find 0xff bytes a machine word at a time.  Only bytes immediately after
-     * a marker need the format-specific comparison, so this remains exact for
-     * both forward stuffing limits (0x7f and 0x8f) without falling back to a
-     * byte loop for the remainder of a segment after the first marker. */
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    while (i + sizeof(uint64_t) <= size) {
-        uint64_t v, x, marks;
-        size_t j;
-        memcpy(&v, data + i, sizeof(v));
-        x = v ^ UINT64_C(0xffffffffffffffff);
-        marks = (x - UINT64_C(0x0101010101010101)) & ~x &
-                UINT64_C(0x8080808080808080);
-        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
-        while (marks) {
-            j = (size_t)(__builtin_ctzll(marks) >> 3u);
-            if (i + j + 1u < size && data[i + j + 1u] > max_after_ff)
-                return EXR_ERROR_CORRUPT;
-            marks &= marks - 1u;
-        }
-        prev_ff = data[i + sizeof(uint64_t) - 1u] == 0xffu;
-        i += sizeof(uint64_t);
-    }
-#endif
-    for (; i < size; ++i) {
-        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
-        prev_ff = data[i] == 0xffu;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_validate_reverse_stuffing(const uint8_t *data,
-                                                size_t size,
-                                                int initial_unstuff) {
-    size_t i = size;
-    int unstuff = initial_unstuff;
-    if (!data && size) return EXR_ERROR_INVALID_ARGUMENT;
-
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    /* In reverse order a byte is invalid exactly when it is 0xff and the byte
-     * immediately above it (the next byte in forward order) is >0x8f.  Scan
-     * marker candidates by word while preserving the one-byte state at each
-     * chunk boundary. */
-    while (i >= sizeof(uint64_t)) {
-        size_t base = i - sizeof(uint64_t);
-        uint64_t v, x, marks;
-        memcpy(&v, data + base, sizeof(v));
-        x = v ^ UINT64_C(0xffffffffffffffff);
-        marks = (x - UINT64_C(0x0101010101010101)) & ~x &
-                UINT64_C(0x8080808080808080);
-        while (marks) {
-            size_t j = (size_t)(__builtin_ctzll(marks) >> 3u);
-            if (j == sizeof(uint64_t) - 1u) {
-                if (unstuff) return EXR_ERROR_CORRUPT;
-            } else if (data[base + j + 1u] > 0x8fu) {
-                return EXR_ERROR_CORRUPT;
-            }
-            marks &= marks - 1u;
-        }
-        unstuff = data[base] > 0x8fu;
-        i = base;
-    }
-#endif
-    for (; i > 0; --i) {
-        uint8_t byte = data[i - 1u];
-        if (unstuff && ((byte & 0x7fu) == 0x7fu) && (byte & 0x80u))
-            return EXR_ERROR_CORRUPT;
-        unstuff = byte > 0x8fu;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_split_ht_codeblock_streams(const uint8_t *data,
-                                                 size_t data_size,
-                                                 uint32_t length0,
-                                                 uint32_t length1,
-                                                 JphCodeblockStreams *out) {
-    size_t total, scup_start;
-    uint32_t scup;
-    exr_result rc;
-    if (!out || (!data && data_size)) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out));
-    if (length0 < 2u || length0 >= 65535u || length1 >= 2047u)
-        return EXR_ERROR_CORRUPT;
-    if (exr_add_ovf((size_t)length0, (size_t)length1, &total))
-        return EXR_ERROR_CORRUPT;
-    if (total != data_size) return EXR_ERROR_CORRUPT;
-
-    scup = ((uint32_t)data[length0 - 1u] << 4u) |
-           ((uint32_t)data[length0 - 2u] & 0x0fu);
-    if (scup < 2u || scup > length0 || scup > 4079u)
-        return EXR_ERROR_CORRUPT;
-
-    scup_start = (size_t)length0 - (size_t)scup;
-    out->magsgn = data;
-    out->magsgn_size = scup_start;
-    out->mel = data + scup_start;
-    out->mel_size = (size_t)scup - 1u;
-    out->vlc = data + scup_start + 1u;
-    out->vlc_size = (size_t)scup - 2u;
-    out->refine = data + length0;
-    out->refine_size = length1;
-    out->scup = scup;
-
-    rc = jph_validate_forward_stuffing(out->magsgn, out->magsgn_size, 0x7fu);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_validate_forward_stuffing(out->mel, out->mel_size, 0x8fu);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_validate_reverse_stuffing(out->vlc, out->vlc_size,
-                                       (data[length0 - 1u] | 0x0fu) > 0x8fu);
-    if (rc != EXR_SUCCESS) return rc;
-    if (out->refine_size) {
-        rc = jph_validate_forward_stuffing(out->refine, out->refine_size,
-                                           0x7fu);
-        if (rc != EXR_SUCCESS) return rc;
-        rc = jph_validate_reverse_stuffing(out->refine, out->refine_size, 1);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_validate_ht_codeblock_segments(const uint8_t *data,
-                                                     size_t data_size,
-                                                     uint32_t missing_msbs,
-                                                     uint32_t active_passes,
-                                                     uint32_t length0,
-                                                     uint32_t length1,
-                                                     uint32_t width,
-                                                     uint32_t height) {
-    JphCodeblockStreams streams;
-    if (!data && data_size) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width == 0u || height == 0u || width > 128u || height > 32u)
-        return EXR_ERROR_CORRUPT;
-    if (active_passes == 0u || active_passes > 3u)
-        return EXR_ERROR_CORRUPT;
-    if (active_passes > 1u && length1 == 0u)
-        return EXR_ERROR_CORRUPT;
-    if (missing_msbs > 62u)
-        return EXR_ERROR_CORRUPT;
-    if (missing_msbs >= 30u && active_passes > 1u)
-        return EXR_ERROR_CORRUPT;
-    {
-        exr_result rc = jph_split_ht_codeblock_streams(data, data_size,
-                                                       length0, length1,
-                                                       &streams);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-
-    if (missing_msbs > 30u) return EXR_SUCCESS;
-    if (missing_msbs == 29u && active_passes > 1u) active_passes = 1u;
-    (void)streams;
-    return EXR_SUCCESS;
-}
 
 static uint32_t jph_band_quant_index(uint32_t res, uint32_t band) {
     return res ? (res - 1u) * 3u + band : 0u;
@@ -1854,10 +152,10 @@ static exr_result jph_band_kmax(const JphProfile *jp, uint32_t comp,
     const uint8_t *exps;
     if (!jp || !out_kmax) return EXR_ERROR_CORRUPT;
     /* Per-component QCC overrides the default QCD when present. */
-    if (jp->qcc_count && comp < (uint32_t)jp->csiz && jp->qcc_count[comp]) {
-        exps = jp->qcc_exp[comp];
-        count = jp->qcc_count[comp];
-        guard = jp->qcc_guard_bits[comp];
+    if (jp->components && comp < (uint32_t)jp->csiz && jp->components[comp].qcc_count) {
+        exps = jp->components[comp].qcc_exp;
+        count = jp->components[comp].qcc_count;
+        guard = jp->components[comp].qcc_guard_bits;
     } else {
         exps = jp->qcd_exp;
         count = jp->qcd_count;
@@ -1873,22 +171,16 @@ static exr_result jph_band_kmax(const JphProfile *jp, uint32_t comp,
 }
 
 static JphSize jph_component_size(const JphProfile *jp, uint32_t comp) {
-    JphSize s;
-    s.w = jph_divceil_u32(jp->xsiz, jp->xrsiz[comp]) -
-          jph_divceil_u32(jp->xosiz, jp->xrsiz[comp]);
-    s.h = jph_divceil_u32(jp->ysiz, jp->yrsiz[comp]) -
-          jph_divceil_u32(jp->yosiz, jp->yrsiz[comp]);
+    JphSize s = {0};
+    const JphComponent *components = jp->components;
+    if (!components || comp >= jp->csiz) return s;
+    s.w = jph_divceil_u32(jp->xsiz, components[comp].xrsiz) -
+          jph_divceil_u32(jp->xosiz, components[comp].xrsiz);
+    s.h = jph_divceil_u32(jp->ysiz, components[comp].yrsiz) -
+          jph_divceil_u32(jp->yosiz, components[comp].yrsiz);
     return s;
 }
 
-static JphSize jph_resolution_size(JphSize comp_size, uint32_t num_decomps,
-                                   uint32_t res) {
-    uint32_t shift = num_decomps - res;
-    JphSize s;
-    s.w = jph_ceil_div_pow2_u32(comp_size.w, shift);
-    s.h = jph_ceil_div_pow2_u32(comp_size.h, shift);
-    return s;
-}
 
 static exr_result jph_build_band_geoms(const JphProfile *jp, uint32_t comp,
                                        uint32_t res, JphBandGeom bands[4],
@@ -1938,28 +230,22 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
                                             uint32_t precinct_y,
                                             exr_jph_bitreader *br,
                                             JphContextState *state,
-                                            size_t *out_codeblocks,
-                                            JphCodeblockCallback cb,
-                                            void *cb_user) {
+                                            const JphHtTables *htab, int use_avx2,
+                                            JphCollectState *_Nullable collect) {
     enum { JPH_PREC_LOG = 15 };
     JphBandGeom bands[4];
     JphBandWindow windows[4];
     JphSize rs;
     JphPrecinctState *precinct_state = NULL;
-    JphCodeblockList local_codeblocks;
-    JphCodeblockList *codeblocks = state ? &state->codeblocks :
-                                            &local_codeblocks;
+    JphCodeblockList *codeblocks = &state->codeblocks;
     int saw_nonempty_band = 0;
     int windows_cached = 0;
     uint32_t b;
     exr_result rc;
 
-    if (!a) a = exr_default_allocator();
-    if (out_codeblocks) *out_codeblocks = 0;
-    memset(&local_codeblocks, 0, sizeof(local_codeblocks));
-    if (state) state->codeblocks.count = 0;
-    if (state && state->precincts) {
-        precinct_state = state->precincts +
+    state->codeblocks.count = 0;
+    if (state->precincts.data) {
+        precinct_state = state->precincts.data +
                          (size_t)comp * (jp->num_decomps + 1u) + res;
         if (precinct_state->bands_valid) {
             rs = precinct_state->res_size;
@@ -2021,10 +307,8 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
     for (b = 0; b < 4; ++b) {
         uint32_t bx0, bx1, by0, by1;
         uint32_t cbx0, cbx1, cby0, cby1, cbw, cbh, x, y;
-        exr_jph_tag_tree local_inc_tree, local_mmsb_tree;
-        exr_jph_tag_tree *inc_tree = state ? &state->inc_tree : &local_inc_tree;
-        exr_jph_tag_tree *mmsb_tree = state ? &state->mmsb_tree : &local_mmsb_tree;
-        int trees_ready = 0;
+        exr_jph_tag_tree *inc_tree = &state->inc_tree;
+        exr_jph_tag_tree *mmsb_tree = &state->mmsb_tree;
 
         if (!bands[b].exists) continue;
         bx0 = windows[b].bx0;
@@ -2049,15 +333,10 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
             saw_nonempty_band = 1;
         }
 
-        if (!state) {
-            memset(&local_inc_tree, 0, sizeof(local_inc_tree));
-            memset(&local_mmsb_tree, 0, sizeof(local_mmsb_tree));
-        }
         rc = jph_tag_tree_prepare(a, inc_tree, cbw, cbh);
         if (rc != EXR_SUCCESS) goto band_done;
         rc = jph_tag_tree_prepare(a, mmsb_tree, cbw, cbh);
         if (rc != EXR_SUCCESS) goto band_done;
-        trees_ready = 1;
 
         for (y = 0; y < cbh; ++y) {
             for (x = 0; x < cbw; ++x) {
@@ -2153,20 +432,12 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
                     seg.plane_row_off = (rs.h + 1u) >> 1u;
                     seg.plane_col_off = (rs.w + 1u) >> 1u;
                 }
-                seg.data = NULL;
-                seg.data_size = 0;
-            rc = jph_codeblock_list_append(a, codeblocks, seg);
+                rc = jph_codeblock_list_append(a, codeblocks, seg);
                 if (rc != EXR_SUCCESS) goto band_done;
             }
         }
 
 band_done:
-        if (trees_ready) {
-            if (!state) exr_jph_tag_tree_free(a, inc_tree);
-            if (!state) exr_jph_tag_tree_free(a, mmsb_tree);
-        } else {
-            if (!state) exr_jph_tag_tree_free(a, inc_tree);
-        }
         if (rc != EXR_SUCCESS) goto done;
     }
 
@@ -2177,44 +448,49 @@ band_done:
     }
     rc = jph_bitreader_terminate_packet(br);
     if (rc != EXR_SUCCESS) goto done;
-    for (b = 0; b < codeblocks->count; ++b) {
+    const JphCodeblockSeg *items = codeblocks->items;
+    const uint8_t *data = br->data;
+    if (codeblocks->count && (!items || !data || br->pos > br->size)) {
+        rc = EXR_ERROR_CORRUPT;
+        goto done;
+    }
+    for (size_t i = 0; items && data && i < codeblocks->count; ++i) {
         size_t total;
-        JphCodeblockSeg *seg = &codeblocks->items[b];
-        if (exr_add_ovf((size_t)seg->length0, (size_t)seg->length1, &total)) {
+        const JphCodeblockSeg *seg = &items[i];
+        if (jph_add_ovf((size_t)seg->length0, (size_t)seg->length1, &total)) {
             rc = EXR_ERROR_CORRUPT;
             goto done;
         }
-        if ((size_t)(br->end - br->p) < total) {
+        if ((br->size - br->pos) < total) {
             rc = EXR_ERROR_CORRUPT;
             goto done;
         }
-        seg->data = br->p;
-        seg->data_size = total;
-        rc = jph_validate_ht_codeblock_segments(br->p, total,
+        rc = jph_validate_ht_codeblock_segments(data + br->pos, total,
                                                 seg->missing_msbs,
                                                 seg->active_passes,
                                                 seg->length0, seg->length1,
                                                 seg->width, seg->height);
         if (rc != EXR_SUCCESS) goto done;
-        if (cb) {
-            rc = cb(cb_user, seg);
-            if (rc != EXR_SUCCESS) goto done;
-        }
-        br->p += total;
+        if (collect)
+            rc = jph_collect_codeblock(a, jp, &state->planes, collect, seg, br->pos, total);
+        else
+            rc = jph_decode_codeblock(a, jp, &state->planes, &state->decode_ws, htab, use_avx2, seg,
+                                      data + br->pos, total);
+        if (rc != EXR_SUCCESS) goto done;
+        br->pos += total;
     }
     rc = EXR_SUCCESS;
-    if (out_codeblocks) *out_codeblocks = codeblocks->count;
 
 done:
-    if (!state) exr_free(a, local_codeblocks.items);
     return rc;
 }
 
 static exr_result jph_init_precinct_states(const JphProfile *jp,
-                                           JphPrecinctState *states) {
+                                           JphPrecinctState *__counted_by(count) states, size_t count) {
     enum { JPH_PREC_LOG = 15 };
     uint32_t c, r;
-    if (!jp || !states) return EXR_ERROR_INVALID_ARGUMENT;
+    if (!jp || !states || (size_t)jp->csiz * (jp->num_decomps + 1u) > count)
+        return EXR_ERROR_INVALID_ARGUMENT;
     for (c = 0; c < jp->csiz; ++c) {
         JphSize comp_size = jph_component_size(jp, c);
         for (r = 0; r <= jp->num_decomps; ++r) {
@@ -2236,9 +512,11 @@ static int jph_precinct_top_left(const JphProfile *jp, uint32_t comp,
                                  uint64_t *out_x, uint64_t *out_y) {
     enum { JPH_PREC_LOG = 15 };
     uint64_t down_x, down_y;
+    const JphComponent *components = jp->components;
+    if (!components || comp >= jp->csiz || res > jp->num_decomps) return 0;
     if (!st || st->cur_y >= st->num_h || st->cur_x >= st->num_w) return 0;
-    down_x = (uint64_t)jp->xrsiz[comp] << (jp->num_decomps - res);
-    down_y = (uint64_t)jp->yrsiz[comp] << (jp->num_decomps - res);
+    down_x = (uint64_t)components[comp].xrsiz << (jp->num_decomps - res);
+    down_y = (uint64_t)components[comp].yrsiz << (jp->num_decomps - res);
     *out_x = down_x * ((uint64_t)st->cur_x << JPH_PREC_LOG);
     *out_y = down_y * ((uint64_t)st->cur_y << JPH_PREC_LOG);
     return 1;
@@ -2251,508 +529,110 @@ static void jph_advance_precinct(JphPrecinctState *st) {
     }
 }
 
-typedef struct {
-    const exr_allocator *a;
-    const JphProfile *jp;
-    JphPlaneD *planes;
-    uint16_t num_planes;
-    int use_i32; /* all components HALF -> int32 coefficient planes */
-    int use_avx2;
-    size_t codeblocks;
-    JphDecodeWorkspace *ws;
-    const JphHtTables *htab;
-} JphDecodeState;
-
-static void jph_decode_workspace_free(const exr_allocator *a,
-                                      JphDecodeWorkspace *ws) {
-    if (!a) a = exr_default_allocator();
-    if (!ws) return;
-    exr_free(a, ws->scratch);
-    exr_free(a, ws->v_n32);
-    exr_free(a, ws->buf32);
-    exr_free(a, ws->inv53_temp32);
-    exr_free(a, ws->inv53_ev64);
-    exr_free(a, ws->inv53_od64);
-    exr_free(a, ws->magsgn_bits);
-    exr_free(a, ws->sigprop_bits);
-    exr_free(a, ws->scratch64);
-    exr_free(a, ws->v_n64);
-    memset(ws, 0, sizeof(*ws));
-}
-
-static JphContextState *jph_context_state(exr_context *ctx,
-                                          const exr_allocator *fallback) {
-    void **slot;
-    const exr_allocator *a;
-    JphContextState *state;
-    if (!ctx) return NULL;
-    slot = exr_context_jph_slot(ctx);
-    if (!slot) return NULL;
-    if (*slot) return (JphContextState *)*slot;
-    a = exr_context_allocator(ctx);
-    if (!a) a = fallback;
-    state = (JphContextState *)exr_calloc(a, 1, sizeof(*state));
-    if (!state) return NULL;
-    *slot = state;
+/* The legacy context owns this slot. Move its state into the checked
+ * destructor before freeing the cached typed buffers. */
+__unsafe static JphContextState *_Owned _Nullable jph_context_take(exr_context *ctx) {
+    JphContextState *state = ctx->jph_state;
+    ctx->jph_state = NULL;
     return state;
 }
 
-void exr_jph_context_free(exr_context *ctx) {
-    void **slot;
-    JphContextState *state;
-    const exr_allocator *a;
-    if (!ctx) return;
-    slot = exr_context_jph_slot(ctx);
-    if (!slot || !*slot) return;
-    state = (JphContextState *)*slot;
-    a = exr_context_allocator(ctx);
+/* Context and codec allocators can be copies of the same callback pair.
+ * Do not cache buffers whose owning allocator differs from the context. */
+__unsafe static int jph_context_can_cache(const exr_context *ctx, const exr_allocator *a) {
+    return ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
+           ctx->alloc.user == a->user;
+}
+
+__unsafe static JphContextState *_Owned _Nullable jph_context_new(const exr_allocator *a) {
+    return (JphContextState *)exr_calloc(a, 1, sizeof(JphContextState));
+}
+
+static JphContextState *_Owned _Nullable jph_context_acquire(exr_context *ctx,
+    const exr_allocator *a) {
+    JphContextState *_Owned _Nullable state = jph_context_take(ctx);
+    if (state) return state;
+    return jph_context_new(a);
+}
+
+__unsafe static JphContextState *_Owned _Nullable jph_context_exchange(
+    exr_context *ctx, JphContextState *_Owned state) {
+    JphContextState *other = ctx->jph_state;
+    ctx->jph_state = state;
+    return other;
+}
+
+__unsafe static void jph_context_free_shell(const exr_allocator *a,
+    JphContextState *_Owned state) {
+    exr_free(a, state);
+}
+
+static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties state) {
     jph_decode_workspace_free(a, &state->decode_ws);
-    jph_free_component_planes(a, state->planes, state->planes_count);
-    if (state->enc_planes) {
-        uint16_t c;
-        for (c = 0; c < state->enc_planes_count; ++c) {
-            exr_free(a, state->enc_planes[c].data);
-            exr_free(a, state->enc_planes[c].data32);
-        }
-        exr_free(a, state->enc_planes);
-    }
-    exr_free(a, state->precincts);
-    exr_free(a, state->codeblocks.items);
+    jph_planes_free(a, &state->planes);
+    jph_planes_free(a, &state->enc_planes);
+    jph_buffer_free_precinct(a, &state->precincts);
+    jph_codeblock_list_free(a, &state->codeblocks);
     exr_jph_tag_tree_free(a, &state->inc_tree);
     exr_jph_tag_tree_free(a, &state->mmsb_tree);
-    exr_free(a, state);
-    *slot = NULL;
 }
 
-static exr_result jph_ws_reserve_raw(const exr_allocator *a, void **ptr,
-                                     size_t *cap, size_t count,
-                                     size_t elem_size) {
-    void *p;
-    size_t bytes;
-    if (count <= *cap) return EXR_SUCCESS;
-    if (exr_mul_ovf(count, elem_size, &bytes)) return EXR_ERROR_CORRUPT;
-    p = exr_malloc(a, bytes);
-    if (!p) return EXR_ERROR_OUT_OF_MEMORY;
-    exr_free(a, *ptr);
-    *ptr = p;
-    *cap = count;
-    return EXR_SUCCESS;
+void exr_jph_context_free(exr_context *ctx) {
+    if (!ctx) return;
+    JphContextState *_Owned _Nullable state = jph_context_take(ctx);
+    if (!state) return;
+    const exr_allocator *a = jph_cached_allocator(ctx);
+    jph_context_clear(a, state);
+    jph_context_free_shell(a, state);
 }
 
-static void jph_free_component_planes(const exr_allocator *a, JphPlaneD *planes,
-                                      uint16_t num_planes) {
-    uint16_t c;
-    if (!a) a = exr_default_allocator();
-    if (!planes) return;
-    for (c = 0; c < num_planes; ++c) {
-        exr_free(a, planes[c].d32);
-        exr_free(a, planes[c].d64);
+/* An allocator or GPU callback can reenter with the same context. If it
+ * installed a second cache while this one was checked out, discard that cache
+ * using the context allocator before returning the outer state. */
+static void jph_context_restore(exr_context *ctx, const exr_allocator *a,
+    JphContextState *_Owned state) {
+    JphContextState *_Owned _Nullable other = jph_context_exchange(ctx, state);
+    if (other) {
+        jph_context_clear(a, other);
+        jph_context_free_shell(a, other);
     }
-    exr_free(a, planes);
-}
-
-static exr_result jph_alloc_component_planes(const exr_allocator *a,
-                                             const JphProfile *jp, int use_i32,
-                                             JphPlaneD **out_planes) {
-    JphPlaneD *planes;
-    uint16_t c;
-    size_t elem = use_i32 ? sizeof(int32_t) : sizeof(int64_t);
-    if (!out_planes || !jp || jp->csiz == 0) return EXR_ERROR_INVALID_ARGUMENT;
-    if (!a) a = exr_default_allocator();
-    *out_planes = NULL;
-    planes = (JphPlaneD *)exr_calloc(a, jp->csiz, sizeof(*planes));
-    if (!planes) return EXR_ERROR_OUT_OF_MEMORY;
-    for (c = 0; c < jp->csiz; ++c) {
-        JphSize s = jph_component_size(jp, c);
-        size_t count, bytes;
-        void *buf;
-        planes[c].w = s.w;
-        planes[c].h = s.h;
-        if (exr_mul_ovf((size_t)s.w, (size_t)s.h, &count) ||
-            exr_mul_ovf(count, elem, &bytes)) {
-            jph_free_component_planes(a, planes, jp->csiz);
-            return EXR_ERROR_CORRUPT;
-        }
-        buf = exr_calloc(a, bytes ? bytes : 1u, 1);
-        if (!buf) {
-            jph_free_component_planes(a, planes, jp->csiz);
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-        if (use_i32) planes[c].d32 = (int32_t *)buf;
-        else planes[c].d64 = (int64_t *)buf;
-    }
-    *out_planes = planes;
-    return EXR_SUCCESS;
 }
 
 static exr_result jph_prepare_component_planes(const exr_allocator *a,
-                                               const JphProfile *jp,
-                                               int use_i32,
-                                               JphContextState *state,
-                                               JphPlaneD **out_planes) {
-    uint16_t c;
-    int rebuild = 0;
-    if (!state) return jph_alloc_component_planes(a, jp, use_i32, out_planes);
-    if (!state->planes || state->planes_count != jp->csiz ||
-        state->planes_i32 != use_i32) {
-        rebuild = 1;
-    } else {
-        for (c = 0; c < jp->csiz; ++c) {
-            JphSize s = jph_component_size(jp, c);
-            if (state->planes[c].w != s.w || state->planes[c].h != s.h) {
-                rebuild = 1;
-                break;
-            }
-        }
+    const JphProfile *jp, int use_i32, JphPlanes *planes) {
+    exr_result rc = jph_planes_reserve(a, planes, jp->csiz);
+    if (rc != EXR_SUCCESS) return rc;
+    JphPlane *list = planes->data;
+    if (!list) return EXR_ERROR_OUT_OF_MEMORY;
+    for (uint16_t c = 0; c < jp->csiz; ++c) {
+        JphSize size = jph_component_size(jp, c);
+        rc = jph_plane_prepare(a, &list[c], size, use_i32);
+        if (rc != EXR_SUCCESS) return rc;
     }
-    if (rebuild) {
-        jph_free_component_planes(a, state->planes, state->planes_count);
-        state->planes = NULL;
-        state->planes_count = 0;
-        state->planes_i32 = use_i32;
-        state->planes_valid = 0;
-        {
-            exr_result rc = jph_alloc_component_planes(a, jp, use_i32,
-                                                       &state->planes);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-        state->planes_count = jp->csiz;
-    } else if (!state->planes_valid) {
-        for (c = 0; c < jp->csiz; ++c) {
-            size_t count, bytes;
-            if (exr_mul_ovf((size_t)state->planes[c].w,
-                            (size_t)state->planes[c].h, &count) ||
-                exr_mul_ovf(count, use_i32 ? sizeof(int32_t) : sizeof(int64_t),
-                            &bytes))
-                return EXR_ERROR_CORRUPT;
-            memset(use_i32 ? (void *)state->planes[c].d32
-                           : (void *)state->planes[c].d64, 0, bytes);
-        }
-    }
-    *out_planes = state->planes;
     return EXR_SUCCESS;
-}
-
-static void jph_free_encode_planes(const exr_allocator *a, JphPlane64 *planes,
-                                   uint16_t count) {
-    uint16_t c;
-    if (!planes) return;
-    for (c = 0; c < count; ++c) {
-        exr_free(a, planes[c].data);
-        exr_free(a, planes[c].data32);
-    }
-    exr_free(a, planes);
 }
 
 static exr_result jph_prepare_encode_planes(const exr_codec_ctx *ctx,
-                                            int use_i32,
-                                            JphContextState *state,
-                                            JphPlane64 **out_planes,
-                                            int *out_owned) {
-    const exr_allocator *a;
-    JphPlane64 *planes;
-    uint16_t count = (uint16_t)ctx->num_channels;
-    uint16_t c;
-    int rebuild = 0;
-    if (!out_planes || !out_owned || !ctx || ctx->num_channels <= 0 ||
-        (uint32_t)ctx->num_channels > UINT16_MAX)
+    const exr_allocator *a, int use_i32, JphPlanes *planes) {
+    if (ctx->num_channels <= 0 || ctx->num_channels > UINT16_MAX)
         return EXR_ERROR_INVALID_ARGUMENT;
-    a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    *out_planes = NULL;
-    *out_owned = 0;
-    if (state && state->enc_planes && state->enc_planes_count == count &&
-        state->enc_planes_i32 == use_i32) {
-        for (c = 0; c < count; ++c) {
-            int xs = ctx->channels[c].x_sampling > 0 ?
-                         ctx->channels[c].x_sampling : 1;
-            int ys = ctx->channels[c].y_sampling > 0 ?
-                         ctx->channels[c].y_sampling : 1;
-            int nw = exr_num_samples(ctx->x, ctx->x + ctx->width - 1, xs);
-            int nh = exr_num_samples(ctx->y, ctx->y + ctx->num_lines - 1, ys);
-            if (nw <= 0) nw = 1;
-            if (nh <= 0) nh = 1;
-            if (state->enc_planes[c].w != (uint32_t)nw ||
-                state->enc_planes[c].h != (uint32_t)nh) {
-                rebuild = 1;
-                break;
-            }
-        }
-    } else if (state) {
-        rebuild = 1;
-    }
-    if (state && rebuild) {
-        jph_free_encode_planes(a, state->enc_planes, state->enc_planes_count);
-        state->enc_planes = NULL;
-        state->enc_planes_count = 0;
-    }
-    if (state && state->enc_planes) {
-        planes = state->enc_planes;
-    } else {
-        planes = (JphPlane64 *)exr_calloc(a, count, sizeof(*planes));
-        if (!planes) return EXR_ERROR_OUT_OF_MEMORY;
-        if (state) {
-            state->enc_planes = planes;
-            state->enc_planes_count = count;
-            state->enc_planes_i32 = use_i32;
-        } else {
-            *out_owned = 1;
-        }
-        for (c = 0; c < count; ++c) {
-            int xs = ctx->channels[c].x_sampling > 0 ?
-                         ctx->channels[c].x_sampling : 1;
-            int ys = ctx->channels[c].y_sampling > 0 ?
-                         ctx->channels[c].y_sampling : 1;
-            int nw = exr_num_samples(ctx->x, ctx->x + ctx->width - 1, xs);
-            int nh = exr_num_samples(ctx->y, ctx->y + ctx->num_lines - 1, ys);
-            size_t count_px, bytes;
-            if (nw <= 0) nw = 1;
-            if (nh <= 0) nh = 1;
-            if ((uint32_t)nw > UINT32_MAX || (uint32_t)nh > UINT32_MAX ||
-                exr_mul_ovf((size_t)nw, (size_t)nh, &count_px) ||
-                exr_mul_ovf(count_px, use_i32 ? sizeof(int32_t) : sizeof(int64_t),
-                            &bytes)) {
-                if (!state) jph_free_encode_planes(a, planes, count);
-                else {
-                    jph_free_encode_planes(a, state->enc_planes,
-                                           state->enc_planes_count);
-                    state->enc_planes = NULL;
-                    state->enc_planes_count = 0;
-                }
-                return EXR_ERROR_CORRUPT;
-            }
-            planes[c].w = (uint32_t)nw;
-            planes[c].h = (uint32_t)nh;
-            if (use_i32)
-                planes[c].data32 = (int32_t *)exr_calloc(a, bytes ? bytes : 1u, 1);
-            else
-                planes[c].data = (int64_t *)exr_calloc(a, bytes ? bytes : 1u, 1);
-            if (!(use_i32 ? (void *)planes[c].data32 : (void *)planes[c].data)) {
-                if (!state) jph_free_encode_planes(a, planes, count);
-                else {
-                    jph_free_encode_planes(a, state->enc_planes,
-                                           state->enc_planes_count);
-                    state->enc_planes = NULL;
-                    state->enc_planes_count = 0;
-                }
-                return EXR_ERROR_OUT_OF_MEMORY;
-            }
-        }
-    }
-    for (c = 0; c < count; ++c) {
-            size_t count_px, bytes;
-            if (exr_mul_ovf((size_t)planes[c].w, (size_t)planes[c].h,
-                            &count_px) ||
-                exr_mul_ovf(count_px, use_i32 ? sizeof(int32_t) : sizeof(int64_t),
-                            &bytes))
-                return EXR_ERROR_CORRUPT;
-            memset(use_i32 ? (void *)planes[c].data32
-                           : (void *)planes[c].data, 0, bytes);
-    }
-    *out_planes = planes;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_find_component_for_channel(const JphProfile *jp,
-                                                 const uint16_t *map,
-                                                 uint16_t channel,
-                                                 uint16_t *out_comp) {
-    uint16_t c;
-    if (!jp || !map || !out_comp) return EXR_ERROR_INVALID_ARGUMENT;
-    for (c = 0; c < jp->csiz; ++c) {
-        if (map[c] == channel) {
-            *out_comp = c;
-            return EXR_SUCCESS;
-        }
-    }
-    return EXR_ERROR_CORRUPT;
-}
-
-static exr_result jph_store_sample(uint8_t *dst, size_t dst_size, size_t *off,
-                                   exr_pixel_type pixel_type, int64_t v) {
-    if (!dst || !off) return EXR_ERROR_INVALID_ARGUMENT;
-    if (pixel_type == EXR_PIXEL_HALF) {
-        uint16_t bits;
-        if (*off > dst_size || dst_size - *off < 2u) return EXR_ERROR_CORRUPT;
-        if (v < (int64_t)INT16_MIN || v > (int64_t)INT16_MAX) return EXR_ERROR_CORRUPT;
-        bits = (uint16_t)(int32_t)(int16_t)v;
-        dst[*off] = (uint8_t)bits;
-        dst[*off + 1u] = (uint8_t)(bits >> 8);
-        *off += 2u;
-    } else if (pixel_type == EXR_PIXEL_UINT) {
-        uint32_t bits;
-        if (*off > dst_size || dst_size - *off < 4u) return EXR_ERROR_CORRUPT;
-        if (v < 0) return EXR_ERROR_CORRUPT;
-        if (v > (int64_t)UINT32_MAX) return EXR_ERROR_CORRUPT;
-        bits = (uint32_t)v;
-        exr_wr_u32(dst + *off, bits);
-        *off += 4u;
-    } else {
-        uint32_t bits;
-        if (*off > dst_size || dst_size - *off < 4u) return EXR_ERROR_CORRUPT;
-        if (v < (int64_t)INT32_MIN || v > (int64_t)INT32_MAX) return EXR_ERROR_CORRUPT;
-        bits = (uint32_t)(int32_t)v;
-        exr_wr_u32(dst + *off, bits);
-        *off += 4u;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Scalar reference (source of truth) for the all-HALF int32->uint16 pack. */
-void jph_pack_i32_to_half_scalar(uint8_t *dst, const int32_t *src, size_t n) {
-    size_t i;
-    for (i = 0; i < n; ++i) {
-        uint16_t b = (uint16_t)src[i];
-        dst[2u * i] = (uint8_t)b;
-        dst[2u * i + 1u] = (uint8_t)(b >> 8);
-    }
-}
-
-static exr_result jph_store_component_planes_to_block(
-    const exr_codec_ctx *ctx, const JphProfile *jp, const uint16_t *map,
-    const JphPlaneD *planes, uint8_t *dst, size_t dst_size) {
-    size_t off = 0;
-    int32_t line, file_c;
-    void (*pack_i32_to_half)(uint8_t *, const int32_t *, size_t) =
-        jph_pack_i32_to_half_scalar;
-#if defined(EXR_X86)
-    uint32_t caps = exr_cpu_caps();
-    if (caps & EXR_SIMD_AVX2) pack_i32_to_half = jph_pack_i32_to_half_avx2;
-    else if (caps & EXR_SIMD_SSE41) pack_i32_to_half = jph_pack_i32_to_half_sse41;
-#elif defined(EXR_NEON)
-    pack_i32_to_half = jph_pack_i32_to_half_neon;
-#endif
-    if (!ctx || !jp || !map || !planes || !dst) return EXR_ERROR_INVALID_ARGUMENT;
-    for (line = 0; line < ctx->num_lines; ++line) {
-        int32_t yy = ctx->y + line;
-        for (file_c = 0; file_c < ctx->num_channels; ++file_c) {
-            const exr_channel *ch = &ctx->channels[file_c];
-            int32_t xs = ch->x_sampling <= 0 ? 1 : ch->x_sampling;
-            int32_t ys = ch->y_sampling <= 0 ? 1 : ch->y_sampling;
-            uint16_t comp = 0;
-            int nx, x;
-            int row_i;
-            uint32_t row;
-            exr_result rc;
-            if ((yy % ys) != 0) continue;
-            rc = jph_find_component_for_channel(jp, map, (uint16_t)file_c,
-                                                &comp);
-            if (rc != EXR_SUCCESS) return rc;
-            nx = exr_num_samples(ctx->x, ctx->x + ctx->width - 1, xs);
-            if (nx < 0) nx = 0;
-            row_i = exr_num_samples(ctx->y, yy, ys) - 1;
-            if (row_i < 0) return EXR_ERROR_CORRUPT;
-            row = (uint32_t)row_i;
-            if (row >= planes[comp].h || (uint32_t)nx > planes[comp].w)
-                return EXR_ERROR_CORRUPT;
-            /* Fast path: int32 plane is only used when every component is HALF,
-             * so the whole contiguous row packs int32 -> uint16 (vectorised),
-             * with a single bounds check instead of one per sample. */
-            if (planes[comp].d32) {
-                const int32_t *srow =
-                    &planes[comp].d32[(size_t)row * planes[comp].w];
-                size_t span = (size_t)(uint32_t)nx * 2u;
-                if (off > dst_size || span > dst_size - off)
-                    return EXR_ERROR_CORRUPT;
-                pack_i32_to_half(dst + off, srow, (size_t)(uint32_t)nx);
-                off += span;
-                continue;
-            }
-            /* 32-bit FLOAT/UINT rows have already been range-checked by the
-             * inverse transform. Keep the format-specific sign/range check,
-             * but avoid a bounds check and function call for every sample. */
-            if (ch->pixel_type == EXR_PIXEL_FLOAT ||
-                ch->pixel_type == EXR_PIXEL_UINT) {
-                const int64_t *srow =
-                    &planes[comp].d64[(size_t)row * planes[comp].w];
-                size_t span;
-                if (exr_mul_ovf((size_t)(uint32_t)nx, 4u, &span))
-                    return EXR_ERROR_CORRUPT;
-                if (off > dst_size || span > dst_size - off)
-                    return EXR_ERROR_CORRUPT;
-                for (x = 0; x < nx; ++x) {
-                    int64_t sv = srow[x];
-                    uint32_t bits;
-                    if (ch->pixel_type == EXR_PIXEL_UINT) {
-                        if (sv < 0 || sv > (int64_t)UINT32_MAX)
-                            return EXR_ERROR_CORRUPT;
-                    } else if (sv < (int64_t)INT32_MIN ||
-                               sv > (int64_t)INT32_MAX) {
-                        return EXR_ERROR_CORRUPT;
-                    }
-                    bits = (uint32_t)sv;
-                    exr_wr_u32(dst + off + (size_t)(uint32_t)x * 4u, bits);
-                }
-                off += span;
-                continue;
-            }
-            for (x = 0; x < nx; ++x) {
-                size_t idx = (size_t)row * planes[comp].w + (uint32_t)x;
-                int64_t sv = planes[comp].d64[idx];
-                rc = jph_store_sample(dst, dst_size, &off, ch->pixel_type, sv);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-        }
-    }
-    return off == dst_size ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
-}
-
-static exr_result jph_postprocess_component_planes(const exr_allocator *a,
-                                                   const JphProfile *jp,
-                                                   JphPlaneD *planes,
-                                                   JphDecodeWorkspace *ws) {
-    uint16_t c;
-    if (!jp || !planes) return EXR_ERROR_INVALID_ARGUMENT;
-    for (c = 0; c < jp->csiz; ++c) {
-        exr_result rc;
-        int bounded = 0;
-        if (planes[c].d32)
-        {
-            unsigned bps = ((unsigned)jp->ssiz[c] & 0x7fu) + 1u;
-            bounded = (bps <= 16u);
-            rc = jph_inverse_53_2d_i32_ws(a, planes[c].d32, planes[c].w,
-                                          planes[c].h, jp->num_decomps, ws,
-                                          bounded);
-        }
-        else if (planes[c].d64)
-            rc = jph_inverse_53_2d_i64(a, planes[c].d64, planes[c].w,
-                                       planes[c].h, jp->num_decomps);
-        else
-            return EXR_ERROR_CORRUPT;
+    exr_result rc = jph_planes_reserve(a, planes, (size_t)ctx->num_channels);
+    if (rc != EXR_SUCCESS) return rc;
+    JphPlane *list = planes->data;
+    if (!list) return EXR_ERROR_OUT_OF_MEMORY;
+    const exr_channel *channels = jph_channels(ctx, (size_t)ctx->num_channels);
+    if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
+    int64_t x_end = (int64_t)ctx->x + ctx->width - 1;
+    int64_t y_end = (int64_t)ctx->y + ctx->num_lines - 1;
+    for (int32_t c = 0; c < ctx->num_channels; ++c) {
+        const exr_channel *channel = &channels[c];
+        int xs = channel->x_sampling > 0 ? channel->x_sampling : 1;
+        int ys = channel->y_sampling > 0 ? channel->y_sampling : 1;
+        int w = exr_num_samples(ctx->x, x_end, xs);
+        int h = exr_num_samples(ctx->y, y_end, ys);
+        JphSize size = {(uint32_t)(w > 0 ? w : 1), (uint32_t)(h > 0 ? h : 1)};
+        rc = jph_plane_prepare(a, &list[c], size, use_i32);
         if (rc != EXR_SUCCESS) return rc;
-    }
-    if (jp->mc_trans) {
-        size_t count;
-        exr_result rc;
-        if (jp->csiz < 3u) return EXR_ERROR_CORRUPT;
-        if (planes[0].w != planes[1].w || planes[0].w != planes[2].w ||
-            planes[0].h != planes[1].h || planes[0].h != planes[2].h)
-            return EXR_ERROR_CORRUPT;
-        if (exr_mul_ovf((size_t)planes[0].w, (size_t)planes[0].h, &count))
-            return EXR_ERROR_CORRUPT;
-        if (planes[0].d32)
-            rc = exr_jph_inverse_rct_i32(planes[0].d32, planes[1].d32,
-                                         planes[2].d32, count);
-        else
-            rc = jph_inverse_rct_i64(planes[0].d64, planes[1].d64,
-                                     planes[2].d64, count);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    for (c = 0; c < jp->csiz; ++c) {
-        uint32_t bit_depth = (uint32_t)(jp->ssiz[c] & 0x7fu) + 1u;
-        if (jp->nlt_type && jp->nlt_type[c] == 3u) {
-            size_t count;
-            exr_result rc;
-            if (exr_mul_ovf((size_t)planes[c].w, (size_t)planes[c].h, &count))
-                return EXR_ERROR_CORRUPT;
-            if (planes[c].d32)
-                rc = exr_jph_apply_nlt_type3_i32(planes[c].d32, count,
-                                                 bit_depth);
-            else
-                rc = jph_apply_nlt_type3_i64(planes[c].d64, count, bit_depth);
-            if (rc != EXR_SUCCESS) return rc;
-        } else if (jp->nlt_type && jp->nlt_type[c] != 0u) {
-            return EXR_ERROR_CORRUPT;
-        }
     }
     return EXR_SUCCESS;
 }
@@ -2770,7 +650,6 @@ static exr_result jph_postprocess_component_planes(const exr_allocator *a,
  *   - > 3 coding passes
  *   - stripe-causal codeblock layout
  *   - non-reversible (irreversible) wavelet path
- *   - 64-bit precision codeblocks
  *   - non-uniform quantizer steps
  *
  * Tables are derived at runtime from the spec-derived init logic in
@@ -2782,24 +661,6 @@ static exr_result jph_postprocess_component_planes(const exr_allocator *a,
  * Software Pty Ltd, University of New South Wales), BSD-2-Clause. See
  * src/exr_jph.c license header.
  * ------------------------------------------------------------------------- */
-
-#define JPH_VLC_TBL_SIZE 1024u
-#define JPH_UVLC_TBL0_SIZE (256u + 64u)
-#define JPH_UVLC_TBL1_SIZE 256u
-#define JPH_QUAD_STRIDE_QUADS 8u
-#define JPH_QUAD_MAX_PER_ROW 513u
-#define JPH_V_N_SIZE 516u
-
-struct JphHtTables {
-    uint16_t vlc_tbl0[JPH_VLC_TBL_SIZE];
-    uint16_t vlc_tbl1[JPH_VLC_TBL_SIZE];
-    uint16_t uvlc_tbl0[JPH_UVLC_TBL0_SIZE];
-    uint16_t uvlc_tbl1[JPH_UVLC_TBL1_SIZE];
-    uint8_t uvlc_bias[JPH_UVLC_TBL0_SIZE];
-    int initialized;
-};
-
-static JphHtTables g_jph_ht_tables;
 
 static const uint8_t jph_uvlc_dec[8] = {
     (uint8_t)(3u | (5u << 2) | (5u << 5)),  /* 000 */
@@ -2967,2210 +828,58 @@ static void jph_vlc_init_tables_impl(JphHtTables *t) {
     }
 }
 
-static exr_result jph_ht_ensure_tables(JphHtTables **out) {
-    JphHtTables *t = &g_jph_ht_tables;
-    if (!t->initialized) {
-        memset(t, 0, sizeof(*t));
-        jph_vlc_init_tables_impl(t);
-        jph_uvlc_init_tables_impl(t);
-        t->initialized = 1;
-    }
-    *out = t;
-    return EXR_SUCCESS;
-}
-
-/* ----- VLC reverse reader (reads backward, unstuffing as it goes) ----- */
-typedef struct {
-    const uint8_t *data;
-    const uint8_t *start;
-    uint64_t tmp;
-    uint32_t bits;
-    uint32_t unstuff;
-    uint32_t size; /* remaining bytes in VLC segment */
-    uint32_t use_avx2;
-} JphVlcRev;
-
-static inline exr_result jph_vlc_rev_read_scalar(JphVlcRev *v) {
-    uint32_t val = 0;
-    uint32_t out_bits = 0;
-    uint32_t tmp = 0;
-    uint32_t u = v->unstuff;
-    if (v->size > 3u) {
-        const uint8_t *p = v->data - 3;
-        val = ((uint32_t)p[0]) | ((uint32_t)p[1] << 8) |
-              ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-        v->data -= 4;
-        v->size -= 4;
-    } else if (v->size > 0u) {
-        uint32_t i = 24;
-        while (v->size > 0u) {
-            uint32_t b = *v->data--;
-            val |= (b << i);
-            v->size--;
-            i -= 8;
+/* Only the winning thread writes the tables. Readers acquire the published
+ * state before taking a const reference. */
+__unsafe const JphHtTables *_Static jph_ht_tables(void) {
+    static exr_atomic_long state;
+    static JphHtTables tables;
+    if (exr_once_load(&state) != 2) {
+        int owner = exr_once_begin(&state);
+        if (owner > 0) {
+            jph_vlc_init_tables_impl(&tables);
+            jph_uvlc_init_tables_impl(&tables);
+            exr_once_finish(&state);
+        } else if (owner < 0) {
+            while (exr_once_load(&state) != 2) { /* Bounded initialization. */ }
         }
     }
-
-    {
-        uint8_t b = (uint8_t)(val >> 24);
-        uint32_t nb = (u && ((b & 0x7Fu) == 0x7Fu)) ? 7u : 8u;
-        u = (b > 0x8Fu) ? 1u : 0u;
-        tmp = b;
-        out_bits += nb;
-    }
-    {
-        uint8_t b = (uint8_t)(val >> 16);
-        uint32_t nb = (u && ((b & 0x7Fu) == 0x7Fu)) ? 7u : 8u;
-        u = (b > 0x8Fu) ? 1u : 0u;
-        tmp |= (uint32_t)b << out_bits;
-        out_bits += nb;
-    }
-    {
-        uint8_t b = (uint8_t)(val >> 8);
-        uint32_t nb = (u && ((b & 0x7Fu) == 0x7Fu)) ? 7u : 8u;
-        u = (b > 0x8Fu) ? 1u : 0u;
-        tmp |= (uint32_t)b << out_bits;
-        out_bits += nb;
-    }
-    {
-        uint8_t b = (uint8_t)val;
-        uint32_t nb = (u && ((b & 0x7Fu) == 0x7Fu)) ? 7u : 8u;
-        v->unstuff = (b > 0x8Fu) ? 1u : 0u;
-        tmp |= (uint32_t)b << out_bits;
-        out_bits += nb;
-    }
-
-    v->tmp |= (uint64_t)tmp << v->bits;
-    v->bits += out_bits;
-    return EXR_SUCCESS;
-}
-
-#if defined(EXR_X86)
-/* OpenJPH's reverse reader processes four bytes at a time with SIMD. The
- * reader is deliberately kept separate from the scalar source of truth: the
- * runtime flag is set only after CPUID confirms AVX2, and all boundary cases
- * (short final reads and malformed input) continue through the scalar path. */
-JPH_TARGET_AVX2 static inline void jph_vlc_rev_read_avx2(JphVlcRev *v) {
-    uint32_t val;
-    __m128i tmp_vec, unstuff_vec, inc_sum;
-    __m128i shift, packed;
-    uint32_t total_bits;
-    uint64_t tmp;
-    uint32_t prior_unstuff = v->unstuff;
-
-    memcpy(&val, v->data - 3, sizeof(val));
-    v->data -= 4;
-    v->size -= 4;
-
-    tmp_vec = _mm_set1_epi32((int32_t)val);
-    tmp_vec = _mm_srlv_epi32(tmp_vec, _mm_setr_epi32(24, 16, 8, 0));
-    tmp_vec = _mm_and_si128(tmp_vec, _mm_set1_epi32(0xff));
-
-    unstuff_vec = _mm_cmpgt_epi32(tmp_vec, _mm_set1_epi32(0x8f));
-    uint32_t next_unstuff =
-        (uint32_t)(_mm_extract_epi32(unstuff_vec, 3) != 0);
-    unstuff_vec = _mm_slli_si128(unstuff_vec, 4);
-    unstuff_vec = _mm_insert_epi32(
-        unstuff_vec, prior_unstuff ? -1 : 0, 0);
-    unstuff_vec = _mm_and_si128(
-        unstuff_vec,
-        _mm_cmpeq_epi32(_mm_and_si128(tmp_vec, _mm_set1_epi32(0x7f)),
-                        _mm_set1_epi32(0x7f)));
-    unstuff_vec = _mm_srli_epi32(unstuff_vec, 31);
-
-    inc_sum = _mm_sub_epi32(_mm_set1_epi32(8), unstuff_vec);
-    inc_sum = _mm_add_epi32(inc_sum, _mm_slli_si128(inc_sum, 4));
-    inc_sum = _mm_add_epi32(inc_sum, _mm_slli_si128(inc_sum, 8));
-    total_bits = (uint32_t)_mm_extract_epi32(inc_sum, 3);
-
-    shift = _mm_slli_si128(inc_sum, 4);
-    tmp_vec = _mm_sllv_epi32(tmp_vec, shift);
-    packed = _mm_or_si128(tmp_vec, _mm_srli_si128(tmp_vec, 8));
-    /* The two low lanes contain alternating byte positions after the
-     * 8-byte lane fold; OR them in the low 32 bits to restore the backward
-     * byte stream. */
-    tmp = (uint64_t)((uint32_t)_mm_cvtsi128_si32(packed) |
-                     (uint32_t)_mm_extract_epi32(packed, 1));
-
-    v->tmp |= tmp << v->bits;
-    v->bits += total_bits;
-    v->unstuff = next_unstuff;
-}
-#endif
-
-static inline exr_result jph_vlc_rev_read(JphVlcRev *v) {
-#if defined(EXR_X86)
-    if (v && v->use_avx2 && v->bits <= 32u && v->size > 3u)
-        jph_vlc_rev_read_avx2(v);
-    else
-#endif
-        return jph_vlc_rev_read_scalar(v);
-#if defined(EXR_X86)
-    return EXR_SUCCESS;
-#endif
-}
-
-static exr_result jph_vlc_rev_init(JphVlcRev *v, const uint8_t *buf,
-                                   uint32_t lcup, uint32_t scup) {
-    uint32_t i, num, tnum;
-    if (!v || !buf) return EXR_ERROR_INVALID_ARGUMENT;
-    if (scup < 2u || lcup < scup) return EXR_ERROR_CORRUPT;
-    memset(v, 0, sizeof(*v));
-    v->use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0u;
-    v->data = buf + lcup - 2u;
-    v->start = buf;
-    v->size = scup - 2u;
-    {
-        uint8_t d = *v->data--;
-        v->tmp = (uint64_t)(d >> 4);
-        v->bits = 4u - (((v->tmp & 7u) == 7u) ? 1u : 0u);
-        v->unstuff = ((d | 0x0Fu) > 0x8Fu) ? 1u : 0u;
-    }
-    /* align to 4-byte boundary (matching OpenJPH's alignment logic) */
-    num = 1u + ((uint32_t)(uintptr_t)(v->data) & 3u);
-    tnum = num < v->size ? num : v->size;
-    for (i = 0; i < tnum; ++i) {
-        uint8_t d = *v->data--;
-        uint32_t nb = 8u - ((v->unstuff && ((d & 0x7Fu) == 0x7Fu)) ? 1u : 0u);
-        v->tmp |= (uint64_t)d << v->bits;
-        v->bits += nb;
-        v->unstuff = (d > 0x8Fu) ? 1u : 0u;
-    }
-    v->size -= tnum;
-    if (v->bits <= 32u) {
-        exr_result rc = jph_vlc_rev_read(v);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-static uint32_t jph_vlc_rev_fetch(JphVlcRev *v) {
-    while (v->bits < 32u) {
-        (void)jph_vlc_rev_read(v);
-    }
-    return (uint32_t)v->tmp;
-}
-
-static uint64_t jph_vlc_rev_fetch64(JphVlcRev *v) {
-    while (v->bits < 32u) {
-        (void)jph_vlc_rev_read(v);
-    }
-    return v->tmp;
-}
-
-static uint32_t jph_vlc_rev_advance(JphVlcRev *v, uint32_t n) {
-    if (n > v->bits) n = v->bits;
-    v->tmp >>= n;
-    v->bits -= n;
-    return (uint32_t)v->tmp;
-}
-
-static uint64_t jph_vlc_rev_advance64(JphVlcRev *v, uint32_t n) {
-    if (n > v->bits) n = v->bits;
-    v->tmp >>= n;
-    v->bits -= n;
-    return v->tmp;
-}
-
-static exr_result jph_mrp_rev_init(JphVlcRev *v, const uint8_t *buf,
-                                   uint32_t lcup, uint32_t len2) {
-    uint32_t i, num;
-    if (!v || !buf) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(v, 0, sizeof(*v));
-    v->use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0u;
-    v->data = buf + lcup + len2 - 1u;
-    v->start = buf + lcup;
-    v->size = len2;
-    v->unstuff = 1u;
-    num = 1u + ((uint32_t)(uintptr_t)(v->data) & 3u);
-    for (i = 0; i < num; ++i) {
-        uint64_t d = 0;
-        uint32_t nb;
-        if (v->size > 0u) {
-            d = *v->data--;
-            v->size--;
-        }
-        nb = 8u - ((v->unstuff && (((uint32_t)d & 0x7fu) == 0x7fu)) ? 1u : 0u);
-        v->tmp |= d << v->bits;
-        v->bits += nb;
-        v->unstuff = (d > 0x8fu) ? 1u : 0u;
-    }
-    return jph_vlc_rev_read(v);
-}
-
-static uint32_t jph_mrp_rev_fetch(JphVlcRev *v) {
-    if (v->bits < 32u) {
-        (void)jph_vlc_rev_read(v);
-        if (v->bits < 32u) (void)jph_vlc_rev_read(v);
-    }
-    return (uint32_t)v->tmp;
-}
-
-static uint32_t jph_popcount32(uint32_t v) {
-    v = v - ((v >> 1u) & 0x55555555u);
-    v = (v & 0x33333333u) + ((v >> 2u) & 0x33333333u);
-    return (((v + (v >> 4u)) & 0x0f0f0f0fu) * 0x01010101u) >> 24u;
-}
-
-static uint32_t jph_load_u32_from_u16(const uint16_t *p) {
-    return ((uint32_t)p[0]) | ((uint32_t)p[1] << 16u);
-}
-
-#if defined(EXR_X86)
-/* Repack two rows of quad significance into the column-oriented SPP map.
- * This is the AVX2 form of the scalar transform below; scratch is padded by
- * the caller, so the final 16-byte load is safe for a four-column tail. */
-JPH_TARGET_AVX2
-static void jph_build_sigma_row_avx2(uint16_t *dst, const uint16_t *src,
-                                     uint32_t stride, uint32_t width) {
-    const __m128i mask3 = _mm_set1_epi32(0x30);
-    const __m128i maskc = _mm_set1_epi32(0xc0);
-    const __m128i shuffle = _mm_set_epi32(-1, -1, -1, 0x0c080400);
-    uint32_t x;
-    for (x = 0u; x < width; x += 8u, src += 8u, dst += 2u) {
-        __m128i s0 = _mm_loadu_si128((const __m128i *)(const void *)src);
-        __m128i s1 = _mm_loadu_si128(
-            (const __m128i *)(const void *)(src + stride));
-        __m128i t0 = _mm_or_si128(
-            _mm_srli_epi32(_mm_and_si128(s0, mask3), 4),
-            _mm_srli_epi32(_mm_and_si128(s0, maskc), 2));
-        __m128i t1 = _mm_or_si128(
-            _mm_srli_epi32(_mm_and_si128(s1, mask3), 2),
-            _mm_and_si128(s1, maskc));
-        __m128i r = _mm_shuffle_epi8(_mm_or_si128(t0, t1), shuffle);
-        *(uint32_t *)(void *)dst = (uint32_t)_mm_cvtsi128_si32(r);
-    }
-    dst[0] = 0u;
-}
-#endif
-
-static uint32_t jph_mask32(uint32_t nbits) {
-    return nbits >= 32u ? UINT32_MAX : ((UINT32_C(1) << nbits) - 1u);
-}
-
-static inline uint64_t jph_mask64(uint32_t nbits) {
-    return nbits >= 64u ? UINT64_MAX : ((UINT64_C(1) << nbits) - 1u);
-}
-
-/* ----- MagSgn forward reader (unstuffed contiguous bit buffer) -------------
- *
- * The whole segment is unstuffed once, up front, into a caller-provided bit
- * buffer (LSB-first; a 0xff byte is followed by a 7-bit byte whose MSB is the
- * stuffed bit and dropped). Reads are then pure shifts at a bit cursor, with no
- * per-fetch refill branch -- faster than the old lazy accumulator and, crucially,
- * a contiguous random-accessible layout the SIMD magnitude/sign path will gather
- * from. Past the real bits the stream yields the `fill` pattern (1s for MagSgn,
- * 0s for SigProp), matching the original feed-on-exhaustion behaviour.
- *
- * The buffer must be zero-initialised and hold >= size/8 + 3 uint64 words. */
-typedef struct {
-    const uint64_t *buf; /* unstuffed bits; bit k = buf[k>>6] >> (k&63) */
-    uint64_t real_bits;  /* count of valid unstuffed bits */
-    uint64_t cursor;     /* current bit position */
-    uint64_t fill_word;  /* bits beyond real_bits: ~0 (MagSgn) or 0 (SigProp) */
-} JphMagSgn;
-
-/* Lazy forward reader used by the scalar 64-bit cleanup decoder. OpenJPH's
- * 64-bit path consumes these streams incrementally; unlike the SIMD path it
- * does not need a random-access unstuffed buffer. */
-typedef struct {
-    const uint8_t *data;
-    uint64_t tmp;
-    uint32_t bits;
-    uint32_t unstuff;
-    int size;
-} JphFrwd64;
-
-static inline void jph_frwd64_read8(JphFrwd64 *r, uint8_t fill) {
-    uint8_t val = fill;
-    uint32_t drop = r->unstuff;
-    if (r->size > 0) {
-        val = *r->data++;
-        --r->size;
-    }
-    val = (uint8_t)(val & (uint8_t)(0xffu >> drop));
-    r->unstuff = (val == 0xffu);
-    r->tmp |= (uint64_t)val << r->bits;
-    r->bits += 8u - drop;
-}
-
-static inline void jph_frwd64_init(JphFrwd64 *r, const uint8_t *data,
-                                   uint32_t size, uint8_t fill) {
-    r->data = data;
-    r->tmp = 0u;
-    r->bits = 0u;
-    r->unstuff = 0u;
-    r->size = (int)size;
-    jph_frwd64_read8(r, fill);
-}
-
-static inline uint64_t jph_frwd64_fetch64(JphFrwd64 *r, uint8_t fill) {
-    while (r->bits <= 56u) jph_frwd64_read8(r, fill);
-    return r->tmp;
-}
-
-static inline uint32_t jph_frwd64_fetch32(JphFrwd64 *r, uint8_t fill) {
-    while (r->bits < 32u) jph_frwd64_read8(r, fill);
-    return (uint32_t)r->tmp;
-}
-
-static inline void jph_frwd64_advance(JphFrwd64 *r, uint32_t n) {
-    r->tmp >>= n;
-    r->bits -= n;
-}
-
-/* Unstuff `size` bytes of `data` into `out` (LSB-first); returns the bit count.
- * `out` must be zeroed and hold >= size/8 + 3 words. */
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-static int jph_word_has_ff(uint64_t v) {
-    uint64_t x = ~v; /* 0x00 in each lane that held 0xFF */
-    return ((x - UINT64_C(0x0101010101010101)) & ~x &
-            UINT64_C(0x8080808080808080)) != 0u;
-}
-#endif
-
-static uint64_t jph_unstuff_bits(const uint8_t *data, uint32_t size,
-                                 uint64_t *out) {
-    uint64_t nbits = 0u;
-    uint32_t idx, prevff = 0u;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    /* Common-case fast path: with no 0xFF byte every byte contributes 8 bits at
-     * a byte-aligned offset, so the host-order bit buffer is byte-identical to
-     * the input. Copy and scan in one pass; if a stuffed byte appears, clear the
-     * partial copy and fall back to the general bit packer below. */
-    if (data) {
-        uint32_t i = 0u;
-        uint8_t *out8 = (uint8_t *)out;
-        for (; i + 8u <= size; i += 8u) {
-            uint64_t v;
-            memcpy(&v, data + i, 8u);
-            out[i >> 3u] = v;
-            if (jph_word_has_ff(v)) {
-                goto slow_unstuff;
-            }
-        }
-        for (; i < size; ++i) {
-            uint8_t b = data[i];
-            out8[i] = b;
-            if (b == 0xFFu) {
-                goto slow_unstuff;
-            }
-        }
-        return (uint64_t)size * 8u;
-    }
-#endif
-slow_unstuff:
-    /* Slow path (stuffed stream): accumulate bits in a register and flush whole
-     * words, instead of a per-byte read-modify-write of out[] plus a split-store
-     * branch. `acc` holds the `accbits` not-yet-flushed low bits of word `w`. */
-    {
-        uint64_t acc = 0u;
-        uint32_t accbits = 0u;
-        size_t w = 0u;
-        size_t out_words = (size_t)size / 8u + 3u;
-        for (idx = 0u; idx < size; ++idx) {
-            uint8_t b = data ? data[idx] : 0u;
-            uint32_t ub = prevff ? 7u : 8u;
-            uint64_t uv = (uint64_t)(b & (uint8_t)((1u << ub) - 1u));
-            uint32_t old = accbits;
-            acc |= uv << old;
-            accbits += ub;
-            nbits += ub;
-            if (accbits >= 64u) {
-                out[w++] = acc;
-                accbits -= 64u;
-                /* carry the bits of uv that didn't fit (shift is 1..8 here). */
-                acc = accbits ? (uv >> (64u - old)) : 0u;
-            }
-            prevff = (b == 0xffu) ? 1u : 0u;
-        }
-        if (accbits) out[w++] = acc;
-        if (w < out_words) memset(out + w, 0, (out_words - w) * sizeof(uint64_t));
-    }
-    return nbits;
-}
-
-static exr_result jph_forward_bits_init(JphMagSgn *m, const uint8_t *data,
-                                        uint32_t size, uint8_t fill,
-                                        uint64_t *bitbuf) {
-    if (!m || !bitbuf) return EXR_ERROR_INVALID_ARGUMENT;
-    m->buf = bitbuf;
-    m->cursor = 0u;
-    m->fill_word = fill ? ~UINT64_C(0) : UINT64_C(0);
-    m->real_bits = jph_unstuff_bits(data, size, bitbuf);
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_magsgn_init(JphMagSgn *m, const uint8_t *data,
-                                  uint32_t size, uint64_t *bitbuf) {
-    return jph_forward_bits_init(m, data, size, 0xffu, bitbuf);
-}
-
-/* Read 64 unstuffed bits at an arbitrary absolute bit position (no cursor move),
- * with the same fill semantics as jph_magsgn_fetch64. */
-static uint64_t jph_magsgn_fetch64_at(const JphMagSgn *m, uint64_t c) {
-    uint64_t v, avail;
-    uint32_t off;
-    if (c >= m->real_bits) return m->fill_word;
-    off = (uint32_t)(c & 63u);
-    v = m->buf[c >> 6u] >> off;
-    if (off) v |= m->buf[(c >> 6u) + 1u] << (64u - off);
-    avail = m->real_bits - c;
-    if (avail < 64u) {
-        if (m->fill_word)
-            v |= ~UINT64_C(0) << avail;
-        else
-            v &= (UINT64_C(1) << avail) - 1u;
-    }
-    return v;
-}
-
-static uint64_t jph_magsgn_fetch64(JphMagSgn *m) {
-    if (!m) return 0u;
-    return jph_magsgn_fetch64_at(m, m->cursor);
-}
-
-static uint32_t jph_magsgn_fetch(JphMagSgn *m) {
-    return (uint32_t)jph_magsgn_fetch64(m);
-}
-
-static void jph_magsgn_advance(JphMagSgn *m, uint32_t n) {
-    if (m) m->cursor += n;
-}
-
-/* Per-quad MagSgn reader for the int32 path. A whole HT quad of this path
- * consumes <= 4*31 = 124 bits, so one 128-bit window at the quad's start cursor
- * covers it and the 4 samples are extracted at running bit offsets -- replacing
- * the 4 per-sample fetch+advance with (usually) a single 64-bit read. The upper
- * 64 bits are fetched lazily, only when a sample actually crosses bit 64 (rare
- * for HALF data, whose quad magnitudes are small). Bit-identical to the
- * per-sample core of jph_decode_block. */
-typedef struct {
-    uint64_t lo, hi, base;
-    uint32_t off;
-    int hi_loaded;
-} JphQuadMs;
-
-static inline void jph_quad_ms_begin(JphQuadMs *q, const JphMagSgn *m) {
-    q->base = m->cursor;
-    q->lo = jph_magsgn_fetch64_at(m, q->base);
-    q->hi = 0u;
-    q->off = 0u;
-    q->hi_loaded = 0;
-}
-
-static inline uint32_t jph_quad_ms_sample(JphQuadMs *q, const JphMagSgn *m,
-                                          uint32_t inf, uint32_t bit,
-                                          uint32_t U_q, uint32_t p,
-                                          uint32_t *v_n_out) {
-    uint32_t val = 0u, v_n = 0u;
-    if (inf & (1u << (4u + bit))) {
-        uint32_t o = q->off;
-        uint32_t m_n = U_q - ((inf >> (12u + bit)) & 1u);
-        uint32_t ms;
-        /* Caller must ensure U_q <= 31 so total consumed bits across all four
-         * samples stays <= 4*31 = 124 < 128 (the two-word window).  Guard here
-         * to prevent UB from a shift >= 64 if that invariant is ever violated. */
-        if (o + m_n > 127u) {
-            *v_n_out = 0u;
-            return 0u;
-        }
-        if (o + m_n > 64u && !q->hi_loaded) {
-            q->hi = jph_magsgn_fetch64_at(m, q->base + 64u);
-            q->hi_loaded = 1;
-        }
-        ms = (o < 64u) ? (uint32_t)((q->lo >> o) | (o ? (q->hi << (64u - o)) : 0u))
-                       : (uint32_t)(q->hi >> (o - 64u));
-        val = ms << 31;
-        v_n = ms & jph_mask32(m_n);
-        v_n |= ((inf >> (8u + bit)) & 1u) << m_n;
-        v_n |= 1u;
-        val |= (v_n + 2u) << (p - 1u);
-        q->off = o + m_n;
-    }
-    *v_n_out = v_n;
-    return val;
-}
-
-static inline void jph_quad_ms_end(JphQuadMs *q, JphMagSgn *m) {
-    m->cursor = q->base + q->off;
-}
-
-/* ARM path for the common 32-bit cleanup case.  The entropy fields are
- * deliberately extracted scalarly (their widths are data-dependent), while
- * NEON handles the four-lane bottom-v_n packing/store.  Keeping the reader
- * cursor in one place is important: malformed streams must consume exactly
- * the same bits as the scalar reference. */
-#if defined(EXR_NEON)
-static inline void jph_decode_two_quad32_neon(
-    uint32_t *row0, uint32_t *row1, uint32_t bottom_vn[4],
-    const uint16_t *inf_uq, const uint32_t u_q[2], JphMagSgn *magsgn,
-    uint32_t p) {
-    uint32_t vn[4] = {0u, 0u, 0u, 0u};
-    for (uint32_t qn = 0u; qn < 2u; ++qn) {
-        JphQuadMs q;
-        uint32_t inf = inf_uq[2u * qn];
-        uint32_t U_q = u_q[qn];
-        uint32_t ignore;
-        jph_quad_ms_begin(&q, magsgn);
-        row0[2u * qn + 0u] =
-            jph_quad_ms_sample(&q, magsgn, inf, 0u, U_q, p, &ignore);
-        row1[2u * qn + 0u] =
-            jph_quad_ms_sample(&q, magsgn, inf, 1u, U_q, p, &vn[2u * qn]);
-        row0[2u * qn + 1u] =
-            jph_quad_ms_sample(&q, magsgn, inf, 2u, U_q, p, &ignore);
-        row1[2u * qn + 1u] =
-            jph_quad_ms_sample(&q, magsgn, inf, 3u, U_q, p,
-                               &vn[2u * qn + 1u]);
-        jph_quad_ms_end(&q, magsgn);
-    }
-    {
-        uint32x4_t v = vld1q_u32(vn);
-        vst1q_u32(bottom_vn, v);
-    }
-}
-#endif
-
-/* uint64 words needed for jph_unstuff_bits over `size` bytes (+ fetch slack). */
-static size_t jph_magsgn_words(uint32_t size) { return (size_t)size / 8u + 3u; }
-
-
-static inline uint64_t jph_decode_magsgn_sample64_frwd(
-    JphFrwd64 *magsgn, uint32_t inf, uint32_t bit, uint32_t u_q,
-    uint32_t p, uint64_t *v_n, exr_result *rc) {
-    uint64_t val = 0u;
-    *v_n = 0u;
-    if (rc) *rc = EXR_SUCCESS;
-    if (inf & (1u << (4u + bit))) {
-        uint64_t ms_val = jph_frwd64_fetch64(magsgn, 0xffu);
-        uint32_t m_n = u_q - ((inf >> (12u + bit)) & 1u);
-        if (m_n >= 63u || p == 0u) {
-            if (rc) *rc = EXR_ERROR_CORRUPT;
-            return 0u;
-        }
-        jph_frwd64_advance(magsgn, m_n);
-        val = ms_val << 63u;
-        *v_n = ms_val & jph_mask64(m_n);
-        *v_n |= (uint64_t)((inf >> (8u + bit)) & 1u) << m_n;
-        *v_n |= 1u;
-        val |= (*v_n + 2u) << (p - 1u);
-    }
-    return val;
-}
-
-static inline int jph_clz64(uint64_t v);
-static inline int jph_clz32(uint32_t v);
-
-static exr_result jph_decode_block64_cleanup(const JphCodeblockSeg *seg,
-                                             const JphHtTables *htab,
-                                             int64_t *out,
-                                             uint32_t out_stride,
-                                             uint32_t kmax,
-                                             const exr_allocator *a,
-                                             JphDecodeWorkspace *ws) {
-    uint32_t width = seg->width;
-    uint32_t height = seg->height;
-    uint32_t missing_msbs = seg->missing_msbs;
-    uint32_t num_passes = seg->active_passes;
-    uint32_t lengths1 = seg->length0;
-    uint32_t lengths2 = seg->length1;
-    uint32_t lcup, scup;
-    uint32_t p, mmsbp2;
-    uint32_t sstr;
-    uint16_t *scratch = NULL;
-    uint64_t *v_n_scratch = NULL;
-    size_t scratch_count, v_n_count;
-    exr_jph_mel_reader mel;
-    JphVlcRev vlc;
-    JphFrwd64 magsgn;
-    uint32_t run, c_q;
-    uint64_t vlc_val;
-    uint16_t *sp;
-    uint64_t *dp;
-    uint64_t prev_v_n;
-    int i;
-    exr_result rc;
-
-#if defined(EXR_X86)
-    int use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#endif
-
-    /* Defense-in-depth: HT codeblocks are at most 128x32 (callers/validation
-     * enforce this). Re-check locally so the fixed-size scratch math below
-     * cannot be driven OOB if a future caller skips the guard. */
-    if (width == 0u || height == 0u || width > 128u || height > 32u)
-        return EXR_ERROR_CORRUPT;
-
-    if (num_passes > 1u && lengths2 == 0u) num_passes = 1u;
-    if (num_passes < 1u || num_passes > 3u) return EXR_ERROR_UNSUPPORTED;
-    if (missing_msbs > 62u) return EXR_ERROR_CORRUPT;
-    if (lengths1 < 2u) return EXR_ERROR_CORRUPT;
-
-    lcup = lengths1;
-    scup = ((uint32_t)seg->data[lcup - 1u] << 4) |
-           (seg->data[lcup - 2u] & 0x0Fu);
-    if (scup < 2u || scup > lcup || scup > 4079u) return EXR_ERROR_CORRUPT;
-
-    p = 62u - missing_msbs;
-    if (p == 0u) return EXR_ERROR_UNSUPPORTED;
-    mmsbp2 = missing_msbs + 2u;
-    sstr = ((width + 2u) + 7u) & ~7u;
-
-    scratch_count = (size_t)sstr * (((height + 1u) >> 1u) + 1u);
-    v_n_count = JPH_V_N_SIZE;
-    if (!a) a = exr_default_allocator();
-    if (ws) {
-        rc = jph_ws_reserve_raw(a, (void **)&ws->scratch64,
-                                &ws->scratch64_cap, scratch_count,
-                                sizeof(uint16_t));
-        if (rc != EXR_SUCCESS) goto done;
-        rc = jph_ws_reserve_raw(a, (void **)&ws->v_n64, &ws->v_n64_cap,
-                                v_n_count, sizeof(uint64_t));
-        if (rc != EXR_SUCCESS) goto done;
-        scratch = ws->scratch64;
-        v_n_scratch = ws->v_n64;
-        memset(scratch, 0, scratch_count * sizeof(*scratch));
-        memset(v_n_scratch, 0, v_n_count * sizeof(*v_n_scratch));
-    } else {
-        scratch = (uint16_t *)exr_calloc(a, scratch_count,
-                                         sizeof(uint16_t));
-        v_n_scratch = (uint64_t *)exr_calloc(a, v_n_count,
-                                              sizeof(uint64_t));
-    }
-    if (!scratch || !v_n_scratch) {
-        rc = EXR_ERROR_OUT_OF_MEMORY;
-        goto done;
-    }
-
-    exr_jph_mel_init(&mel, seg->data + lcup - scup, (size_t)scup - 1u);
-    rc = jph_vlc_rev_init(&vlc, seg->data, lcup, scup);
-    if (rc != EXR_SUCCESS) goto done;
-    jph_frwd64_init(&magsgn, seg->data, lcup - scup, 0xffu);
-
-    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-    run = i ? ((run << 1u) | 1u) : (run << 1u);
-
-    c_q = 0u;
-    sp = scratch;
-    {
-        uint32_t x = 0u;
-        while (x < width) {
-            uint16_t t0, t1;
-            uint32_t uvlc_mode, uvlc_entry, len, tmp;
-            uint32_t q0_suffix_len, q0, q1, idx, u_bias;
-            uint32_t cond0, cond1, u_ext;
-
-            vlc_val = jph_vlc_rev_fetch64(&vlc);
-            t0 = htab->vlc_tbl0[c_q + ((uint32_t)vlc_val & 0x7Fu)];
-            if (c_q == 0u) {
-                run -= 2u;
-                t0 = (run == UINT32_MAX) ? t0 : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    run = i ? ((run << 1u) | 1u) : (run << 1u);
-                }
-            }
-            sp[0] = t0;
-            x += 2u;
-            c_q = ((t0 & 0x10u) << 3u) | ((t0 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance64(&vlc, t0 & 0x7u);
-
-            t1 = htab->vlc_tbl0[c_q + ((uint32_t)vlc_val & 0x7Fu)];
-            if (c_q == 0u && x < width) {
-                run -= 2u;
-                t1 = (run == UINT32_MAX) ? t1 : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    run = i ? ((run << 1u) | 1u) : (run << 1u);
-                }
-            }
-            t1 = (x < width) ? t1 : 0u;
-            sp[2] = t1;
-            x += 2u;
-            c_q = ((t1 & 0x10u) << 3u) | ((t1 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance64(&vlc, t1 & 0x7u);
-
-            uvlc_mode = ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
-            if (uvlc_mode == 0xC0u) {
-                run -= 2u;
-                uvlc_mode += (run == UINT32_MAX) ? 0x40u : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    run = i ? ((run << 1u) | 1u) : (run << 1u);
-                }
-            }
-            idx = uvlc_mode + ((uint32_t)vlc_val & 0x3Fu);
-            uvlc_entry = htab->uvlc_tbl0[idx];
-            u_bias = htab->uvlc_bias[idx];
-            vlc_val = jph_vlc_rev_advance64(&vlc, uvlc_entry & 0x7u);
-            uvlc_entry >>= 3u;
-            len = uvlc_entry & 0xFu;
-            tmp = (uint32_t)(vlc_val & ((UINT32_C(1) << len) - 1u));
-            vlc_val = jph_vlc_rev_advance64(&vlc, len);
-            uvlc_entry >>= 4u;
-            q0_suffix_len = uvlc_entry & 0x7u;
-            uvlc_entry >>= 3u;
-            q0 = (uvlc_entry & 0x7u) +
-                 (tmp & ((UINT32_C(1) << q0_suffix_len) - 1u));
-            q1 = (uvlc_entry >> 3u) + (tmp >> q0_suffix_len);
-
-            cond0 = q0 - (u_bias & 0x3u) > 32u;
-            u_ext = cond0 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-            vlc_val = jph_vlc_rev_advance64(&vlc, cond0 ? 4u : 0u);
-            q0 += u_ext << 2u;
-            sp[1] = (uint16_t)(1u + q0);
-
-            cond1 = q1 - (u_bias >> 2u) > 32u;
-            u_ext = cond1 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-            vlc_val = jph_vlc_rev_advance64(&vlc, cond1 ? 4u : 0u);
-            q1 += u_ext << 2u;
-            sp[3] = (uint16_t)(1u + q1);
-            sp += 4u;
-        }
-    }
-    sp[0] = sp[1] = 0u;
-
-    {
-        uint32_t y;
-        for (y = 2u; y < height; y += 2u) {
-            uint32_t x = 0u;
-            sp = scratch + (y >> 1u) * sstr;
-            c_q = 0u;
-            while (x < width) {
-                uint16_t t0, t1;
-                uint32_t uvlc_entry, len, tmp;
-                uint32_t q0, q1, q0_suffix_len, cond0, cond1, u_ext;
-
-                c_q |= ((sp[0 - (int32_t)sstr] & 0xA0u) << 2u);
-                c_q |= ((sp[2 - (int32_t)sstr] & 0x20u) << 4u);
-                vlc_val = jph_vlc_rev_fetch64(&vlc);
-                t0 = htab->vlc_tbl1[c_q + ((uint32_t)vlc_val & 0x7Fu)];
-                if (c_q == 0u) {
-                    run -= 2u;
-                    t0 = (run == UINT32_MAX) ? t0 : 0u;
-                    if ((int32_t)run < 0) {
-                        if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS)
-                            i = 0;
-                        run = i ? ((run << 1u) | 1u) : (run << 1u);
-                    }
-                }
-                sp[0] = t0;
-                x += 2u;
-
-                c_q = ((t0 & 0x40u) << 2u) | ((t0 & 0x80u) << 1u);
-                c_q |= sp[0 - (int32_t)sstr] & 0x80u;
-                c_q |= ((sp[2 - (int32_t)sstr] & 0xA0u) << 2u);
-                c_q |= ((sp[4 - (int32_t)sstr] & 0x20u) << 4u);
-                vlc_val = jph_vlc_rev_advance64(&vlc, t0 & 0x7u);
-
-                t1 = htab->vlc_tbl1[c_q + ((uint32_t)vlc_val & 0x7Fu)];
-                if (c_q == 0u && x < width) {
-                    run -= 2u;
-                    t1 = (run == UINT32_MAX) ? t1 : 0u;
-                    if ((int32_t)run < 0) {
-                        if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS)
-                            i = 0;
-                        run = i ? ((run << 1u) | 1u) : (run << 1u);
-                    }
-                }
-                t1 = (x < width) ? t1 : 0u;
-                sp[2] = t1;
-                x += 2u;
-
-                c_q = ((t1 & 0x40u) << 2u) | ((t1 & 0x80u) << 1u);
-                c_q |= sp[2 - (int32_t)sstr] & 0x80u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, t1 & 0x7u);
-
-                uvlc_entry = htab->uvlc_tbl1[((t0 & 0x8u) << 3u) |
-                                             ((t1 & 0x8u) << 4u) |
-                                             ((uint32_t)vlc_val & 0x3Fu)];
-                vlc_val = jph_vlc_rev_advance64(&vlc, uvlc_entry & 0x7u);
-                uvlc_entry >>= 3u;
-                len = uvlc_entry & 0xFu;
-                tmp = (uint32_t)(vlc_val & ((UINT32_C(1) << len) - 1u));
-                vlc_val = jph_vlc_rev_advance64(&vlc, len);
-                uvlc_entry >>= 4u;
-                q0_suffix_len = uvlc_entry & 0x7u;
-                uvlc_entry >>= 3u;
-                q0 = (uvlc_entry & 0x7u) +
-                     (tmp & ((UINT32_C(1) << q0_suffix_len) - 1u));
-                q1 = (uvlc_entry >> 3u) + (tmp >> q0_suffix_len);
-
-                cond0 = q0 > 32u;
-                u_ext = cond0 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, cond0 ? 4u : 0u);
-                sp[1] = (uint16_t)(q0 + (u_ext << 2u));
-
-                cond1 = q1 > 32u;
-                u_ext = cond1 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, cond1 ? 4u : 0u);
-                sp[3] = (uint16_t)(q1 + (u_ext << 2u));
-                sp += 4u;
-            }
-            sp[0] = sp[1] = 0u;
-        }
-    }
-
-    {
-        uint32_t x = 0u;
-        uint64_t *vp = v_n_scratch;
-        prev_v_n = 0u;
-        sp = scratch;
-        dp = (uint64_t *)(void *)out;
-        while (x < width) {
-            uint32_t inf = sp[0];
-            uint32_t u_q = sp[1];
-            uint64_t v_n;
-            if (u_q > mmsbp2 || u_q > 62u) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-            dp[0] = jph_decode_magsgn_sample64_frwd(&magsgn, inf, 0u, u_q, p,
-                                                    &v_n, NULL);
-            if (1u < height) {
-                dp[out_stride] =
-                    jph_decode_magsgn_sample64_frwd(&magsgn, inf, 1u, u_q, p,
-                                                     &v_n, NULL);
-            } else {
-                (void)jph_decode_magsgn_sample64_frwd(&magsgn, inf, 1u, u_q,
-                                                      p, &v_n, NULL);
-            }
-            vp[0] = prev_v_n | v_n;
-            prev_v_n = 0u;
-            ++dp;
-            ++x;
-            if (x >= width) {
-                ++vp;
-                break;
-            }
-            dp[0] = jph_decode_magsgn_sample64_frwd(&magsgn, inf, 2u, u_q, p,
-                                                    &v_n, NULL);
-            if (1u < height) {
-                dp[out_stride] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 3u, u_q, p, &v_n, NULL);
-            } else {
-                (void)jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 3u, u_q, p, &v_n, NULL);
-            }
-            prev_v_n = v_n;
-            ++dp;
-            ++x;
-            sp += 2u;
-            ++vp;
-        }
-        vp[0] = prev_v_n;
-    }
-
-    {
-        uint32_t y;
-        for (y = 2u; y < height; y += 2u) {
-            uint32_t x = 0u;
-            uint64_t *vp = v_n_scratch;
-            prev_v_n = 0u;
-            sp = scratch + (y >> 1u) * sstr;
-            dp = (uint64_t *)(void *)(out + (size_t)y * out_stride);
-            while (x < width) {
-                uint32_t inf = sp[0];
-                uint32_t u_q = sp[1];
-                uint32_t gamma = inf & 0xF0u;
-                uint64_t emax_src;
-                uint32_t emax, kappa, u_q_eff;
-                uint64_t v_n;
-                gamma &= gamma - 0x10u;
-                emax_src = vp[0] | vp[1] | 2u; /* nonzero (| 2u) */
-                emax = 63u - (uint32_t)jph_clz64(emax_src);
-                kappa = gamma ? emax : 1u;
-                u_q_eff = u_q + kappa;
-                if (u_q_eff > mmsbp2 || u_q_eff > 62u) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                dp[0] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 0u, u_q_eff, p, &v_n, NULL);
-                if (y + 1u < height) {
-                    dp[out_stride] = jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 1u, u_q_eff, p, &v_n, NULL);
-                } else {
-                    (void)jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 1u, u_q_eff, p, &v_n, NULL);
-                }
-                vp[0] = prev_v_n | v_n;
-                prev_v_n = 0u;
-                ++dp;
-                ++x;
-                if (x >= width) {
-                    ++vp;
-                    break;
-                }
-                dp[0] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 2u, u_q_eff, p, &v_n, NULL);
-                if (y + 1u < height) {
-                    dp[out_stride] = jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 3u, u_q_eff, p, &v_n, NULL);
-                } else {
-                    (void)jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 3u, u_q_eff, p, &v_n, NULL);
-                }
-                prev_v_n = v_n;
-                ++dp;
-                ++x;
-                sp += 2u;
-                ++vp;
-            }
-            vp[0] = prev_v_n;
-        }
-    }
-
-    /* ---- SPP pass (significance propagation) ---- */
-    if (num_passes > 1u) {
-        uint16_t *sigma = scratch;
-        uint32_t mstr = (width + 3u) >> 2u;
-        uint16_t prev_row_sig[256u + 8u];
-        JphFrwd64 sigprop;
-
-        mstr = ((mstr + 2u) + 7u) & ~7u;
-        if ((size_t)mstr * (((height + 3u) >> 2u) + 1u) > scratch_count) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-
-        {
-            uint32_t y;
-            for (y = 0u; y < height; y += 4u) {
-                uint16_t *ssp = scratch + (y >> 1u) * sstr;
-                uint16_t *sdp = sigma + (y >> 2u) * mstr;
-                uint32_t x;
-#if defined(EXR_X86)
-                if (use_avx2) {
-                    jph_build_sigma_row_avx2(sdp, ssp, sstr, width);
-                    continue;
-                }
-#elif defined(EXR_NEON)
-                jph_build_sigma_row_neon(sdp, ssp, sstr, width);
-                continue;
-#endif
-                for (x = 0u; x < width; x += 4u, ssp += 4u, ++sdp) {
-                    uint32_t t0 = 0u, t1 = 0u;
-                    t0 = ((ssp[0] & 0x30u) >> 4u) |
-                         ((ssp[0] & 0xc0u) >> 2u);
-                    t0 |= ((ssp[2] & 0x30u) << 4u) |
-                          ((ssp[2] & 0xc0u) << 6u);
-                    t1 = ((ssp[sstr] & 0x30u) >> 2u) |
-                         (ssp[sstr] & 0xc0u);
-                    t1 |= ((ssp[2u + sstr] & 0x30u) << 6u) |
-                          ((ssp[2u + sstr] & 0xc0u) << 8u);
-                    sdp[0] = (uint16_t)(t0 | t1);
-                }
-                sdp[0] = 0u;
-            }
-            {
-                uint16_t *sdp = sigma + (y >> 2u) * mstr;
-                uint32_t x;
-                for (x = 0u; x < width; x += 4u, ++sdp) sdp[0] = 0u;
-                sdp[0] = 0u;
-            }
-        }
-
-        memset(prev_row_sig, 0, sizeof(prev_row_sig));
-        jph_frwd64_init(&sigprop, seg->data + lengths1, lengths2, 0u);
-
-        {
-            uint32_t y;
-            for (y = 0u; y < height; y += 4u) {
-                uint32_t row_pattern = 0xffffu;
-                uint32_t prev = 0u;
-                uint16_t *prev_sig = prev_row_sig;
-                uint16_t *cur_sig = sigma + (y >> 2u) * mstr;
-                uint64_t *dpp = (uint64_t *)(void *)(out + (size_t)y * out_stride);
-                if (height - y < 4u) {
-                    row_pattern = 0x7777u;
-                    if (height - y < 3u) {
-                        row_pattern = 0x3333u;
-                        if (height - y < 2u) row_pattern = 0x1111u;
-                    }
-                }
-
-                for (uint32_t x = 0u; x < width; x += 4u, ++cur_sig, ++prev_sig) {
-                    uint32_t s = x + 4u - width;
-                    uint32_t pattern = row_pattern >> ((s < 4u ? s : 0u) * 4u);
-                    uint32_t ps = jph_load_u32_from_u16(prev_sig);
-                    uint32_t ns = jph_load_u32_from_u16(cur_sig + mstr);
-                    uint32_t u = (ps & 0x88888888u) >> 3u;
-                    uint32_t cs = jph_load_u32_from_u16(cur_sig);
-                    uint32_t mbr, t, new_sig;
-
-                    u |= (ns & 0x11111111u) << 3u;
-                    mbr = cs;
-                    mbr |= (cs & 0x77777777u) << 1u;
-                    mbr |= (cs & 0xeeeeeeeeu) >> 1u;
-                    mbr |= u;
-                    t = mbr;
-                    mbr |= t << 4u;
-                    mbr |= t >> 4u;
-                    mbr |= prev >> 12u;
-                    mbr &= pattern;
-                    mbr &= ~cs;
-
-                    new_sig = mbr;
-                    if (new_sig) {
-                        uint32_t cwd = jph_frwd64_fetch32(&sigprop, 0u);
-                        uint32_t cnt = 0u;
-                        uint32_t col_mask = 0x0fu;
-                        uint32_t inv_sig = ~cs & pattern;
-                        for (int bi = 0; bi < 16; bi += 4, col_mask <<= 4u) {
-                            uint32_t sample_mask;
-                            if ((col_mask & new_sig) == 0u) continue;
-
-                            sample_mask = 0x1111u & col_mask;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0x33u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0x76u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0xecu << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0xc8u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                        }
-
-                        if (new_sig) {
-                            uint64_t *rdp = dpp + x;
-                            uint64_t val = (uint64_t)3u << (p - 2u);
-                            col_mask = 0x0fu;
-                            for (int bi = 0; bi < 4; ++bi, ++rdp, col_mask <<= 4u) {
-                                uint32_t sample_mask;
-                                if ((col_mask & new_sig) == 0u) continue;
-
-                                sample_mask = 0x1111u & col_mask;
-                                if (new_sig & sample_mask) {
-                                    rdp[0] = ((uint64_t)(cwd & 1u) << 63u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 1u < height) {
-                                    rdp[out_stride] = ((uint64_t)(cwd & 1u) << 63u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 2u < height) {
-                                    rdp[2u * out_stride] = ((uint64_t)(cwd & 1u) << 63u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 3u < height) {
-                                    rdp[3u * out_stride] = ((uint64_t)(cwd & 1u) << 63u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                            }
-                        }
-                        jph_frwd64_advance(&sigprop, cnt);
-                    }
-
-                    new_sig |= cs;
-                    *prev_sig = (uint16_t)new_sig;
-                    t = new_sig;
-                    new_sig |= (t & 0x7777u) << 1u;
-                    new_sig |= (t & 0xeeeeu) >> 1u;
-                    prev = (new_sig | u) & 0xf000u;
-                }
-            }
-        }
-
-        if (num_passes > 2u) {
-            JphVlcRev magref;
-            rc = jph_mrp_rev_init(&magref, seg->data, lengths1, lengths2);
-            if (rc != EXR_SUCCESS) goto done;
-
-            for (uint32_t y = 0u; y < height; y += 4u) {
-                uint16_t *cur_sig = sigma + (y >> 2u) * mstr;
-                uint64_t *dpp = (uint64_t *)(void *)(out + (size_t)y * out_stride);
-                uint64_t half = (uint64_t)1u << (p - 2u);
-                for (uint32_t x = 0u; x < width; x += 8u, cur_sig += 2u) {
-                    uint32_t cwd = jph_mrp_rev_fetch(&magref);
-                    uint32_t sig = jph_load_u32_from_u16(cur_sig);
-                    uint32_t col_mask = 0x0fu;
-                    if (sig) {
-                        for (int j = 0; j < 8; ++j, col_mask <<= 4u) {
-                            uint32_t sample_mask;
-                            uint64_t *rdp;
-                            if ((sig & col_mask) == 0u) continue;
-                            rdp = dpp + x + (uint32_t)j;
-                            sample_mask = 0x11111111u & col_mask;
-                            for (int k = 0; k < 4; ++k) {
-                                if (sig & sample_mask) {
-                                    uint64_t sym = (uint64_t)(cwd & 1u);
-                                    sym = ((uint64_t)(1u - (cwd & 1u))) << (p - 1u);
-                                    sym |= half;
-                                    rdp[0] ^= sym;
-                                    cwd >>= 1u;
-                                }
-                                sample_mask <<= 1u;
-                                rdp += out_stride;
-                            }
-                        }
-                    }
-                    (void)jph_vlc_rev_advance(&magref, jph_popcount32(sig));
-                }
-            }
-        }
-    }
-
-    {
-        uint32_t y;
-        uint32_t shift = (kmax < 63u) ? 63u - kmax : 0u;
-        for (y = 0u; y < height; ++y) {
-#if defined(EXR_X86)
-            if (use_avx2) {
-                jph_extract_signmag_i64_to_i64_avx2(
-                    out + (size_t)y * out_stride,
-                    (const uint64_t *)(const void *)out +
-                        (size_t)y * out_stride,
-                    width, shift);
-                continue;
-            }
-#elif defined(EXR_NEON)
-            jph_extract_signmag_i64_to_i64_neon(
-                out + (size_t)y * out_stride,
-                (const uint64_t *)(const void *)out +
-                    (size_t)y * out_stride,
-                width, shift);
-            continue;
-#endif
-            uint32_t x;
-            for (x = 0u; x < width; ++x) {
-                uint64_t v = ((const uint64_t *)(const void *)out)[y * out_stride + x];
-                uint64_t mag = (v & UINT64_C(0x7fffffffffffffff)) >> shift;
-                /* Reversible 5/3 coefficients of a 32-bit component can exceed
-                 * int32; keep full int64 width here. The mask is 63-bit so
-                 * `mag` always fits a signed int64. The final sample is range-
-                 * checked when narrowed to int32 at store time. */
-                out[y * out_stride + x] =
-                    (v & UINT64_C(0x8000000000000000)) ? -(int64_t)mag
-                                                       : (int64_t)mag;
-            }
-        }
-    }
-    rc = EXR_SUCCESS;
-
-done:
-    if (!ws) {
-        exr_free(a, scratch);
-        exr_free(a, v_n_scratch);
-    }
-    return rc;
-}
-
-/* Decode a single HT codeblock and write the resulting signed coefficient
- * samples into `out` (int64; 32-bit components can exceed int32), indexed by
- * row*stride + col. kmax is the band's K_max (for shift normalization). */
-static exr_result jph_decode_block_core(const JphCodeblockSeg *seg,
-                                        const JphHtTables *htab,
-                                        int64_t *out64, int32_t *out32,
-                                        uint32_t out_stride, uint32_t kmax,
-                                        const exr_allocator *a,
-                                        JphDecodeWorkspace *ws,
-                                        int use_avx2) {
-    uint32_t width = seg->width;
-    uint32_t height = seg->height;
-    uint32_t missing_msbs = seg->missing_msbs;
-    uint32_t num_passes = seg->active_passes;
-    uint32_t lengths1 = seg->length0;
-    uint32_t lengths2 = seg->length1;
-    uint32_t lcup, scup;
-    uint32_t p, mmsbp2;
-    uint32_t sstr;
-    uint16_t *scratch = NULL;
-    uint32_t *v_n_scratch = NULL;
-    uint32_t *buf = NULL;
-    uint64_t *magsgn_bits = NULL;
-    uint64_t *sigprop_bits = NULL;
-    size_t scratch_count, v_n_count, buf_count;
-    exr_jph_mel_reader mel;
-    JphVlcRev vlc;
-    JphMagSgn magsgn = {0};
-#if defined(EXR_X86)
-    JphFrwdAvx2 magsgn_frwd; /* AVX2 forward-magsgn fast path only */
-#endif
-    uint32_t run, vlc_val, c_q;
-    uint16_t *sp;
-    uint32_t *dp;
-    int64_t prev_v_n;
-    int use_four16 = 0;
-    int use_frwd16 = 0;
-    int use_frwd32 = 0;
-    int i;
-    exr_result rc;
-    (void)i;
-
-    if (!a) a = exr_default_allocator();
-    if (!seg || !htab || (!out64 && !out32)) return EXR_ERROR_INVALID_ARGUMENT;
-    /* Defense-in-depth: HT codeblocks are at most 128x32 (callers/validation
-     * enforce this).  Re-check locally so the fixed-size scratch math below
-     * cannot be driven OOB if a future caller skips the guard. */
-    if (width == 0u || height == 0u) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width > 128u || height > 32u) return EXR_ERROR_CORRUPT;
-
-    if (num_passes > 1u && lengths2 == 0u) num_passes = 1u;
-    if (num_passes < 1u || num_passes > 3u) return EXR_ERROR_UNSUPPORTED;
-
-    if (missing_msbs >= 30u || kmax > 30u) {
-        if (out32) return EXR_ERROR_UNSUPPORTED;
-        return jph_decode_block64_cleanup(seg, htab, out64, out_stride, kmax,
-                                          a, ws);
-    }
-    if (missing_msbs == 29u && num_passes > 1u) num_passes = 1u;
-
-    if (lengths1 < 2u) return EXR_ERROR_CORRUPT;
-    lcup = lengths1;
-    scup = ((uint32_t)seg->data[lcup - 1u] << 4) |
-           (seg->data[lcup - 2u] & 0x0Fu);
-    if (scup < 2u || scup > lcup || scup > 4079u) return EXR_ERROR_CORRUPT;
-
-    p = 30u - missing_msbs;
-    mmsbp2 = missing_msbs + 2u;
-    use_frwd16 = use_avx2 && mmsbp2 < 16u;
-#if defined(EXR_X86)
-    use_frwd32 = use_avx2 && mmsbp2 >= 16u;
-#endif
-#if defined(EXR_X86) && defined(EXR_JPH_ENABLE_AVX2_FOUR_QUAD16) && \
-    EXR_JPH_ENABLE_AVX2_FOUR_QUAD16
-    use_four16 = !use_frwd16 && use_avx2 && mmsbp2 < 16u;
-#endif
-#if !defined(EXR_X86)
-    /* The AVX2 forward-magsgn fast paths these gate are compiled out off x86. */
-    (void)use_frwd16;
-    (void)use_four16;
-#endif
-
-    sstr = ((width + 2u) + 7u) & ~7u;
-
-    scratch_count = (size_t)sstr * (((height + 1u) >> 1u) + 1u);
-    v_n_count = (use_frwd32 ? 2u : 1u) * JPH_V_N_SIZE;
-    /* The vector MagSgn step writes to the second row of every quad pair.  For
-     * odd-height codeblocks, keep one padded row so the forward-reader vector
-     * path can consume the final paired row instead of falling back to the
-     * pre-unstuffed scalar reader. */
-    {
-        uint32_t buf_rows = height + (height & 1u);
-        if (buf_rows < 4u) buf_rows = 4u;
-        buf_count = (size_t)sstr * buf_rows;
-    }
-
-    if (ws) {
-        size_t magsgn_words =
-            (use_frwd16 || use_frwd32) ? 0u : jph_magsgn_words(lcup - scup);
-        size_t sigprop_words = jph_magsgn_words(lengths2);
-        rc = jph_ws_reserve_raw(a, (void **)&ws->scratch,
-                                &ws->scratch_cap, scratch_count,
-                                sizeof(uint16_t));
-        if (rc != EXR_SUCCESS) goto done;
-        rc = jph_ws_reserve_raw(a, (void **)&ws->v_n32,
-                                &ws->v_n32_cap, v_n_count, sizeof(uint32_t));
-        if (rc != EXR_SUCCESS) goto done;
-        rc = jph_ws_reserve_raw(a, (void **)&ws->buf32,
-                                &ws->buf32_cap, buf_count ? buf_count : 1u,
-                                sizeof(uint32_t));
-        if (rc != EXR_SUCCESS) goto done;
-        if (!use_frwd16 && !use_frwd32) {
-            rc = jph_ws_reserve_raw(a, (void **)&ws->magsgn_bits,
-                                    &ws->magsgn_bits_cap, magsgn_words,
-                                    sizeof(uint64_t));
-            if (rc != EXR_SUCCESS) goto done;
-        }
-        rc = jph_ws_reserve_raw(a, (void **)&ws->sigprop_bits,
-                                &ws->sigprop_bits_cap, sigprop_words,
-                                sizeof(uint64_t));
-        if (rc != EXR_SUCCESS) goto done;
-        scratch = ws->scratch;
-        v_n_scratch = ws->v_n32;
-        buf = ws->buf32;
-        magsgn_bits = ws->magsgn_bits;
-        sigprop_bits = ws->sigprop_bits;
-        /* jph_unstuff_bits writes every valid byte and the fetch helpers mask
-         * the final partial word according to real_bits; no full-buffer clear
-         * is needed here, which matters for the many small HT codeblocks. */
-    } else {
-        size_t magsgn_words =
-            (use_frwd16 || use_frwd32) ? 0u : jph_magsgn_words(lcup - scup);
-        scratch = (uint16_t *)exr_calloc(a, scratch_count, sizeof(uint16_t));
-        v_n_scratch = (uint32_t *)exr_calloc(a, v_n_count,
-                                             sizeof(uint32_t));
-        buf = (uint32_t *)exr_calloc(a, buf_count ? buf_count : 1u,
-                                     sizeof(uint32_t));
-        if (!use_frwd16 && !use_frwd32)
-            magsgn_bits = (uint64_t *)exr_calloc(a, magsgn_words,
-                                                 sizeof(uint64_t));
-        sigprop_bits = (uint64_t *)exr_calloc(a,
-                                              jph_magsgn_words(lengths2),
-                                              sizeof(uint64_t));
-    }
-    if (!scratch || !v_n_scratch || !buf ||
-        (!use_frwd16 && !use_frwd32 && !magsgn_bits) || !sigprop_bits) {
-        rc = EXR_ERROR_OUT_OF_MEMORY;
-        goto done;
-    }
-
-    exr_jph_mel_init(&mel, seg->data + lcup - scup, (size_t)scup - 1u);
-    rc = jph_vlc_rev_init(&vlc, seg->data, lcup, scup);
-    if (rc != EXR_SUCCESS) goto done;
-#if defined(EXR_X86)
-    if (use_frwd16 || use_frwd32) {
-        jph_frwd_init_ff_avx2(&magsgn_frwd, seg->data, (int)(lcup - scup));
-    } else
-#endif
-    {
-        rc = jph_magsgn_init(&magsgn, seg->data, lcup - scup, magsgn_bits);
-        if (rc != EXR_SUCCESS) goto done;
-    }
-
-    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-    if (i) run = (run << 1) | 1u;
-    else run = run << 1;
-    (void)i;
-
-    /* Initial row of quads */
-    c_q = 0u;
-    sp = scratch;
-    {
-        uint32_t x = 0u;
-        while (x < width) {
-            uint16_t t0, t1;
-            uint32_t uvlc_mode, uvlc_entry, len, tmp;
-            uint32_t q0_suffix_len, q0, q1;
-
-            vlc_val = jph_vlc_rev_fetch(&vlc);
-            t0 = htab->vlc_tbl0[c_q + (vlc_val & 0x7Fu)];
-
-            if (c_q == 0u) {
-                run -= 2u;
-                t0 = (run == UINT32_MAX) ? t0 : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    if (i) run = (run << 1) | 1u;
-                    else run = run << 1;
-                }
-            }
-            sp[0] = t0;
-            x += 2u;
-            c_q = ((t0 & 0x10u) << 3u) | ((t0 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance(&vlc, t0 & 0x7u);
-
-            t1 = 0u;
-            vlc_val = jph_vlc_rev_fetch(&vlc);
-            t1 = htab->vlc_tbl0[c_q + (vlc_val & 0x7Fu)];
-            if (c_q == 0u && x < width) {
-                run -= 2u;
-                t1 = (run == UINT32_MAX) ? t1 : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    if (i) run = (run << 1) | 1u;
-                    else run = run << 1;
-                }
-            }
-            t1 = (x < width) ? t1 : 0u;
-            sp[2] = t1;
-            x += 2u;
-            c_q = ((t1 & 0x10u) << 3u) | ((t1 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance(&vlc, t1 & 0x7u);
-
-            uvlc_mode = ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
-            if (uvlc_mode == 0xC0u) {
-                run -= 2u;
-                uvlc_mode += (run == UINT32_MAX) ? 0x40u : 0u;
-                if ((int32_t)run < 0) {
-                    if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
-                    if (i) run = (run << 1) | 1u;
-                    else run = run << 1;
-                }
-            }
-            uvlc_entry = htab->uvlc_tbl0[uvlc_mode + (vlc_val & 0x3Fu)];
-            vlc_val = jph_vlc_rev_advance(&vlc, uvlc_entry & 0x7u);
-            uvlc_entry >>= 3u;
-            len = uvlc_entry & 0xFu;
-            tmp = vlc_val & ((1u << len) - 1u);
-            vlc_val = jph_vlc_rev_advance(&vlc, len);
-            uvlc_entry >>= 4u;
-            q0_suffix_len = uvlc_entry & 0x7u;
-            uvlc_entry >>= 3u;
-            /* Quad 0 gets the low q0_suffix_len bits of tmp; quad 1 gets the
-             * high (remaining) bits. OpenJPH uses ~(0xFFU<<len) as mask. */
-            q0 = (uvlc_entry & 0x7u) + (tmp & ((1u << q0_suffix_len) - 1u));
-            sp[1] = (uint16_t)(1u + q0);
-            q1 = (uvlc_entry >> 3u) + (tmp >> q0_suffix_len);
-            sp[3] = (uint16_t)(1u + q1);
-            sp += 4u;
-        }
-    }
-    memset(sp, 0, 8u * sizeof(uint16_t));
-
-    /* Non-initial rows of quads */
-    {
-        uint32_t y;
-        for (y = 2u; y < height; y += 2u) {
-            uint32_t x = 0u;
-            sp = scratch + (y >> 1u) * sstr;
-            c_q = 0u;
-            while (x < width) {
-                uint16_t t0, t1;
-                uint32_t uvlc_entry, len, tmp;
-                uint32_t q0, q1, q0_suffix_len;
-
-                c_q |= ((sp[0 - (int32_t)sstr] & 0xA0u) << 2u);
-                c_q |= ((sp[2 - (int32_t)sstr] & 0x20u) << 4u);
-
-                vlc_val = jph_vlc_rev_fetch(&vlc);
-                t0 = htab->vlc_tbl1[c_q + (vlc_val & 0x7Fu)];
-
-                if (c_q == 0u) {
-                    run -= 2u;
-                    t0 = (run == UINT32_MAX) ? t0 : 0u;
-                    if ((int32_t)run < 0) {
-                        if (exr_jph_mel_get_run(&mel, &run, &i) !=
-                            EXR_SUCCESS)
-                            i = 0;
-                        if (i) run = (run << 1) | 1u;
-                        else run = run << 1;
-                    }
-                }
-                sp[0] = t0;
-                x += 2u;
-
-                c_q = ((t0 & 0x40u) << 2u) | ((t0 & 0x80u) << 1u);
-                c_q |= sp[0 - (int32_t)sstr] & 0x80u;
-                c_q |= ((sp[2 - (int32_t)sstr] & 0xA0u) << 2u);
-                c_q |= ((sp[4 - (int32_t)sstr] & 0x20u) << 4u);
-
-                vlc_val = jph_vlc_rev_advance(&vlc, t0 & 0x7u);
-
-                t1 = 0u;
-                vlc_val = jph_vlc_rev_fetch(&vlc);
-                t1 = htab->vlc_tbl1[c_q + (vlc_val & 0x7Fu)];
-                if (c_q == 0u && x < width) {
-                    run -= 2u;
-                    t1 = (run == UINT32_MAX) ? t1 : 0u;
-                    if ((int32_t)run < 0) {
-                        if (exr_jph_mel_get_run(&mel, &run, &i) !=
-                            EXR_SUCCESS)
-                            i = 0;
-                        if (i) run = (run << 1) | 1u;
-                        else run = run << 1;
-                    }
-                }
-                t1 = (x < width) ? t1 : 0u;
-                sp[2] = t1;
-                x += 2u;
-
-                c_q = ((t1 & 0x40u) << 2u) | ((t1 & 0x80u) << 1u);
-                c_q |= sp[2 - (int32_t)sstr] & 0x80u;
-                vlc_val = jph_vlc_rev_advance(&vlc, t1 & 0x7u);
-
-                {
-                    uint32_t uvlc_mode =
-                        ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
-                            uvlc_entry = htab->uvlc_tbl1[uvlc_mode + (vlc_val & 0x3Fu)];
-                    vlc_val = jph_vlc_rev_advance(&vlc, uvlc_entry & 0x7u);
-                    uvlc_entry >>= 3u;
-                    len = uvlc_entry & 0xFu;
-                    tmp = vlc_val & ((1u << len) - 1u);
-                    vlc_val = jph_vlc_rev_advance(&vlc, len);
-                    uvlc_entry >>= 4u;
-                    q0_suffix_len = uvlc_entry & 0x7u;
-                    uvlc_entry >>= 3u;
-                    q0 = (uvlc_entry & 0x7u) +
-                         (tmp & ((1u << q0_suffix_len) - 1u));
-                    sp[1] = (uint16_t)q0;
-                    q1 = (uvlc_entry >> 3u) + (tmp >> q0_suffix_len);
-                    sp[3] = (uint16_t)q1;
-                }
-                sp += 4u;
-            }
-            memset(sp, 0, 8u * sizeof(uint16_t));
-        }
-    }
-
-    /* Step 2: decode MagSgn for the initial row */
-    {
-        uint32_t x = 0u;
-        uint32_t *vp = v_n_scratch;
-        prev_v_n = 0;
-        sp = scratch;
-        dp = buf;
-#if defined(EXR_NEON)
-        while (x + 4u <= width && mmsbp2 <= 31u) {
-            uint32_t u_q[2] = {sp[1], sp[3]};
-            uint32_t bottom_vn[4];
-            if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-            jph_decode_two_quad32_neon(dp, dp + sstr, bottom_vn, sp, u_q,
-                                       &magsgn, p);
-            for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                prev_v_n = bottom_vn[2u * qn + 1u];
-                ++vp;
-            }
-            dp += 4u;
-            x += 4u;
-            sp += 4u;
-        }
-#endif
-#if defined(EXR_X86)
-        if (use_frwd32) {
-            while (x < width) {
-                uint32_t u_q[2];
-                uint32_t bottom_vn[4];
-                u_q[0] = sp[1];
-                u_q[1] = sp[3];
-                if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                jph_decode_two_quad32_frwd_avx2_inline(
-                    dp, dp + sstr, bottom_vn, sp, u_q, &magsgn_frwd, p);
-                for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                    vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                    prev_v_n = bottom_vn[2u * qn + 1u];
-                    ++vp;
-                }
-                dp += 4u;
-                x += 4u;
-                sp += 4u;
-            }
-        } else if (use_frwd16) {
-            while (x < width) {
-                uint32_t u_q[4];
-                uint16_t bottom_vn[8];
-                u_q[0] = sp[1];
-                u_q[1] = sp[3];
-                u_q[2] = sp[5];
-                u_q[3] = sp[7];
-                if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2 ||
-                    u_q[2] > mmsbp2 || u_q[3] > mmsbp2) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                jph_decode_four_quad16_frwd_avx2(dp, dp + sstr, bottom_vn, sp,
-                                                 u_q, &magsgn_frwd, p - 16u);
-                for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                    vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                    prev_v_n = bottom_vn[2u * qn + 1u];
-                    ++vp;
-                }
-                dp += 8u;
-                x += 8u;
-                sp += 8u;
-            }
-        } else if (use_four16 && height > 1u) {
-            while (x + 8u <= width) {
-                uint32_t u_q[4];
-                uint16_t bottom_vn[8];
-                u_q[0] = sp[1];
-                u_q[1] = sp[3];
-                u_q[2] = sp[5];
-                u_q[3] = sp[7];
-                if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2 ||
-                    u_q[2] > mmsbp2 || u_q[3] > mmsbp2) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                jph_decode_four_quad16_avx2(dp, dp + sstr, bottom_vn, sp, u_q,
-                                            magsgn.buf, magsgn.real_bits,
-                                            &magsgn.cursor, p - 16u);
-                for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                    vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                    prev_v_n = bottom_vn[2u * qn + 1u];
-                    ++vp;
-                }
-                dp += 8u;
-                x += 8u;
-                sp += 8u;
-            }
-        }
-#endif /* EXR_X86 */
-        while (x < width) {
-            uint32_t inf = sp[0];
-            uint32_t U_q = sp[1];
-            uint32_t v_n = 0u, ignore;
-            JphQuadMs q;
-
-            if (U_q > mmsbp2) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-            jph_quad_ms_begin(&q, &magsgn);
-            dp[0] = jph_quad_ms_sample(&q, &magsgn, inf, 0u, U_q, p, &ignore);
-            {
-                uint32_t val =
-                    jph_quad_ms_sample(&q, &magsgn, inf, 1u, U_q, p, &v_n);
-                if (1u < height) dp[sstr] = val;
-            }
-            vp[0] = (uint32_t)(prev_v_n | v_n);
-            prev_v_n = 0;
-            ++dp;
-            ++x;
-            if (x >= width) {
-                jph_quad_ms_end(&q, &magsgn);
-                ++vp;
-                break;
-            }
-            dp[0] = jph_quad_ms_sample(&q, &magsgn, inf, 2u, U_q, p, &ignore);
-            {
-                uint32_t val =
-                    jph_quad_ms_sample(&q, &magsgn, inf, 3u, U_q, p, &v_n);
-                if (1u < height) dp[sstr] = val;
-            }
-            jph_quad_ms_end(&q, &magsgn);
-            prev_v_n = v_n;
-            ++dp;
-            ++x;
-            sp += 2u;
-            ++vp;
-        }
-        vp[0] = (uint32_t)prev_v_n;
-    }
-
-    /* Non-initial rows of MagSgn */
-    {
-        uint32_t y;
-        for (y = 2u; y < height; y += 2u) {
-            uint32_t x = 0u;
-            uint32_t *vp = v_n_scratch;
-            prev_v_n = 0;
-            sp = scratch + (y >> 1u) * sstr;
-            dp = buf + (size_t)y * sstr;
-#if defined(EXR_NEON)
-            while (x + 4u <= width && mmsbp2 <= 31u) {
-                uint32_t u_q[2];
-                uint32_t bottom_vn[4];
-                uint32x2_t emax_src = vorr_u32(vld1_u32(vp),
-                                               vld1_u32(vp + 1u));
-                uint32x2_t emax = vsub_u32(vdup_n_u32(31u),
-                                           vclz_u32(vorr_u32(
-                                               emax_src, vdup_n_u32(2u))));
-                uint32_t emax0 = vget_lane_u32(emax, 0);
-                uint32_t emax1 = vget_lane_u32(emax, 1);
-                for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                    uint32_t inf = sp[2u * qn];
-                    uint32_t gamma = inf & 0xF0u;
-                    gamma &= gamma - 0x10u;
-                    u_q[qn] = (uint32_t)sp[2u * qn + 1u] +
-                              (gamma ? (qn ? emax1 : emax0) : 1u);
-                }
-                if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                jph_decode_two_quad32_neon(dp, dp + sstr, bottom_vn, sp, u_q,
-                                           &magsgn, p);
-                for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                    vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                    prev_v_n = bottom_vn[2u * qn + 1u];
-                    ++vp;
-                }
-                dp += 4u;
-                x += 4u;
-                sp += 4u;
-            }
-#endif
-#if defined(EXR_X86)
-            if (use_frwd32) {
-                while (x < width) {
-                    uint32_t u_q[2];
-                    uint32_t bottom_vn[4];
-                    for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                        uint32_t inf = sp[2u * qn];
-                        uint32_t gamma = inf & 0xF0u;
-                        uint32_t emax_src = vp[qn] | vp[qn + 1u] | 2u;
-                        uint32_t emax = 31u - (uint32_t)jph_clz32(emax_src);
-                        uint32_t kappa;
-                        gamma &= gamma - 0x10u;
-                        kappa = gamma ? emax : 1u;
-                        u_q[qn] = (uint32_t)sp[2u * qn + 1u] + kappa;
-                    }
-                    if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2) {
-                        rc = EXR_ERROR_CORRUPT;
-                        goto done;
-                    }
-                    jph_decode_two_quad32_frwd_avx2_inline(
-                        dp, dp + sstr, bottom_vn, sp, u_q, &magsgn_frwd, p);
-                    for (uint32_t qn = 0u; qn < 2u; ++qn) {
-                        vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                        prev_v_n = bottom_vn[2u * qn + 1u];
-                        ++vp;
-                    }
-                    dp += 4u;
-                    x += 4u;
-                    sp += 4u;
-                }
-            } else if (use_frwd16) {
-                while (x < width) {
-                    uint32_t u_q[4];
-                    uint16_t bottom_vn[8];
-                    for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                        uint32_t inf = sp[2u * qn];
-                        uint32_t gamma = inf & 0xF0u;
-                        uint32_t emax_src = vp[qn] | vp[qn + 1u] | 2u;
-                        uint32_t emax = 31u - (uint32_t)jph_clz32(emax_src);
-                        uint32_t kappa;
-                        gamma &= gamma - 0x10u;
-                        kappa = gamma ? emax : 1u;
-                        u_q[qn] = (uint32_t)sp[2u * qn + 1u] + kappa;
-                    }
-                    if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2 ||
-                        u_q[2] > mmsbp2 || u_q[3] > mmsbp2) {
-                        rc = EXR_ERROR_CORRUPT;
-                        goto done;
-                    }
-                    jph_decode_four_quad16_frwd_avx2(dp, dp + sstr, bottom_vn,
-                                                     sp, u_q, &magsgn_frwd,
-                                                     p - 16u);
-                    for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                        vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                        prev_v_n = bottom_vn[2u * qn + 1u];
-                        ++vp;
-                    }
-                    dp += 8u;
-                    x += 8u;
-                    sp += 8u;
-                }
-            } else if (use_four16 && y + 1u < height) {
-                while (x + 8u <= width) {
-                    uint32_t u_q[4];
-                    uint16_t bottom_vn[8];
-                    for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                        uint32_t inf = sp[2u * qn];
-                        uint32_t gamma = inf & 0xF0u;
-                        uint32_t emax_src = vp[qn] | vp[qn + 1u] | 2u;
-                        uint32_t emax = 31u - (uint32_t)jph_clz32(emax_src);
-                        uint32_t kappa;
-                        gamma &= gamma - 0x10u;
-                        kappa = gamma ? emax : 1u;
-                        u_q[qn] = (uint32_t)sp[2u * qn + 1u] + kappa;
-                    }
-                    if (u_q[0] > mmsbp2 || u_q[1] > mmsbp2 ||
-                        u_q[2] > mmsbp2 || u_q[3] > mmsbp2) {
-                        rc = EXR_ERROR_CORRUPT;
-                        goto done;
-                    }
-                    jph_decode_four_quad16_avx2(dp, dp + sstr, bottom_vn, sp,
-                                                u_q, magsgn.buf,
-                                                magsgn.real_bits,
-                                                &magsgn.cursor, p - 16u);
-                    for (uint32_t qn = 0u; qn < 4u; ++qn) {
-                        vp[0] = (uint32_t)(prev_v_n | bottom_vn[2u * qn]);
-                        prev_v_n = bottom_vn[2u * qn + 1u];
-                        ++vp;
-                    }
-                    dp += 8u;
-                    x += 8u;
-                    sp += 8u;
-                }
-            }
-#endif /* EXR_X86 */
-            while (x < width) {
-                uint32_t inf = sp[0];
-                uint32_t u_q = sp[1];
-                uint32_t gamma = inf & 0xF0u;
-                gamma &= gamma - 0x10u;
-                uint32_t emax = vp[0] | vp[1];
-                int lz = 0;
-                uint32_t v, U_q, kappa;
-                v = emax | 2u;
-                if ((v & 0xFFFF0000u) == 0u) {
-                    lz += 16u;
-                    v <<= 16u;
-                }
-                if ((v & 0xFF000000u) == 0u) {
-                    lz += 8u;
-                    v <<= 8u;
-                }
-                if ((v & 0xF0000000u) == 0u) {
-                    lz += 4u;
-                    v <<= 4u;
-                }
-                if ((v & 0xC0000000u) == 0u) {
-                    lz += 2u;
-                    v <<= 2u;
-                }
-                if ((v & 0x80000000u) == 0u) lz += 1u;
-                emax = 31u - (uint32_t)lz;
-                /* gamma is 0 when the quad's first sample is significant; in
-                 * that case kappa is 1, otherwise kappa is emax. */
-                kappa = gamma ? emax : 1u;
-                U_q = u_q + kappa;
-                if (U_q > mmsbp2) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-
-                {
-                    uint32_t v_n = 0u, ignore;
-                    JphQuadMs q;
-                    jph_quad_ms_begin(&q, &magsgn);
-                    dp[0] = jph_quad_ms_sample(&q, &magsgn, inf, 0u, U_q, p,
-                                               &ignore);
-                    {
-                        uint32_t val = jph_quad_ms_sample(&q, &magsgn, inf, 1u,
-                                                          U_q, p, &v_n);
-                        if (y + 1u < height) dp[sstr] = val;
-                    }
-                    vp[0] = (uint32_t)(prev_v_n | v_n);
-                    prev_v_n = 0;
-                    ++dp;
-                    ++x;
-                    if (x >= width) {
-                        jph_quad_ms_end(&q, &magsgn);
-                        ++vp;
-                        break;
-                    }
-                    dp[0] = jph_quad_ms_sample(&q, &magsgn, inf, 2u, U_q, p,
-                                               &ignore);
-                    {
-                        uint32_t val = jph_quad_ms_sample(&q, &magsgn, inf, 3u,
-                                                          U_q, p, &v_n);
-                        if (y + 1u < height) dp[sstr] = val;
-                    }
-                    jph_quad_ms_end(&q, &magsgn);
-                    prev_v_n = v_n;
-                    ++dp;
-                    ++x;
-                }
-                sp += 2u;
-                ++vp;
-            }
-            vp[0] = (uint32_t)prev_v_n;
-        }
-    }
-
-    if (num_passes > 1u) {
-        uint16_t *sigma = scratch;
-        uint32_t mstr = (width + 3u) >> 2u;
-        uint16_t prev_row_sig[256u + 8u];
-        JphMagSgn sigprop;
-
-        mstr = ((mstr + 2u) + 7u) & ~7u;
-        if ((size_t)mstr * (((height + 3u) >> 2u) + 1u) > scratch_count) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-
-        {
-            uint32_t y;
-            for (y = 0u; y < height; y += 4u) {
-                uint16_t *ssp = scratch + (y >> 1u) * sstr;
-                uint16_t *sdp = sigma + (y >> 2u) * mstr;
-                uint32_t x;
-#if defined(EXR_X86)
-                if (use_avx2) {
-                    jph_build_sigma_row_avx2(sdp, ssp, sstr, width);
-                    continue;
-                }
-#elif defined(EXR_NEON)
-                jph_build_sigma_row_neon(sdp, ssp, sstr, width);
-                continue;
-#endif
-                for (x = 0u; x < width; x += 4u, ssp += 4u, ++sdp) {
-                    uint32_t t0 = 0u, t1 = 0u;
-                    t0 = ((ssp[0] & 0x30u) >> 4u) |
-                         ((ssp[0] & 0xc0u) >> 2u);
-                    t0 |= ((ssp[2] & 0x30u) << 4u) |
-                          ((ssp[2] & 0xc0u) << 6u);
-                    t1 = ((ssp[sstr] & 0x30u) >> 2u) |
-                         (ssp[sstr] & 0xc0u);
-                    t1 |= ((ssp[2u + sstr] & 0x30u) << 6u) |
-                          ((ssp[2u + sstr] & 0xc0u) << 8u);
-                    sdp[0] = (uint16_t)(t0 | t1);
-                }
-                sdp[0] = 0u;
-            }
-            {
-                uint16_t *sdp = sigma + (y >> 2u) * mstr;
-                uint32_t x;
-                for (x = 0u; x < width; x += 4u, ++sdp) sdp[0] = 0u;
-                sdp[0] = 0u;
-            }
-        }
-
-        memset(prev_row_sig, 0, sizeof(prev_row_sig));
-        rc = jph_forward_bits_init(&sigprop, seg->data + lengths1, lengths2, 0u,
-                                   sigprop_bits);
-        if (rc != EXR_SUCCESS) goto done;
-
-        {
-            uint32_t y;
-            for (y = 0u; y < height; y += 4u) {
-                uint32_t row_pattern = 0xffffu;
-                uint32_t prev = 0u;
-                uint16_t *prev_sig = prev_row_sig;
-                uint16_t *cur_sig = sigma + (y >> 2u) * mstr;
-                uint32_t *dpp = buf + (size_t)y * sstr;
-                if (height - y < 4u) {
-                    row_pattern = 0x7777u;
-                    if (height - y < 3u) {
-                        row_pattern = 0x3333u;
-                        if (height - y < 2u) row_pattern = 0x1111u;
-                    }
-                }
-
-                for (uint32_t x = 0u; x < width; x += 4u, ++cur_sig, ++prev_sig) {
-                    uint32_t s = x + 4u - width;
-                    uint32_t pattern = row_pattern >> ((s < 4u ? s : 0u) * 4u);
-#if defined(EXR_X86)
-                    if (use_avx2) {
-                        jph_sigprop_quad_avx2(
-                            dpp + x, sstr, prev_sig, cur_sig, mstr, prev,
-                            pattern, sigprop.buf, sigprop.real_bits,
-                            &sigprop.cursor, p, &prev);
-                        continue;
-                    }
-#endif
-                    uint32_t ps = jph_load_u32_from_u16(prev_sig);
-                    uint32_t ns = jph_load_u32_from_u16(cur_sig + mstr);
-                    uint32_t u = (ps & 0x88888888u) >> 3u;
-                    uint32_t cs = jph_load_u32_from_u16(cur_sig);
-                    uint32_t mbr, t, new_sig;
-
-                    u |= (ns & 0x11111111u) << 3u;
-                    mbr = cs;
-                    mbr |= (cs & 0x77777777u) << 1u;
-                    mbr |= (cs & 0xeeeeeeeeu) >> 1u;
-                    mbr |= u;
-                    t = mbr;
-                    mbr |= t << 4u;
-                    mbr |= t >> 4u;
-                    mbr |= prev >> 12u;
-                    mbr &= pattern;
-                    mbr &= ~cs;
-
-                    new_sig = mbr;
-                    if (new_sig) {
-                        uint32_t cwd = jph_magsgn_fetch(&sigprop);
-                        uint32_t cnt = 0u;
-                        uint32_t col_mask = 0x0fu;
-                        uint32_t inv_sig = ~cs & pattern;
-                        for (int bi = 0; bi < 16; bi += 4, col_mask <<= 4u) {
-                            uint32_t sample_mask;
-                            if ((col_mask & new_sig) == 0u) continue;
-
-                            sample_mask = 0x1111u & col_mask;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0x33u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0x76u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0xecu << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                            sample_mask <<= 1u;
-                            if (new_sig & sample_mask) {
-                                new_sig &= ~sample_mask;
-                                if (cwd & 1u) new_sig |= (0xc8u << bi) & inv_sig;
-                                cwd >>= 1u;
-                                ++cnt;
-                            }
-                        }
-
-                        if (new_sig) {
-                            uint32_t *rdp = dpp + x;
-                            uint32_t val = 3u << (p - 2u);
-                            col_mask = 0x0fu;
-                            for (int bi = 0; bi < 4; ++bi, ++rdp, col_mask <<= 4u) {
-                                uint32_t sample_mask;
-                                if ((col_mask & new_sig) == 0u) continue;
-
-                                sample_mask = 0x1111u & col_mask;
-                                if (new_sig & sample_mask) {
-                                    rdp[0] = (cwd << 31u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 1u < height) {
-                                    rdp[sstr] = (cwd << 31u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 2u < height) {
-                                    rdp[2u * sstr] = (cwd << 31u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                                sample_mask <<= 1u;
-                                if ((new_sig & sample_mask) && y + 3u < height) {
-                                    rdp[3u * sstr] = (cwd << 31u) | val;
-                                    cwd >>= 1u;
-                                    ++cnt;
-                                }
-                            }
-                        }
-                        jph_magsgn_advance(&sigprop, cnt);
-                    }
-
-                    new_sig |= cs;
-                    *prev_sig = (uint16_t)new_sig;
-                    t = new_sig;
-                    new_sig |= (t & 0x7777u) << 1u;
-                    new_sig |= (t & 0xeeeeu) >> 1u;
-                    prev = (new_sig | u) & 0xf000u;
-                }
-            }
-        }
-
-        if (num_passes > 2u) {
-            JphVlcRev magref;
-            rc = jph_mrp_rev_init(&magref, seg->data, lengths1, lengths2);
-            if (rc != EXR_SUCCESS) goto done;
-
-            for (uint32_t y = 0u; y < height; y += 4u) {
-                uint16_t *cur_sig = sigma + (y >> 2u) * mstr;
-                uint32_t *dpp = buf + (size_t)y * sstr;
-                uint32_t half = 1u << (p - 2u);
-                for (uint32_t x = 0u; x < width; x += 8u, cur_sig += 2u) {
-                    uint32_t cwd = jph_mrp_rev_fetch(&magref);
-                    uint32_t sig = jph_load_u32_from_u16(cur_sig);
-                    uint32_t col_mask = 0x0fu;
-                    if (sig) {
-                        for (int j = 0; j < 8; ++j, col_mask <<= 4u) {
-                            uint32_t sample_mask;
-                            uint32_t *rdp;
-                            if ((sig & col_mask) == 0u) continue;
-                            rdp = dpp + x + (uint32_t)j;
-                            sample_mask = 0x11111111u & col_mask;
-                            for (int k = 0; k < 4; ++k) {
-                                if (sig & sample_mask) {
-                                    uint32_t sym = cwd & 1u;
-                                    sym = (1u - sym) << (p - 1u);
-                                    sym |= half;
-                                    rdp[0] ^= sym;
-                                    cwd >>= 1u;
-                                }
-                                sample_mask <<= 1u;
-                                rdp += sstr;
-                            }
-                        }
-                    }
-                    (void)jph_vlc_rev_advance(&magref, jph_popcount32(sig));
-                }
-            }
-        }
-    }
-
-    /* Convert OpenJPH's sign/magnitude codeblock words back to signed
-     * reversible-transform coefficients. */
-    {
-        uint32_t y;
-        uint32_t shift = (kmax < 31u) ? 31u - kmax : 0u;
-        for (y = 0u; y < height; ++y) {
-            const uint32_t *brow = buf + (size_t)y * sstr;
-            int64_t *orow64 = out64 ? out64 + (size_t)y * out_stride : NULL;
-            int32_t *orow32 = out32 ? out32 + (size_t)y * out_stride : NULL;
-            uint32_t x;
-#if defined(EXR_X86)
-            if (use_avx2 && orow64) {
-                jph_extract_signmag_i32_to_i64_avx2(orow64, brow, width, shift);
-                continue;
-            }
-            if (use_avx2 && orow32) {
-                jph_extract_signmag_i32_to_i32_avx2(orow32, brow, width, shift);
-                continue;
-            }
-#elif defined(EXR_NEON)
-            if (orow64) {
-                jph_extract_signmag_i32_to_i64_neon(orow64, brow, width, shift);
-                continue;
-            }
-#endif
-            for (x = 0u; x < width; ++x) {
-                uint32_t v = brow[x];
-                int32_t mag = (int32_t)((v & 0x7fffffffu) >> shift);
-                int32_t outv = (v & 0x80000000u) ? -mag : mag;
-                if (orow32) orow32[x] = outv;
-                else orow64[x] = outv;
-            }
-        }
-    }
-
-    rc = EXR_SUCCESS;
-
-done:
-    if (!ws) {
-        exr_free(a, scratch);
-        exr_free(a, v_n_scratch);
-        exr_free(a, buf);
-        exr_free(a, magsgn_bits);
-        exr_free(a, sigprop_bits);
-    }
-    return rc;
+    return &tables;
 }
 
 static exr_result jph_decode_block(const JphCodeblockSeg *seg,
+    const uint8_t *__counted_by(data_size) data, size_t data_size,
                                     const JphHtTables *htab,
-                                    int64_t *out, uint32_t out_stride,
+                                    int64_t *__counted_by(out_count) out, size_t out_count, uint32_t out_stride,
                                     uint32_t kmax, const exr_allocator *a,
                                     JphDecodeWorkspace *ws) {
     int use_avx2 = 0;
 #if defined(EXR_X86)
     use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
 #endif
-    return jph_decode_block_core(seg, htab, out, NULL, out_stride, kmax, a,
+    return jph_decode_block_coefficients(seg, data, data_size, htab, out, NULL, out_count, out_stride, kmax, a,
                                  ws, use_avx2);
 }
 
 static exr_result jph_decode_block_i32(const JphCodeblockSeg *seg,
+    const uint8_t *__counted_by(data_size) data, size_t data_size,
                                        const JphHtTables *htab,
-                                       int32_t *out, uint32_t out_stride,
+                                       int32_t *__counted_by(out_count) out, size_t out_count, uint32_t out_stride,
                                        uint32_t kmax, const exr_allocator *a,
-                                       JphDecodeWorkspace *ws, int use_avx2) {
-    return jph_decode_block_core(seg, htab, NULL, out, out_stride, kmax, a, ws,
+                                       JphDecodeWorkspace *_Nullable ws, int use_avx2) {
+    return jph_decode_block_coefficients(seg, data, data_size, htab, NULL, out, out_count, out_stride, kmax, a, ws,
                                  use_avx2);
 }
 
 /* Subband-to-component-plane coordinate mapping. */
 static exr_result jph_subband_origin(const JphCodeblockSeg *seg,
                                      const JphBandGeom *band,
-                                     const JphPlaneD *plane,
+                                     const JphPlane *plane,
                                      uint32_t num_decomps,
                                      uint32_t *out_row_off,
                                      uint32_t *out_col_off) {
     uint32_t row_off, col_off;
     if (!seg || !band || !plane || !out_row_off || !out_col_off ||
-        (!plane->d32 && !plane->d64)) {
+        (!plane->d32.data && !plane->d64.data)) {
         return EXR_ERROR_INVALID_ARGUMENT;
     }
     if (seg->band_geom.exists && seg->band_geom.w == band->w &&
@@ -5227,205 +936,118 @@ static exr_result jph_subband_origin(const JphCodeblockSeg *seg,
     return EXR_SUCCESS;
 }
 
-static exr_result jph_decode_codeblock(void *user,
-                                       const JphCodeblockSeg *seg) {
-    JphDecodeState *st = (JphDecodeState *)user;
+static exr_result jph_decode_codeblock(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, JphDecodeWorkspace *ws, const JphHtTables *htab,
+    int use_avx2, const JphCodeblockSeg *seg,
+    const uint8_t *__counted_by(size) data, size_t size) {
+    JphPlane *list = planes->data;
+    if (!list || seg->comp >= planes->count || !size ||
+        !seg->width || seg->width > 128u || !seg->height || seg->height > 32u)
+        return EXR_ERROR_CORRUPT;
+    JphPlane *plane = &list[seg->comp];
     JphBandGeom bands[4];
-    const JphBandGeom *band;
-    const JphHtTables *htab;
-    exr_result rc;
-    if (!st || !seg || !seg->data || seg->data_size == 0)
-        return EXR_ERROR_CORRUPT;
-    if (!st->jp || seg->comp >= st->num_planes || !st->planes ||
-        (!st->planes[seg->comp].d32 && !st->planes[seg->comp].d64))
-        return EXR_ERROR_CORRUPT;
-    if (seg->width == 0u || seg->height == 0u) return EXR_ERROR_CORRUPT;
-    if (seg->width > 128u || seg->height > 32u) return EXR_ERROR_CORRUPT;
-    if (seg->band < 4u && seg->band_geom.exists) {
-        band = &seg->band_geom;
-    } else {
-        rc = jph_build_band_geoms(st->jp, seg->comp, seg->res, bands, NULL);
+    JphBandGeom band = seg->band_geom;
+    if (seg->band >= 4u || !band.exists) {
+        exr_result rc = jph_build_band_geoms(jp, seg->comp, seg->res, bands, NULL);
         if (rc != EXR_SUCCESS) return rc;
-        if (seg->band >= 4u || !bands[seg->band].exists)
-            return EXR_ERROR_CORRUPT;
-        band = &bands[seg->band];
+        if (seg->band >= 4u || !bands[seg->band].exists) return EXR_ERROR_CORRUPT;
+        band = bands[seg->band];
     }
-    if (seg->x0 > band->w || seg->y0 > band->h ||
-        seg->width > band->w - seg->x0 ||
-        seg->height > band->h - seg->y0)
+    if (seg->x0 > band.w || seg->y0 > band.h ||
+        seg->width > band.w - seg->x0 || seg->height > band.h - seg->y0)
         return EXR_ERROR_CORRUPT;
-    htab = st->htab;
-    if (!htab) return EXR_ERROR_CORRUPT;
-
-    if (st->planes[seg->comp].d32 && seg->missing_msbs < 30u &&
-        band->kmax <= 30u) {
-        uint32_t row_off, col_off;
-        JphPlaneD *plane = &st->planes[seg->comp];
-        int32_t *dst;
-        rc = jph_subband_origin(seg, band, plane,
-                                st->jp->num_decomps, &row_off, &col_off);
-        if (rc != EXR_SUCCESS) return rc;
-        dst = plane->d32 + (size_t)(row_off + seg->y0) * plane->w +
-              (col_off + seg->x0);
-        rc = jph_decode_block_i32(seg, htab, dst, plane->w,
-                                  band->kmax, st->a, st->ws,
-                                  st->use_avx2);
-        if (rc != EXR_SUCCESS) return rc;
-        if (exr_add_ovf(st->codeblocks, 1u, &st->codeblocks))
-            return EXR_ERROR_CORRUPT;
-        return EXR_SUCCESS;
-    }
-
-    {
-        uint32_t row_off, col_off;
-        JphPlaneD *plane = &st->planes[seg->comp];
-        int64_t *dst;
-        rc = jph_subband_origin(seg, band, plane,
-                                st->jp->num_decomps, &row_off, &col_off);
-        if (rc != EXR_SUCCESS) return rc;
-        dst = plane->d64 + (size_t)(row_off + seg->y0) * plane->w +
-              (col_off + seg->x0);
-        rc = jph_decode_block(seg, htab, dst, plane->w, band->kmax,
-                              st->a, st->ws);
-    }
+    uint32_t row, col;
+    exr_result rc = jph_subband_origin(seg, &band, plane, jp->num_decomps, &row, &col);
     if (rc != EXR_SUCCESS) return rc;
-    if (exr_add_ovf(st->codeblocks, 1u, &st->codeblocks))
+    size_t offset = (size_t)(row + seg->y0) * plane->w + (col + seg->x0);
+
+    int32_t *d32 = plane->d32.data;
+    if (d32 && seg->missing_msbs < 30u && band.kmax <= 30u) {
+        if (offset >= plane->d32.capacity) return EXR_ERROR_CORRUPT;
+        return jph_decode_block_i32(seg, data, size, htab, d32 + offset,
+            plane->d32.capacity - offset, plane->w, band.kmax, a, ws, use_avx2);
+    }
+    int64_t *d64 = plane->d64.data;
+    if (!d64 || offset >= plane->d64.capacity) return EXR_ERROR_CORRUPT;
+    return jph_decode_block(seg, data, size, htab, d64 + offset,
+        plane->d64.capacity - offset, plane->w, band.kmax, a, ws);
+}
+
+static exr_result jph_collect_codeblock(const exr_allocator *a, const JphProfile *jp,
+    const JphPlanes *planes, JphCollectState *collect, const JphCodeblockSeg *seg,
+    size_t offset, size_t size) {
+    const JphPlane *list = planes->data;
+    if (!list || seg->comp >= planes->count || !size ||
+        !seg->width || seg->width > 128u || !seg->height || seg->height > 32u)
         return EXR_ERROR_CORRUPT;
+    const JphPlane *plane = &list[seg->comp];
+    JphBandGeom bands[4];
+    JphBandGeom band = seg->band_geom;
+    if (seg->band >= 4u || !band.exists) {
+        exr_result rc = jph_build_band_geoms(jp, seg->comp, seg->res, bands, NULL);
+        if (rc != EXR_SUCCESS) return rc;
+        if (seg->band >= 4u || !bands[seg->band].exists) return EXR_ERROR_CORRUPT;
+        band = bands[seg->band];
+    }
+    uint32_t row, col;
+    exr_result rc = jph_subband_origin(seg, &band, plane, jp->num_decomps, &row, &col);
+    if (rc != EXR_SUCCESS) return rc;
+    size_t next;
+    if (jph_add_ovf(collect->count, 1u, &next)) return EXR_ERROR_CORRUPT;
+    rc = jph_buffer_append_decode_record(a, &collect->records, collect->count, next);
+    if (rc != EXR_SUCCESS) return rc;
+    exr_jph_cb_record *records = collect->records.data;
+    if (!records) return EXR_ERROR_OUT_OF_MEMORY;
+    records[collect->count] = (exr_jph_cb_record){
+        .width = seg->width, .height = seg->height,
+        .missing_msbs = seg->missing_msbs, .active_passes = seg->active_passes,
+        .length0 = seg->length0, .length1 = seg->length1, .kmax = band.kmax,
+        .comp = seg->comp, .res = seg->res, .band = seg->band,
+        .x0 = seg->x0, .y0 = seg->y0,
+        .dst_row = row + seg->y0, .dst_col = col + seg->x0,
+        .plane_w = plane->w, .plane_h = plane->h,
+        .data_offset = offset, .data_size = size,
+        .i32_eligible = plane->d32.data && seg->missing_msbs < 30u && band.kmax <= 30u
+    };
+    collect->count = next;
     return EXR_SUCCESS;
 }
 
-/* ---- GPU seam: code-block plan collector -------------------------------- */
-typedef struct {
-    const exr_allocator *a;
-    const JphProfile *jp;
-    JphPlaneD *planes;
-    uint16_t num_planes;
-    const uint8_t *tile_base;
-    exr_jph_cb_record *records;
-    size_t count;
-    size_t cap;
-    /* When gpu_fn is set, jph_decode_tile_payload decodes the collected blocks
-     * on the GPU and continues to scatter + inverse transform + store, instead
-     * of returning the plan to the caller. */
-    exr_jph_gpu_block_decode_fn gpu_fn;
-    void *gpu_user;
-} JphCollectState;
-
-static exr_result jph_collect_codeblock(void *user,
-                                        const JphCodeblockSeg *seg) {
-    JphCollectState *st = (JphCollectState *)user;
-    JphBandGeom bands[4];
-    const JphBandGeom *band;
-    JphPlaneD *plane;
-    uint32_t row_off, col_off, kmax;
-    exr_jph_cb_record *rec;
-    exr_result rc;
-    if (!st || !seg || !seg->data || seg->data_size == 0)
-        return EXR_ERROR_CORRUPT;
-    if (seg->comp >= st->num_planes) return EXR_ERROR_CORRUPT;
-    if (seg->width == 0u || seg->height == 0u ||
-        seg->width > 128u || seg->height > 32u)
-        return EXR_ERROR_CORRUPT;
-    plane = &st->planes[seg->comp];
-    if (seg->band < 4u && seg->band_geom.exists) {
-        band = &seg->band_geom;
-    } else {
-        rc = jph_build_band_geoms(st->jp, seg->comp, seg->res, bands, NULL);
-        if (rc != EXR_SUCCESS) return rc;
-        if (seg->band >= 4u || !bands[seg->band].exists)
-            return EXR_ERROR_CORRUPT;
-        band = &bands[seg->band];
-    }
-    kmax = band->kmax;
-    rc = jph_subband_origin(seg, band, plane,
-                            st->jp->num_decomps, &row_off, &col_off);
-    if (rc != EXR_SUCCESS) return rc;
-
-    if (st->count == st->cap) {
-        size_t ncap = st->cap ? st->cap * 2u : 256u;
-        exr_jph_cb_record *nr = (exr_jph_cb_record *)exr_malloc(
-            st->a, ncap * sizeof(*nr));
-        if (!nr) return EXR_ERROR_OUT_OF_MEMORY;
-        if (st->records) {
-            memcpy(nr, st->records, st->count * sizeof(*nr));
-            exr_free(st->a, st->records);
-        }
-        st->records = nr;
-        st->cap = ncap;
-    }
-    rec = &st->records[st->count++];
-    rec->width = seg->width;
-    rec->height = seg->height;
-    rec->missing_msbs = seg->missing_msbs;
-    rec->active_passes = seg->active_passes;
-    rec->length0 = seg->length0;
-    rec->length1 = seg->length1;
-    rec->kmax = kmax;
-    rec->comp = seg->comp;
-    rec->res = seg->res;
-    rec->band = seg->band;
-    rec->x0 = seg->x0;
-    rec->y0 = seg->y0;
-    rec->dst_row = row_off + seg->y0;
-    rec->dst_col = col_off + seg->x0;
-    rec->plane_w = plane->w;
-    rec->plane_h = plane->h;
-    rec->data_offset = (size_t)(seg->data - st->tile_base);
-    rec->data_size = seg->data_size;
-    rec->i32_eligible =
-        (plane->d32 != NULL && seg->missing_msbs < 30u && kmax <= 30u) ? 1 : 0;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_parse_tile_packets(const exr_codec_ctx *ctx,
+static exr_result jph_parse_tile_packets(const exr_allocator *a,
                                          const JphProfile *jp,
-                                         size_t *out_codeblocks,
-                                         JphCodeblockCallback cb,
-                                         void *cb_user) {
-    const exr_allocator *a = ctx->alloc ? ctx->alloc : exr_default_allocator();
+    const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
+    JphContextState *state,
+    int use_avx2, JphCollectState *_Nullable collect) {
     exr_jph_bitreader br;
-    JphPrecinctState *states = NULL;
-    JphContextState *state = NULL;
-    int own_states = 0;
-    size_t state_count, total_codeblocks = 0;
+    JphBuffer_precinct *buffer = &state->precincts;
+    size_t state_count, state_bytes;
     uint32_t r;
     exr_result rc;
 
-    if (out_codeblocks) *out_codeblocks = 0;
-    if (jp->num_decomps > 31u) return EXR_ERROR_CORRUPT;
-    state = jph_context_state(ctx->context, a);
-    if (ctx->context && !state) return EXR_ERROR_OUT_OF_MEMORY;
-    if (exr_mul_ovf((size_t)jp->csiz, (size_t)jp->num_decomps + 1u,
-                    &state_count))
+    if (jp->num_decomps > 31u || jp->tile_data_size != tile_size ||
+        jph_mul_ovf((size_t)jp->csiz, (size_t)jp->num_decomps + 1u, &state_count) ||
+        jph_mul_ovf(state_count, sizeof(JphPrecinctState), &state_bytes))
         return EXR_ERROR_CORRUPT;
-    if (state) {
-        size_t state_bytes;
-        rc = jph_ws_reserve_raw(a, (void **)&state->precincts,
-                                &state->precincts_cap, state_count,
-                                sizeof(*state->precincts));
-        if (rc != EXR_SUCCESS) return rc;
-        states = state->precincts;
-        if (exr_mul_ovf(state_count, sizeof(*states), &state_bytes))
-            return EXR_ERROR_CORRUPT;
-        memset(states, 0, state_bytes);
-    } else {
-        states = (JphPrecinctState *)exr_calloc(a, state_count,
-                                                sizeof(*states));
-        if (!states) return EXR_ERROR_OUT_OF_MEMORY;
-        own_states = 1;
-    }
-    rc = jph_init_precinct_states(jp, states);
+    rc = jph_buffer_reserve_precinct(a, buffer, state_count);
+    if (rc != EXR_SUCCESS) goto done;
+    JphPrecinctState *states = buffer->data;
+    if (!states) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    memset(states, 0, state_bytes);
+    const JphHtTables *htab = jph_ht_tables();
+    rc = jph_init_precinct_states(jp, states, state_count);
     if (rc != EXR_SUCCESS) goto done;
 
-    exr_jph_bitreader_init(&br, jp->tile_data, jp->tile_data_size);
+    br = exr_jph_bitreader_make(tile_data, tile_size);
     for (r = 0; r <= jp->num_decomps; ++r) {
         while (1) {
+            JphPrecinctState *current = state->precincts.data;
+            if (!current) { rc = EXR_ERROR_CORRUPT; goto done; }
             uint32_t c, best_c = 0;
             uint64_t best_x = UINT64_MAX, best_y = UINT64_MAX;
             int found = 0;
             for (c = 0; c < jp->csiz; ++c) {
                 JphPrecinctState *st =
-                    states + (size_t)c * (jp->num_decomps + 1u) + r;
+                    current + (size_t)c * (jp->num_decomps + 1u) + r;
                 uint64_t x = 0, y = 0;
                 if (!jph_precinct_top_left(jp, c, r, st, &x, &y)) continue;
                 if (!found || y < best_y || (y == best_y && x < best_x)) {
@@ -5436,315 +1058,173 @@ static exr_result jph_parse_tile_packets(const exr_codec_ctx *ctx,
                 }
             }
             if (!found) break;
-    if (br.p >= br.end) {
-        rc = EXR_ERROR_CORRUPT;
-        goto done;
-    }
-            {
-                JphPrecinctState *st =
-                    states + (size_t)best_c * (jp->num_decomps + 1u) + r;
-                size_t packet_codeblocks = 0;
-                rc = jph_parse_precinct_packet(a, jp, best_c, r, st->cur_x,
-                                               st->cur_y, &br, state,
-                                               &packet_codeblocks, cb,
-                                               cb_user);
-                if (rc != EXR_SUCCESS) goto done;
-                if (exr_add_ovf(total_codeblocks, packet_codeblocks,
-                                &total_codeblocks)) {
-                    rc = EXR_ERROR_CORRUPT;
-                    goto done;
-                }
-                jph_advance_precinct(st);
-            }
+            if (br.pos >= br.size) { rc = EXR_ERROR_CORRUPT; goto done; }
+            size_t index = (size_t)best_c * (jp->num_decomps + 1u) + r;
+            uint32_t x = current[index].cur_x;
+            uint32_t y = current[index].cur_y;
+            rc = jph_parse_precinct_packet(a, jp, best_c, r, x, y,
+                                           &br, state, htab, use_avx2, collect);
+            if (rc != EXR_SUCCESS) goto done;
+            JphPrecinctState *updated = state->precincts.data;
+            if (!updated) { rc = EXR_ERROR_CORRUPT; goto done; }
+            jph_advance_precinct(&updated[index]);
         }
     }
-    if (br.p != br.end) rc = EXR_ERROR_CORRUPT;
-    else if (out_codeblocks) *out_codeblocks = total_codeblocks;
+    if (br.pos != br.size) rc = EXR_ERROR_CORRUPT;
+
 
 done:
-    if (own_states) exr_free(a, states);
     return rc;
 }
 
-static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx,
-                                          const JphProfile *jp,
-                                          const uint16_t *map,
-                                          uint8_t *dst, size_t dst_size,
-                                          JphCollectState *collect) {
-    size_t expected = 0;
-    size_t codeblocks = 0;
-    JphDecodeState decode_state;
-    JphDecodeWorkspace local_ws;
-    JphContextState *context_state;
-    exr_result rc;
+/* Use a borrowed plan at the legacy GPU callback boundary. The callback
+ * reads the plan and writes only its counted coefficient destination. */
+__unsafe static exr_result jph_call_gpu_decode(const JphCollectState *collect,
+    const exr_jph_cb_record *_Nullable __counted_by_or_null(count) records, size_t count,
+    const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size, int components,
+    const size_t *__counted_by(count) offsets,
+    int32_t *__counted_by(total) coeffs, size_t total) {
+    exr_jph_gpu_block_decode_fn fn = collect->gpu_fn;
+    if (!fn) return EXR_ERROR_INVALID_ARGUMENT;
+    exr_jph_cb_plan plan = {
+        .records = (exr_jph_cb_record *)records, .num_records = count,
+        .data = tile_data, .data_size = tile_size, .num_components = components
+    };
+    return fn(collect->gpu_user, &plan, offsets, total, coeffs);
+}
 
-    (void)map;
-    memset(&decode_state, 0, sizeof(decode_state));
-    if (!jp->tile_data || jp->tile_data_size == 0) return EXR_ERROR_CORRUPT;
-    rc = exr_block_uncompressed_size(ctx->channels, ctx->num_channels, ctx->x,
-                                     ctx->y, ctx->width, ctx->num_lines,
-                                     &expected);
-    if (rc != EXR_SUCCESS) return rc;
-    if (!collect && expected != dst_size) return EXR_ERROR_CORRUPT;
-    if (jp->mc_trans != 0u && ctx->num_channels < 3) return EXR_ERROR_CORRUPT;
-    decode_state.a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    memset(&local_ws, 0, sizeof(local_ws));
-    context_state = jph_context_state(ctx->context, decode_state.a);
-    if (ctx->context && !context_state) return EXR_ERROR_OUT_OF_MEMORY;
-    decode_state.ws = context_state ? &context_state->decode_ws : &local_ws;
-    decode_state.jp = jp;
-    decode_state.num_planes = jp->csiz;
-    {
-        JphHtTables *htab = NULL;
-        rc = jph_ht_ensure_tables(&htab);
-        if (rc != EXR_SUCCESS) goto done;
-        decode_state.htab = htab;
+static exr_result jph_decode_gpu_tiles(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
+    JphCollectState *collect) {
+    JphBuffer_offset offsets = {0};
+    JphBuffer_i32 coeffs = {0};
+    const exr_jph_cb_record *records = collect->records.data;
+    JphPlane *list = planes->data;
+    size_t count = collect->count, total = 0;
+    if (!count) {
+        size_t offset = 0;
+        int32_t sample = 0;
+        return jph_call_gpu_decode(collect, NULL, 0, tile_data, tile_size,
+                                  jp->csiz, &offset, &sample, 0);
     }
-    /* All-HALF components keep reversible coefficients within int32, so use the
-     * narrower (and pre-float, proven) int32 coefficient pipeline; any 32-bit
-     * (float/uint) component falls back to int64. */
-    {
-        int32_t i;
-        decode_state.use_i32 = 1;
-        for (i = 0; i < ctx->num_channels; ++i)
-            if (ctx->channels[i].pixel_type != EXR_PIXEL_HALF)
-                decode_state.use_i32 = 0;
-    }
-#if defined(EXR_X86)
-    decode_state.use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#endif
-    rc = jph_prepare_component_planes(decode_state.a, jp, decode_state.use_i32,
-                                      context_state, &decode_state.planes);
-    if (rc != EXR_SUCCESS) return rc;
-    /* A failed/partial decode must never make stale context planes observable.
-     * A successful complete decode marks them valid below, allowing the next
-     * decode with matching geometry to skip this image-sized clear. */
-    if (context_state) context_state->planes_valid = 0;
-    if (collect) {
-        /* GPU seam: walk the packets recording a code-block plan. */
-        collect->jp = jp;
-        collect->planes = decode_state.planes;
-        collect->num_planes = decode_state.num_planes;
-        collect->tile_base = jp->tile_data;
-        rc = jph_parse_tile_packets(ctx, jp, &codeblocks, jph_collect_codeblock,
-                                    collect);
-        if (rc != EXR_SUCCESS) goto done;
-        if (!collect->gpu_fn) goto done; /* pure-collect: hand plan to caller */
-
-        /* Whole-image GPU decode: decode all blocks on the device, scatter the
-         * tiles into the component planes, then inverse-transform + store. */
-        {
-            exr_jph_cb_plan plan;
-            size_t *offs = NULL, total = 0, i;
-            int32_t *coeffs = NULL;
-            int all_elig = 1;
-            for (i = 0; i < collect->count; ++i)
-                if (!collect->records[i].i32_eligible) { all_elig = 0; break; }
-            if (!all_elig) { rc = EXR_ERROR_UNSUPPORTED; goto done; }
-
-            offs = (size_t *)exr_malloc(decode_state.a,
-                                        (collect->count ? collect->count : 1u) *
-                                            sizeof(size_t));
-            if (!offs) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-            for (i = 0; i < collect->count; ++i) {
-                uint32_t st = (collect->records[i].width + 7u) & ~7u;
-                offs[i] = total;
-                total += (size_t)st * collect->records[i].height;
-            }
-            coeffs = (int32_t *)exr_calloc(decode_state.a, total ? total : 1u,
-                                           sizeof(int32_t));
-            if (!coeffs) { exr_free(decode_state.a, offs); rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-
-            memset(&plan, 0, sizeof(plan));
-            plan.records = collect->records;
-            plan.num_records = collect->count;
-            plan.data = (uint8_t *)(uintptr_t)jp->tile_data;
-            plan.data_size = jp->tile_data_size;
-            plan.num_components = (int)jp->csiz;
-            rc = collect->gpu_fn(collect->gpu_user, &plan, offs, total, coeffs);
-            if (rc != EXR_SUCCESS) { exr_free(decode_state.a, offs); exr_free(decode_state.a, coeffs); goto done; }
-
-            /* scatter each tile into its component plane (int32 path) */
-            for (i = 0; i < collect->count; ++i) {
-                const exr_jph_cb_record *rcd = &collect->records[i];
-                uint32_t st = (rcd->width + 7u) & ~7u, yy, xx;
-                JphPlaneD *pl = &decode_state.planes[rcd->comp];
-                const int32_t *tile = coeffs + offs[i];
-                if (!pl->d32) { rc = EXR_ERROR_UNSUPPORTED; break; }
-                for (yy = 0; yy < rcd->height; ++yy) {
-                    int32_t *drow = pl->d32 +
-                        (size_t)(rcd->dst_row + yy) * pl->w + rcd->dst_col;
-                    const int32_t *srow = tile + (size_t)yy * st;
-                    for (xx = 0; xx < rcd->width; ++xx) drow[xx] = srow[xx];
-                }
-            }
-            exr_free(decode_state.a, offs);
-            exr_free(decode_state.a, coeffs);
-            if (rc != EXR_SUCCESS) goto done;
-        }
-        rc = jph_postprocess_component_planes(decode_state.a, jp,
-                                              decode_state.planes,
-                                              decode_state.ws);
-        if (rc != EXR_SUCCESS) goto done;
-        rc = jph_store_component_planes_to_block(ctx, jp, map,
-                                                 decode_state.planes, dst,
-                                                 dst_size);
-        if (rc == EXR_SUCCESS && context_state)
-            context_state->planes_valid = 1;
-        goto done;
-    }
-    rc = jph_parse_tile_packets(ctx, jp, &codeblocks, jph_decode_codeblock,
-                                &decode_state);
+    if (!records || !list) return EXR_ERROR_CORRUPT;
+    exr_result rc = jph_buffer_reserve_offset(a, &offsets, count);
     if (rc != EXR_SUCCESS) goto done;
-    if (decode_state.codeblocks != codeblocks) {
-        rc = EXR_ERROR_CORRUPT;
-        goto done;
+    size_t *off = offsets.data;
+    if (!off) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    for (size_t i = 0; i < count; ++i) {
+        const exr_jph_cb_record *rec = &records[i];
+        if (!rec->i32_eligible) { rc = EXR_ERROR_UNSUPPORTED; goto done; }
+        off[i] = total;
+        uint32_t stride = (rec->width + 7u) & ~7u;
+        if (jph_add_ovf(total, (size_t)stride * rec->height, &total)) {
+            rc = EXR_ERROR_CORRUPT;
+            goto done;
+        }
     }
-    if (codeblocks == 0 || codeblocks == decode_state.codeblocks) {
-        rc = jph_postprocess_component_planes(decode_state.a, jp,
-                                              decode_state.planes,
-                                              decode_state.ws);
-        if (rc != EXR_SUCCESS) goto done;
-        rc = jph_store_component_planes_to_block(ctx, jp, map,
-                                                 decode_state.planes, dst,
-                                                 dst_size);
-        if (rc == EXR_SUCCESS && context_state)
-            context_state->planes_valid = 1;
-    } else {
-        rc = EXR_ERROR_CORRUPT;
+    rc = jph_buffer_reserve_i32(a, &coeffs, total);
+    if (rc != EXR_SUCCESS) goto done;
+    int32_t *samples = coeffs.data;
+    if (!samples) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    memset(samples, 0, total * sizeof(*samples));
+    rc = jph_call_gpu_decode(collect, records, count, tile_data, tile_size,
+                              jp->csiz, off, samples, total);
+    if (rc != EXR_SUCCESS) goto done;
+    for (size_t i = 0; i < count; ++i) {
+        const exr_jph_cb_record *rec = &records[i];
+        if (rec->comp >= planes->count) { rc = EXR_ERROR_CORRUPT; goto done; }
+        JphPlane *plane = &list[rec->comp];
+        int32_t *plane_data = plane->d32.data;
+        if (!plane_data) { rc = EXR_ERROR_UNSUPPORTED; goto done; }
+        uint32_t stride = (rec->width + 7u) & ~7u;
+        for (uint32_t y = 0; y < rec->height; ++y) {
+            size_t dst = (size_t)(rec->dst_row + y) * plane->w + rec->dst_col;
+            size_t src = off[i] + (size_t)y * stride;
+            memcpy(plane_data + dst, samples + src, (size_t)rec->width * sizeof(int32_t));
+        }
     }
-
 done:
-    if (!context_state) jph_decode_workspace_free(decode_state.a, &local_ws);
-    if (!context_state)
-        jph_free_component_planes(decode_state.a, decode_state.planes,
-                                  decode_state.num_planes);
+    jph_buffer_free_i32(a, &coeffs);
+    jph_buffer_free_offset(a, &offsets);
+    return rc;
+}
+
+static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile *jp,
+    JphContextState *state, JphPixelWindow window,
+    const exr_channel *__counted_by(count) channels,
+    const uint16_t *__counted_by(count) map, size_t count,
+    const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
+    uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
+    JphCollectState *_Nullable collect) {
+    int use_i32 = 1, use_avx2 = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (channels[i].pixel_type != EXR_PIXEL_HALF) use_i32 = 0;
+#if defined(EXR_X86)
+    use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
+#endif
+    exr_result rc = jph_prepare_component_planes(a, jp, use_i32, &state->planes);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = jph_parse_tile_packets(a, jp, tile_data, tile_size, state, use_avx2, collect);
+    if (rc != EXR_SUCCESS) return rc;
+    if (collect) {
+        if (!collect->gpu_fn) return EXR_SUCCESS;
+        rc = jph_decode_gpu_tiles(a, jp, &state->planes, tile_data, tile_size, collect);
+        if (rc != EXR_SUCCESS) return rc;
+    }
+    rc = jph_postprocess_component_planes(a, jp, &state->planes, &state->decode_ws);
+    if (rc != EXR_SUCCESS) return rc;
+    JphPlane *data = state->planes.data;
+    if (!data || !dst) return EXR_ERROR_CORRUPT;
+    return jph_planes_to_pixels(window, channels, count, map, data, dst, dst_size);
+}
+
+static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphProfile *jp,
+    const uint16_t *__counted_by(map_count) map, size_t map_count,
+    const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
+    uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
+    JphCollectState *_Nullable collect) {
+    if (!tile_size || jp->tile_data_size != tile_size ||
+        jp->csiz != map_count || map_count != (size_t)ctx->num_channels)
+        return EXR_ERROR_CORRUPT;
+    if (!collect && !dst) return EXR_ERROR_INVALID_ARGUMENT;
+    const exr_channel *channels = jph_channels(ctx, map_count);
+    if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
+    size_t expected;
+    JphPixelWindow window = {ctx->x, ctx->y, ctx->width, ctx->num_lines};
+    exr_result rc = jph_uncompressed_size(channels, ctx->num_channels, window, &expected);
+    if (rc != EXR_SUCCESS) return rc;
+    if ((!collect || collect->gpu_fn) && expected != dst_size) return EXR_ERROR_CORRUPT;
+    if (jp->mc_trans && ctx->num_channels < 3) return EXR_ERROR_CORRUPT;
+
+    const exr_allocator *a = jph_allocator(ctx);
+    exr_context *context = jph_codec_context(ctx);
+    if (context && jph_context_can_cache(context, a)) {
+        JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
+        if (!state) return EXR_ERROR_OUT_OF_MEMORY;
+        rc = jph_decode_with_state(a, jp, state, window, channels, map, map_count,
+                                    tile_data, tile_size, dst, dst_size, collect);
+        jph_context_restore(context, a, state);
+        return rc;
+    }
+    JphContextState state = {0};
+    rc = jph_decode_with_state(a, jp, &state, window, channels, map, map_count,
+                                tile_data, tile_size, dst, dst_size, collect);
+    jph_context_clear(a, &state);
     return rc;
 }
 
 static exr_result jph_validate_profile(const exr_codec_ctx *ctx,
-                                       const uint16_t *map,
-                                       const uint8_t *src, size_t src_size,
-                                       uint8_t *dst, size_t dst_size,
-                                       JphCollectState *collect) {
-    const exr_allocator *a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    JphReader r;
-    JphProfile jp;
-    uint16_t marker = 0u;
-    exr_result rc = EXR_SUCCESS;
-    int done = 0;
+                                       const uint16_t *__counted_by(map_count) map, size_t map_count,
+                                       const uint8_t *__counted_by(src_size) src, size_t src_size,
+                                       uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
+                                       JphCollectState *_Nullable collect) {
+    const exr_allocator *a = jph_allocator(ctx);
+    JphProfile jp = {0};
+    exr_result rc = jph_parse_profile(a, src, src_size, &jp);
+
+    if (rc != EXR_SUCCESS) goto done;
     uint16_t c;
-
-    memset(&jp, 0, sizeof(jp));
-    r.p = src;
-    r.end = src + src_size;
-
-    rc = jph_next_marker(&r, &marker);
-    if (rc != EXR_SUCCESS) goto done;
-    if (marker != JPH_MARK_SOC) { rc = EXR_ERROR_CORRUPT; goto done; }
-    rc = jph_next_marker(&r, &marker);
-    if (rc != EXR_SUCCESS) goto done;
-    if (marker != JPH_MARK_SIZ) { rc = EXR_ERROR_CORRUPT; goto done; }
-    rc = jph_parse_siz(a, &r, &jp);
-    if (rc != EXR_SUCCESS) goto done;
-
-    while (!done) {
-        rc = jph_next_marker(&r, &marker);
-        if (rc != EXR_SUCCESS) goto done;
-        switch (marker) {
-        case JPH_MARK_CAP:
-            rc = jph_parse_cap(&r, &jp);
-            break;
-        case JPH_MARK_PRF:
-        case JPH_MARK_CPF:
-        case JPH_MARK_TLM:
-        case JPH_MARK_PLM:
-        case JPH_MARK_PLT:
-        case JPH_MARK_CRG:
-        case JPH_MARK_COM:
-            rc = jph_skip_segment(&r);
-            break;
-        case JPH_MARK_COD:
-            rc = jph_parse_cod(&r, &jp);
-            break;
-        case JPH_MARK_QCD:
-            rc = jph_parse_quant(&r, &jp, 0);
-            if (rc == EXR_SUCCESS) jp.saw_qcd = 1;
-            break;
-        case JPH_MARK_QCC:
-            if (!jp.saw_siz) rc = EXR_ERROR_CORRUPT;
-            else rc = jph_parse_quant(&r, &jp, 1);
-            break;
-        case JPH_MARK_NLT:
-            rc = jph_parse_nlt(&r, &jp);
-            break;
-        case JPH_MARK_SOT:
-            jp.sot_start = r.p - 2;
-            rc = jph_parse_sot(&r, &jp);
-            if (rc != EXR_SUCCESS) break;
-            while (1) {
-                rc = jph_next_marker(&r, &marker);
-                if (rc != EXR_SUCCESS) break;
-                if (marker == JPH_MARK_SOD) {
-                    jp.saw_sod = 1;
-                    rc = jph_finish_tile_payload(&r, &jp);
-                    if (rc != EXR_SUCCESS) break;
-                    done = 1;
-                    break;
-                }
-                if (marker == JPH_MARK_PLT || marker == JPH_MARK_COM) {
-                    rc = jph_skip_segment(&r);
-                    if (rc != EXR_SUCCESS) break;
-                    continue;
-                }
-                /* Benign tile-part markers that don't affect decode: skip. */
-                if (marker == JPH_MARK_DFS || marker == JPH_MARK_ADS ||
-                    marker == JPH_MARK_ATK || marker == JPH_MARK_POC) {
-                    rc = jph_skip_segment(&r);
-                    if (rc != EXR_SUCCESS) break;
-                    continue;
-                }
-                rc = EXR_ERROR_UNSUPPORTED;
-                break;
-            }
-            break;
-        case JPH_MARK_COC:
-        case JPH_MARK_RGN:
-        case JPH_MARK_POC:
-        case JPH_MARK_PPM:
-        case JPH_MARK_PPT:
-        case JPH_MARK_DFS:
-        case JPH_MARK_ADS:
-        case JPH_MARK_ATK:
-            rc = jph_skip_segment(&r);
-            break;
-        default:
-            rc = EXR_ERROR_UNSUPPORTED;
-            break;
-        }
-        if (rc != EXR_SUCCESS) goto done;
-    }
-
-    if (!jp.saw_cod || !jp.saw_qcd || !jp.saw_sot || !jp.saw_sod) {
-        rc = EXR_ERROR_CORRUPT;
-        goto done;
-    }
-    if (jp.qcd_count != (uint8_t)(1u + 3u * jp.num_decomps)) {
-        rc = EXR_ERROR_CORRUPT;
-        goto done;
-    }
-    /* Any per-component QCC must describe the same subband structure. */
-    if (jp.qcc_count) {
-        uint16_t qc;
-        for (qc = 0; qc < jp.csiz; ++qc) {
-            if (jp.qcc_count[qc] != 0u &&
-                jp.qcc_count[qc] != (uint8_t)(1u + 3u * jp.num_decomps)) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-        }
-    }
-    if (jp.csiz != (uint16_t)ctx->num_channels) { rc = EXR_ERROR_CORRUPT; goto done; }
+    if (jp.csiz != (uint16_t)ctx->num_channels || jp.csiz != map_count) { rc = EXR_ERROR_CORRUPT; goto done; }
     if ((jp.rsiz & 0x4000u) == 0) { rc = EXR_ERROR_UNSUPPORTED; goto done; }
     if (jp.xosiz != 0u || jp.yosiz != 0u || jp.xtosiz != 0u || jp.ytosiz != 0u)
     { rc = EXR_ERROR_UNSUPPORTED; goto done; }
@@ -5757,197 +1237,124 @@ static exr_result jph_validate_profile(const exr_codec_ctx *ctx,
         rc = EXR_ERROR_UNSUPPORTED; goto done;
     }
     for (c = 0; c < jp.csiz; ++c) {
-        rc = jph_validate_siz_component(ctx, &jp, map, c);
+        rc = jph_validate_siz_component(ctx, &jp, map, map_count, c);
         if (rc != EXR_SUCCESS) goto done;
     }
-    rc = jph_decode_tile_payload(ctx, &jp, map, dst, dst_size, collect);
+    if (jp.tile_offset > src_size || jp.tile_data_size > src_size - jp.tile_offset) {
+        rc = EXR_ERROR_CORRUPT;
+        goto done;
+    }
+    if (collect && jph_add_ovf(collect->tile_offset, jp.tile_offset, &collect->tile_offset)) {
+        rc = EXR_ERROR_CORRUPT;
+        goto done;
+    }
+    rc = jph_decode_tile_payload(ctx, &jp, map, map_count, src + jp.tile_offset, jp.tile_data_size, dst, dst_size, collect);
 
 done:
-    exr_free(a, jp.ssiz);
-    exr_free(a, jp.xrsiz);
-    exr_free(a, jp.yrsiz);
-    exr_free(a, jp.nlt_type);
-    exr_free(a, jp.qcc_exp);
-    exr_free(a, jp.qcc_count);
-    exr_free(a, jp.qcc_guard_bits);
+    jph_profile_release(a, &jp);
     return rc;
 }
 
-static exr_result jph_parse_ht_header(const exr_codec_ctx *ctx,
-                                      const uint8_t *src, size_t src_size,
-                                      uint16_t **out_map,
-                                      size_t *out_codestream_off) {
-    const exr_allocator *a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    size_t payload_size, prefix_size = 6, header_size, need_map_bytes;
-    size_t map_bytes;
-    uint16_t nch, i;
-    uint8_t *seen = NULL;
-    uint16_t *map = NULL;
-
-    *out_map = NULL;
-    *out_codestream_off = 0;
-    if (ctx->num_channels <= 0 || ctx->num_channels > EXR_MAX_CHANNELS)
-        return EXR_ERROR_CORRUPT;
-    if (src_size < 8) return EXR_ERROR_CORRUPT;
-    if (jph_be16(src) != 0x4854u) return EXR_ERROR_CORRUPT;
-    payload_size = (size_t)jph_be32(src + 2);
-    if (exr_add_ovf(prefix_size, payload_size, &header_size))
-        return EXR_ERROR_CORRUPT;
-    if (header_size > src_size) return EXR_ERROR_CORRUPT;
-    if (payload_size < 2) return EXR_ERROR_CORRUPT;
-    nch = jph_be16(src + 6);
-    if (nch != (uint16_t)ctx->num_channels) return EXR_ERROR_CORRUPT;
-    if (exr_mul_ovf((size_t)nch, 2u, &need_map_bytes))
-        return EXR_ERROR_CORRUPT;
-    if (payload_size < 2u + need_map_bytes) return EXR_ERROR_CORRUPT;
-
-    if (exr_mul_ovf((size_t)nch, sizeof(*map), &map_bytes))
-        return EXR_ERROR_CORRUPT;
-    map = (uint16_t *)exr_malloc(a, map_bytes);
-    seen = (uint8_t *)exr_calloc(a, (size_t)nch, 1);
-    if (!map || !seen) {
-        exr_free(a, map);
-        exr_free(a, seen);
-        return EXR_ERROR_OUT_OF_MEMORY;
-    }
-    for (i = 0; i < nch; ++i) {
-        uint16_t file_i = jph_be16(src + 8u + (size_t)i * 2u);
-        if (file_i >= nch || seen[file_i]) {
-            exr_free(a, map);
-            exr_free(a, seen);
-            return EXR_ERROR_CORRUPT;
+static exr_result jph_decode_chunk(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
+    JphCollectState *_Nullable collect) {
+    JphChunkHeader header = {0};
+    const exr_allocator *a = jph_allocator(ctx);
+    exr_result rc = jph_parse_ht_header(a, ctx->num_channels, src, src_size, &header);
+    if (rc == EXR_SUCCESS) {
+        const uint16_t *map = header.map;
+        if (!map || header.codestream_offset > src_size) {
+            rc = EXR_ERROR_CORRUPT;
+        } else {
+            if (collect) collect->tile_offset = header.codestream_offset;
+            rc = jph_validate_profile(ctx, map, header.count, src + header.codestream_offset,
+                src_size - header.codestream_offset, dst, dst_size, collect);
         }
-        map[i] = file_i;
-        seen[file_i] = 1;
     }
-    exr_free(a, seen);
-    *out_map = map;
-    *out_codestream_off = header_size;
-    return EXR_SUCCESS;
-}
-
-exr_result exr_jph_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
-                              size_t src_size, uint8_t *dst, size_t dst_size) {
-    uint16_t *map = NULL;
-    size_t codestream_off = 0;
-    exr_result rc;
-
-    if (!ctx || !src) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = jph_parse_ht_header(ctx, src, src_size, &map, &codestream_off);
-    if (rc != EXR_SUCCESS) return rc;
-    if (codestream_off >= src_size) {
-        exr_free(ctx->alloc ? ctx->alloc : exr_default_allocator(), map);
-        return EXR_ERROR_CORRUPT;
-    }
-    rc = jph_validate_profile(ctx, map, src + codestream_off,
-                              src_size - codestream_off, dst, dst_size, NULL);
-    exr_free(ctx->alloc ? ctx->alloc : exr_default_allocator(), map);
+    exr_safec_free(a, _Take(header.map));
     return rc;
 }
 
-/* ---- GPU seam: public-internal entry points ----------------------------- */
+exr_result exr_jph_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
+    if (!ctx || !src || !dst) return EXR_ERROR_INVALID_ARGUMENT;
+    return jph_decode_chunk(ctx, src, src_size, dst, dst_size, NULL);
+}
+
 exr_result exr_jph_collect_codeblocks(const exr_codec_ctx *ctx,
-                                      const uint8_t *src, size_t src_size,
-                                      exr_jph_cb_plan *out) {
-    const exr_allocator *a;
-    uint16_t *map = NULL;
-    size_t codestream_off = 0;
-    JphCollectState cs;
-    exr_result rc;
-
+    const uint8_t *__counted_by(src_size) src, size_t src_size, exr_jph_cb_plan *out) {
     if (!ctx || !src || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    memset(out, 0, sizeof(*out));
-    memset(&cs, 0, sizeof(cs));
-    cs.a = a;
+    const exr_allocator *a = jph_allocator(ctx);
+    JphCollectState collect = {0};
+    if (out->records) return EXR_ERROR_INVALID_ARGUMENT;
+    if (out->data) return EXR_ERROR_INVALID_ARGUMENT;
+    out->num_records = 0;
+    out->records = NULL;
+    out->data_size = 0;
+    out->data = NULL;
+    out->num_components = 0;
 
-    rc = jph_parse_ht_header(ctx, src, src_size, &map, &codestream_off);
-    if (rc != EXR_SUCCESS) return rc;
-    if (codestream_off >= src_size) {
-        exr_free(a, map);
-        return EXR_ERROR_CORRUPT;
+    exr_result rc = jph_decode_chunk(ctx, src, src_size, NULL, 0, &collect);
+    if (rc != EXR_SUCCESS) goto done;
+    if (collect.count) {
+        if (collect.tile_offset >= src_size) { rc = EXR_ERROR_CORRUPT; goto done; }
+        size_t size = src_size - collect.tile_offset;
+        uint8_t *_Owned _Nullable data = exr_safec_malloc_u8(a, size);
+        if (!data) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+        memcpy(data, src + collect.tile_offset, size);
+        out->data_size = size;
+        out->data = data;
     }
-    /* jph_validate_profile -> jph_decode_tile_payload(collect) records the plan
-     * (and leaves cs.tile_base pointing into the validated codestream). */
-    rc = jph_validate_profile(ctx, map, src + codestream_off,
-                              src_size - codestream_off, NULL, 0, &cs);
-    exr_free(a, map);
-    if (rc != EXR_SUCCESS) {
-        exr_free(a, cs.records);
-        return rc;
-    }
-    /* Copy the tile codestream so record data_offsets stay valid after the
-     * caller frees src. tile_base points within [src, src+src_size). */
-    if (cs.count > 0 && cs.tile_base) {
-        size_t base_off = (size_t)(cs.tile_base - src);
-        size_t copy_size = src_size - base_off;
-        out->data = (uint8_t *)exr_malloc(a, copy_size ? copy_size : 1u);
-        if (!out->data) {
-            exr_free(a, cs.records);
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-        memcpy(out->data, cs.tile_base, copy_size);
-        out->data_size = copy_size;
-    }
-    out->records = cs.records;
-    out->num_records = cs.count;
+    exr_jph_cb_record *_Owned _Nullable records =
+        jph_buffer_take_decode_record(&collect.records, collect.count);
+    out->num_records = collect.count;
+    out->records = records;
     out->num_components = ctx->num_channels;
-    return EXR_SUCCESS;
+done:
+    jph_buffer_free_decode_record(a, &collect.records);
+    return rc;
+}
+
+__unsafe static void jph_free_plan_data(const exr_allocator *a,
+    const uint8_t *_Owned _Nullable data) {
+    exr_free(a, (void *)data);
 }
 
 void exr_jph_cb_plan_free(const exr_allocator *a, exr_jph_cb_plan *plan) {
     if (!plan) return;
-    if (!a) a = exr_default_allocator();
-    exr_free(a, plan->records);
-    exr_free(a, plan->data);
-    memset(plan, 0, sizeof(*plan));
+    if (!a) a = jph_default_allocator();
+    exr_safec_free(a, _Take(plan->records));
+    jph_free_plan_data(a, _Take(plan->data));
+    plan->num_records = 0;
+    plan->records = NULL;
+    plan->data_size = 0;
+    plan->data = NULL;
+    plan->num_components = 0;
 }
 
-exr_result exr_jph_decompress_gpu(const exr_codec_ctx *ctx, const uint8_t *src,
-                                  size_t src_size, uint8_t *dst, size_t dst_size,
-                                  exr_jph_gpu_block_decode_fn fn, void *user) {
-    const exr_allocator *a;
-    uint16_t *map = NULL;
-    size_t codestream_off = 0;
-    JphCollectState cs;
-    exr_result rc;
+exr_result exr_jph_decompress_gpu(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size,
+    exr_jph_gpu_block_decode_fn fn, void *user) {
     if (!ctx || !src || !dst || !fn) return EXR_ERROR_INVALID_ARGUMENT;
-    a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    memset(&cs, 0, sizeof(cs));
-    cs.a = a;
-    cs.gpu_fn = fn;
-    cs.gpu_user = user;
-    rc = jph_parse_ht_header(ctx, src, src_size, &map, &codestream_off);
-    if (rc != EXR_SUCCESS) return rc;
-    if (codestream_off >= src_size) { exr_free(a, map); return EXR_ERROR_CORRUPT; }
-    rc = jph_validate_profile(ctx, map, src + codestream_off,
-                              src_size - codestream_off, dst, dst_size, &cs);
-    exr_free(a, map);
-    exr_free(a, cs.records);
+    const exr_allocator *a = jph_allocator(ctx);
+    JphCollectState collect = {.gpu_fn = fn, .gpu_user = user};
+    exr_result rc = jph_decode_chunk(ctx, src, src_size, dst, dst_size, &collect);
+    jph_buffer_free_decode_record(a, &collect.records);
     return rc;
 }
 
-exr_result exr_jph_ht_tables(const uint16_t **vlc0, const uint16_t **vlc1,
-                             const uint16_t **uvlc0, const uint16_t **uvlc1) {
-    JphHtTables *t = NULL;
-    exr_result rc = jph_ht_ensure_tables(&t);
-    if (rc != EXR_SUCCESS) return rc;
-    if (vlc0) *vlc0 = t->vlc_tbl0;
-    if (vlc1) *vlc1 = t->vlc_tbl1;
-    if (uvlc0) *uvlc0 = t->uvlc_tbl0;
-    if (uvlc1) *uvlc1 = t->uvlc_tbl1;
-    return EXR_SUCCESS;
-}
 
 exr_result exr_jph_decode_one_block_i32(const exr_jph_cb_record *rec,
-                                        const uint8_t *data, int32_t *out,
-                                        uint32_t out_stride) {
+                                        const uint8_t *__counted_by(data_size) data, size_t data_size,
+                                        int32_t *__counted_by(out_count) out, size_t out_count,
+                                        uint32_t out_stride, const exr_allocator *_Nullable a) {
     JphCodeblockSeg seg;
-    JphHtTables *htab = NULL;
-    exr_result rc;
     if (!rec || !data || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = jph_ht_ensure_tables(&htab);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!a) a = jph_default_allocator();
+    const JphHtTables *htab = jph_ht_tables();
     memset(&seg, 0, sizeof(seg));
     seg.comp = rec->comp;
     seg.res = rec->res;
@@ -5960,488 +1367,38 @@ exr_result exr_jph_decode_one_block_i32(const exr_jph_cb_record *rec,
     seg.length1 = rec->length1;
     seg.width = rec->width;
     seg.height = rec->height;
-    seg.data = data + rec->data_offset;
-    seg.data_size = rec->data_size;
+    if (rec->data_offset > data_size || rec->data_size > data_size - rec->data_offset)
+        return EXR_ERROR_CORRUPT;
     /* Scalar reference (use_avx2=0): bit-identical to the SIMD path and to the
      * GPU port, which mirrors the scalar reader/coder. */
-    return jph_decode_block_i32(&seg, htab, out, out_stride, rec->kmax,
-                                exr_default_allocator(), NULL, 0);
+    return jph_decode_block_i32(&seg, data + rec->data_offset, rec->data_size,
+                                htab, out, out_count, out_stride, rec->kmax,
+                                a, NULL, 0);
 }
 
 /* ----------------------------------------------------------------------------
  * Forward transforms (encode path).
  * ------------------------------------------------------------------------- */
 
-static exr_result jph_forward_53_i32(const int32_t *src, size_t n,
-                                     int32_t *low, size_t low_count,
-                                     int32_t *high, size_t high_count) {
-    size_t nl = (n + 1u) / 2u, nh = n / 2u, i;
-    if (!src || !low || !high) return EXR_ERROR_INVALID_ARGUMENT;
-    if (low_count != nl || high_count != nh) return EXR_ERROR_INVALID_ARGUMENT;
-    if (n == 0) return EXR_SUCCESS;
-    /* High-pass (predict): odd samples */
-    for (i = 0; i < nh; ++i) {
-        int64_t e0 = (int64_t)src[2u * i];
-        int64_t e1 = (i + 1u < nl) ? (int64_t)src[2u * (i + 1u)] : e0;
-        high[i] = (int32_t)((int64_t)src[2u * i + 1u] -
-                            jph_floor_div_pow2(e0 + e1, 1));
-    }
-    /* Low-pass (update): even samples */
-    for (i = 0; i < nl; ++i) {
-        int64_t dl = (nh > 0) ? ((i > 0) ? (int64_t)high[i - 1u] : (int64_t)high[0]) : 0;
-        int64_t dr = (nh > 0) ? ((i < nh) ? (int64_t)high[i] : (int64_t)high[nh - 1u]) : 0;
-        low[i] = (int32_t)((int64_t)src[2u * i] +
-                           jph_floor_div_pow2(dl + dr + 2, 2));
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward declarations for static functions defined after the 2D wrapper. */
-static exr_result jph_forward_53_vert_i32(const int32_t *data, size_t width,
-                                           size_t rw, size_t lh, size_t hh,
-                                           int32_t *temp);
-static exr_result jph_forward_53_1d_i32(const int32_t *src, size_t n,
-                                        int32_t *low, size_t lc, int32_t *high,
-                                        size_t hc, int use_simd, int64_t *ev,
-                                        int64_t *od);
-
-exr_result exr_jph_forward_53_2d_i32(const exr_allocator *a,
-                                      int32_t *data, size_t width,
-                                      size_t height, unsigned levels) {
-    unsigned level;
-    int use_simd = 0;
-    if (!a) a = exr_default_allocator();
-    if (!data && width && height) return EXR_ERROR_INVALID_ARGUMENT;
-    if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
-#if defined(EXR_X86)
-    use_simd = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#endif
-
-    for (level = 1; level <= levels; ++level) {
-        size_t rw = jph_ceil_div_pow2_size(width, level - 1u);
-        size_t rh = jph_ceil_div_pow2_size(height, level - 1u);
-        size_t lw = (rw + 1u) / 2u, hw = rw / 2u;
-        size_t lh = (rh + 1u) / 2u, hh = rh / 2u;
-        size_t temp_count, temp_bytes, scratch_len, scratch_bytes;
-        int32_t *temp = NULL, *col_low = NULL, *col_high = NULL;
-        int64_t *ev = NULL, *od = NULL;
-        size_t y;
-        exr_result rc = EXR_SUCCESS;
-
-        if (rw == 0 || rh == 0) return EXR_ERROR_CORRUPT;
-        if (exr_mul_ovf(rw, rh, &temp_count) ||
-            exr_mul_ovf(temp_count, sizeof(int32_t), &temp_bytes))
-            return EXR_ERROR_CORRUPT;
-        scratch_len = rw > rh ? rw : rh;
-        if (exr_mul_ovf(scratch_len, sizeof(int32_t), &scratch_bytes))
-            return EXR_ERROR_CORRUPT;
-
-        temp = (int32_t *)exr_malloc(a, temp_bytes);
-        col_low = (int32_t *)exr_malloc(a, scratch_bytes);
-        col_high = (int32_t *)exr_malloc(a, scratch_bytes);
-        if (use_simd) {
-            if (exr_mul_ovf(scratch_len, sizeof(int64_t), &scratch_bytes)) {
-                exr_free(a, temp); exr_free(a, col_low); exr_free(a, col_high);
-                return EXR_ERROR_CORRUPT;
-            }
-            ev = (int64_t *)exr_malloc(a, scratch_bytes);
-            od = (int64_t *)exr_malloc(a, scratch_bytes);
-        }
-        if (!temp || !col_low || !col_high ||
-            (use_simd && (!ev || !od))) {
-            exr_free(a, temp); exr_free(a, col_low);
-            exr_free(a, col_high); exr_free(a, ev); exr_free(a, od);
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-
-        /* Vertical (column) analysis, row-wise across all columns -- no gather/
-         * scatter. data's interleaved rows -> temp's lh low-rows / hh high-rows. */
-#if defined(EXR_X86)
-        if (use_simd)
-            rc = jph_forward_53_vert_i32_avx2(data, width, rw, lh, hh, temp);
-        else
-#endif
-            rc = jph_forward_53_vert_i32(data, width, rw, lh, hh, temp);
-        if (rc != EXR_SUCCESS) goto done_fwd32;
-        /* Horizontal (row) analysis: each temp row is contiguous. */
-        for (y = 0; y < rh; ++y) {
-            rc = jph_forward_53_1d_i32(temp + y * rw, rw, col_low, lw, col_high,
-                                       hw, use_simd, ev, od);
-            if (rc != EXR_SUCCESS) goto done_fwd32;
-            for (size_t x = 0; x < lw; ++x) data[y * width + x] = col_low[x];
-            for (size_t x = 0; x < hw; ++x) data[y * width + lw + x] = col_high[x];
-        }
-
-done_fwd32:
-        exr_free(a, temp); exr_free(a, col_low);
-        exr_free(a, col_high); exr_free(a, ev); exr_free(a, od);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward RCT: R/G/B → Y/Cb/Cr (inverse of existing inverse_rct). */
-exr_result exr_jph_forward_rct_i32(int32_t *c0, int32_t *c1, int32_t *c2,
-                                   size_t count) {
-    size_t i = 0;
-    if ((!c0 || !c1 || !c2) && count) return EXR_ERROR_INVALID_ARGUMENT;
-#if defined(EXR_X86)
-    if (exr_cpu_caps() & EXR_SIMD_AVX2)
-        i = jph_forward_rct_i32_avx2(c0, c1, c2, count);
-    else if (exr_cpu_caps() & EXR_SIMD_SSE2)
-        i = jph_forward_rct_i32_sse2(c0, c1, c2, count);
-#endif
-    for (; i < count; ++i) {
-        int64_t r = c0[i], g = c1[i], b = c2[i];
-        int64_t y  = jph_floor_div_pow2(r + b + 2 * g, 2);
-        int64_t db = b - g;
-        int64_t dr = r - g;
-        if (y < INT32_MIN || y > INT32_MAX ||
-            db < INT32_MIN || db > INT32_MAX ||
-            dr < INT32_MIN || dr > INT32_MAX)
-            return EXR_ERROR_CORRUPT;
-        c0[i] = (int32_t)y;
-        c1[i] = (int32_t)db;
-        c2[i] = (int32_t)dr;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_forward_rct_i64(int64_t *c0, int64_t *c1, int64_t *c2,
-                                      size_t count) {
-    size_t i;
-    if ((!c0 || !c1 || !c2) && count) return EXR_ERROR_INVALID_ARGUMENT;
-    for (i = 0; i < count; ++i) {
-        int64_t r = c0[i], g = c1[i], b = c2[i];
-        c0[i] = jph_floor_div_pow2(r + b + 2 * g, 2);
-        c1[i] = b - g;
-        c2[i] = r - g;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward NLT type 3: binary complement of negative values.
- * Inverse of exr_jph_apply_nlt_type3_i32. */
-exr_result exr_jph_forward_nlt_type3_i32(int32_t *data, size_t count,
-                                         uint32_t bit_depth) {
-    size_t i;
-    int64_t bias;
-    if (!data && count) return EXR_ERROR_INVALID_ARGUMENT;
-    if (bit_depth == 0 || bit_depth > 32u) return EXR_ERROR_INVALID_ARGUMENT;
-    bias = ((int64_t)1 << (bit_depth - 1u)) + 1;
-    for (i = 0; i < count; ++i) {
-        int64_t v = data[i];
-        if (v == INT32_MIN) return EXR_ERROR_CORRUPT;
-        if (v < 0) {
-            int64_t neg = -v - bias;
-            if (neg < INT32_MIN || neg > INT32_MAX) return EXR_ERROR_CORRUPT;
-            data[i] = (int32_t)neg;
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-/* Row-wise (column-parallel) forward reversible 5/3 vertical pass, int32. Source
- * of truth for jph_forward_53_vert_i32_avx2 (must stay bit-identical). Reads the
- * rh = lh+hh interleaved rows of `data` (stride `width`) -- even rows 2i, odd
- * rows 2i+1 -- and writes the subband layout into `temp` (stride rw): lh low-rows
- * [0..lh) then hh high-rows [lh..lh+hh). Per column this is exactly
- * jph_forward_53_i32; doing it row-wise avoids the strided column gather/scatter
- * (columns are the natural SIMD axis). `data` and `temp` are distinct buffers. */
-static exr_result jph_forward_53_vert_i32(const int32_t *data, size_t width,
-                                           size_t rw, size_t lh, size_t hh,
-                                           int32_t *temp) {
-    size_t i, c;
-    /* Phase 1: high rows -> temp[(lh+i)*rw] */
-    for (i = 0u; i < hh; ++i) {
-        const int32_t *e0 = data + (2u * i) * width;
-        const int32_t *e1 = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
-        const int32_t *od = data + (2u * i + 1u) * width;
-        int32_t *hd = temp + (lh + i) * rw;
-        for (c = 0u; c < rw; ++c)
-            hd[c] = (int32_t)((int64_t)od[c] -
-                              jph_floor_div_pow2((int64_t)e0[c] + (int64_t)e1[c], 1));
-    }
-    /* Phase 2: low rows -> temp[i*rw] */
-    for (i = 0u; i < lh; ++i) {
-        const int32_t *e0 = data + (2u * i) * width;
-        int32_t *ld = temp + i * rw;
-        if (hh == 0u) {
-            for (c = 0u; c < rw; ++c) ld[c] = e0[c];
-        } else {
-            const int32_t *hl = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
-            const int32_t *hr = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
-            for (c = 0u; c < rw; ++c)
-                ld[c] = (int32_t)((int64_t)e0[c] +
-                                  jph_floor_div_pow2((int64_t)hl[c] + (int64_t)hr[c] + 2, 2));
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward 1D 5/3 int32: AVX2 when available (bit-identical), else scalar. */
-static exr_result jph_forward_53_1d_i32(const int32_t *src, size_t n,
-                                        int32_t *low, size_t lc, int32_t *high,
-                                        size_t hc, int use_simd, int64_t *ev,
-                                        int64_t *od) {
-#if defined(EXR_X86)
-    if (use_simd)
-        return jph_forward_53_i32_avx2(src, n, low, lc, high, hc, ev, od);
-#else
-    (void)use_simd; (void)ev; (void)od;
-#endif
-    return jph_forward_53_i32(src, n, low, lc, high, hc);
-}
-
-/* ---- int64 forward variants (for >=32-bit-precision components) ----------
- * Mirror the exported i32 forward transforms but keep full int64 width so that
- * a 32-bit component's reversible-5/3 coefficients (which can exceed int32) are
- * encoded losslessly. They produce identical results to the i32 versions for
- * values that fit int32, so half/all-float output is unchanged. */
-static exr_result jph_forward_53_i64(const int64_t *src, size_t n,
-                                     int64_t *low, size_t low_count,
-                                     int64_t *high, size_t high_count) {
-    size_t nl = (n + 1u) / 2u, nh = n / 2u, i;
-    if (!src || !low || !high) return EXR_ERROR_INVALID_ARGUMENT;
-    if (low_count != nl || high_count != nh) return EXR_ERROR_INVALID_ARGUMENT;
-    if (n == 0) return EXR_SUCCESS;
-    for (i = 0; i < nh; ++i) {
-        int64_t e0 = src[2u * i];
-        int64_t e1 = (i + 1u < nl) ? src[2u * (i + 1u)] : e0;
-        high[i] = src[2u * i + 1u] - jph_floor_div_pow2(e0 + e1, 1);
-    }
-    for (i = 0; i < nl; ++i) {
-        int64_t dl = (nh > 0) ? ((i > 0) ? high[i - 1u] : high[0]) : 0;
-        int64_t dr = (nh > 0) ? ((i < nh) ? high[i] : high[nh - 1u]) : 0;
-        low[i] = src[2u * i] + jph_floor_div_pow2(dl + dr + 2, 2);
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward 1D 5/3: AVX2 when available (bit-identical), else scalar. col_low
- * doubles as the source for the column pass, so the SIMD kernel reads `src`
- * which may alias the `low` output — pass a distinct source for that case. */
-static exr_result jph_forward_53_1d_i64(const int64_t *src, size_t n,
-                                        int64_t *low, size_t lc, int64_t *high,
-                                        size_t hc, int use_simd, int64_t *ev,
-                                        int64_t *od) {
-#if defined(EXR_X86)
-    if (use_simd)
-        return jph_forward_53_i64_avx2(src, n, low, lc, high, hc, ev, od);
-#elif defined(EXR_NEON)
-    if (use_simd)
-        return jph_forward_53_i64_neon(src, n, low, lc, high, hc, ev, od);
-#else
-    (void)use_simd; (void)ev; (void)od;
-#endif
-    return jph_forward_53_i64(src, n, low, lc, high, hc);
-}
-
-/* Row-wise (column-parallel) forward reversible 5/3 vertical pass, int64. Source
- * of truth for jph_forward_53_vert_i64_avx2 (must stay bit-identical). Reads the
- * rh = lh+hh interleaved rows of `data` (stride `width`) -- even rows 2i, odd
- * rows 2i+1 -- and writes the subband layout into `temp` (stride rw): lh low-rows
- * [0..lh) then hh high-rows [lh..lh+hh). Per column this is exactly
- * jph_forward_53_i64; doing it row-wise avoids the strided column gather/scatter
- * (columns are the natural SIMD axis). `data` and `temp` are distinct buffers. */
-EXR_NO_SANITIZE_SIO
-exr_result jph_forward_53_vert_i64(const int64_t *data, size_t width,
-                                   size_t rw, size_t lh, size_t hh,
-                                   int64_t *temp) {
-    size_t i, c;
-    /* Phase 1: high rows -> temp[(lh+i)*rw]. high[i] = odd[i] - floor((e0+e1)/2)
-     * where e1 (even[i+1]) clamps to even[i] at the bottom edge. */
-    for (i = 0u; i < hh; ++i) {
-        const int64_t *e0 = data + (2u * i) * width;
-        const int64_t *e1 = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
-        const int64_t *od = data + (2u * i + 1u) * width;
-        int64_t *hd = temp + (lh + i) * rw;
-        for (c = 0u; c < rw; ++c)
-            hd[c] = od[c] - jph_floor_div_pow2(e0[c] + e1[c], 1);
-    }
-    /* Phase 2: low rows -> temp[i*rw]. low[i] = even[i] + floor((dl+dr+2)/4),
-     * dl=high[i-1] (clamp 0), dr=high[i] (clamp hh-1). hh==0 -> low[i]=even[i]. */
-    for (i = 0u; i < lh; ++i) {
-        const int64_t *e0 = data + (2u * i) * width;
-        int64_t *ld = temp + i * rw;
-        if (hh == 0u) {
-            for (c = 0u; c < rw; ++c) ld[c] = e0[c];
-        } else {
-            const int64_t *hl = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
-            const int64_t *hr = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
-            for (c = 0u; c < rw; ++c)
-                ld[c] = e0[c] + jph_floor_div_pow2(hl[c] + hr[c] + 2, 2);
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_forward_53_2d_i64(const exr_allocator *a, int64_t *data,
-                                        size_t width, size_t height,
-                                        unsigned levels) {
-    unsigned level;
-    int use_simd = 0;
-    if (!a) a = exr_default_allocator();
-    if (!data && width && height) return EXR_ERROR_INVALID_ARGUMENT;
-    if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
-    if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
-#if defined(EXR_X86)
-    use_simd = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#elif defined(EXR_NEON)
-    use_simd = 1;
-#endif
-
-    for (level = 1; level <= levels; ++level) {
-        size_t rw = jph_ceil_div_pow2_size(width, level - 1u);
-        size_t rh = jph_ceil_div_pow2_size(height, level - 1u);
-        size_t lw = (rw + 1u) / 2u, hw = rw / 2u;
-        size_t lh = (rh + 1u) / 2u, hh = rh / 2u;
-        size_t temp_count, temp_bytes, scratch_len, scratch_bytes;
-        int64_t *temp = NULL, *col_low = NULL, *col_high = NULL;
-        int64_t *ev = NULL, *od = NULL;
-        size_t y, x;
-        exr_result rc = EXR_SUCCESS;
-
-        if (rw == 0 || rh == 0) return EXR_ERROR_CORRUPT;
-        if (exr_mul_ovf(rw, rh, &temp_count) ||
-            exr_mul_ovf(temp_count, sizeof(int64_t), &temp_bytes))
-            return EXR_ERROR_CORRUPT;
-        scratch_len = rw > rh ? rw : rh;
-        if (exr_mul_ovf(scratch_len, sizeof(int64_t), &scratch_bytes))
-            return EXR_ERROR_CORRUPT;
-
-        temp = (int64_t *)exr_malloc(a, temp_bytes);
-        col_low = (int64_t *)exr_malloc(a, scratch_bytes);
-        col_high = (int64_t *)exr_malloc(a, scratch_bytes);
-        if (use_simd) {
-            ev = (int64_t *)exr_malloc(a, scratch_bytes);
-            od = (int64_t *)exr_malloc(a, scratch_bytes);
-        }
-        if (!temp || !col_low || !col_high ||
-            (use_simd && (!ev || !od))) {
-            exr_free(a, temp); exr_free(a, col_low);
-            exr_free(a, col_high); exr_free(a, ev); exr_free(a, od);
-            return EXR_ERROR_OUT_OF_MEMORY;
-        }
-
-        /* Vertical (column) analysis, row-wise across all columns -- no gather/
-         * scatter. data's interleaved rows -> temp's lh low-rows / hh high-rows. */
-#if defined(EXR_X86)
-        if (use_simd)
-            rc = jph_forward_53_vert_i64_avx2(data, width, rw, lh, hh, temp);
-        else
-#elif defined(EXR_NEON)
-        if (use_simd)
-            rc = jph_forward_53_vert_i64_neon(data, width, rw, lh, hh, temp);
-        else
-#endif
-            rc = jph_forward_53_vert_i64(data, width, rw, lh, hh, temp);
-        if (rc != EXR_SUCCESS) goto done_fwd64;
-        /* Horizontal (row) analysis: each temp row is contiguous. */
-        for (y = 0; y < rh; ++y) {
-            rc = jph_forward_53_1d_i64(temp + y * rw, rw, col_low, lw, col_high,
-                                       hw, use_simd, ev, od);
-            if (rc != EXR_SUCCESS) goto done_fwd64;
-            for (x = 0; x < lw; ++x) data[y * width + x] = col_low[x];
-            for (x = 0; x < hw; ++x) data[y * width + lw + x] = col_high[x];
-        }
-
-done_fwd64:
-        exr_free(a, temp); exr_free(a, col_low);
-        exr_free(a, col_high); exr_free(a, ev); exr_free(a, od);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-/* Forward NLT type-3 is the same involution as the inverse; share the
- * dispatched implementation. */
-static exr_result jph_forward_nlt_type3_i64(int64_t *data, size_t count,
-                                            uint32_t bit_depth) {
-    return jph_apply_nlt_type3_i64(data, count, bit_depth);
-}
-
-/* Deinterleave a packed EXR block into component planes. */
-static exr_result jph_deinterleave_block(const exr_codec_ctx *ctx,
-                                         const uint8_t *block, size_t n,
-                                         JphPlane64 *planes) {
-    uint32_t c, x, y, pixel_type, ps;
-    size_t off = 0;
-    if (!ctx || !block || !planes) return EXR_ERROR_INVALID_ARGUMENT;
-    for (y = 0; y < (uint32_t)ctx->num_lines; ++y) {
-        int32_t yy = ctx->y + (int32_t)y;
-        for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-            const exr_channel *ch = &ctx->channels[c];
-            int32_t xs = ch->x_sampling > 0 ? ch->x_sampling : 1;
-            int32_t ys = ch->y_sampling > 0 ? ch->y_sampling : 1;
-            int32_t nx, row_i;
-            if ((yy % ys) != 0) continue;
-            nx = exr_num_samples(ctx->x, ctx->x + ctx->width - 1, xs);
-            if (nx < 0) nx = 0;
-            row_i = exr_num_samples(ctx->y, yy, ys) - 1;
-            if (row_i < 0) return EXR_ERROR_CORRUPT;
-            for (x = 0; x < (uint32_t)nx; ++x) {
-                size_t idx = (size_t)row_i * planes[c].w + x;
-                pixel_type = ch->pixel_type;
-                ps = (pixel_type == EXR_PIXEL_HALF) ? 2 : 4;
-                if (off + ps > n) return EXR_ERROR_CORRUPT;
-                if (pixel_type == EXR_PIXEL_HALF) {
-                    int16_t v = (int16_t)(block[off] | ((uint16_t)block[off+1] << 8));
-                    planes[c].data[idx] = (int64_t)v;
-                    off += 2;
-                } else {
-                    uint32_t v = (uint32_t)block[off] |
-                                 ((uint32_t)block[off+1] << 8) |
-                                 ((uint32_t)block[off+2] << 16) |
-                                 ((uint32_t)block[off+3] << 24);
-                    if (pixel_type == EXR_PIXEL_UINT)
-                        planes[c].data[idx] = (int64_t)(uint32_t)v;
-                    else
-                        planes[c].data[idx] = (int64_t)(int32_t)v;
-                    off += 4;
-                }
-            }
-        }
-    }
-    if (off != n) return EXR_ERROR_CORRUPT;
-    return EXR_SUCCESS;
-}
-
 /* ----------------------------------------------------------------------------
  * VLC/UVLC encode tables (from OpenJPH block encoder, BSD-2-Clause).
  * ------------------------------------------------------------------------- */
 
-/* UVLC encode table: 75 entries as defined in the HTJ2K spec. */
-typedef struct {
-    uint8_t pre, pre_len, suf, suf_len, ext, ext_len;
-} JphUvlcEnc;
-
-static JphUvlcEnc g_uvlc_enc_tbl[75];
-static int g_uvlc_enc_init = 0;
-
-static void JPH_MAYBE_UNUSED jph_ensure_uvlc_enc_tables(void) {
-    if (g_uvlc_enc_init) return;
-    g_uvlc_enc_init = 1;
-    memset(g_uvlc_enc_tbl, 0, sizeof(g_uvlc_enc_tbl));
-    g_uvlc_enc_tbl[0] = (JphUvlcEnc){0,0,0,0,0,0};
-    g_uvlc_enc_tbl[1] = (JphUvlcEnc){1,1,0,0,0,0};
-    g_uvlc_enc_tbl[2] = (JphUvlcEnc){2,2,0,0,0,0};
-    g_uvlc_enc_tbl[3] = (JphUvlcEnc){4,3,0,1,0,0};
-    g_uvlc_enc_tbl[4] = (JphUvlcEnc){4,3,1,1,0,0};
+static void jph_init_uvlc_enc_tables(JphEncodeTables *tables) {
+    tables->uvlc[0] = (JphUvlcEnc){0,0,0,0,0,0};
+    tables->uvlc[1] = (JphUvlcEnc){1,1,0,0,0,0};
+    tables->uvlc[2] = (JphUvlcEnc){2,2,0,0,0,0};
+    tables->uvlc[3] = (JphUvlcEnc){4,3,0,1,0,0};
+    tables->uvlc[4] = (JphUvlcEnc){4,3,1,1,0,0};
     for (int i = 5; i < 33; ++i) {
-        g_uvlc_enc_tbl[i] = (JphUvlcEnc){0,3,(uint8_t)(i-5),5,0,0};
+        tables->uvlc[i] = (JphUvlcEnc){0,3,(uint8_t)(i-5),5,0,0};
     }
     for (int i = 33; i < 75; ++i) {
-        g_uvlc_enc_tbl[i] = (JphUvlcEnc){0,3,(uint8_t)(28+(i-33)%4),5,(uint8_t)((i-33)/4),4};
+        tables->uvlc[i] = (JphUvlcEnc){0,3,(uint8_t)(28+(i-33)%4),5,(uint8_t)((i-33)/4),4};
     }
 }
 
 /* VLC encode tables: 2048 entries (c_q<<8 | rho<<4 | emb) → value (cwd<<8 | cwd_len<<4 | e_k) */
-static uint16_t g_vlc_enc_tbl0[2048];
-static uint16_t g_vlc_enc_tbl1[2048];
-static int g_vlc_enc_init = 0;
-
 static int jph_popcount(int v) {
     v = v - ((v >> 1) & 0x55555555);
     v = (v & 0x33333333) + ((v >> 2) & 0x33333333);
@@ -6451,11 +1408,7 @@ static int jph_popcount(int v) {
     return v & 0x3F;
 }
 
-static void JPH_MAYBE_UNUSED jph_ensure_vlc_enc_tables(void) {
-    if (g_vlc_enc_init) return;
-    g_vlc_enc_init = 1;
-    memset(g_vlc_enc_tbl0, 0, sizeof(g_vlc_enc_tbl0));
-    memset(g_vlc_enc_tbl1, 0, sizeof(g_vlc_enc_tbl1));
+static void jph_init_vlc_enc_tables(JphEncodeTables *tables) {
 
     /* Build table 0 (initial row) */
     {
@@ -6486,7 +1439,7 @@ static void JPH_MAYBE_UNUSED jph_ensure_vlc_enc_tables(void) {
             }
             if (best) {
                 int cwd = best[5], cwd_len = best[6], e_k = best[3];
-                g_vlc_enc_tbl0[i] = (uint16_t)((cwd << 8) | (cwd_len << 4) | e_k);
+                tables->vlc0[i] = (uint16_t)((cwd << 8) | (cwd_len << 4) | e_k);
             }
         }
     }
@@ -6520,1857 +1473,270 @@ static void JPH_MAYBE_UNUSED jph_ensure_vlc_enc_tables(void) {
             }
             if (best) {
                 int cwd = best[5], cwd_len = best[6], e_k = best[3];
-                g_vlc_enc_tbl1[i] = (uint16_t)((cwd << 8) | (cwd_len << 4) | e_k);
+                tables->vlc1[i] = (uint16_t)((cwd << 8) | (cwd_len << 4) | e_k);
             }
         }
     }
+}
+
+/* Once published, the three tables are read-only for CPU and GPU callers. */
+__unsafe const JphEncodeTables *_Static jph_encoder_tables(void) {
+    static exr_atomic_long state;
+    static JphEncodeTables tables;
+    if (exr_once_load(&state) != 2) {
+        int owner = exr_once_begin(&state);
+        if (owner > 0) {
+            jph_init_uvlc_enc_tables(&tables);
+            jph_init_vlc_enc_tables(&tables);
+            exr_once_finish(&state);
+        } else if (owner < 0) {
+            while (exr_once_load(&state) != 2) { /* Bounded initialization. */ }
+        }
+    }
+    return &tables;
 }
 
 void exr_jph_warmup_encode_tables(void) {
-    jph_ensure_uvlc_enc_tables();
-    jph_ensure_vlc_enc_tables();
+    (void)jph_encoder_tables();
 }
 
-/* ----------------------------------------------------------------------------
- * HT codeblock encoder (port of OpenJPH ojph_encode_codeblock32).
- * ------------------------------------------------------------------------- */
-
-/* Forward-growing MagSgn bit writer with a 64-bit accumulator and bulk byte
- * flush. Bits accumulate LSB-first in `acc`; bytes are sliced off `max_bits`
- * wide (8 normally, 7 right after a 0xFF byte — the JPEG2000 bit-stuffing that
- * keeps the segment free of false marker codes). The byte-exact equivalent of
- * the previous byte-at-a-time writer; the only change is that runs of
- * non-0xFF bytes are emitted in one store via a SWAR 0xFF scan. */
-typedef struct {
-    uint8_t *buf; uint32_t pos; uint32_t cap;
-    uint64_t acc;     /* pending bits, LSB-first (bits >= nbits are 0) */
-    int nbits;        /* valid bits in acc (< max_bits once flushed) */
-    int max_bits;     /* width of the next byte: 8, or 7 right after a 0xFF */
-} JphMsEnc;
-
-static inline void jph_ms_init(JphMsEnc *m, uint8_t *buf, uint32_t cap) {
-    m->buf = buf; m->pos = 0; m->cap = cap;
-    m->acc = 0; m->nbits = 0; m->max_bits = 8;
-}
-
-/* Emit every complete byte currently in acc. When max_bits==8 (no pending
- * stuffing) the low bytes of acc ARE the output bytes, so a run with no 0xFF is
- * stored in bulk; the first 0xFF byte ends the run and forces the next byte to
- * 7-bit (which can never be 0xFF, re-aligning the accumulator to 8-bit). */
-static inline exr_result jph_ms_flush(JphMsEnc *m) {
-    while (m->nbits >= m->max_bits) {
-        if (m->max_bits == 8) {
-            int avail = m->nbits >> 3;            /* complete bytes available */
-            uint64_t t = m->acc ^ ~UINT64_C(0);   /* 0xFF bytes -> 0x00 */
-            uint64_t hasff;
-            int run;
-            if (avail < 8)
-                t |= ~((UINT64_C(1) << (avail * 8)) - 1u); /* ignore high bytes */
-            hasff = (t - 0x0101010101010101ULL) & ~t & 0x8080808080808080ULL;
-            if (hasff == 0) {
-                run = avail;                       /* no 0xFF in the run */
-            } else {
-                run = 1;                           /* find first 0xFF byte */
-                while (((m->acc >> ((run - 1) * 8)) & 0xFFu) != 0xFFu) ++run;
-            }
-            if (m->pos + (uint32_t)run > m->cap) return EXR_ERROR_CORRUPT;
-            if (m->pos + 8u <= m->cap) {
-                uint64_t le = m->acc;              /* little-endian == stream order */
-                memcpy(m->buf + m->pos, &le, 8);   /* slack bytes get overwritten */
-            } else {
-                int i;
-                for (i = 0; i < run; ++i)
-                    m->buf[m->pos + i] = (uint8_t)(m->acc >> (i * 8));
-            }
-            m->pos += (uint32_t)run;
-            m->acc = (run >= 8) ? 0 : (m->acc >> (run * 8)); /* >>64 is UB */
-            m->nbits -= run * 8;
-            if (hasff != 0) m->max_bits = 7;       /* last emitted byte was 0xFF */
-        } else {
-            uint8_t byte;                          /* max_bits == 7 */
-            if (m->pos >= m->cap) return EXR_ERROR_CORRUPT;
-            byte = (uint8_t)(m->acc & 0x7Fu);
-            m->buf[m->pos++] = byte;
-            m->acc >>= 7; m->nbits -= 7;
-            m->max_bits = 8;                       /* a 7-bit byte is never 0xFF */
-        }
+/* Match a bounded channel suffix against the fixed OpenEXR RGB names. */
+static int jph_ci_equal(const char *__counted_by(len) name,
+    const char *__counted_by(len) want, size_t len) {
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char value = (unsigned char)name[i];
+        if (value >= 'A' && value <= 'Z') value += 'a' - 'A';
+        if (value != (unsigned char)want[i]) return 0;
     }
-    return EXR_SUCCESS;
-}
-
-static inline exr_result jph_ms_encode64(JphMsEnc *m, uint64_t cwd, int cwd_len) {
-    while (cwd_len > 0) {
-        int take = 64 - m->nbits;
-        exr_result rc;
-        if (take > cwd_len) take = cwd_len;
-        m->acc |= (cwd & (take < 64 ? ((UINT64_C(1) << take) - 1u) : ~UINT64_C(0)))
-                  << m->nbits;
-        m->nbits += take;
-        cwd >>= take; cwd_len -= take;
-        rc = jph_ms_flush(m);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-static inline exr_result jph_ms_terminate(JphMsEnc *m) {
-    if (m->nbits) {
-        int t = m->max_bits - m->nbits;
-        uint32_t tmp = (uint32_t)(m->acc & 0xFFu);
-        tmp |= (0xFFu & ((1U << t) - 1u)) << m->nbits;
-        if (tmp != 0xFFu) {
-            if (m->pos >= m->cap) return EXR_ERROR_CORRUPT;
-            m->buf[m->pos++] = (uint8_t)tmp;
-        }
-    } else if (m->max_bits == 7 && m->pos > 0u) {
-        m->pos--;
-    }
-    return EXR_SUCCESS;
-}
-
-/* MEL encoder structure */
-typedef struct {
-    uint8_t *buf; uint32_t pos; uint32_t cap;
-    int remaining_bits; int tmp; int run; int k; int threshold;
-} JphMelEnc;
-
-static inline void jph_mel_enc_init(JphMelEnc *m, uint8_t *buf, uint32_t cap) {
-    m->buf = buf; m->pos = 0; m->cap = cap;
-    m->remaining_bits = 8; m->tmp = 0; m->run = 0; m->k = 0;
-    m->threshold = 1;
-}
-
-static exr_result jph_mel_enc_emit_bit(JphMelEnc *m, int v) {
-    m->tmp = (m->tmp << 1) + v;
-    m->remaining_bits--;
-    if (m->remaining_bits == 0) {
-        if (m->pos >= m->cap) return EXR_ERROR_CORRUPT;
-        m->buf[m->pos++] = (uint8_t)m->tmp;
-        m->remaining_bits = (m->tmp == 0xFF) ? 7 : 8;
-        m->tmp = 0;
-    }
-    return EXR_SUCCESS;
-}
-
-static inline exr_result jph_mel_enc_encode(JphMelEnc *m, int bit) {
-    static const int mel_exp[13] = {0,0,0,1,1,1,2,2,2,3,3,4,5};
-    exr_result rc;
-    if (bit == 0) {
-        ++m->run;
-        if (m->run >= m->threshold) {
-            rc = jph_mel_enc_emit_bit(m, 1);
-            if (rc != EXR_SUCCESS) return rc;
-            m->run = 0;
-            m->k = (m->k < 12) ? m->k + 1 : 12;
-            m->threshold = 1 << mel_exp[m->k];
-        }
-    } else {
-        rc = jph_mel_enc_emit_bit(m, 0);
-        if (rc != EXR_SUCCESS) return rc;
-        int t = mel_exp[m->k];
-        while (t > 0) {
-            t--;
-            rc = jph_mel_enc_emit_bit(m, (m->run >> t) & 1);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-        m->run = 0;
-        m->k = (m->k > 0) ? m->k - 1 : 0;
-        m->threshold = 1 << mel_exp[m->k];
-    }
-    return EXR_SUCCESS;
-}
-
-/* VLC encoder (backward-growing) */
-typedef struct {
-    uint8_t *buf; uint32_t pos; uint32_t cap;
-    int used_bits; uint64_t tmp; int last_greater_than_8F;
-} JphVlcEnc;
-
-static inline void jph_vlc_enc_init(JphVlcEnc *v, uint8_t *buf, uint32_t cap) {
-    v->buf = buf + cap - 1; v->pos = 1; v->cap = cap;
-    v->buf[0] = 0xFF;
-    v->used_bits = 4; v->tmp = 0xF;
-    v->last_greater_than_8F = 1;
-}
-
-static inline exr_result jph_vlc_enc_encode(JphVlcEnc *v, int cwd, int cwd_len) {
-    if (cwd_len <= 0) return EXR_SUCCESS;
-    v->tmp |= (uint64_t)(uint32_t)cwd << v->used_bits;
-    v->used_bits += cwd_len;
-    while (v->used_bits >= 8) {
-        uint8_t b;
-        if (v->pos >= v->cap) return EXR_ERROR_CORRUPT;
-        if (v->last_greater_than_8F) {
-            b = (uint8_t)(v->tmp & 0x7Fu);
-            if (b != 0x7Fu) {
-                b = (uint8_t)(v->tmp & 0xFFu);
-                *(v->buf - v->pos) = b;
-                v->pos++;
-                v->last_greater_than_8F = (b > 0x8Fu) ? 1 : 0;
-                v->tmp >>= 8;
-                v->used_bits -= 8;
-            } else {
-                *(v->buf - v->pos) = b;
-                v->pos++;
-                v->last_greater_than_8F = 0;
-                v->tmp >>= 7;
-                v->used_bits -= 7;
-            }
-        } else {
-            b = (uint8_t)(v->tmp & 0xFFu);
-            *(v->buf - v->pos) = b;
-            v->pos++;
-            v->last_greater_than_8F = (b > 0x8Fu) ? 1 : 0;
-            v->tmp >>= 8;
-            v->used_bits -= 8;
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-static inline exr_result jph_mel_vlc_terminate(JphMelEnc *m, JphVlcEnc *v) {
-    exr_result rc;
-    if (m->run > 0) { rc = jph_mel_enc_emit_bit(m, 1); if (rc != EXR_SUCCESS) return rc; }
-    m->tmp = m->tmp << m->remaining_bits;
-    int mel_mask = (0xFF << m->remaining_bits) & 0xFF;
-    int vlc_mask = 0xFF >> (8 - v->used_bits);
-    if ((mel_mask | vlc_mask) == 0) return EXR_SUCCESS;
-    if (m->pos >= m->cap) return EXR_ERROR_CORRUPT;
-    int vtmp = (int)(v->tmp & 0xFFu);
-    int fuse = m->tmp | vtmp;
-    if (((((fuse ^ m->tmp) & mel_mask) | ((fuse ^ vtmp) & vlc_mask)) == 0)
-        && (fuse != 0xFF) && v->pos > 1) {
-        m->buf[m->pos++] = (uint8_t)fuse;
-    } else {
-        if (v->pos >= v->cap) return EXR_ERROR_CORRUPT;
-        m->buf[m->pos++] = (uint8_t)m->tmp;
-        *(v->buf - v->pos) = (uint8_t)vtmp;
-        v->pos++;
-    }
-    return EXR_SUCCESS;
-}
-
-static inline int jph_clz64(uint64_t v) {
-    if (!v) return 64;
-#if defined(__GNUC__) || defined(__clang__)
-    return __builtin_clzll(v); /* single lzcnt/bsr on x86; v != 0 guaranteed */
-#else
-    {
-        int n = 0;
-        if (!(v & UINT64_C(0xFFFFFFFF00000000))) { n += 32; v <<= 32; }
-        if (!(v & UINT64_C(0xFFFF000000000000))) { n += 16; v <<= 16; }
-        if (!(v & UINT64_C(0xFF00000000000000))) { n += 8;  v <<= 8;  }
-        if (!(v & UINT64_C(0xF000000000000000))) { n += 4;  v <<= 4;  }
-        if (!(v & UINT64_C(0xC000000000000000))) { n += 2;  v <<= 2;  }
-        if (!(v & UINT64_C(0x8000000000000000))) { n += 1;  }
-        return n;
-    }
-#endif
-}
-
-static inline int jph_clz32(uint32_t v) {
-    if (!v) return 32;
-#if defined(__GNUC__) || defined(__clang__)
-    return __builtin_clz(v);
-#else
-    {
-        int n = 0;
-        if (!(v & UINT32_C(0xFFFF0000))) { n += 16; v <<= 16; }
-        if (!(v & UINT32_C(0xFF000000))) { n += 8;  v <<= 8;  }
-        if (!(v & UINT32_C(0xF0000000))) { n += 4;  v <<= 4;  }
-        if (!(v & UINT32_C(0xC0000000))) { n += 2;  v <<= 2;  }
-        if (!(v & UINT32_C(0x80000000))) { n += 1;  }
-        return n;
-    }
-#endif
-}
-
-/* abs() of a coefficient that may exceed int32 (32-bit-precision components). */
-static inline uint64_t jph_abs_i64_to_u64(int64_t v) {
-    uint64_t mask = (uint64_t)(v >> 63); /* 0 for v>=0, ~0 for v<0 */
-    return ((uint64_t)v ^ mask) - mask;
-}
-
-static inline uint64_t jph_encode_block_sample(const int64_t *plane_data,
-                                        uint32_t plane_stride,
-                                        uint32_t cb_x0, uint32_t cb_y0,
-                                        uint32_t x, uint32_t y,
-                                        uint32_t shift) {
-    int64_t sv = plane_data[(cb_y0 + y) * plane_stride + (cb_x0 + x)];
-    uint64_t sign = (uint64_t)(sv >> 63) & UINT64_C(0x8000000000000000);
-    uint64_t mag = jph_abs_i64_to_u64(sv);
-    return sign | (mag << shift);
-}
-
-static inline void jph_encode_block_prepare_sample(const int64_t *plane_data,
-                                                    uint32_t plane_stride,
-                                                    uint32_t cb_x0,
-                                                    uint32_t cb_y0, uint32_t x,
-                                                    uint32_t y, uint32_t shift,
-                                                    uint32_t p, int *rho,
-                                                    int *e_qmax, int *e_q,
-                                                    uint64_t *s, int bit,
-                                                    uint64_t *max_val) {
-    uint64_t t, val;
-    t = jph_encode_block_sample(plane_data, plane_stride, cb_x0, cb_y0,
-                                x, y, shift);
-    if (max_val) {
-        uint64_t absv = (t << 1) >> (shift + 1u);
-        if (absv > *max_val) *max_val = absv;
-    }
-    val = t + t;
-    val >>= p;
-    val &= ~UINT64_C(1);
-    if (val) {
-        int eq;
-        *rho |= bit;
-        eq = 64 - jph_clz64(--val);
-        *e_q = eq;
-        if (eq > *e_qmax) *e_qmax = eq;
-        *s = --val + (t >> 63);
-    } else {
-        *e_q = 0;
-        *s = 0;
-    }
-}
-
-static inline void jph_encode_block_prepare_sample32(const int64_t *plane_data,
-                                                      uint32_t plane_stride,
-                                                      uint32_t cb_x0,
-                                                      uint32_t cb_y0,
-                                                      uint32_t x, uint32_t y,
-                                                      uint32_t shift, uint32_t p,
-                                                      int *rho, int *e_qmax,
-                                                      int *e_q, uint64_t *s,
-                                                      int bit,
-                                                      uint64_t *max_val) {
-    int64_t sv = plane_data[(cb_y0 + y) * plane_stride + (cb_x0 + x)];
-    uint32_t mag = (uint32_t)jph_abs_i64_to_u64(sv);
-    if (max_val) {
-        uint64_t absv = (uint64_t)mag;
-        if (absv > *max_val) *max_val = absv;
-    }
-    uint32_t t = (sv < 0 ? UINT32_C(0x80000000) : 0u) | (mag << shift);
-    uint32_t val = t + t;
-    val >>= p;
-    val &= ~UINT32_C(1);
-    if (val) {
-        int eq;
-        *rho |= bit;
-        eq = 32 - jph_clz32(--val);
-        *e_q = eq;
-        if (eq > *e_qmax) *e_qmax = eq;
-        *s = (uint64_t)(--val + (t >> 31u));
-    } else {
-        *e_q = 0;
-        *s = 0;
-    }
-}
-
-/* int32-native variant of jph_encode_block_prepare_sample32: reads the sample
- * straight from an int32 plane (all-HALF path) instead of an int64 plane. The
- * arithmetic is identical to the int64 version's low-32-bit result, so the
- * encoded output is byte-for-byte the same. */
-static inline void jph_encode_block_prepare_sample_from32(
-    const int32_t *plane_data, uint32_t plane_stride, uint32_t cb_x0,
-    uint32_t cb_y0, uint32_t x, uint32_t y, uint32_t shift, uint32_t p,
-    int *rho, int *e_qmax, int *e_q, uint64_t *s, int bit, uint64_t *max_val) {
-    int32_t sv = plane_data[(cb_y0 + y) * plane_stride + (cb_x0 + x)];
-    uint32_t mag = (uint32_t)jph_abs_i64_to_u64((int64_t)sv);
-    if (max_val) {
-        uint64_t absv = (uint64_t)mag;
-        if (absv > *max_val) *max_val = absv;
-    }
-    uint32_t t = (sv < 0 ? UINT32_C(0x80000000) : 0u) | (mag << shift);
-    uint32_t val = t + t;
-    val >>= p;
-    val &= ~UINT32_C(1);
-    if (val) {
-        int eq;
-        *rho |= bit;
-        eq = 32 - jph_clz32(--val);
-        *e_q = eq;
-        if (eq > *e_qmax) *e_qmax = eq;
-        *s = (uint64_t)(--val + (t >> 31u));
-    } else {
-        *e_q = 0;
-        *s = 0;
-    }
-}
-
-#if defined(EXR_X86)
-/* Dispatch the SSE2 quad prepare to the int32-native or int64 loader. */
-static inline void jph_encode_prepare_quad_dispatch(
-    const int64_t *plane_data, const int32_t *plane_data32, uint32_t stride,
-    uint32_t x0, uint32_t y0, uint32_t x, uint32_t y, uint32_t shift,
-    uint32_t p, int *rho, int *e_qmax, int e_q[4], uint64_t s[4],
-    uint64_t *max_val) {
-    if (plane_data32)
-        jph_encode_prepare_quad_from32_sse2(plane_data32, stride, x0, y0, x, y,
-                                            shift, p, rho, e_qmax, e_q, s,
-                                            max_val);
-    else
-        jph_encode_prepare_quad_i32_sse2(plane_data, stride, x0, y0, x, y,
-                                         shift, p, rho, e_qmax, e_q, s,
-                                         max_val);
-}
-#endif
-
-static inline void jph_encode_block_prepare_sample_fast(
-    const int64_t *plane_data, const int32_t *plane_data32,
-    uint32_t plane_stride, uint32_t cb_x0,
-    uint32_t cb_y0, uint32_t x, uint32_t y, uint32_t shift, uint32_t p,
-    int use_i32, int *rho, int *e_qmax, int *e_q, uint64_t *s, int bit,
-    uint64_t *max_val) {
-    if (plane_data32) {
-        jph_encode_block_prepare_sample_from32(plane_data32, plane_stride,
-                                               cb_x0, cb_y0, x, y, shift, p,
-                                               rho, e_qmax, e_q, s, bit,
-                                               max_val);
-    } else if (use_i32) {
-        jph_encode_block_prepare_sample32(plane_data, plane_stride, cb_x0,
-                                          cb_y0, x, y, shift, p, rho, e_qmax,
-                                          e_q, s, bit, max_val);
-    } else {
-        jph_encode_block_prepare_sample(plane_data, plane_stride, cb_x0, cb_y0,
-                                        x, y, shift, p, rho, e_qmax, e_q, s,
-                                        bit, max_val);
-    }
-}
-
-static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, int u_q0,
-                                       int u_q1, int initial_line) {
-    uint32_t cwd = 0u;
-    int cwd_len = 0;
-    const JphUvlcEnc *a, *b;
-    if (u_q0 < 0 || u_q1 < 0 || u_q0 >= 75 || u_q1 >= 75)
-        return EXR_ERROR_CORRUPT;
-    if (initial_line && u_q0 > 0 && u_q1 > 0) {
-        if (u_q0 > 2 && u_q1 > 2) {
-            if (u_q0 - 2 >= 75 || u_q1 - 2 >= 75) return EXR_ERROR_CORRUPT;
-            a = &g_uvlc_enc_tbl[u_q0 - 2];
-            b = &g_uvlc_enc_tbl[u_q1 - 2];
-            cwd |= (uint32_t)a->pre << cwd_len; cwd_len += a->pre_len;
-            cwd |= (uint32_t)b->pre << cwd_len; cwd_len += b->pre_len;
-            cwd |= (uint32_t)a->suf << cwd_len; cwd_len += a->suf_len;
-            cwd |= (uint32_t)b->suf << cwd_len; cwd_len += b->suf_len;
-            cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
-            cwd |= (uint32_t)b->ext << cwd_len; cwd_len += b->ext_len;
-            return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
-        }
-        if (u_q0 > 2) {
-            a = &g_uvlc_enc_tbl[u_q0];
-            cwd |= (uint32_t)a->pre << cwd_len; cwd_len += a->pre_len;
-            cwd |= (uint32_t)(u_q1 - 1) << cwd_len; cwd_len++;
-            cwd |= (uint32_t)a->suf << cwd_len; cwd_len += a->suf_len;
-            cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
-            return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
-        }
-    }
-    a = &g_uvlc_enc_tbl[u_q0];
-    b = &g_uvlc_enc_tbl[u_q1];
-    cwd |= (uint32_t)a->pre << cwd_len; cwd_len += a->pre_len;
-    cwd |= (uint32_t)b->pre << cwd_len; cwd_len += b->pre_len;
-    cwd |= (uint32_t)a->suf << cwd_len; cwd_len += a->suf_len;
-    cwd |= (uint32_t)b->suf << cwd_len; cwd_len += b->suf_len;
-    cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
-    cwd |= (uint32_t)b->ext << cwd_len; cwd_len += b->ext_len;
-    return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
-}
-
-static inline exr_result jph_encode_tuple_pair(JphVlcEnc *vlc, uint16_t tuple0,
-                                               uint16_t tuple1, int has_second) {
-    uint32_t cwd = tuple0 >> 8u;
-    int cwd_len = (int)((tuple0 >> 4u) & 7u);
-    if (has_second) {
-        cwd |= (uint32_t)(tuple1 >> 8u) << cwd_len;
-        cwd_len += (int)((tuple1 >> 4u) & 7u);
-    }
-    return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
-}
-
-static inline exr_result jph_encode_mag_bits_pair(JphMsEnc *ms, uint64_t s0,
-                                                  uint64_t s1, int rho,
-                                                  int bit0, int bit1, int Uq,
-                                                  uint16_t tuple) {
-    int m0 = (rho & bit0) ? Uq - ((tuple & bit0) ? 1 : 0) : 0;
-    int m1 = (rho & bit1) ? Uq - ((tuple & bit1) ? 1 : 0) : 0;
-    uint64_t cwd;
-    int cwd_len;
-
-    if (m0 < 0 || m1 < 0 || m0 >= 64 || m1 >= 64) return EXR_ERROR_CORRUPT;
-    if ((m0 | m1) == 0) return EXR_SUCCESS;
-    if (m0 == 0) return jph_ms_encode64(ms, s1 & jph_mask64((uint32_t)m1), m1);
-    if (m1 == 0) return jph_ms_encode64(ms, s0 & jph_mask64((uint32_t)m0), m0);
-
-    cwd_len = m0 + m1;
-    if (cwd_len < 64) {
-        cwd = s0 & jph_mask64((uint32_t)m0);
-        cwd |= (s1 & jph_mask64((uint32_t)m1)) << (uint32_t)m0;
-        return jph_ms_encode64(ms, cwd, cwd_len);
-    }
-
-    {
-        exr_result rc =
-            jph_ms_encode64(ms, s0 & jph_mask64((uint32_t)m0), m0);
-        if (rc != EXR_SUCCESS) return rc;
-        return jph_ms_encode64(ms, s1 & jph_mask64((uint32_t)m1), m1);
-    }
-}
-
-static inline exr_result jph_encode_mag_bits_quad(JphMsEnc *ms,
-                                                  const uint64_t *s, int rho,
-                                                  int Uq, uint16_t tuple) {
-    exr_result rc;
-    rc = jph_encode_mag_bits_pair(ms, s[0], s[1], rho, 1, 2, Uq, tuple);
-    if (rc != EXR_SUCCESS) return rc;
-    return jph_encode_mag_bits_pair(ms, s[2], s[3], rho, 4, 8, Uq, tuple);
-}
-
-#if defined(EXR_X86)
-/* Emit one quad's MagSgn bits from the Stage-C precomputed m_n / masked cwd_s
- * (sample-major [k*8+q]); the pair assembly + bit-append match the scalar
- * jph_encode_mag_bits_pair exactly but skip the now-vectorized m_n + masking. */
-static inline exr_result jph_emit_mag_quad_pre(JphMsEnc *ms, const int32_t *m_n,
-                                               const int32_t *cwd_s, int q) {
-    /* The MagSgn writer is a continuous bitstream, so emitting the quad's four
-     * samples [s0|s1|s2|s3] as one codeword produces the exact same bytes as the
-     * per-pair emit but with one ms_encode64 call instead of two. cwd_s is
-     * pre-masked to m_n bits, so zero-magnitude samples contribute nothing. */
-    int m0 = m_n[q], m1 = m_n[8 + q], m2 = m_n[16 + q], m3 = m_n[24 + q];
-    int L;
-    if ((unsigned)m0 >= 64u || (unsigned)m1 >= 64u ||
-        (unsigned)m2 >= 64u || (unsigned)m3 >= 64u)
-        return EXR_ERROR_CORRUPT;       /* also catches negative (wraps high) */
-    L = m0 + m1 + m2 + m3;
-    if (L == 0) return EXR_SUCCESS;
-    if (L < 64) {
-        uint64_t cwd = (uint32_t)cwd_s[q];
-        cwd |= (uint64_t)(uint32_t)cwd_s[8 + q] << m0;
-        cwd |= (uint64_t)(uint32_t)cwd_s[16 + q] << (m0 + m1);
-        cwd |= (uint64_t)(uint32_t)cwd_s[24 + q] << (m0 + m1 + m2);
-        return jph_ms_encode64(ms, cwd, L);
-    }
-    /* Rare L>=64: emit per pair (continuous-bitstream equivalent). */
-    {
-        int pr;
-        for (pr = 0; pr < 2; ++pr) {
-            int k0 = pr * 2;
-            int a0 = m_n[k0 * 8 + q], a1 = m_n[(k0 + 1) * 8 + q];
-            uint64_t d0 = (uint32_t)cwd_s[k0 * 8 + q];
-            uint64_t d1 = (uint32_t)cwd_s[(k0 + 1) * 8 + q];
-            exr_result rc;
-            if ((a0 | a1) == 0) continue;
-            if (a0 == 0) rc = jph_ms_encode64(ms, d1, a1);
-            else if (a1 == 0) rc = jph_ms_encode64(ms, d0, a0);
-            else if (a0 + a1 < 64)
-                rc = jph_ms_encode64(ms, d0 | (d1 << (uint32_t)a0), a0 + a1);
-            else {
-                rc = jph_ms_encode64(ms, d0, a0);
-                if (rc != EXR_SUCCESS) return rc;
-                rc = jph_ms_encode64(ms, d1, a1);
-            }
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-    return EXR_SUCCESS;
-}
-
-/* Build a zero-padded 16x2 int32 tile for the 8-quad AVX2 prepare kernel: tile
- * columns [0,16) map to codeblock columns [xg, xg+16); out-of-range columns and
- * (for odd height) the absent bottom row are zeroed, matching the scalar
- * prepare's treatment of edge samples. tile[0..15]=row y, tile[16..31]=row y+1. */
-static inline void jph_enc_build_tile_i32(int32_t tile[32],
-                                          const int64_t *p64, const int32_t *p32,
-                                          uint32_t stride, uint32_t x0,
-                                          uint32_t y0, uint32_t xg, uint32_t y,
-                                          uint32_t width, uint32_t height) {
-    uint32_t cmax = width - xg;          /* real columns in this group (>=1) */
-    int has_row1 = (y + 1u < height);
-    uint32_t c;
-    if (cmax > 16u) cmax = 16u;
-    memset(tile, 0, 32 * sizeof(int32_t));
-    if (p32) {
-        const int32_t *r0 = p32 + (size_t)(y0 + y) * stride + (x0 + xg);
-        memcpy(tile, r0, cmax * sizeof(int32_t));
-        if (has_row1)
-            memcpy(tile + 16,
-                   p32 + (size_t)(y0 + y + 1u) * stride + (x0 + xg),
-                   cmax * sizeof(int32_t));
-    } else {
-        const int64_t *r0 = p64 + (size_t)(y0 + y) * stride + (x0 + xg);
-        const int64_t *r1 = has_row1
-            ? p64 + (size_t)(y0 + y + 1u) * stride + (x0 + xg) : NULL;
-        for (c = 0; c < cmax; ++c) {
-            tile[c] = (int32_t)r0[c];
-            if (has_row1) tile[16 + c] = (int32_t)r1[c];
-        }
-    }
-}
-
-/* AVX2 i32 codeblock encoder (kmax<=30). Functionally identical to the scalar
- * jph_encode_block below but processes the cleanup pass in 8-quad (16-column)
- * batches: one jph_enc_proc_pixel_8q_avx2 call prepares e_q/s/rho/e_qmax for 8
- * quads, then tinyexr's exact scalar bookkeeping + MEL/VLC/MagSgn emit run per
- * quad-pair (byte-identical output). The remaining per-quad bookkeeping is the
- * vectorization target of later stages; here it stays scalar. */
-static exr_result jph_encode_block_i32_avx2(
-    const int64_t *plane64, const int32_t *plane32, uint32_t plane_stride,
-    uint32_t cb_x0, uint32_t cb_y0, uint32_t cb_w, uint32_t cb_h, uint32_t kmax,
-    uint32_t *out_missing_msbs, uint32_t out_lengths[2], uint8_t *out_buf,
-    size_t out_cap, size_t *out_size) {
-    uint8_t ms_buf[65536u];
-    uint8_t mel_vlc_buf[3072];
-    uint8_t *mel_buf = mel_vlc_buf;
-    uint8_t *vlc_buf = mel_vlc_buf + 192;
-    uint32_t ms_cap = (uint32_t)sizeof(ms_buf), mel_cap = 192;
-    uint32_t vlc_cap = 3072u - 192u;
-    uint32_t shift, p, width = cb_w, height = cb_h;
-    uint32_t n_vec = (width + 15u) / 16u;
-    uint64_t max_val = 0;
-    exr_result rc;
-    int32_t geq[32], gsa[32], grho[8], gem[8], tile[32];
-    int32_t cq8[8], eps8[8], uq8[8], Uq8[8];
-    int32_t tuple8[8], m_n[32], cwd_s[32];
-    /* Flat E/CX line-state indexed by quad position; the slack covers the
-     * unaligned neighbour reads (max_e, proc_cq2) one+ vectors past the end.
-     * A 128-wide codeblock yields n_vec<=8 (<=64 quad positions). */
-    int32_t e_line[528] = {0};
-    int32_t cx_line[528] = {0};
-    int prev_cq, prev_e, prev_cx;
-    uint32_t xv, xi, y;
-
-    *out_missing_msbs = kmax - 1u;
-    p = 31u - kmax;          /* use_i32 path (kmax<=30) guaranteed by caller */
-    shift = p;
-
-    JphMelEnc mel; jph_mel_enc_init(&mel, mel_buf, mel_cap);
-    JphVlcEnc vlc; jph_vlc_enc_init(&vlc, vlc_buf, vlc_cap);
-    JphMsEnc ms; jph_ms_init(&ms, ms_buf, ms_cap);
-
-    /* Initial row pair (y=0): tbl0, kappa==1, the min(u_q)>2 MEL, uvlc initial.
-     * The context kernel computes c_q/eps/u_q/U_q + line-state for all 8 quads;
-     * the serial emit then drives MEL/VLC/MagSgn per quad-pair in scalar order. */
-    prev_cq = 0; prev_e = 0; prev_cx = 0;
-    for (xv = 0u; xv < n_vec; ++xv) {
-        uint32_t xg = xv * 16u;
-        if (plane32 && xg + 16u <= width && height > 1u) {
-            const int32_t *r0 = plane32 + (size_t)(cb_y0) * plane_stride +
-                                 cb_x0 + xg;
-            const int32_t *r1 = r0 + plane_stride;
-            jph_enc_proc_pixel_8q_avx2(r0, r1, 0, shift, p, geq, gsa, grho,
-                                       gem, &max_val);
-        } else {
-            jph_enc_build_tile_i32(tile, plane64, plane32, plane_stride,
-                                   cb_x0, cb_y0, xg, 0u, width, height);
-            jph_enc_proc_pixel_8q_avx2(tile, tile + 16, 1, shift, p, geq, gsa,
-                                       grho, gem, &max_val);
-        }
-        jph_enc_context_8q_avx2(1, geq, grho, gem, e_line, cx_line, xv,
-                                &prev_cq, &prev_e, &prev_cx, cq8, eps8, uq8, Uq8);
-        for (int q = 0; q < 8; ++q)
-            tuple8[q] = g_vlc_enc_tbl0[(cq8[q] << 8) + (grho[q] << 4) + eps8[q]];
-        jph_enc_ms_prep_8q_avx2(grho, Uq8, tuple8, gsa, m_n, cwd_s);
-        for (xi = 0u; xi < 16u && xg + xi < width; xi += 4u) {
-            uint32_t x = xg + xi;
-            int q0 = (int)(xi >> 1), q1 = q0 + 1;
-            int uq0 = uq8[q0], uq1 = 0;
-            uint16_t tuple0 = (uint16_t)tuple8[q0];
-            uint16_t tuple1 = 0;
-
-            if (cq8[q0] == 0) {
-                rc = jph_mel_enc_encode(&mel, grho[q0] != 0);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-            rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q0);
-            if (rc != EXR_SUCCESS) return rc;
-
-            if (x + 2u < width) {
-                tuple1 = (uint16_t)tuple8[q1];
-                uq1 = uq8[q1];
-                if (cq8[q1] == 0) {
-                    rc = jph_mel_enc_encode(&mel, grho[q1] != 0);
-                    if (rc != EXR_SUCCESS) return rc;
-                }
-                rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q1);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-
-            rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                       x + 2u < width);
-            if (rc != EXR_SUCCESS) return rc;
-
-            if (uq0 > 0 && uq1 > 0) {
-                int min_uq = uq0 < uq1 ? uq0 : uq1;
-                rc = jph_mel_enc_encode(&mel, min_uq > 2);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-            rc = jph_encode_uvlc_pair(&vlc, uq0, uq1, 1);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-    }
-    /* Emulate the absent xv=n_vec vector's lane-0 line-state write (the carry-out
-     * of the last quad): the last real quad's max_e / proc_cq2 reads position
-     * n_vec*8, which the scalar encoder fills via its final lep[0]=e_q3 /
-     * lcxp[0]=(rho&8)>>3 store after the last lep/lcxp++. */
-    e_line[n_vec * 8] = prev_e;
-    cx_line[n_vec * 8] = (prev_cx & 8) >> 3;
-
-    for (y = 2u; y < height; y += 2u) {
-        /* Reseed c_q for this row from the previous row's first-vector CX
-         * line-state (matches the scalar row-start c_q0 = lcxp[0]+(lcxp[1]<<2));
-         * the E/CX line-state itself carries (not reset) as the previous row. */
-        prev_cq = cx_line[0] + (cx_line[1] << 2);
-        prev_e = 0; prev_cx = 0;
-        for (xv = 0u; xv < n_vec; ++xv) {
-            uint32_t xg = xv * 16u;
-            if (plane32 && xg + 16u <= width && y + 1u < height) {
-                const int32_t *r0 = plane32 +
-                                    (size_t)(cb_y0 + y) * plane_stride +
-                                    cb_x0 + xg;
-                const int32_t *r1 = r0 + plane_stride;
-                jph_enc_proc_pixel_8q_avx2(r0, r1, 0, shift, p, geq, gsa,
-                                           grho, gem, &max_val);
-            } else {
-                jph_enc_build_tile_i32(tile, plane64, plane32, plane_stride,
-                                       cb_x0, cb_y0, xg, y, width, height);
-                jph_enc_proc_pixel_8q_avx2(tile, tile + 16, 1, shift, p, geq,
-                                           gsa, grho, gem, &max_val);
-            }
-            jph_enc_context_8q_avx2(0, geq, grho, gem, e_line, cx_line, xv,
-                                    &prev_cq, &prev_e, &prev_cx, cq8, eps8, uq8,
-                                    Uq8);
-            for (int q = 0; q < 8; ++q)
-                tuple8[q] = g_vlc_enc_tbl1[(cq8[q] << 8) + (grho[q] << 4) +
-                                          eps8[q]];
-            jph_enc_ms_prep_8q_avx2(grho, Uq8, tuple8, gsa, m_n, cwd_s);
-            for (xi = 0u; xi < 16u && xg + xi < width; xi += 4u) {
-                uint32_t x = xg + xi;
-                int q0 = (int)(xi >> 1), q1 = q0 + 1;
-                int uq0 = uq8[q0], uq1 = 0;
-                uint16_t tuple0 = (uint16_t)tuple8[q0];
-                uint16_t tuple1 = 0;
-
-                if (cq8[q0] == 0) {
-                    rc = jph_mel_enc_encode(&mel, grho[q0] != 0);
-                    if (rc != EXR_SUCCESS) return rc;
-                }
-                rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q0);
-                if (rc != EXR_SUCCESS) return rc;
-
-                if (x + 2u < width) {
-                    tuple1 = (uint16_t)tuple8[q1];
-                    uq1 = uq8[q1];
-                    if (cq8[q1] == 0) {
-                        rc = jph_mel_enc_encode(&mel, grho[q1] != 0);
-                        if (rc != EXR_SUCCESS) return rc;
-                    }
-                    rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q1);
-                    if (rc != EXR_SUCCESS) return rc;
-                }
-
-                rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                           x + 2u < width);
-                if (rc != EXR_SUCCESS) return rc;
-
-                rc = jph_encode_uvlc_pair(&vlc, uq0, uq1, 0);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-        }
-        e_line[n_vec * 8] = prev_e;          /* carry-out (see initial row) */
-        cx_line[n_vec * 8] = (prev_cx & 8) >> 3;
-    }
-
-    if (max_val == 0) {
-        *out_missing_msbs = kmax;
-        out_lengths[0] = 0u; out_lengths[1] = 0u; *out_size = 0u;
-        return EXR_SUCCESS;
-    }
-    if (max_val >= (UINT64_C(1) << kmax)) return EXR_ERROR_CORRUPT;
-
-    rc = jph_ms_terminate(&ms);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_mel_vlc_terminate(&mel, &vlc);
-    if (rc != EXR_SUCCESS) return rc;
-
-    {
-        int lcup = (int)ms.pos + (int)mel.pos + (int)vlc.pos;
-        int scup = (int)mel.pos + (int)vlc.pos;
-        if (lcup < 2) { lcup = 2; scup = 2; }
-        if (lcup > (int)out_cap) return EXR_ERROR_CORRUPT;
-        if (ms.pos) memcpy(out_buf, ms_buf, ms.pos);
-        if (mel.pos) memcpy(out_buf + ms.pos, mel_buf, mel.pos);
-        if (vlc.pos)
-            memcpy(out_buf + ms.pos + mel.pos, vlc_buf + vlc.cap - vlc.pos,
-                   vlc.pos);
-        out_buf[lcup - 2] = (uint8_t)((out_buf[lcup - 2] & 0xF0) | (scup & 0x0F));
-        out_buf[lcup - 1] = (uint8_t)((scup >> 4) & 0xFF);
-        out_lengths[0] = (uint32_t)lcup;
-        out_lengths[1] = 0;
-        *out_size = (size_t)lcup;
-    }
-    return EXR_SUCCESS;
-}
-#endif /* EXR_X86 */
-
-/* Encode one HT codeblock. When plane32 is non-NULL, read samples from the
- * int32 plane (widening to int64 on the fly via a local per-codeblock buffer). */
-static exr_result JPH_MAYBE_UNUSED jph_encode_block(const int64_t *plane64,
-                                    const int32_t *plane32,
-                                    uint32_t plane_stride,
-                                    uint32_t cb_x0, uint32_t cb_y0,
-                                    uint32_t cb_w, uint32_t cb_h,
-                                    uint32_t kmax,
-                                    uint32_t *out_missing_msbs,
-                                    uint32_t out_lengths[2],
-                                    uint8_t *out_buf,
-                                    size_t out_cap,
-                                    size_t *out_size) {
-    /* Buffer allocation for the three segments */
-    uint8_t ms_buf[65536u];
-    uint8_t mel_vlc_buf[3072];
-    uint8_t *mel_buf = mel_vlc_buf;
-    uint8_t *vlc_buf = mel_vlc_buf + 192;
-    uint32_t ms_cap = (uint32_t)sizeof(ms_buf), mel_cap = 192;
-    uint32_t vlc_cap = 3072u - 192u;
-    uint32_t shift, p;
-    int use_i32;
-    uint64_t max_val = 0;
-    exr_result rc;
-
-    if (cb_w == 0 || cb_h == 0) { *out_size = 0; return EXR_SUCCESS; }
-    if ((!plane64 && !plane32) || !out_missing_msbs || !out_lengths ||
-        !out_buf || !out_size || kmax == 0u || kmax > 36u)
-        return EXR_ERROR_INVALID_ARGUMENT;
-
-    /* int32 codeblock data is read natively (no int32->int64 widening) when
-     * plane32 is provided; otherwise the int64 plane is the source. */
-    const int64_t *plane_data = plane64;
-    const int32_t *plane_data32 = plane32;
-
-    /* Missing MSBs, shift and precision are directly computed from Kmax.
-     * The max-value scan is folded into the main encode loop below. */
-    *out_missing_msbs = kmax - 1u;
-    use_i32 = kmax <= 30u;
-    p = (use_i32 ? 31u : 63u) - kmax;
-    shift = p;
-#if defined(EXR_X86)
-    /* AVX2 i32 fast path: 8-quad-batched cleanup pass, byte-identical output. */
-    if (use_i32 && (exr_cpu_caps() & EXR_SIMD_AVX2))
-        return jph_encode_block_i32_avx2(plane64, plane32, plane_stride, cb_x0,
-                                         cb_y0, cb_w, cb_h, kmax,
-                                         out_missing_msbs, out_lengths, out_buf,
-                                         out_cap, out_size);
-    int use_sse2 = use_i32 && (exr_cpu_caps() & EXR_SIMD_SSE2);
-#else
-    int use_sse2 = 0;
-#endif
-    (void)use_sse2;
-
-    /* Initialize encoders */
-    JphMelEnc mel; jph_mel_enc_init(&mel, mel_buf, mel_cap);
-    JphVlcEnc vlc; jph_vlc_enc_init(&vlc, vlc_buf, vlc_cap);
-    JphMsEnc ms; jph_ms_init(&ms, ms_buf, ms_cap);
-
-    uint8_t e_val[513] = {0};
-    uint8_t cx_val[513] = {0};
-    uint8_t *lep = e_val; lep[0] = 0;
-    uint8_t *lcxp = cx_val; lcxp[0] = 0;
-
-    uint32_t width = cb_w, height = cb_h;
-    int c_q0 = 0;
-
-    {
-        uint32_t x;
-        int e_qmax[2] = {0, 0};
-        int e_q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        int rho[2] = {0, 0};
-        uint64_t s[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        for (x = 0u; x < width; x += 4u) {
-            int Uq0, Uq1 = 1, u_q0, u_q1 = 0, eps0 = 0, eps1 = 0;
-            int c_q1;
-            uint16_t tuple0, tuple1 = 0;
-            rho[0] = rho[1] = 0;
-            e_qmax[0] = e_qmax[1] = 0;
-
-#if defined(EXR_X86)
-            if (use_sse2 && height > 1u && x + 1u < width) {
-                jph_encode_prepare_quad_dispatch(plane_data, plane_data32, plane_stride,
-                                                  cb_x0, cb_y0, x, 0u,
-                                                  shift, p, &rho[0],
-                                                  &e_qmax[0], e_q, s,
-                                                  &max_val);
-            } else
-#endif
-            {
-            jph_encode_block_prepare_sample_fast(plane_data, plane_data32, plane_stride,
-                                                  cb_x0, cb_y0, x, 0u, shift,
-                                                  p, use_i32, &rho[0],
-                                                  &e_qmax[0], &e_q[0], &s[0],
-                                                   1, &max_val);
-            if (height > 1u)
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x, 1u, shift, p,
-                    use_i32, &rho[0], &e_qmax[0], &e_q[1], &s[1], 2, &max_val);
-            else { e_q[1] = 0; s[1] = 0; }
-            if (x + 1u < width) {
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 1u, 0u, shift,
-                    p, use_i32, &rho[0], &e_qmax[0], &e_q[2], &s[2], 4, &max_val);
-                if (height > 1u)
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 1u, 1u,
-                        shift, p, use_i32, &rho[0], &e_qmax[0], &e_q[3],
-                        &s[3], 8, &max_val);
-                else { e_q[3] = 0; s[3] = 0; }
-            } else { e_q[2] = 0; s[2] = 0; e_q[3] = 0; s[3] = 0; }
-            }
-
-            Uq0 = e_qmax[0] > 1 ? e_qmax[0] : 1;
-            u_q0 = Uq0 - 1;
-            if (u_q0 > 0) {
-                eps0 |= (e_q[0] == e_qmax[0]);
-                eps0 |= (e_q[1] == e_qmax[0]) << 1;
-                eps0 |= (e_q[2] == e_qmax[0]) << 2;
-                eps0 |= (e_q[3] == e_qmax[0]) << 3;
-            }
-            lep[0] = lep[0] > (uint8_t)e_q[1] ? lep[0] : (uint8_t)e_q[1];
-            lep++;
-            lep[0] = (uint8_t)e_q[3];
-            lcxp[0] = (uint8_t)(lcxp[0] | (uint8_t)((rho[0] & 2) >> 1));
-            lcxp++;
-            lcxp[0] = (uint8_t)((rho[0] & 8) >> 3);
-
-            tuple0 = g_vlc_enc_tbl0[(c_q0 << 8) + (rho[0] << 4) + eps0];
-            if (c_q0 == 0) {
-                rc = jph_mel_enc_encode(&mel, rho[0] != 0);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-            rc = jph_encode_mag_bits_quad(&ms, &s[0], rho[0], Uq0, tuple0);
-            if (rc != EXR_SUCCESS) return rc;
-
-            if (x + 2u < width) {
-#if defined(EXR_X86)
-                if (use_sse2 && height > 1u && x + 3u < width) {
-                    jph_encode_prepare_quad_dispatch(plane_data, plane_data32, plane_stride,
-                                                      cb_x0, cb_y0, x + 2u, 0u,
-                                                      shift, p, &rho[1],
-                                                      &e_qmax[1], e_q + 4, s + 4,
-                                                      &max_val);
-                } else
-#endif
-                {
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 2u, 0u, shift,
-                    p, use_i32, &rho[1], &e_qmax[1], &e_q[4], &s[4], 1, &max_val);
-                if (height > 1u)
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 2u, 1u,
-                        shift, p, use_i32, &rho[1], &e_qmax[1], &e_q[5],
-                        &s[5], 2, &max_val);
-                else { e_q[5] = 0; s[5] = 0; }
-                if (x + 3u < width) {
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 3u, 0u,
-                        shift, p, use_i32, &rho[1], &e_qmax[1], &e_q[6],
-                        &s[6], 4, &max_val);
-                    if (height > 1u)
-                        jph_encode_block_prepare_sample_fast(
-                            plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 3u,
-                            1u, shift, p, use_i32, &rho[1], &e_qmax[1],
-                            &e_q[7], &s[7], 8, &max_val);
-                    else { e_q[7] = 0; s[7] = 0; }
-                } else { e_q[6] = 0; s[6] = 0; e_q[7] = 0; s[7] = 0; }
-                }
-
-                c_q1 = (rho[0] >> 1) | (rho[0] & 1);
-                Uq1 = e_qmax[1] > 1 ? e_qmax[1] : 1;
-                u_q1 = Uq1 - 1;
-                if (u_q1 > 0) {
-                    eps1 |= (e_q[4] == e_qmax[1]);
-                    eps1 |= (e_q[5] == e_qmax[1]) << 1;
-                    eps1 |= (e_q[6] == e_qmax[1]) << 2;
-                    eps1 |= (e_q[7] == e_qmax[1]) << 3;
-                }
-                lep[0] = lep[0] > (uint8_t)e_q[5] ? lep[0] : (uint8_t)e_q[5];
-                lep++;
-                lep[0] = (uint8_t)e_q[7];
-                lcxp[0] = (uint8_t)(lcxp[0] |
-                                    (uint8_t)((rho[1] & 2) >> 1));
-                lcxp++;
-                lcxp[0] = (uint8_t)((rho[1] & 8) >> 3);
-
-                tuple1 = g_vlc_enc_tbl0[(c_q1 << 8) + (rho[1] << 4) + eps1];
-                if (c_q1 == 0) {
-                    rc = jph_mel_enc_encode(&mel, rho[1] != 0);
-                    if (rc != EXR_SUCCESS) return rc;
-                }
-                rc = jph_encode_mag_bits_quad(&ms, &s[4], rho[1], Uq1, tuple1);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-
-            rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                       x + 2u < width);
-            if (rc != EXR_SUCCESS) return rc;
-
-            if (u_q0 > 0 && u_q1 > 0) {
-                int min_uq = u_q0 < u_q1 ? u_q0 : u_q1;
-                rc = jph_mel_enc_encode(&mel, min_uq > 2);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-            rc = jph_encode_uvlc_pair(&vlc, u_q0, u_q1, 1);
-            if (rc != EXR_SUCCESS) return rc;
-            c_q0 = (rho[1] >> 1) | (rho[1] & 1);
-        }
-    }
-
-    lep[1] = 0;
-
-    for (uint32_t y = 2u; y < height; y += 2u) {
-        int max_e;
-        lep = e_val;
-        max_e = (lep[0] > lep[1] ? lep[0] : lep[1]) - 1;
-        lep[0] = 0;
-        lcxp = cx_val;
-        c_q0 = lcxp[0] + (lcxp[1] << 2);
-        lcxp[0] = 0;
-
-        for (uint32_t x = 0u; x < width; x += 4u) {
-            int e_qmax[2] = {0, 0};
-            int e_q[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            int rho[2] = {0, 0};
-            uint64_t s[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            int kappa, Uq0, Uq1 = 1, u_q0, u_q1 = 0;
-            int eps0 = 0, eps1 = 0, c_q1;
-            uint16_t tuple0, tuple1 = 0;
-
-#if defined(EXR_X86)
-            if (use_sse2 && y + 1u < height && x + 1u < width) {
-                jph_encode_prepare_quad_dispatch(plane_data, plane_data32, plane_stride,
-                                                  cb_x0, cb_y0, x, y,
-                                                  shift, p, &rho[0],
-                                                  &e_qmax[0], e_q, s,
-                                                  &max_val);
-            } else
-#endif
-            {
-            jph_encode_block_prepare_sample_fast(plane_data, plane_data32, plane_stride,
-                                                  cb_x0, cb_y0, x, y, shift, p,
-                                                  use_i32, &rho[0],
-                                                  &e_qmax[0], &e_q[0], &s[0],
-                                                   1, &max_val);
-            if (y + 1u < height)
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x, y + 1u, shift,
-                    p, use_i32, &rho[0], &e_qmax[0], &e_q[1], &s[1], 2, &max_val);
-            else { e_q[1] = 0; s[1] = 0; }
-            if (x + 1u < width) {
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 1u, y, shift,
-                    p, use_i32, &rho[0], &e_qmax[0], &e_q[2], &s[2], 4, &max_val);
-                if (y + 1u < height)
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 1u,
-                        y + 1u, shift, p, use_i32, &rho[0], &e_qmax[0],
-                        &e_q[3], &s[3], 8, &max_val);
-                else { e_q[3] = 0; s[3] = 0; }
-            } else { e_q[2] = 0; s[2] = 0; e_q[3] = 0; s[3] = 0; }
-            }
-
-            kappa = (rho[0] & (rho[0] - 1)) ? (max_e > 1 ? max_e : 1) : 1;
-            Uq0 = e_qmax[0] > kappa ? e_qmax[0] : kappa;
-            u_q0 = Uq0 - kappa;
-            if (u_q0 > 0) {
-                eps0 |= (e_q[0] == e_qmax[0]);
-                eps0 |= (e_q[1] == e_qmax[0]) << 1;
-                eps0 |= (e_q[2] == e_qmax[0]) << 2;
-                eps0 |= (e_q[3] == e_qmax[0]) << 3;
-            }
-            lep[0] = lep[0] > (uint8_t)e_q[1] ? lep[0] : (uint8_t)e_q[1];
-            lep++;
-            max_e = (lep[0] > lep[1] ? lep[0] : lep[1]) - 1;
-            lep[0] = (uint8_t)e_q[3];
-            lcxp[0] = (uint8_t)(lcxp[0] | (uint8_t)((rho[0] & 2) >> 1));
-            lcxp++;
-            c_q1 = lcxp[0] + (lcxp[1] << 2);
-            lcxp[0] = (uint8_t)((rho[0] & 8) >> 3);
-
-            tuple0 = g_vlc_enc_tbl1[(c_q0 << 8) + (rho[0] << 4) + eps0];
-            if (c_q0 == 0) {
-                rc = jph_mel_enc_encode(&mel, rho[0] != 0);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-            rc = jph_encode_mag_bits_quad(&ms, &s[0], rho[0], Uq0, tuple0);
-            if (rc != EXR_SUCCESS) return rc;
-
-            if (x + 2u < width) {
-#if defined(EXR_X86)
-                if (use_sse2 && y + 1u < height && x + 3u < width) {
-                    jph_encode_prepare_quad_dispatch(plane_data, plane_data32, plane_stride,
-                                                      cb_x0, cb_y0, x + 2u, y,
-                                                      shift, p, &rho[1],
-                                                      &e_qmax[1], e_q + 4,
-                                                      s + 4, &max_val);
-                } else
-#endif
-                {
-                jph_encode_block_prepare_sample_fast(
-                    plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 2u, y, shift,
-                    p, use_i32, &rho[1], &e_qmax[1], &e_q[4], &s[4], 1, &max_val);
-                if (y + 1u < height)
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 2u,
-                        y + 1u, shift, p, use_i32, &rho[1], &e_qmax[1],
-                        &e_q[5], &s[5], 2, &max_val);
-                else { e_q[5] = 0; s[5] = 0; }
-                if (x + 3u < width) {
-                    jph_encode_block_prepare_sample_fast(
-                        plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 3u, y,
-                        shift, p, use_i32, &rho[1], &e_qmax[1], &e_q[6],
-                        &s[6], 4, &max_val);
-                    if (y + 1u < height)
-                        jph_encode_block_prepare_sample_fast(
-                            plane_data, plane_data32, plane_stride, cb_x0, cb_y0, x + 3u,
-                            y + 1u, shift, p, use_i32, &rho[1], &e_qmax[1],
-                            &e_q[7], &s[7], 8, &max_val);
-                    else { e_q[7] = 0; s[7] = 0; }
-                } else { e_q[6] = 0; s[6] = 0; e_q[7] = 0; s[7] = 0; }
-                }
-
-                kappa = (rho[1] & (rho[1] - 1)) ? (max_e > 1 ? max_e : 1) : 1;
-                c_q1 |= ((rho[0] & 4) >> 1) | ((rho[0] & 8) >> 2);
-                Uq1 = e_qmax[1] > kappa ? e_qmax[1] : kappa;
-                u_q1 = Uq1 - kappa;
-                if (u_q1 > 0) {
-                    eps1 |= (e_q[4] == e_qmax[1]);
-                    eps1 |= (e_q[5] == e_qmax[1]) << 1;
-                    eps1 |= (e_q[6] == e_qmax[1]) << 2;
-                    eps1 |= (e_q[7] == e_qmax[1]) << 3;
-                }
-                lep[0] = lep[0] > (uint8_t)e_q[5] ? lep[0] : (uint8_t)e_q[5];
-                lep++;
-                max_e = (lep[0] > lep[1] ? lep[0] : lep[1]) - 1;
-                lep[0] = (uint8_t)e_q[7];
-                lcxp[0] = (uint8_t)(lcxp[0] |
-                                    (uint8_t)((rho[1] & 2) >> 1));
-                lcxp++;
-                c_q0 = lcxp[0] + (lcxp[1] << 2);
-                lcxp[0] = (uint8_t)((rho[1] & 8) >> 3);
-
-                tuple1 = g_vlc_enc_tbl1[(c_q1 << 8) + (rho[1] << 4) + eps1];
-                if (c_q1 == 0) {
-                    rc = jph_mel_enc_encode(&mel, rho[1] != 0);
-                    if (rc != EXR_SUCCESS) return rc;
-                }
-                rc = jph_encode_mag_bits_quad(&ms, &s[4], rho[1], Uq1, tuple1);
-                if (rc != EXR_SUCCESS) return rc;
-            }
-
-            rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                       x + 2u < width);
-            if (rc != EXR_SUCCESS) return rc;
-
-            rc = jph_encode_uvlc_pair(&vlc, u_q0, u_q1, 0);
-            if (rc != EXR_SUCCESS) return rc;
-            c_q0 |= ((rho[1] & 4) >> 1) | ((rho[1] & 8) >> 2);
-        }
-    }
-
-    /* After tracking max_val during the main loop, handle all-zero/corrupt */
-    if (max_val == 0) {
-        *out_missing_msbs = kmax;
-        out_lengths[0] = 0u;
-        out_lengths[1] = 0u;
-        *out_size = 0u;
-        return EXR_SUCCESS;
-    }
-    if (max_val >= (UINT64_C(1) << kmax)) return EXR_ERROR_CORRUPT;
-
-    /* Terminate encoders and assemble cleanup pass */
-    rc = jph_ms_terminate(&ms);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_mel_vlc_terminate(&mel, &vlc);
-    if (rc != EXR_SUCCESS) return rc;
-
-    /* Assemble output: MagSgn segment + MEL+VLC segment + Scup */
-    int lcup = (int)ms.pos + (int)mel.pos + (int)vlc.pos;
-    int scup = (int)mel.pos + (int)vlc.pos;
-    if (lcup < 2) { lcup = 2; scup = 2; }
-    if (lcup > (int)out_cap) return EXR_ERROR_CORRUPT;
-
-    /* Copy MagSgn bytes */
-    if (ms.pos) memcpy(out_buf, ms_buf, ms.pos);
-    /* Copy MEL bytes */
-    if (mel.pos) memcpy(out_buf + ms.pos, mel_buf, mel.pos);
-    /* Copy VLC bytes (already in reverse position) */
-    if (vlc.pos) memcpy(out_buf + ms.pos + mel.pos, vlc_buf + vlc.cap - vlc.pos, vlc.pos);
-    /* Write Scup footer */
-    out_buf[lcup - 2] = (uint8_t)((out_buf[lcup - 2] & 0xF0) | (scup & 0x0F));
-    out_buf[lcup - 1] = (uint8_t)((scup >> 4) & 0xFF);
-
-    out_lengths[0] = (uint32_t)lcup;
-    out_lengths[1] = 0;
-    *out_size = (size_t)lcup;
-    return EXR_SUCCESS;
-}
-
-/* ----------------------------------------------------------------------------
- * Codestream & HT wrapper writer (encode path).
- * ------------------------------------------------------------------------- */
-
-static exr_result jph_write_soc(uint8_t **p, uint8_t *end) {
-    if (*p + 2 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x4F;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_eoc(uint8_t **p, uint8_t *end) {
-    if (*p + 2 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0xD9;
-    return EXR_SUCCESS;
-}
-
-/* Write big-endian uint32 */
-#define PUT_BE32(v) do {                                                  \
-    *(*p)++ = (uint8_t)((uint32_t)(v) >> 24);                             \
-    *(*p)++ = (uint8_t)(((uint32_t)(v) >> 16) & 0xFF);                    \
-    *(*p)++ = (uint8_t)(((uint32_t)(v) >> 8) & 0xFF);                     \
-    *(*p)++ = (uint8_t)((uint32_t)(v) & 0xFF);                            \
-} while(0)
-
-/* Write big-endian uint16 */
-#define PUT_BE16(v) do {                                                    \
-    *(*p)++ = (uint8_t)((uint16_t)(v) >> 8);                               \
-    *(*p)++ = (uint8_t)((uint16_t)(v) & 0xFF);                             \
-} while(0)
-
-/* Case-insensitive equality of two NUL-terminated strings. */
-static int jph_ci_streq(const char *a, const char *b) {
-    size_t i = 0;
-    for (;;) {
-        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
-        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
-        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
-        if (ca != cb) return 0;
-        if (ca == 0) return 1;
-        ++i;
-    }
+    return 1;
 }
 
 typedef struct {
-    const char *rs, *gs, *bs;
-    int ri, gi, bi;
-    const char *prefix;
+    int ri, gi, bi, prefix_index;
     size_t prefix_len;
 } JphRgbParam;
 
-/* Build the codestream->file channel map. Returns 1 and fills cs2f with
- * [R, G, B, <remaining file channels in file order>] when an RGB triplet is
- * detected (so the reversible color transform can decorrelate them and shrink
- * the payload), else returns 0 and fills cs2f with the identity. Mirrors
- * OpenEXR's make_channel_map heuristic (case-insensitive r/g/b or red/green/blue
- * suffix after an optional common "prefix." with matching type and sampling) so
- * the RCT grouping and the chunk channel-map header match OpenEXR/OpenJPH. */
-static int jph_make_channel_map(const exr_codec_ctx *ctx, uint16_t *cs2f) {
-    int nch = ctx->num_channels;
-    JphRgbParam params[2];
-    int pj, i, found = -1, avail;
-    int r_index = -1, g_index = -1, b_index = -1;
-
-    params[0].rs = "r";   params[0].gs = "g";     params[0].bs = "b";
-    params[1].rs = "red"; params[1].gs = "green"; params[1].bs = "blue";
-    for (pj = 0; pj < 2; ++pj) {
-        params[pj].ri = params[pj].gi = params[pj].bi = -1;
-        params[pj].prefix = NULL; params[pj].prefix_len = 0;
-    }
-
-    for (i = 0; i < nch; ++i) {
-        const char *name = ctx->channels[i].name;
-        const char *suffix = name, *prefix = name;
-        size_t prefix_len = 0, k;
-        for (k = 0; name[k]; ++k)
-            if (name[k] == '.') { suffix = name + k + 1; prefix_len = k; }
-        for (pj = 0; pj < 2; ++pj) {
-            JphRgbParam *pp = &params[pj];
-            int match = 0;
-            if (pp->prefix != NULL &&
-                (pp->prefix_len != prefix_len ||
-                 memcmp(pp->prefix, prefix, prefix_len) != 0))
-                continue;
-            if (jph_ci_streq(suffix, pp->rs) && pp->ri < 0) { pp->ri = i; match = 1; }
-            else if (jph_ci_streq(suffix, pp->gs) && pp->gi < 0) { pp->gi = i; match = 1; }
-            else if (jph_ci_streq(suffix, pp->bs) && pp->bi < 0) { pp->bi = i; match = 1; }
-            if (match) { pp->prefix = prefix; pp->prefix_len = prefix_len; break; }
+/* Store the prefix by channel index. The channel names are fixed-size arrays
+ * and the search preserves the short-name triplet's precedence. */
+static int jph_make_channel_map(const exr_channel *__counted_by(count) channels,
+    uint16_t *__counted_by(count) cs2f, size_t count) {
+    JphRgbParam params[2] = {{-1, -1, -1, -1, 0}, {-1, -1, -1, -1, 0}};
+    int found = -1;
+    for (size_t i = 0; i < count; ++i) {
+        const exr_channel *ch = &channels[i];
+        size_t prefix = 0, suffix = 0, len = 0;
+        for (; len < sizeof(ch->name) && ch->name[len]; ++len) {
+            if (ch->name[len] == '.') { prefix = len; suffix = len + 1; }
         }
-    }
-
-    for (pj = 0; pj < 2 && found < 0; ++pj) {
-        JphRgbParam *pp = &params[pj];
-        if (pp->ri >= 0 && pp->gi >= 0 && pp->bi >= 0) {
-            const exr_channel *r = &ctx->channels[pp->ri];
-            const exr_channel *g = &ctx->channels[pp->gi];
-            const exr_channel *b = &ctx->channels[pp->bi];
-            if (r->pixel_type == g->pixel_type && r->pixel_type == b->pixel_type &&
-                r->x_sampling == g->x_sampling && r->x_sampling == b->x_sampling &&
-                r->y_sampling == g->y_sampling && r->y_sampling == b->y_sampling) {
-                r_index = pp->ri; g_index = pp->gi; b_index = pp->bi; found = pj;
+        for (int kind = 0; kind < 2; ++kind) {
+            JphRgbParam *pp = &params[kind];
+            if (pp->prefix_index >= 0) {
+                const exr_channel *previous = &channels[pp->prefix_index];
+                if (pp->prefix_len != prefix || memcmp(previous->name, ch->name, prefix) != 0)
+                    continue;
             }
+            size_t n = len - suffix;
+            const char *part = ch->name + suffix;
+            int red = kind ? n == 3 && jph_ci_equal(part, "red", 3)
+                           : n == 1 && jph_ci_equal(part, "r", 1);
+            int green = kind ? n == 5 && jph_ci_equal(part, "green", 5)
+                             : n == 1 && jph_ci_equal(part, "g", 1);
+            int blue = kind ? n == 4 && jph_ci_equal(part, "blue", 4)
+                            : n == 1 && jph_ci_equal(part, "b", 1);
+            if (red && pp->ri < 0) pp->ri = (int)i;
+            else if (green && pp->gi < 0) pp->gi = (int)i;
+            else if (blue && pp->bi < 0) pp->bi = (int)i;
+            else continue;
+            pp->prefix_index = (int)i;
+            pp->prefix_len = prefix;
+            break;
         }
     }
 
+    for (int kind = 0; kind < 2; ++kind) {
+        JphRgbParam *pp = &params[kind];
+        if (pp->ri < 0 || pp->gi < 0 || pp->bi < 0) continue;
+        const exr_channel *r = &channels[pp->ri];
+        const exr_channel *g = &channels[pp->gi];
+        const exr_channel *b = &channels[pp->bi];
+        if (r->pixel_type == g->pixel_type && r->pixel_type == b->pixel_type &&
+            r->x_sampling == g->x_sampling && r->x_sampling == b->x_sampling &&
+            r->y_sampling == g->y_sampling && r->y_sampling == b->y_sampling) {
+            found = kind;
+            break;
+        }
+    }
     if (found < 0) {
-        for (i = 0; i < nch; ++i) cs2f[i] = (uint16_t)i;
+        for (size_t i = 0; i < count; ++i) cs2f[i] = (uint16_t)i;
         return 0;
     }
-    cs2f[0] = (uint16_t)r_index;
-    cs2f[1] = (uint16_t)g_index;
-    cs2f[2] = (uint16_t)b_index;
-    avail = 3;
-    for (i = 0; i < nch; ++i) {
-        if (i == r_index || i == g_index || i == b_index) continue;
-        cs2f[avail++] = (uint16_t)i;
-    }
+    uint16_t ri = (uint16_t)params[found].ri;
+    uint16_t gi = (uint16_t)params[found].gi;
+    uint16_t bi = (uint16_t)params[found].bi;
+    cs2f[0] = ri;
+    cs2f[1] = gi;
+    cs2f[2] = bi;
+    size_t next = 3;
+    for (size_t i = 0; i < count; ++i)
+        if (i != ri && i != gi && i != bi) cs2f[next++] = (uint16_t)i;
     return 1;
 }
 
-static exr_result jph_write_siz(uint8_t **p, uint8_t *end,
-                                uint32_t w, uint32_t h, uint16_t nch,
-                                const exr_codec_ctx *ctx,
-                                const uint16_t *cs2f) {
-    size_t sz = 38u + (size_t)nch * 3u;
-    uint16_t i;
-    if (*p + 2 + 2 + sz > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x51;  /* SIZ marker */
-    PUT_BE16((uint16_t)sz);
-    PUT_BE16(0x4000);  /* rsiz = HT profile */
-    PUT_BE32(w);
-    PUT_BE32(h);
-    PUT_BE32(0);   /* xosiz */
-    PUT_BE32(0);   /* yosiz */
-    PUT_BE32(w);   /* xtsiz */
-    PUT_BE32(h);   /* ytsiz */
-    PUT_BE32(0);   /* xtosiz */
-    PUT_BE32(0);   /* ytosiz */
-    PUT_BE16(nch);
-    for (i = 0; i < nch; ++i) {
-        const exr_channel *ch = &ctx->channels[cs2f[i]];
-        int is_signed = (ch->pixel_type != EXR_PIXEL_UINT) ? 1 : 0;
-        int bit_depth = (ch->pixel_type == EXR_PIXEL_HALF) ? 16 : 32;
-        uint8_t ssiz = (uint8_t)((is_signed << 7) | ((bit_depth - 1) & 0x7F));
-        *(*p)++ = ssiz;
-        *(*p)++ = (uint8_t)(ch->x_sampling > 0 ? ch->x_sampling : 1);
-        *(*p)++ = (uint8_t)(ch->y_sampling > 0 ? ch->y_sampling : 1);
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_cap(uint8_t **p, uint8_t *end) {
-    if (*p + 10 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x50;  /* CAP */
-    PUT_BE16(8);
-    PUT_BE32(0x00020000);  /* HTJ2K */
-    PUT_BE16(0x000b);
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_cod(uint8_t **p, uint8_t *end,
-                                int mc_trans) {
-    if (*p + 14 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x52;  /* COD */
-    PUT_BE16(12);
-    *(*p)++ = 0;   /* scod */
-    *(*p)++ = 2;   /* prog = RPCL */
-    PUT_BE16(1);  /* layers */
-    *(*p)++ = (uint8_t)mc_trans;  /* mc */
-    *(*p)++ = 5;   /* ndecomp = 5 */
-    *(*p)++ = 5;   /* cb_w_log2 = 5 → 128 */
-    *(*p)++ = 3;   /* cb_h_log2 = 3 → 32 */
-    *(*p)++ = 0x40;/* style */
-    *(*p)++ = 1;   /* wavelet = 5/3 reversible */
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_qcd(uint8_t **p, uint8_t *end,
-                                uint32_t kmax) {
-    uint16_t i;
-    uint32_t guard_bits = 1u;
-    uint32_t expn = kmax;
-    uint8_t sp;
-    if (*p + 21 > end) return EXR_ERROR_CORRUPT;
-    if (kmax == 0u || kmax > 36u) return EXR_ERROR_INVALID_ARGUMENT;
-    if (kmax > 30u) {
-        expn = 30u;
-        guard_bits = kmax - 29u;
-    }
-    if (guard_bits > 7u || expn > 31u) return EXR_ERROR_INVALID_ARGUMENT;
-    sp = (uint8_t)(expn << 3u);
-    *(*p)++ = 0xFF; *(*p)++ = 0x5C;  /* QCD */
-    PUT_BE16(19);
-    *(*p)++ = (uint8_t)(guard_bits << 5u);
-    for (i = 0; i < 16; ++i) *(*p)++ = sp;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_nlt(uint8_t **p, uint8_t *end,
-                                uint16_t comp, uint8_t bit_depth,
-                                int is_signed, uint8_t type) {
-    if (*p + 8 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x76;  /* NLT */
-    PUT_BE16(6);
-    PUT_BE16(comp);
-    *(*p)++ = (uint8_t)((is_signed << 7) | (bit_depth - 1));
-    *(*p)++ = type;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_sot_sod(uint8_t **p, uint8_t *end,
-                                    uint8_t **out_psot) {
-    if (*p + 14 > end) return EXR_ERROR_CORRUPT;
-    *(*p)++ = 0xFF; *(*p)++ = 0x90;  /* SOT */
-    PUT_BE16(10);
-    PUT_BE16(0);   /* isot = 0 */
-    if (out_psot) *out_psot = *p;
-    PUT_BE32(0);   /* psot = 0 (unknown) */
-    *(*p)++ = 0;   /* tpsot */
-    *(*p)++ = 1;   /* tnsot */
-    *(*p)++ = 0xFF; *(*p)++ = 0x93;  /* SOD */
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_codestream(uint8_t **p, uint8_t *end,
-                                        const exr_codec_ctx *ctx,
-                                        int mc_trans, uint32_t kmax,
-                                        uint8_t **out_psot,
-                                        const uint16_t *cs2f) {
-    exr_result rc;
-    int i;
-    rc = jph_write_soc(p, end);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_write_siz(p, end, (uint32_t)ctx->width,
-                       (uint32_t)ctx->num_lines,
-                       (uint16_t)ctx->num_channels, ctx, cs2f);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_write_cap(p, end);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_write_cod(p, end, mc_trans);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_write_qcd(p, end, kmax);
-    if (rc != EXR_SUCCESS) return rc;
-    for (i = 0; i < ctx->num_channels; ++i) {
-        const exr_channel *ch = &ctx->channels[cs2f[i]];
-        int bit_depth = (ch->pixel_type == EXR_PIXEL_HALF) ? 16 : 32;
-        int is_signed = (ch->pixel_type != EXR_PIXEL_UINT) ? 1 : 0;
-        uint8_t nlt_type = is_signed ? 3u : 0u;
-        rc = jph_write_nlt(p, end, (uint16_t)i, (uint8_t)bit_depth,
-                           is_signed, nlt_type);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    rc = jph_write_sot_sod(p, end, out_psot);
-    if (rc != EXR_SUCCESS) return rc;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_write_ht_header(uint8_t **p, uint8_t *end,
-                                       const exr_codec_ctx *ctx,
-                                       const uint16_t *cs2f) {
-    uint16_t i;
-    size_t payload_size = 2u + (size_t)ctx->num_channels * 2u;
-    if (*p + 8 + payload_size > end) return EXR_ERROR_CORRUPT;
-    /* magic */
-    *(*p)++ = 0x48; *(*p)++ = 0x54;
-    /* payload length (big endian) */
-    PUT_BE32((uint32_t)payload_size);
-    /* channel map: codestream component i -> file channel cs2f[i] */
-    PUT_BE16((uint16_t)ctx->num_channels);
-    for (i = 0; i < ctx->num_channels; ++i) {
-        PUT_BE16(cs2f[i]);
-    }
-    return EXR_SUCCESS;
-}
-
-/* Reusable band geometry builder for encoder (takes JphSize directly). */
-static void jph_build_band_geoms_from_size(JphSize comp_size,
-                                            uint32_t num_decomps,
-                                            uint32_t res,
-                                            JphBandGeom bands[4],
-                                            JphSize *out_res_size) {
-    JphSize rs;
-    uint32_t shift = num_decomps - res;
-    rs.w = jph_ceil_div_pow2_u32(comp_size.w, shift);
-    rs.h = jph_ceil_div_pow2_u32(comp_size.h, shift);
-    memset(bands, 0, sizeof(JphBandGeom) * 4u);
-    if (out_res_size) *out_res_size = rs;
-
-    if (res == 0u) {
-        bands[0].w = rs.w; bands[0].h = rs.h;
-        bands[0].exists = (rs.w != 0u && rs.h != 0u);
-        return;
-    }
-    bands[1].w = rs.w >> 1u;  bands[1].h = (rs.h + 1u) >> 1u;
-    bands[2].w = (rs.w + 1u) >> 1u; bands[2].h = rs.h >> 1u;
-    bands[3].w = rs.w >> 1u;  bands[3].h = rs.h >> 1u;
-    for (uint32_t b = 1; b < 4; ++b)
-        bands[b].exists = (bands[b].w != 0u && bands[b].h != 0u);
-}
-
 typedef struct {
-    uint8_t *p;
-    uint8_t *end;
-    uint8_t cur;
-    uint8_t used;
-    uint8_t prev_ff;
-} JphPacketWriter;
-
-typedef struct {
-    uint8_t *data;
-    size_t size;
-    uint32_t missing_msbs;
-    uint32_t length0;
-    uint32_t length1;
-} JphEncodedCb;
-
-static void jph_packet_writer_init(JphPacketWriter *bw, uint8_t *p,
-                                   uint8_t *end) {
-    bw->p = p;
-    bw->end = end;
-    bw->cur = 0;
-    bw->used = 0;
-    bw->prev_ff = 0;
-}
-
-static exr_result jph_packet_writer_flush_byte(JphPacketWriter *bw) {
-    uint8_t limit;
-    if (!bw || bw->p >= bw->end) return EXR_ERROR_CORRUPT;
-    limit = bw->prev_ff ? 7u : 8u;
-    if (bw->used < limit) bw->cur = (uint8_t)(bw->cur << (limit - bw->used));
-    *bw->p++ = bw->cur;
-    bw->prev_ff = (limit == 8u && bw->cur == 0xffu);
-    bw->cur = 0u;
-    bw->used = 0u;
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_put_bit(JphPacketWriter *bw, uint32_t bit) {
-    uint8_t limit;
-    if (!bw) return EXR_ERROR_INVALID_ARGUMENT;
-    limit = bw->prev_ff ? 7u : 8u;
-    bw->cur = (uint8_t)((bw->cur << 1u) | (bit & 1u));
-    bw->used++;
-    if (bw->used == limit) return jph_packet_writer_flush_byte(bw);
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_put_bits(JphPacketWriter *bw, uint32_t value,
-                                      uint32_t nbits) {
-    while (nbits) {
-        exr_result rc;
-        nbits--;
-        rc = jph_packet_put_bit(bw, (value >> nbits) & 1u);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_put_zeros(JphPacketWriter *bw, uint32_t nbits) {
-    while (nbits) {
-        exr_result rc = jph_packet_put_bit(bw, 0u);
-        if (rc != EXR_SUCCESS) return rc;
-        nbits--;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_writer_finish(JphPacketWriter *bw,
-                                           uint8_t **out_p) {
-    exr_result rc = EXR_SUCCESS;
-    if (!bw || !out_p) return EXR_ERROR_INVALID_ARGUMENT;
-    if (bw->used) rc = jph_packet_writer_flush_byte(bw);
-    /* If the packet header ends on a 0xFF byte, JPEG2000 bit-stuffing requires
-     * a trailing 0x00: the decoder consumes a stuffing byte after every 0xFF,
-     * including at packet termination (jph_bitreader_terminate_packet reads one
-     * when prev_ff is set). Omitting it desyncs the following codeblock data by
-     * one byte whenever a header happens to end in 0xFF (data/geometry
-     * dependent). Matches OpenJPH's packet-header termination. */
-    if (rc == EXR_SUCCESS && bw->prev_ff) {
-        if (bw->p >= bw->end) return EXR_ERROR_CORRUPT;
-        *bw->p++ = 0x00u;
-        bw->prev_ff = 0u;
-    }
-    if (rc == EXR_SUCCESS) *out_p = bw->p;
-    return rc;
-}
-
-static exr_result jph_tag_tree_build_values(exr_jph_tag_tree *tree,
-                                            const uint32_t *leaf_values) {
-    uint32_t level;
-    if (!tree || !leaf_values || !tree->value) return EXR_ERROR_INVALID_ARGUMENT;
-    for (uint32_t y = 0; y < tree->height[0]; ++y) {
-        for (uint32_t x = 0; x < tree->width[0]; ++x) {
-            size_t idx = tree->offset[0] + (size_t)y * tree->width[0] + x;
-            tree->value[idx] = leaf_values[(size_t)y * tree->width[0] + x];
-        }
-    }
-    for (level = 1u; level < tree->num_levels; ++level) {
-        uint32_t w = tree->width[level];
-        uint32_t h = tree->height[level];
-        uint32_t cw = tree->width[level - 1u];
-        uint32_t ch = tree->height[level - 1u];
-        for (uint32_t y = 0; y < h; ++y) {
-            for (uint32_t x = 0; x < w; ++x) {
-                uint32_t v = UINT32_MAX;
-                for (uint32_t yy = 0; yy < 2u; ++yy) {
-                    uint32_t cy = (y << 1u) + yy;
-                    if (cy >= ch) continue;
-                    for (uint32_t xx = 0; xx < 2u; ++xx) {
-                        uint32_t cx = (x << 1u) + xx;
-                        size_t cidx;
-                        if (cx >= cw) continue;
-                        cidx = tree->offset[level - 1u] +
-                               (size_t)cy * cw + cx;
-                        if (tree->value[cidx] < v) v = tree->value[cidx];
-                    }
-                }
-                tree->value[tree->offset[level] + (size_t)y * w + x] = v;
-            }
-        }
-    }
-    memset(tree->known, 0, tree->node_count);
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_write_tag_tree_leaf(JphPacketWriter *bw,
-                                                 exr_jph_tag_tree *tree,
-                                                 uint32_t leaf_x,
-                                                 uint32_t leaf_y,
-                                                 int is_mmsb) {
-    uint32_t cur_lev;
-    if (!bw || !tree || leaf_x >= tree->width[0] ||
-        leaf_y >= tree->height[0])
-        return EXR_ERROR_INVALID_ARGUMENT;
-    for (cur_lev = tree->num_levels; cur_lev > 0u; --cur_lev) {
-        uint32_t levm1 = cur_lev - 1u;
-        uint32_t cx = leaf_x >> levm1;
-        uint32_t cy = leaf_y >> levm1;
-        size_t idx = tree->offset[levm1] +
-                     (size_t)cy * tree->width[levm1] + cx;
-        uint32_t parent = 0u;
-        uint32_t child;
-        exr_result rc;
-        if (idx >= tree->node_count) return EXR_ERROR_CORRUPT;
-        child = tree->value[idx];
-        if (cur_lev < tree->num_levels) {
-            uint32_t px = leaf_x >> cur_lev;
-            uint32_t py = leaf_y >> cur_lev;
-            size_t pidx = tree->offset[cur_lev] +
-                          (size_t)py * tree->width[cur_lev] + px;
-            if (pidx >= tree->node_count) return EXR_ERROR_CORRUPT;
-            parent = tree->value[pidx];
-        }
-        if (!tree->known[idx]) {
-            if (child < parent) return EXR_ERROR_CORRUPT;
-            if (is_mmsb) {
-                rc = jph_packet_put_zeros(bw, child - parent);
-                if (rc != EXR_SUCCESS) return rc;
-                rc = jph_packet_put_bit(bw, 1u);
-            } else {
-                if (child - parent > 1u) return EXR_ERROR_CORRUPT;
-                rc = jph_packet_put_bit(bw, 1u - (child - parent));
-            }
-            if (rc != EXR_SUCCESS) return rc;
-            tree->known[idx] = 1u;
-        }
-        if (!is_mmsb && child > 0u) break;
-    }
-    return EXR_SUCCESS;
-}
-
-static exr_result jph_packet_write_pass_lengths(JphPacketWriter *bw,
-                                                uint32_t length0,
-                                                uint32_t length1,
-                                                uint32_t active_passes) {
-    uint32_t bits1, bits2 = 0u, extra_bit, bits, i;
-    exr_result rc;
-    if (!bw || active_passes == 0u || active_passes > 3u || length0 == 0u)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    bits1 = jph_bit_length_u32(length0);
-    extra_bit = active_passes > 2u ? 1u : 0u;
-    if (active_passes > 1u) bits2 = jph_bit_length_u32(length1);
-    bits = bits1;
-    if (bits2 > extra_bit && bits2 - extra_bit > bits) bits = bits2 - extra_bit;
-    bits = bits > 3u ? bits - 3u : 0u;
-    for (i = 0u; i < bits; ++i) {
-        rc = jph_packet_put_bit(bw, 1u);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    rc = jph_packet_put_bit(bw, 0u);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = jph_packet_put_bits(bw, length0, bits + 3u);
-    if (rc != EXR_SUCCESS) return rc;
-    if (active_passes > 1u)
-        rc = jph_packet_put_bits(bw, length1, bits + 3u + extra_bit);
-    return rc;
-}
-
-static void jph_band_offsets(JphSize comp_size, uint32_t num_decomps,
-                             uint32_t res, uint32_t band,
-                             uint32_t *row_off, uint32_t *col_off) {
-    JphSize rs = jph_resolution_size(comp_size, num_decomps, res);
-    *row_off = 0u;
-    *col_off = 0u;
-    if (res == 0u || band == 0u) return;
-    if (band == 1u) {
-        *col_off = (rs.w + 1u) >> 1u;
-    } else if (band == 2u) {
-        *row_off = (rs.h + 1u) >> 1u;
-    } else if (band == 3u) {
-        *row_off = (rs.h + 1u) >> 1u;
-        *col_off = (rs.w + 1u) >> 1u;
-    }
-}
-
-static exr_result jph_encoded_cb_append(const exr_allocator *a,
-                                        JphEncodedCb **items,
-                                        size_t *count, size_t *cap,
-                                        const JphEncodedCb *cb) {
-    JphEncodedCb *tmp;
-    size_t new_cap, bytes;
-    if (!items || !count || !cap || !cb) return EXR_ERROR_INVALID_ARGUMENT;
-    if (*count == *cap) {
-        new_cap = *cap ? (*cap * 2u) : 16u;
-        if (exr_mul_ovf(new_cap, sizeof(**items), &bytes))
-            return EXR_ERROR_CORRUPT;
-        tmp = (JphEncodedCb *)exr_malloc(a, bytes);
-        if (!tmp) return EXR_ERROR_OUT_OF_MEMORY;
-        if (*items && *count) memcpy(tmp, *items, *count * sizeof(**items));
-        exr_free(a, *items);
-        *items = tmp;
-        *cap = new_cap;
-    }
-    (*items)[(*count)++] = *cb;
-    return EXR_SUCCESS;
-}
-
-static void jph_encoded_cb_free_all(const exr_allocator *a,
-                                    JphEncodedCb *items, size_t count) {
-    size_t i;
-    for (i = 0; i < count; ++i) exr_free(a, items[i].data);
-    exr_free(a, items);
-}
-
-/* ---- GPU encode seam: collect code-block coefficient tiles -------------- */
-typedef struct {
-    const exr_allocator *a;
-    exr_jph_enc_record *records;
-    size_t count, cap;
-    int32_t *coeffs;
-    size_t coeff_count, coeff_cap;
-    int err;
-    /* When gpu_enc_fn is set, jph_compress_impl collects the plan, encodes all
-     * blocks on the GPU, then assembles the codestream from those outputs. */
-    exr_jph_gpu_block_encode_fn gpu_enc_fn;
-    void *gpu_enc_user;
+    JphBuffer_encode_record records;
+    size_t count;
+    JphBuffer_i32 coeffs;
+    size_t coeff_count;
+    exr_jph_gpu_block_encode_fn _Nullable gpu_enc_fn;
+    void *_Unchecked _Nullable gpu_enc_user;
 } JphEncCollect;
 
-/* Precomputed per-code-block GPU encode outputs, consumed in code-block order
- * (res->comp->band->y->x) by jph_write_packet_for_component_res. */
-typedef struct {
-    const uint8_t *bytes;
-    uint32_t out_stride;
-    const uint32_t *missing;
-    const uint32_t *len0;
-    const uint32_t *size;
-    size_t cursor;
-} JphGpuEncOutputs;
+enum { JPH_GPU_ENCODE_STRIDE = 20480 };
 
-static int jph_enc_collect_block(JphEncCollect *ec, const JphPlane64 *pl,
-                                 uint32_t cb_x0, uint32_t cb_y0,
-                                 uint32_t cb_w, uint32_t cb_h, uint32_t kmax) {
-    exr_jph_enc_record *rec;
-    size_t tile, needed, bytes, y, x;
-    if (!ec || !pl || exr_mul_ovf((size_t)cb_w, (size_t)cb_h, &tile)) {
-        if (ec) ec->err = 1;
-        return 0;
-    }
-    if (ec->count == ec->cap) {
-        size_t ncap = ec->cap ? ec->cap * 2u : 256u;
-        if (ncap < ec->cap || exr_mul_ovf(ncap, sizeof(*rec), &bytes)) {
-            ec->err = 1;
-            return 0;
-        }
-        exr_jph_enc_record *nr =
-            (exr_jph_enc_record *)exr_malloc(ec->a, bytes);
-        if (!nr) { ec->err = 1; return 0; }
-        if (ec->records) {
-            if (exr_mul_ovf(ec->count, sizeof(*nr), &bytes)) {
-                exr_free(ec->a, nr);
-                ec->err = 1;
-                return 0;
-            }
-            memcpy(nr, ec->records, bytes);
-            exr_free(ec->a, ec->records);
-        }
-        ec->records = nr;
-        ec->cap = ncap;
-    }
-    if (exr_add_ovf(ec->coeff_count, tile, &needed)) {
-        ec->err = 1;
-        return 0;
-    }
-    if (needed > ec->coeff_cap) {
-        size_t ncap = ec->coeff_cap ? ec->coeff_cap * 2u : 65536u;
-        int32_t *nc;
-        while (ncap < needed) {
-            if (ncap > SIZE_MAX / 2u) {
-                ec->err = 1;
-                return 0;
-            }
-            ncap *= 2u;
-        }
-        if (exr_mul_ovf(ncap, sizeof(*nc), &bytes)) {
-            ec->err = 1;
-            return 0;
-        }
-        nc = (int32_t *)exr_malloc(ec->a, bytes);
-        if (!nc) { ec->err = 1; return 0; }
-        if (ec->coeffs) {
-            if (exr_mul_ovf(ec->coeff_count, sizeof(*nc), &bytes)) {
-                exr_free(ec->a, nc);
-                ec->err = 1;
-                return 0;
-            }
-            memcpy(nc, ec->coeffs, bytes);
-            exr_free(ec->a, ec->coeffs);
-        }
-        ec->coeffs = nc;
-        ec->coeff_cap = ncap;
-    }
-    rec = &ec->records[ec->count++];
-    rec->width = cb_w;
-    rec->height = cb_h;
-    rec->kmax = kmax;
-    rec->plane_is_i32 = pl->data32 ? 1 : 0;
-    rec->coeff_offset = ec->coeff_count;
-    /* Copy the tile (stride cb_w). The GPU path handles only i32 planes; for
-     * int64 planes record a narrowed copy (used only as a CPU-side fallback). */
-    for (y = 0; y < cb_h; ++y) {
-        for (x = 0; x < cb_w; ++x) {
-            int64_t v = pl->data32
-                ? (int64_t)pl->data32[(size_t)(cb_y0 + y) * pl->w + (cb_x0 + x)]
-                : pl->data[(size_t)(cb_y0 + y) * pl->w + (cb_x0 + x)];
-            ec->coeffs[ec->coeff_count + y * cb_w + x] = (int32_t)v;
-        }
-    }
-    ec->coeff_count += tile;
-    return 1;
+struct JphGpuEncOutputs {
+    size_t byte_count;
+    uint8_t *_Owned _Nullable __counted_by_or_null(byte_count) bytes;
+    JphBuffer_u32 missing, len0, lengths;
+    size_t count, cursor;
+};
+
+exr_result jph_copy_gpu_block(JphGpuEncOutputs *batch,
+    uint8_t *__counted_by(capacity) coded, size_t capacity, size_t *size,
+    uint32_t *missing, uint32_t *__counted_by(2) lengths) {
+    size_t i = batch->cursor;
+    const uint32_t *sizes = batch->lengths.data;
+    const uint32_t *msbs = batch->missing.data;
+    const uint32_t *cleanup = batch->len0.data;
+    const uint8_t *bytes = batch->bytes;
+    if (i >= batch->count || !sizes || !msbs || !cleanup || !bytes)
+        return EXR_ERROR_CORRUPT;
+    size_t length = sizes[i];
+    if (length > capacity || length > JPH_GPU_ENCODE_STRIDE ||
+        i >= batch->byte_count / JPH_GPU_ENCODE_STRIDE)
+        return EXR_ERROR_CORRUPT;
+    if (length) memcpy(coded, bytes + i * JPH_GPU_ENCODE_STRIDE, length);
+    *size = length;
+    *missing = msbs[i];
+    lengths[0] = cleanup[i];
+    lengths[1] = 0;
+    batch->cursor = i + 1;
+    return EXR_SUCCESS;
 }
 
-static exr_result jph_collect_packet_blocks(const JphPlane64 *pl,
+static void jph_gpu_outputs_free(const exr_allocator *a, JphGpuEncOutputs *_Empties batch) {
+    exr_safec_free(a, _Take(batch->bytes));
+    batch->byte_count = 0;
+    batch->bytes = NULL;
+    jph_buffer_free_u32(a, &batch->missing);
+    jph_buffer_free_u32(a, &batch->len0);
+    jph_buffer_free_u32(a, &batch->lengths);
+}
+
+__unsafe static exr_result jph_call_gpu_encode(const JphEncCollect *collect,
+    exr_jph_enc_record *__counted_by(count) records, size_t count,
+    int32_t *__counted_by(coeff_count) coeffs, size_t coeff_count,
+    uint8_t *__counted_by(buffer_count * JPH_GPU_ENCODE_STRIDE) bytes, size_t buffer_count,
+    uint32_t *__counted_by(buffer_count) missing,
+    uint32_t *__counted_by(buffer_count) len0,
+    uint32_t *__counted_by(buffer_count) lengths) {
+    (void)buffer_count;
+    exr_jph_gpu_block_encode_fn fn = collect->gpu_enc_fn;
+    if (!fn) return EXR_ERROR_INVALID_ARGUMENT;
+    exr_jph_enc_plan plan = {
+        .records = records, .num_records = count,
+        .coeffs = coeffs, .coeff_count = coeff_count
+    };
+    return fn(collect->gpu_enc_user, &plan, bytes, JPH_GPU_ENCODE_STRIDE,
+              missing, len0, lengths);
+}
+
+static exr_result jph_encode_gpu_batch(const exr_allocator *a,
+    const JphEncCollect *collect, JphGpuEncOutputs *batch) {
+    exr_jph_enc_record *records = collect->records.data;
+    int32_t *coeffs = collect->coeffs.data;
+    size_t count = collect->count, bytes;
+    if (!count) return EXR_SUCCESS;
+    if (!records || !coeffs) return EXR_ERROR_CORRUPT;
+    for (size_t i = 0; i < count; ++i)
+        if (!records[i].plane_is_i32 || records[i].kmax < 1u || records[i].kmax > 30u)
+            return EXR_ERROR_UNSUPPORTED;
+    if (jph_mul_ovf(count, JPH_GPU_ENCODE_STRIDE, &bytes)) return EXR_ERROR_CORRUPT;
+
+    uint8_t *_Owned _Nullable data = exr_safec_malloc_u8(a, bytes);
+    if (!data) return EXR_ERROR_OUT_OF_MEMORY;
+    if (batch->bytes) {
+        exr_safec_free(a, data);
+        return EXR_ERROR_INVALID_ARGUMENT;
+    }
+    batch->byte_count = bytes;
+    batch->bytes = data;
+    batch->count = count;
+    batch->cursor = 0;
+    exr_result rc = jph_buffer_reserve_u32(a, &batch->missing, count);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = jph_buffer_reserve_u32(a, &batch->len0, count);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = jph_buffer_reserve_u32(a, &batch->lengths, count);
+    if (rc != EXR_SUCCESS) return rc;
+    uint32_t *missing = batch->missing.data;
+    uint32_t *len0 = batch->len0.data;
+    uint32_t *lengths = batch->lengths.data;
+    uint8_t *out = batch->bytes;
+    if (!out || !missing || !len0 || !lengths) return EXR_ERROR_OUT_OF_MEMORY;
+    return jph_call_gpu_encode(collect, records, count, coeffs, collect->coeff_count,
+                               out, count, missing, len0, lengths);
+}
+
+static void jph_enc_collect_free(const exr_allocator *a, JphEncCollect *_Empties collect) {
+    jph_buffer_free_encode_record(a, &collect->records);
+    jph_buffer_free_i32(a, &collect->coeffs);
+}
+
+static exr_result jph_enc_collect_block(const exr_allocator *a, JphEncCollect *ec,
+    const JphPlane *pl, uint32_t x0, uint32_t y0, uint32_t width, uint32_t height,
+    uint32_t kmax) {
+    size_t next, needed, tile;
+    if (x0 > pl->w || width > pl->w - x0 || y0 > pl->h || height > pl->h - y0 ||
+        jph_mul_ovf(width, height, &tile) ||
+        jph_add_ovf(ec->count, 1u, &next) || jph_add_ovf(ec->coeff_count, tile, &needed))
+        return EXR_ERROR_CORRUPT;
+    exr_result rc = jph_buffer_append_encode_record(a, &ec->records, ec->count, next);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = jph_buffer_append_i32(a, &ec->coeffs, ec->coeff_count, needed);
+    if (rc != EXR_SUCCESS) return rc;
+    exr_jph_enc_record *records = ec->records.data;
+    int32_t *coeffs = ec->coeffs.data;
+    const int32_t *d32 = pl->d32.data;
+    const int64_t *d64 = pl->d64.data;
+    if (!records || !coeffs || (!d32 && !d64)) return EXR_ERROR_CORRUPT;
+
+    records[ec->count] = (exr_jph_enc_record){
+        .width = width, .height = height, .kmax = kmax,
+        .plane_is_i32 = d32 != NULL, .coeff_offset = ec->coeff_count
+    };
+    /* The legacy plan records narrowed samples for CPU-only tiles too. */
+    for (size_t y = 0; y < height; ++y) {
+        size_t src = ((size_t)y0 + y) * pl->w + x0;
+        size_t dst = ec->coeff_count + y * width;
+        if (d32) {
+            memcpy(coeffs + dst, d32 + src, width * sizeof(int32_t));
+        } else if (d64) {
+            for (size_t x = 0; x < width; ++x)
+                coeffs[dst + x] = (int32_t)d64[src + x];
+        }
+    }
+    ec->count = next;
+    ec->coeff_count = needed;
+    return EXR_SUCCESS;
+}
+
+static exr_result jph_collect_packet_blocks(const exr_allocator *a, const JphPlane *pl,
                                             JphSize comp_size, uint32_t res,
                                             uint32_t num_decomps, uint32_t kmax,
                                             JphEncCollect *ec) {
     JphBandGeom bands[4];
     int first_band, last_band, b;
-    jph_build_band_geoms_from_size(comp_size, num_decomps, res, bands, NULL);
+    jph_build_band_geoms_from_size(comp_size, num_decomps, res, bands);
     first_band = (res == 0u) ? 0 : 1;
     last_band = (res == 0u) ? 0 : 3;
     for (b = first_band; b <= last_band; ++b) {
@@ -8387,268 +1753,44 @@ static exr_result jph_collect_packet_blocks(const JphPlane64 *pl,
                 uint32_t bwid = bands[b].w - bx0, bhgt = bands[b].h - by0;
                 if (bwid > 128u) bwid = 128u;
                 if (bhgt > 32u) bhgt = 32u;
-                if (!jph_enc_collect_block(ec, pl, col_off + bx0, row_off + by0,
-                                           bwid, bhgt, kmax))
-                    return EXR_ERROR_OUT_OF_MEMORY;
+                exr_result rc = jph_enc_collect_block(a, ec, pl, col_off + bx0,
+                                                       row_off + by0, bwid, bhgt, kmax);
+                if (rc != EXR_SUCCESS) return rc;
             }
         }
     }
     return EXR_SUCCESS;
 }
 
-static exr_result jph_write_packet_for_component_res(const exr_allocator *a,
-                                                     uint8_t **p,
-                                                     uint8_t *end,
-                                                     const JphPlane64 *pl,
-                                                     JphSize comp_size,
-                                                     uint32_t res,
-                                                     uint32_t num_decomps,
-                                                     uint32_t kmax,
-                                                     JphGpuEncOutputs *gpu_out) {
-    JphPacketWriter bw;
-    JphEncodedCb *body = NULL;
-    size_t body_count = 0u, body_cap = 0u;
-    int saw_nonempty = 0;
-    uint32_t skipped_subbands = 0u;
-    exr_result rc = EXR_SUCCESS;
-
-    if (!a) a = exr_default_allocator();
-    if (!p || !*p || !pl || (!pl->data && !pl->data32))
-        return EXR_ERROR_INVALID_ARGUMENT;
-    jph_packet_writer_init(&bw, *p, end);
-
-    {
-        JphBandGeom bands[4];
-        int first_band, last_band;
-        jph_build_band_geoms_from_size(comp_size, num_decomps, res, bands,
-                                       NULL);
-        first_band = (res == 0u) ? 0 : 1;
-        last_band = (res == 0u) ? 0 : 3;
-        for (int b = first_band; b <= last_band; ++b) {
-            uint32_t cbw, cbh, ncb = 0u, row_off = 0u, col_off = 0u;
-            uint32_t *inc_values = NULL, *mmsb_values = NULL;
-            JphEncodedCb *band_cbs = NULL;
-            exr_jph_tag_tree inc_tree, mmsb_tree;
-            int have_inc_tree = 0, have_mmsb_tree = 0;
-            int band_nonempty = 0;
-            size_t band_bytes, ncb_bytes;
-
-            memset(&inc_tree, 0, sizeof(inc_tree));
-            memset(&mmsb_tree, 0, sizeof(mmsb_tree));
-            if (!bands[b].exists) continue;
-            cbw = jph_divceil_u32(bands[b].w, 128u);
-            cbh = jph_divceil_u32(bands[b].h, 32u);
-            if (cbw == 0u || cbh == 0u) continue;
-            if (exr_mul_ovf((size_t)cbw, (size_t)cbh, &band_bytes)) {
-                rc = EXR_ERROR_CORRUPT;
-                goto band_done;
-            }
-            if (band_bytes > UINT32_MAX ||
-                exr_mul_ovf(band_bytes, sizeof(*band_cbs), &band_bytes)) {
-                rc = EXR_ERROR_CORRUPT;
-                goto band_done;
-            }
-            ncb = cbw * cbh;
-            if (exr_mul_ovf((size_t)ncb, sizeof(*inc_values), &ncb_bytes)) {
-                rc = EXR_ERROR_CORRUPT;
-                goto band_done;
-            }
-            band_cbs = (JphEncodedCb *)exr_calloc(a, ncb, sizeof(*band_cbs));
-            inc_values = (uint32_t *)exr_malloc(a, ncb_bytes);
-            mmsb_values = (uint32_t *)exr_malloc(a, ncb_bytes);
-            if (!band_cbs || !inc_values || !mmsb_values) {
-                rc = EXR_ERROR_OUT_OF_MEMORY;
-                goto band_done;
-            }
-            jph_band_offsets(comp_size, num_decomps, res, (uint32_t)b,
-                             &row_off, &col_off);
-
-            for (uint32_t y = 0u; y < cbh; ++y) {
-                for (uint32_t x = 0u; x < cbw; ++x) {
-                    uint32_t bx0 = x * 128u;
-                    uint32_t by0 = y * 32u;
-                    uint32_t bwid = bands[b].w - bx0;
-                    uint32_t bhgt = bands[b].h - by0;
-                    uint32_t missing = kmax;
-                    uint32_t lengths[2] = {0u, 0u};
-                    size_t out_sz = 0u, idx = (size_t)y * cbw + x;
-                    uint8_t *coded;
-                    size_t coded_cap = 65536u + 3072u + 2u;
-                    if (bwid > 128u) bwid = 128u;
-                    if (bhgt > 32u) bhgt = 32u;
-                    coded = (uint8_t *)exr_malloc(a, coded_cap);
-                    if (!coded) {
-                        rc = EXR_ERROR_OUT_OF_MEMORY;
-                        goto band_done;
-                    }
-                    if (gpu_out) {
-                        /* Consume the next precomputed GPU block output (same
-                         * code-block enumeration order as collection). */
-                        size_t cur = gpu_out->cursor++;
-                        out_sz = gpu_out->size[cur];
-                        missing = gpu_out->missing[cur];
-                        lengths[0] = gpu_out->len0[cur];
-                        lengths[1] = 0u;
-                        if (out_sz > coded_cap) { exr_free(a, coded); rc = EXR_ERROR_CORRUPT; goto band_done; }
-                        if (out_sz)
-                            memcpy(coded, gpu_out->bytes + cur * gpu_out->out_stride, out_sz);
-                        rc = EXR_SUCCESS;
-                    } else {
-                        rc = jph_encode_block(pl->data32 ? NULL : pl->data,
-                                              pl->data32, pl->w, col_off + bx0,
-                                              row_off + by0, bwid, bhgt, kmax,
-                                              &missing, lengths, coded,
-                                              coded_cap, &out_sz);
-                    }
-                    if (rc != EXR_SUCCESS) {
-                        exr_free(a, coded);
-                        goto band_done;
-                    }
-                    if (out_sz == 0u) {
-                        exr_free(a, coded);
-                        inc_values[idx] = 1u;
-                        mmsb_values[idx] = kmax;
-                    } else {
-                        band_cbs[idx].data = coded;
-                        band_cbs[idx].size = out_sz;
-                        band_cbs[idx].missing_msbs = missing;
-                        band_cbs[idx].length0 = lengths[0];
-                        band_cbs[idx].length1 = lengths[1];
-                        inc_values[idx] = 0u;
-                        mmsb_values[idx] = missing;
-                        band_nonempty = 1;
-                    }
-                }
-            }
-
-            if (!band_nonempty) {
-                if (saw_nonempty) {
-                    rc = jph_packet_put_bit(&bw, 0u);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                } else {
-                    skipped_subbands++;
-                }
-                goto band_done;
-            }
-            if (!saw_nonempty) {
-                rc = jph_packet_put_bit(&bw, 1u);
-                if (rc != EXR_SUCCESS) goto band_done;
-                rc = jph_packet_put_zeros(&bw, skipped_subbands);
-                if (rc != EXR_SUCCESS) goto band_done;
-                skipped_subbands = 0u;
-                saw_nonempty = 1;
-            }
-
-            rc = exr_jph_tag_tree_init(a, &inc_tree, cbw, cbh);
-            if (rc != EXR_SUCCESS) goto band_done;
-            have_inc_tree = 1;
-            rc = exr_jph_tag_tree_init(a, &mmsb_tree, cbw, cbh);
-            if (rc != EXR_SUCCESS) goto band_done;
-            have_mmsb_tree = 1;
-            rc = jph_tag_tree_build_values(&inc_tree, inc_values);
-            if (rc != EXR_SUCCESS) goto band_done;
-            rc = jph_tag_tree_build_values(&mmsb_tree, mmsb_values);
-            if (rc != EXR_SUCCESS) goto band_done;
-
-            for (uint32_t y = 0u; y < cbh; ++y) {
-                for (uint32_t x = 0u; x < cbw; ++x) {
-                    size_t idx = (size_t)y * cbw + x;
-                    rc = jph_packet_write_tag_tree_leaf(&bw, &inc_tree,
-                                                        x, y, 0);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                    if (inc_values[idx] != 0u) continue;
-                    rc = jph_packet_write_tag_tree_leaf(&bw, &mmsb_tree,
-                                                        x, y, 1);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                    rc = jph_packet_put_bit(&bw, 0u);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                    rc = jph_packet_write_pass_lengths(&bw,
-                                                       band_cbs[idx].length0,
-                                                       band_cbs[idx].length1,
-                                                       1u);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                }
-            }
-
-            for (uint32_t y = 0u; y < cbh; ++y) {
-                for (uint32_t x = 0u; x < cbw; ++x) {
-                    size_t idx = (size_t)y * cbw + x;
-                    if (!band_cbs[idx].data) continue;
-                    rc = jph_encoded_cb_append(a, &body, &body_count,
-                                               &body_cap, &band_cbs[idx]);
-                    if (rc != EXR_SUCCESS) goto band_done;
-                    memset(&band_cbs[idx], 0, sizeof(band_cbs[idx]));
-                }
-            }
-
-band_done:
-            if (have_mmsb_tree) exr_jph_tag_tree_free(a, &mmsb_tree);
-            if (have_inc_tree) exr_jph_tag_tree_free(a, &inc_tree);
-            if (band_cbs) {
-                for (uint32_t i = 0u; i < ncb; ++i)
-                    exr_free(a, band_cbs[i].data);
-            }
-            exr_free(a, band_cbs);
-            exr_free(a, inc_values);
-            exr_free(a, mmsb_values);
-            if (rc != EXR_SUCCESS) goto done;
-        }
-    }
-
-    if (!saw_nonempty) {
-        rc = jph_packet_put_bit(&bw, 0u);
-        if (rc != EXR_SUCCESS) goto done;
-    }
-    rc = jph_packet_writer_finish(&bw, p);
-    if (rc != EXR_SUCCESS) goto done;
-
-    for (size_t i = 0u; i < body_count; ++i) {
-        if ((size_t)(end - *p) < body[i].size) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        memcpy(*p, body[i].data, body[i].size);
-        *p += body[i].size;
-    }
-
-done:
-    jph_encoded_cb_free_all(a, body, body_count);
-    return rc;
-}
-
 /* ----------------------------------------------------------------------------
  * exr_jph_compress - main entry point.
  * ------------------------------------------------------------------------- */
 
-static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
-                                    const uint8_t *block, size_t n,
-                                    uint8_t **out_data, size_t *out_size,
-                                    JphEncCollect *collect) {
-    const exr_allocator *a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    JphPlane64 *planes = NULL;
-    JphContextState *context_state = NULL;
-    int planes_owned = 0;
-    uint8_t *buf = NULL;
+static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
+                                    const uint8_t *__counted_by(n) block, size_t n,
+                                    exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect, JphPlanes *plane_set) {
+    const exr_allocator *a;
+    uint8_t *_Owned _Nullable buf = NULL;
     size_t buf_cap, buf_pos = 0;
-    int32_t **i32_planes = NULL;
     uint32_t c;
     exr_result rc;
     int mc_trans = 0;
     uint32_t kmax = 20u;
-    uint16_t *cs2f = NULL;
+    JphBuffer_u16 channel_map = {0};
     int is_rgb = 0;
-    JphGpuEncOutputs gpu_out_storage;
+    JphGpuEncOutputs gpu_out_storage = {0};
     JphGpuEncOutputs *gpu_out_ptr = NULL;
-    uint8_t *gpu_enc_bytes = NULL;
-    uint32_t *gpu_enc_missing = NULL, *gpu_enc_len0 = NULL, *gpu_enc_size = NULL;
 
-    if (out_data) *out_data = NULL;
-    if (out_size) *out_size = 0;
-    if (!ctx || !block) return EXR_ERROR_INVALID_ARGUMENT;
-    if (!collect && (!out_data || !out_size)) return EXR_ERROR_INVALID_ARGUMENT;
+    if (!ctx || !block || (!collect && !out) ||
+        ctx->num_channels <= 0 || ctx->num_channels > UINT16_MAX)
+        return EXR_ERROR_INVALID_ARGUMENT;
+    a = jph_allocator(ctx);
+    size_t count = (size_t)ctx->num_channels;
+    const exr_channel *channels = jph_channels(ctx, count);
+    if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
 
     for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-        const exr_channel *ch = &ctx->channels[c];
+        const exr_channel *ch = &channels[c];
         if (ch->pixel_type != EXR_PIXEL_HALF &&
             ch->pixel_type != EXR_PIXEL_FLOAT &&
             ch->pixel_type != EXR_PIXEL_UINT) {
@@ -8658,11 +1800,8 @@ static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
             ch->y_sampling < 0 || ch->y_sampling > 255) {
             return EXR_ERROR_INVALID_ARGUMENT;
         }
-        /* Any 32-bit-precision component (FLOAT/UINT) widens kmax to 33; this
-         * single value is written in the QCD and applies to every component
-         * (incl. mixed half/float files, which are supported). The 32-bit
-         * components' reversible-5/3 coefficients can exceed int32, so the
-         * encode pipeline below carries int64 coefficients. */
+        /* FLOAT and UINT use int64 coefficients and at least 33 magnitude
+         * bits. QCD carries one Kmax for all components in the chunk. */
         if (ch->pixel_type == EXR_PIXEL_FLOAT ||
             ch->pixel_type == EXR_PIXEL_UINT) {
             kmax = 33u;
@@ -8672,147 +1811,55 @@ static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
     /* Detect an RGB triplet and build the codestream->file channel map so the
      * reversible color transform decorrelates R/G/B (codestream comps 0,1,2)
      * even when other channels (e.g. alpha) are present. */
-    {
-        size_t cs2f_bytes;
-        if (exr_mul_ovf((size_t)ctx->num_channels, sizeof(*cs2f),
-                        &cs2f_bytes)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        cs2f = (uint16_t *)exr_malloc(a, cs2f_bytes);
-    }
-    if (!cs2f) return EXR_ERROR_OUT_OF_MEMORY;
-    is_rgb = jph_make_channel_map(ctx, cs2f);
+    rc = jph_buffer_reserve_u16(a, &channel_map, count);
+    if (rc != EXR_SUCCESS) goto done;
+    uint16_t *cs2f = channel_map.data;
+    if (!cs2f) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    is_rgb = jph_make_channel_map(channels, cs2f, count);
     mc_trans = is_rgb;
 
-    jph_ensure_uvlc_enc_tables();
-    jph_ensure_vlc_enc_tables();
+    exr_jph_warmup_encode_tables();
 
-    context_state = jph_context_state(ctx->context, a);
-    if (ctx->context && !context_state) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-    rc = jph_prepare_encode_planes(ctx, kmax == 20u, context_state,
-                                    &planes, &planes_owned);
+    rc = jph_prepare_encode_planes(ctx, a, kmax == 20u, plane_set);
     if (rc != EXR_SUCCESS) goto done;
 
-    /* For all-HALF parts, use the int32 pipeline (faster wavelet, less memory
-     * bandwidth), then widen back to int64 for the codeblock encoder. */
+    JphPlane *planes = plane_set->data;
+    if (!planes) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+
+    JphPixelWindow window = {ctx->x, ctx->y, ctx->width, ctx->num_lines};
+    rc = jph_pixels_to_planes(window, channels, count, planes, block, n);
+    if (rc != EXR_SUCCESS) goto done;
+
     if (kmax == 20u) {
         uint16_t nch = (uint16_t)ctx->num_channels;
-        if (exr_mul_ovf((size_t)nch, sizeof(*i32_planes), &buf_cap)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        i32_planes = (int32_t **)exr_malloc(a, buf_cap);
-        if (!i32_planes) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-
-        for (c = 0; c < nch; ++c) {
-            i32_planes[c] = planes[c].data32;
-        }
-
-        /* Deinterleave to int32 (HALF pixels: 2 bytes -> sign-extend to int32) */
-        {
-            size_t off = 0;
-#if defined(EXR_X86)
-            int use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
-#endif
-            for (uint32_t y = 0; y < (uint32_t)ctx->num_lines; ++y) {
-                int32_t yy = ctx->y + (int32_t)y;
-                for (c = 0; c < nch; ++c) {
-                    const exr_channel *ch = &ctx->channels[c];
-                    int32_t xs = ch->x_sampling > 0 ? ch->x_sampling : 1;
-                    int32_t ys = ch->y_sampling > 0 ? ch->y_sampling : 1;
-                    int32_t nx, row_i;
-                    if ((yy % ys) != 0) continue;
-                    nx = exr_num_samples(ctx->x, ctx->x + ctx->width - 1, xs);
-                    if (nx < 0) nx = 0;
-                    row_i = exr_num_samples(ctx->y, yy, ys) - 1;
-                    if (row_i < 0) { rc = EXR_ERROR_CORRUPT; goto done; }
-                    {
-                        size_t needed = (size_t)nx * 2u;
-                        size_t dst_off = (size_t)row_i * planes[c].w;
-                        if (off + needed > n) { rc = EXR_ERROR_CORRUPT; goto done; }
-#if defined(EXR_X86)
-                        {
-                            size_t processed;
-                            if (use_avx2)
-                                processed = jph_deinterleave_half_avx2(
-                                    block + off, i32_planes[c] + dst_off,
-                                    (size_t)nx);
-                            else
-                                processed = jph_deinterleave_half_sse2(
-                                    block + off, i32_planes[c] + dst_off,
-                                    (size_t)nx);
-                            off += processed * 2u;
-                            (void)processed;
-                        }
-#else
-                        {
-                            for (uint32_t x = 0; x < (uint32_t)nx; ++x) {
-                                size_t idx = dst_off + x;
-                                int16_t v = (int16_t)(block[off] |
-                                            ((uint16_t)block[off+1] << 8));
-                                i32_planes[c][idx] = (int32_t)v;
-                                off += 2;
-                            }
-                        }
-#endif
-                        /* Fused forward NLT type-3 on the row just written, while
-                         * it is still hot in cache (avoids a separate cold full-
-                         * plane pass). NLT type-3 is an involution, so forward ==
-                         * the vectorized inverse apply (~v-biasm1 == -v-bias for
-                         * 16-bit input). Byte-identical to the prior per-plane
-                         * pass. */
-                        rc = exr_jph_apply_nlt_type3_i32(i32_planes[c] + dst_off,
-                                                         (size_t)nx, 16u);
-                        if (rc != EXR_SUCCESS) {
-                            exr_free(a, i32_planes);
-                            i32_planes = NULL;
-                            goto done;
-                        }
-                    }
-                }
-            }
-            if (off != n) { rc = EXR_ERROR_CORRUPT; goto done; }
-        }
-
         /* Forward RCT int32 on the detected R/G/B planes (codestream comps
          * 0,1,2 = file channels cs2f[0..2]). */
         if (is_rgb) {
             uint16_t ri = cs2f[0], gi = cs2f[1], bi = cs2f[2];
             size_t cr = (size_t)planes[ri].w * planes[ri].h;
-            rc = exr_jph_forward_rct_i32(i32_planes[ri], i32_planes[gi],
-                                         i32_planes[bi], cr);
+            rc = exr_jph_forward_rct_i32(planes[ri].d32.data, planes[gi].d32.data,
+                                         planes[bi].d32.data, cr);
             if (rc != EXR_SUCCESS) {
-                exr_free(a, i32_planes);
-                i32_planes = NULL;
                 goto done;
             }
         }
 
         /* Forward 5/3 wavelet int32 */
         for (c = 0; c < nch; ++c) {
-            rc = exr_jph_forward_53_2d_i32(a, i32_planes[c],
+            rc = exr_jph_forward_53_2d_i32(a, planes[c].d32.data,
                                            planes[c].w, planes[c].h, 5);
             if (rc != EXR_SUCCESS) {
-                exr_free(a, i32_planes);
-                i32_planes = NULL;
                 goto done;
             }
         }
 
-        exr_free(a, i32_planes);
-        i32_planes = NULL;
     } else {
-        /* Original int64 path for components with >16-bit precision */
-        rc = jph_deinterleave_block(ctx, block, n, planes);
-        if (rc != EXR_SUCCESS) goto done;
-
         for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
             size_t count = (size_t)planes[c].w * planes[c].h;
-            const exr_channel *ch = &ctx->channels[c];
+            const exr_channel *ch = &channels[c];
             if (ch->pixel_type != EXR_PIXEL_UINT) {
                 uint32_t bit_depth = ch->pixel_type == EXR_PIXEL_HALF ? 16u : 32u;
-                rc = jph_forward_nlt_type3_i64(planes[c].data, count, bit_depth);
+                rc = jph_apply_nlt_type3_i64(planes[c].d64.data, count, bit_depth);
                 if (rc != EXR_SUCCESS) goto done;
             }
         }
@@ -8823,16 +1870,37 @@ static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
         if (is_rgb) {
             uint16_t ri = cs2f[0], gi = cs2f[1], bi = cs2f[2];
             size_t count0 = (size_t)planes[ri].w * planes[ri].h;
-            rc = jph_forward_rct_i64(planes[ri].data, planes[gi].data,
-                                     planes[bi].data, count0);
+            rc = jph_forward_rct_i64(planes[ri].d64.data, planes[gi].d64.data,
+                                     planes[bi].d64.data, count0);
             if (rc != EXR_SUCCESS) goto done;
         }
 
+        uint64_t max_magnitude = 0;
         for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-            rc = jph_forward_53_2d_i64(a, planes[c].data, planes[c].w,
+            rc = jph_forward_53_2d_i64(a, planes[c].d64.data, planes[c].w,
                                        planes[c].h, 5);
             if (rc != EXR_SUCCESS) goto done;
+
+            /* Color and wavelet transforms can produce coefficients whose
+             * magnitude needs more than 33 bits. Size QCD before packing. */
+            size_t samples;
+            const int64_t *coefficients = planes[c].d64.data;
+            if (!coefficients || jph_mul_ovf(planes[c].w, planes[c].h, &samples) ||
+                samples > planes[c].d64.capacity) {
+                rc = EXR_ERROR_CORRUPT;
+                goto done;
+            }
+            for (size_t i = 0; i < samples; ++i) {
+                uint64_t magnitude = jph_abs_i64_to_u64(coefficients[i]);
+                if (magnitude > max_magnitude) max_magnitude = magnitude;
+            }
         }
+        uint32_t required = 64u - (uint32_t)jph_clz64(max_magnitude);
+        if (required > JPH_MAX_ENCODE_KMAX) {
+            rc = EXR_ERROR_UNSUPPORTED;
+            goto done;
+        }
+        if (required > kmax) kmax = required;
     }
 
     /* GPU encode seam: collect each code-block's coefficient tile + dims (in
@@ -8840,225 +1908,163 @@ static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
     if (collect) {
         for (uint32_t res = 0u; res <= 5u; ++res) {
             for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-                JphPlane64 *pl = &planes[cs2f[c]];
+                JphPlane *pl = &planes[cs2f[c]];
                 JphSize cs;
                 cs.w = pl->w;
                 cs.h = pl->h;
-                rc = jph_collect_packet_blocks(pl, cs, res, 5u, kmax, collect);
+                rc = jph_collect_packet_blocks(a, pl, cs, res, 5u, kmax, collect);
                 if (rc != EXR_SUCCESS) goto done;
             }
         }
-        if (collect->err) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        if (!collect->gpu_enc_fn) { rc = EXR_SUCCESS; goto done; } /* pure collect */
-
-        /* Whole-image GPU encode: encode all blocks on the device, then fall
-         * through to assemble the codestream from those outputs. Fall back to
-         * the CPU codec if any block is not i32-eligible. */
-        {
-            const uint32_t ENC_STRIDE = 20480u;
-            size_t i, nrec = collect->count, enc_bytes, u32_bytes;
-            exr_jph_enc_plan plan;
-            for (i = 0; i < nrec; ++i)
-                if (!collect->records[i].plane_is_i32 ||
-                    collect->records[i].kmax < 1u ||
-                    collect->records[i].kmax > 30u) {
-                    rc = EXR_ERROR_UNSUPPORTED;
-                    goto done;
-                }
-            if (exr_mul_ovf(nrec ? nrec : 1u, ENC_STRIDE, &enc_bytes) ||
-                exr_mul_ovf(nrec ? nrec : 1u, sizeof(uint32_t), &u32_bytes)) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-            gpu_enc_bytes = (uint8_t *)exr_malloc(a, enc_bytes);
-            gpu_enc_missing = (uint32_t *)exr_malloc(a, u32_bytes);
-            gpu_enc_len0 = (uint32_t *)exr_malloc(a, u32_bytes);
-            gpu_enc_size = (uint32_t *)exr_malloc(a, u32_bytes);
-            if (!gpu_enc_bytes || !gpu_enc_missing || !gpu_enc_len0 || !gpu_enc_size) {
-                rc = EXR_ERROR_OUT_OF_MEMORY;
-                goto done;
-            }
-            memset(&plan, 0, sizeof(plan));
-            plan.records = collect->records;
-            plan.num_records = nrec;
-            plan.coeffs = collect->coeffs;
-            plan.coeff_count = collect->coeff_count;
-            rc = collect->gpu_enc_fn(collect->gpu_enc_user, &plan, gpu_enc_bytes,
-                                     ENC_STRIDE, gpu_enc_missing, gpu_enc_len0,
-                                     gpu_enc_size);
-            if (rc != EXR_SUCCESS) goto done;
-            gpu_out_storage.bytes = gpu_enc_bytes;
-            gpu_out_storage.out_stride = ENC_STRIDE;
-            gpu_out_storage.missing = gpu_enc_missing;
-            gpu_out_storage.len0 = gpu_enc_len0;
-            gpu_out_storage.size = gpu_enc_size;
-            gpu_out_storage.cursor = 0;
-            gpu_out_ptr = &gpu_out_storage;
-        }
+        if (!collect->gpu_enc_fn) { rc = EXR_SUCCESS; goto done; }
+        rc = jph_encode_gpu_batch(a, collect, &gpu_out_storage);
+        if (rc != EXR_SUCCESS) goto done;
+        gpu_out_ptr = &gpu_out_storage;
     }
+    if (!out) { rc = EXR_ERROR_INVALID_ARGUMENT; goto done; }
 
     /* Estimate output buffer size */
-    if (exr_mul_ovf(n ? n : 1u, 3u, &buf_cap) ||
-        exr_add_ovf(buf_cap, 65536u, &buf_cap)) {
+    if (jph_mul_ovf(n ? n : 1u, 3u, &buf_cap) ||
+        jph_add_ovf(buf_cap, 65536u, &buf_cap)) {
         rc = EXR_ERROR_CORRUPT;
         goto done;
     }
-    buf = (uint8_t *)exr_malloc(a, buf_cap);
+    buf = exr_safec_malloc_u8(a, buf_cap);
     if (!buf) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
 
     {
-        uint8_t *p = buf, *end = buf + buf_cap;
-        uint8_t *psot_ptr = NULL;
-
-        rc = jph_write_ht_header(&p, end, ctx, cs2f);
-        if (rc != EXR_SUCCESS) goto done;
-
-        rc = jph_write_codestream(&p, end, ctx, mc_trans, kmax, &psot_ptr, cs2f);
+        JphWriter writer = jph_writer_make(buf, buf_cap);
+        size_t sot_offset;
+        rc = jph_write_headers(&writer, (uint32_t)ctx->width, (uint32_t)ctx->num_lines,
+                               channels, count, cs2f,
+                               mc_trans, kmax, &sot_offset);
         if (rc != EXR_SUCCESS) goto done;
 
         for (uint32_t res = 0u; res <= 5u; ++res) {
             for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-                JphPlane64 *pl = &planes[cs2f[c]];
+                JphPlane *pl = &planes[cs2f[c]];
                 JphSize cs;
                 cs.w = pl->w;
                 cs.h = pl->h;
-                rc = jph_write_packet_for_component_res(a, &p, end, pl, cs,
+                rc = jph_write_packet_for_component_res(a, &writer, pl, cs,
                                                         res, 5u, kmax,
                                                         gpu_out_ptr);
                 if (rc != EXR_SUCCESS) goto done;
             }
         }
 
-        if (psot_ptr) {
-            uint8_t *sot_start = psot_ptr - 6;
-            size_t psot = (size_t)(p - sot_start);
-            if (psot > UINT32_MAX) { rc = EXR_ERROR_CORRUPT; goto done; }
-            psot_ptr[0] = (uint8_t)((uint32_t)psot >> 24);
-            psot_ptr[1] = (uint8_t)(((uint32_t)psot >> 16) & 0xffu);
-            psot_ptr[2] = (uint8_t)(((uint32_t)psot >> 8) & 0xffu);
-            psot_ptr[3] = (uint8_t)((uint32_t)psot & 0xffu);
+        if (gpu_out_ptr && gpu_out_ptr->cursor != gpu_out_ptr->count) {
+            rc = EXR_ERROR_CORRUPT;
+            goto done;
         }
-
-        /* Write EOC */
-        rc = jph_write_eoc(&p, end);
+        rc = jph_finish_codestream(&writer, sot_offset);
         if (rc != EXR_SUCCESS) goto done;
-
-        buf_pos = (size_t)(p - buf);
+        buf_pos = writer.pos;
     }
 
     {
-        uint8_t *final = (uint8_t *)exr_malloc(a, buf_pos);
+        uint8_t *_Owned _Nullable final = exr_safec_malloc_u8(a, buf_pos);
         if (!final) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
         memcpy(final, buf, buf_pos);
-        *out_data = final;
-        *out_size = buf_pos;
+        exr_safec_free(a, _Take(out->data));
+        out->data = final;
+        out->size = buf_pos;
     }
 
 done:
-    if (rc != EXR_SUCCESS && out_data) {
-        exr_free(a, *out_data);
-        *out_data = NULL;
-        if (out_size) *out_size = 0;
-    }
-    exr_free(a, buf);
-    exr_free(a, cs2f);
-    exr_free(a, gpu_enc_bytes);
-    exr_free(a, gpu_enc_missing);
-    exr_free(a, gpu_enc_len0);
-    exr_free(a, gpu_enc_size);
-    exr_free(a, i32_planes);
-    if (planes_owned) jph_free_encode_planes(a, planes,
-                                             (uint16_t)ctx->num_channels);
-    if (rc != EXR_SUCCESS && out_data) { *out_data = NULL; if (out_size) *out_size = 0; }
+    exr_safec_free(a, buf);
+    jph_buffer_free_u16(a, &channel_map);
+    jph_gpu_outputs_free(a, &gpu_out_storage);
     return rc;
 }
 
-exr_result exr_jph_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size) {
-    return jph_compress_impl(ctx, block, n, out_data, out_size, NULL);
+static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n,
+    exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect) {
+    const exr_allocator *a = jph_allocator(ctx);
+    exr_context *context = jph_codec_context(ctx);
+    if (context && jph_context_can_cache(context, a)) {
+        JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
+        if (!state) return EXR_ERROR_OUT_OF_MEMORY;
+        exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect, &state->enc_planes);
+        jph_context_restore(context, a, state);
+        return rc;
+    }
+    JphPlanes planes = {0};
+    exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect, &planes);
+    jph_planes_free(a, &planes);
+    return rc;
 }
 
-exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx, const uint8_t *block,
-                                size_t n, uint8_t **out_data, size_t *out_size,
-                                exr_jph_gpu_block_encode_fn fn, void *user) {
-    JphEncCollect ec;
-    exr_result rc;
-    if (!ctx || !block || !out_data || !out_size || !fn)
+exr_result exr_jph_compress(const exr_codec_ctx *ctx, const uint8_t *__counted_by(n) block,
+                            size_t n, exr_out_buf *out) {
+    if (!ctx || !block || !out || out->data) return EXR_ERROR_INVALID_ARGUMENT;
+    out->size = 0;
+    return out->status = jph_compress_impl(ctx, block, n, out, NULL);
+}
+
+exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out,
+    exr_jph_gpu_block_encode_fn fn, void *user) {
+    if (!ctx || !block || !out || out->data || !fn)
         return EXR_ERROR_INVALID_ARGUMENT;
-    memset(&ec, 0, sizeof(ec));
-    ec.a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    ec.gpu_enc_fn = fn;
-    ec.gpu_enc_user = user;
-    rc = jph_compress_impl(ctx, block, n, out_data, out_size, &ec);
-    exr_free(ec.a, ec.records);
-    exr_free(ec.a, ec.coeffs);
+    const exr_allocator *a = jph_allocator(ctx);
+    JphEncCollect collect = {.gpu_enc_fn = fn, .gpu_enc_user = user};
+    out->size = 0;
+    exr_result rc = jph_compress_impl(ctx, block, n, out, &collect);
+    out->status = rc;
+    jph_enc_collect_free(a, &collect);
     return rc;
 }
 
-/* ---- GPU encode seam: public-internal entry points ---------------------- */
 exr_result exr_jph_collect_encode_blocks(const exr_codec_ctx *ctx,
-                                         const uint8_t *block, size_t n,
-                                         exr_jph_enc_plan *out) {
-    JphEncCollect ec;
-    exr_result rc;
+    const uint8_t *__counted_by(n) block, size_t n, exr_jph_enc_plan *out) {
     if (!ctx || !block || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out));
-    memset(&ec, 0, sizeof(ec));
-    ec.a = ctx->alloc ? ctx->alloc : exr_default_allocator();
-    rc = jph_compress_impl(ctx, block, n, NULL, NULL, &ec);
-    if (rc != EXR_SUCCESS || ec.err) {
-        exr_free(ec.a, ec.records);
-        exr_free(ec.a, ec.coeffs);
-        return ec.err ? EXR_ERROR_OUT_OF_MEMORY : rc;
+    if (out->records) return EXR_ERROR_INVALID_ARGUMENT;
+    if (out->coeffs) return EXR_ERROR_INVALID_ARGUMENT;
+    out->num_records = 0;
+    out->records = NULL;
+    out->coeff_count = 0;
+    out->coeffs = NULL;
+    const exr_allocator *a = jph_allocator(ctx);
+    JphEncCollect collect = {0};
+    exr_result rc = jph_compress_impl(ctx, block, n, NULL, &collect);
+    if (rc != EXR_SUCCESS) {
+        jph_enc_collect_free(a, &collect);
+        return rc;
     }
-    out->records = ec.records;
-    out->num_records = ec.count;
-    out->coeffs = ec.coeffs;
-    out->coeff_count = ec.coeff_count;
+    exr_jph_enc_record *_Owned _Nullable records =
+        jph_buffer_take_encode_record(&collect.records, collect.count);
+    int32_t *_Owned _Nullable coeffs = jph_buffer_take_i32(&collect.coeffs, collect.coeff_count);
+    out->num_records = collect.count;
+    out->records = records;
+    out->coeff_count = collect.coeff_count;
+    out->coeffs = coeffs;
     return EXR_SUCCESS;
 }
 
 void exr_jph_enc_plan_free(const exr_allocator *a, exr_jph_enc_plan *plan) {
     if (!plan) return;
-    if (!a) a = exr_default_allocator();
-    exr_free(a, plan->records);
-    exr_free(a, plan->coeffs);
-    memset(plan, 0, sizeof(*plan));
+    if (!a) a = jph_default_allocator();
+    exr_safec_free(a, _Take(plan->records));
+    exr_safec_free(a, _Take(plan->coeffs));
+    plan->num_records = 0;
+    plan->records = NULL;
+    plan->coeff_count = 0;
+    plan->coeffs = NULL;
 }
 
-exr_result exr_jph_ht_enc_tables(const uint16_t **vlc0, const uint16_t **vlc1,
-                                 const uint8_t **uvlc_packed) {
-    static uint8_t packed[75 * 6];
-    static int packed_ready = 0;
-    int i;
-    exr_jph_warmup_encode_tables();
-    if (!packed_ready) {
-        for (i = 0; i < 75; ++i) {
-            packed[i * 6 + 0] = g_uvlc_enc_tbl[i].pre;
-            packed[i * 6 + 1] = g_uvlc_enc_tbl[i].pre_len;
-            packed[i * 6 + 2] = g_uvlc_enc_tbl[i].suf;
-            packed[i * 6 + 3] = g_uvlc_enc_tbl[i].suf_len;
-            packed[i * 6 + 4] = g_uvlc_enc_tbl[i].ext;
-            packed[i * 6 + 5] = g_uvlc_enc_tbl[i].ext_len;
-        }
-        packed_ready = 1;
-    }
-    if (vlc0) *vlc0 = g_vlc_enc_tbl0;
-    if (vlc1) *vlc1 = g_vlc_enc_tbl1;
-    if (uvlc_packed) *uvlc_packed = packed;
-    return EXR_SUCCESS;
-}
 
 exr_result exr_jph_encode_one_block_i32(const exr_jph_enc_record *rec,
-                                        const int32_t *coeffs, uint8_t *out,
+                                        const int32_t *__counted_by(coeff_count) coeffs, size_t coeff_count,
+                                        uint8_t *__counted_by(out_cap) out,
                                         size_t out_cap, uint32_t *out_missing,
                                         uint32_t *out_len0, size_t *out_size) {
     uint32_t lengths[2] = {0u, 0u};
     uint32_t missing = rec ? rec->kmax : 0u;
     exr_result rc;
     if (!rec || !coeffs || !out || !out_size) return EXR_ERROR_INVALID_ARGUMENT;
-    exr_jph_warmup_encode_tables();
-    rc = jph_encode_block(NULL, coeffs, rec->width, 0u, 0u, rec->width,
+    rc = jph_encode_block(NULL, coeffs, coeff_count, rec->width, 0u, 0u, rec->width,
                           rec->height, rec->kmax, &missing, lengths, out,
                           out_cap, out_size);
     if (out_missing) *out_missing = missing;

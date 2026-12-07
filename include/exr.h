@@ -15,6 +15,12 @@
 
 #ifndef TINYEXR_EXR_H_
 #define TINYEXR_EXR_H_
+#ifdef __SAFE_C__
+#include <safec.h>
+/* not yet ported to strict Safe C: trust declarations, do not check code */
+#pragma clang safe_c legacy
+#endif
+
 
 #include <stddef.h>
 #include <stdint.h>
@@ -71,8 +77,16 @@ typedef struct exr_allocator {
  * must outlive readers/writers using it and is not thread-safe. */
 typedef struct exr_context exr_context;
 
-exr_result exr_context_create(const exr_allocator *alloc, exr_context **out);
+/* Returns an owned context, or NULL on failure. If status is supplied, it
+ * receives the result code. Freestanding callers must supply an allocator. */
+#ifdef __SAFE_C__
+exr_context *_Owned _Nullable exr_context_create(const exr_allocator *alloc,
+                                                 exr_result *status);
+void exr_context_destroy(exr_context *_Owned _Nullable ctx);
+#else
+exr_context *exr_context_create(const exr_allocator *alloc, exr_result *status);
 void exr_context_destroy(exr_context *ctx);
+#endif
 /* Resource limits used by operations carrying this context. Both default to
  * 1 GiB. A value of zero explicitly disables that limit. max_image_bytes caps
  * native pixel/sample/count storage across a whole-image load/save, or native
@@ -415,11 +429,18 @@ exr_result exr_reader_open_source_ctx(exr_context *ctx,
                                      exr_reader **out);
 /* Convenience: open a reader on a file path (stdio). Defined in the optional
  * exr_stdio.c module; unavailable in freestanding builds that omit it. */
-exr_result exr_reader_open_file(const char *path, const exr_allocator *alloc,
-                                exr_reader **out);
-exr_result exr_reader_open_file_ctx(exr_context *ctx, const char *path,
-                                    const exr_allocator *alloc,
-                                    exr_reader **out);
+/* Returns an owned reader or NULL. An optional status receives the result. */
+#ifdef __SAFE_C__
+exr_reader *_Owned _Nullable exr_reader_open_file(const char *path,
+    const exr_allocator *alloc, exr_result *status);
+exr_reader *_Owned _Nullable exr_reader_open_file_ctx(exr_context *ctx,
+    const char *path, const exr_allocator *alloc, exr_result *status);
+#else
+exr_reader *exr_reader_open_file(const char *path,
+                                const exr_allocator *alloc, exr_result *status);
+exr_reader *exr_reader_open_file_ctx(exr_context *ctx, const char *path,
+                                    const exr_allocator *alloc, exr_result *status);
+#endif
 void exr_reader_close(exr_reader *r);
 
 /* Parse the file/version + all part headers + offset tables (no pixel decode).
@@ -703,6 +724,12 @@ typedef struct exr_spectral_image {
  * *out is filled and must be released with exr_spectral_image_free().
  * Selects the first flat spectral part in multipart input. Returns
  * EXR_ERROR_UNSUPPORTED if none exists. Subsampled planes are point-expanded. */
+/* Read one spectral part using an existing memory or callback reader. Use
+ * part = -1 to select the first flat spectral part. A callback reader can
+ * return EXR_WOULD_BLOCK; satisfy its pending read before retrying. */
+exr_result exr_spectral_read_part(exr_reader *reader, int32_t part,
+                                  exr_spectral_image *out);
+/* Optional stdio wrapper, available when linking exr_stdio.c. */
 exr_result exr_spectral_load_from_file(const char *path,
                                        const exr_allocator *alloc,
                                        exr_spectral_image *out);
@@ -780,8 +807,8 @@ typedef enum exr_zlib_backend {
     EXR_ZLIB_LIBDEFLATE   /* force libdeflate (else EXR_ERROR_UNSUPPORTED) */
 } exr_zlib_backend;
 
-/* Select the zlib backend for subsequent (de)compression. Not thread-safe with
- * concurrent decoding: call before kicking off a decode, not during one.
+/* Select the zlib backend for subsequent compression and decompression calls.
+ * A concurrent change may take effect between chunks of the same image.
  * Returns EXR_ERROR_UNSUPPORTED if libdeflate is requested but not compiled in
  * (the backend is left unchanged). */
 exr_result exr_zlib_set_backend(exr_zlib_backend backend);

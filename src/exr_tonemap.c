@@ -27,7 +27,11 @@ static float hable_curve(float x, const exr_tonemap_params *p) {
            p->E / p->F;
 }
 
-exr_result exr_tonemap_float(float *dst, const float *src, size_t pixel_count,
+/* __counted_by on the definition (not annotated on the public header); caller
+ * passes pixel_count*channels floats in src and dst, checked `channels` above. */
+exr_result exr_tonemap_float(float *__counted_by(pixel_count * (size_t)channels) dst,
+                             const float *__counted_by(pixel_count * (size_t)channels) src,
+                             size_t pixel_count,
                              int channels, exr_tonemap_op op,
                              const exr_tonemap_params *params) {
     exr_tonemap_params p;
@@ -38,7 +42,7 @@ exr_result exr_tonemap_float(float *dst, const float *src, size_t pixel_count,
         return EXR_ERROR_INVALID_ARGUMENT;
 
     /* Defaults. */
-    memset(&p, 0, sizeof(p));
+    p = (exr_tonemap_params){0};
     if (params) p = *params;
     exposure = (p.exposure != 0.0f) ? p.exposure : 1.0f;
     {

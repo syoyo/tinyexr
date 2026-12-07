@@ -106,7 +106,7 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
      * operation without changing ownership of a caller-supplied context. */
     if (!r->context && h->compression == EXR_COMPRESSION_PIZ &&
         exr_get_num_threads() <= 1) {
-        rc = exr_context_create(&r->alloc, &op->codec_context);
+        op->codec_context = exr_context_create(&r->alloc, &rc);
         if (rc != EXR_SUCCESS) return rc;
     }
     rc = exr_header_copy(&r->alloc, &op->output.header, h);
@@ -324,9 +324,13 @@ static exr_result source_prefetch(source_operation *op) {
         if (rc != EXR_SUCCESS) return rc;
         if (op->kind == 0 && (j->bi.level_x || j->bi.level_y)) { ++op->next; continue; }
         j->index = op->next;
-        rc = exr_source_chunk(op->reader, op->part, j->index, op->output.is_deep && op->pass == 0, &j->data, &j->size);
+        exr_out_buf chunk = {0};
+        rc = exr_source_chunk(op->reader, op->part, j->index,
+                              op->output.is_deep && op->pass == 0, &chunk);
         if (rc == EXR_WOULD_BLOCK) return rc;
         if (rc != EXR_SUCCESS) return rc;
+        j->data = chunk.data;
+        j->size = chunk.size;
         ++op->batch_count; ++op->next;
     }
     return EXR_SUCCESS;

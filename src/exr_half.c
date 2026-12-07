@@ -75,33 +75,39 @@ static uint16_t float_to_half_bits(float fv) {
     }
 }
 
-void exr_half_to_float_scalar(const uint16_t *src, float *dst, size_t count) {
+void exr_half_to_float_scalar(const uint16_t *__counted_by(count) src,
+                              float *__counted_by(count) dst, size_t count) {
     size_t i;
     for (i = 0; i < count; ++i) dst[i] = half_bits_to_float(src[i]);
 }
 
-void exr_float_to_half_scalar(const float *src, uint16_t *dst, size_t count) {
+void exr_float_to_half_scalar(const float *__counted_by(count) src,
+                              uint16_t *__counted_by(count) dst, size_t count) {
     size_t i;
     for (i = 0; i < count; ++i) dst[i] = float_to_half_bits(src[i]);
 }
 
-void exr_interleave_scalar(const uint8_t *src, uint8_t *dst, size_t n) {
-    const uint8_t *t1 = src;
-    const uint8_t *t2 = src + (n + 1) / 2;
-    uint8_t *s = dst;
-    uint8_t *stop = dst + n;
-    while (s < stop) {
-        *s++ = *t1++;
-        if (s < stop) *s++ = *t2++;
+void exr_interleave_scalar(const uint8_t *__counted_by(n) src,
+                           uint8_t *__counted_by(n) dst, size_t n) {
+    /* Index-based de-split (bit-identical to the t1/t2 walk): src holds n
+     * bytes split at `half`; dst[k] interleaves them. */
+    size_t half = (n + 1) / 2;
+    size_t i = 0, j = half, k = 0;
+    while (k < n) {
+        dst[k++] = src[i++];
+        if (k < n) dst[k++] = src[j++];
     }
 }
 
 /* Public dispatch entry points. */
-void exr_half_to_float(const uint16_t *src, float *dst, size_t count) {
+/* exr_simd is a runtime-filled dispatch table read after exr_simd_init();
+ * Safe C's mutable-global / loaded-pointer rules are satisfied by the
+ * initialized-once pattern; these two dispatchers are audited __unsafe. */
+__unsafe void exr_half_to_float(const uint16_t *src, float *dst, size_t count) {
     exr_simd_init();
     exr_simd.half_to_float(src, dst, count);
 }
-void exr_float_to_half(const float *src, uint16_t *dst, size_t count) {
+__unsafe void exr_float_to_half(const float *src, uint16_t *dst, size_t count) {
     exr_simd_init();
     exr_simd.float_to_half(src, dst, count);
 }

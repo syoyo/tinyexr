@@ -69,7 +69,7 @@ static exr_context *g_ctx = NULL;
 
 int bench_tx_load(const char *path, int *w, int *h) {
     memset(&g_src, 0, sizeof(g_src));
-    if (!EXR_OK(exr_context_create(&g_allocator, &g_ctx)) ||
+    if ((g_ctx = exr_context_create(&g_allocator, NULL)) == NULL ||
         !EXR_OK(exr_load_from_file_ctx(g_ctx, path, &g_allocator, &g_src))) {
         exr_context_destroy(g_ctx);
         g_ctx = NULL;

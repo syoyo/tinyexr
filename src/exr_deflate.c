@@ -1486,27 +1486,27 @@ size_t exr_deflate_debug_tokens(const exr_allocator *a, const uint8_t *src,
 }
 
 exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
-                            size_t n, uint8_t **out_data, size_t *out_size) {
+                            size_t n, exr_out_buf *result) {
     tok *toks = NULL;
-    size_t ntok, t, cap;
+    size_t ntok, t, cap, token_bytes;
     defl_huff *d = NULL;
     bitw w;
     uint8_t *out = NULL;
     uint32_t adler;
 
-    *out_data = NULL;
-    *out_size = 0;
-
-    /* worst case: literals + headers + zlib framing */
-    cap = n + n / 2 + 512;
+    *result = (exr_out_buf){0};
+    /* Worst case: literals + headers + zlib framing. */
+    if (exr_add_ovf(n, n / 2, &cap) || exr_add_ovf(cap, 512, &cap) ||
+        exr_mul_ovf(sizeof(tok), n ? n : 1, &token_bytes))
+        return result->status = EXR_ERROR_OUT_OF_MEMORY;
     out = (uint8_t *)exr_malloc(a, cap);
-    toks = (tok *)exr_malloc(a, sizeof(tok) * (n ? n : 1));
+    toks = (tok *)exr_malloc(a, token_bytes);
     d = (defl_huff *)exr_calloc(a, 1, sizeof(defl_huff));
     if (!out || !toks || !d) {
         exr_free(a, out);
         exr_free(a, toks);
         exr_free(a, d);
-        return EXR_ERROR_OUT_OF_MEMORY;
+        return result->status = EXR_ERROR_OUT_OF_MEMORY;
     }
 
     ntok = lz_parse(a, src, n, toks);
@@ -1514,7 +1514,7 @@ exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
         exr_free(a, out);
         exr_free(a, toks);
         exr_free(a, d);
-        return EXR_ERROR_OUT_OF_MEMORY;
+        return result->status = EXR_ERROR_OUT_OF_MEMORY;
     }
 
     /* frequency counts */
@@ -1576,13 +1576,13 @@ exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
 
     exr_free(a, toks);
     exr_free(a, d);
-    *out_data = out;
-    *out_size = w.ofs;
+    result->data = out;
+    result->size = w.ofs;
     return EXR_SUCCESS;
 
 fail:
     exr_free(a, out);
     exr_free(a, toks);
     exr_free(a, d);
-    return EXR_ERROR_CORRUPT;
+    return result->status = EXR_ERROR_CORRUPT;
 }

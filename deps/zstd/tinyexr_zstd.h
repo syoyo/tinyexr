@@ -34,6 +34,14 @@ size_t tinyexr_zstd_ZSTD_decompressDCtx(ZSTD_DCtx *dctx, void *dst,
                                         size_t dst_capacity, const void *src,
                                         size_t src_size);
 
+/* No-malloc one-shot encode with a caller-provided workspace. */
+typedef struct ZSTD_CCtx_s ZSTD_CCtx;
+size_t tinyexr_zstd_ZSTD_estimateCCtxSize(int compression_level);
+ZSTD_CCtx *tinyexr_zstd_ZSTD_initStaticCCtx(void *workspace, size_t workspace_size);
+size_t tinyexr_zstd_ZSTD_compressCCtx(ZSTD_CCtx *cctx, void *dst,
+                                      size_t dst_capacity, const void *src,
+                                      size_t src_size, int compression_level);
+
 #ifdef __cplusplus
 }
 #endif

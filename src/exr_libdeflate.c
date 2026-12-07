@@ -17,7 +17,9 @@
  * Copyright 2024 Google LLC, MIT License - see deps/libdeflate/COPYING.
  */
 
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
 
 #ifdef EXR_USE_LIBDEFLATE
 
@@ -27,44 +29,48 @@
 #define EXR_LIBDEFLATE_LEVEL 4
 #endif
 
-/* Produce a zlib (DEFLATE) stream into a freshly allocated *out_data, matching
+/* Produce a zlib (DEFLATE) stream into a freshly allocated output buffer, matching
  * the contract of exr_deflate_zlib: on success returns the exact length; the
  * caller stores the block raw when the result is not smaller than the input. */
-exr_result exr_ld_deflate_zlib(const exr_allocator *a, const uint8_t *src,
-                               size_t n, uint8_t **out_data, size_t *out_size) {
+__unsafe exr_result exr_ld_deflate_zlib(const exr_allocator *a, const uint8_t *src,
+                               size_t n, exr_out_buf *result) {
     struct libdeflate_compressor *c;
     size_t bound, got;
-    uint8_t *out;
+    uint8_t *_Owned _Nullable out;
 
-    *out_data = NULL;
-    *out_size = 0;
+    result->size = 0;
+    result->status = EXR_SUCCESS;
     if (n == 0) {
-        *out_data = (uint8_t *)exr_malloc(a, 1);
-        return *out_data ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+        out = exr_safec_malloc_u8(a, 1);
+        if (!out) return result->status = EXR_ERROR_OUT_OF_MEMORY;
+        (void)_Take(result->data);
+        result->data = out;
+        return EXR_SUCCESS;
     }
 
     c = libdeflate_alloc_compressor(EXR_LIBDEFLATE_LEVEL);
-    if (!c) return EXR_ERROR_OUT_OF_MEMORY;
+    if (!c) return result->status = EXR_ERROR_OUT_OF_MEMORY;
     bound = libdeflate_zlib_compress_bound(c, n);
-    out = (uint8_t *)exr_malloc(a, bound ? bound : 1);
+    out = exr_safec_malloc_u8(a, bound ? bound : 1);
     if (!out) {
         libdeflate_free_compressor(c);
-        return EXR_ERROR_OUT_OF_MEMORY;
+        return result->status = EXR_ERROR_OUT_OF_MEMORY;
     }
     got = libdeflate_zlib_compress(c, src, n, out, bound);
     libdeflate_free_compressor(c);
     if (got == 0) { /* did not fit in bound (should not happen) */
-        exr_free(a, out);
-        return EXR_ERROR_CORRUPT;
+        exr_safec_free(a, out);
+        return result->status = EXR_ERROR_CORRUPT;
     }
-    *out_data = out;
-    *out_size = got;
+    (void)_Take(result->data);
+    result->data = out;
+    result->size = got;
     return EXR_SUCCESS;
 }
 
 /* Inflate a zlib stream into dst[0..dst_cap); *out_size gets the decoded length.
  * Mirrors exr_inflate_zlib. */
-exr_result exr_ld_inflate_zlib(const uint8_t *src, size_t src_size, uint8_t *dst,
+__unsafe exr_result exr_ld_inflate_zlib(const uint8_t *src, size_t src_size, uint8_t *dst,
                                size_t dst_cap, size_t *out_size) {
     struct libdeflate_decompressor *d;
     enum libdeflate_result r;

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-typedef struct meter { size_t live, peak; volatile long lock; } meter;
+typedef struct meter { size_t live, peak; exr_atomic_long lock; } meter;
 typedef union record { max_align_t align; size_t size; } record;
 static void *meter_alloc(void *u, size_t size) {
     meter *m = (meter *)u;
@@ -48,7 +48,7 @@ static exr_result read_path(int mode, const char *path, const void *data, size_t
         void *scratch = NULL;
         size_t capacity = 0;
         uint32_t n = 0, k;
-        rc = exr_reader_open_file(path, a, &r);
+        r = exr_reader_open_file(path, a, &rc);
         if (rc == EXR_SUCCESS) rc = exr_reader_num_blocks(r, 0, &n);
         for (k = 0; rc == EXR_SUCCESS && k < n; ++k) {
             exr_block_info bi;

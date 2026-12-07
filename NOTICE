@@ -43,3 +43,14 @@ the public domain under the Unlicense.
     original 2011 Google Code release of miniz (public domain, Richard
     Geldreich, Jr.) and the minimum-redundancy Huffman code-length function by
     Alistair Moffat and Jyrki Katajainen (November 1996, public domain).
+
+--------------------------------------------------------------------------------
+3. Safe C annotations header (safec.h) - https://github.com/safe-c-project/safe-c
+--------------------------------------------------------------------------------
+src/safec.h is copied verbatim from the Safe C compiler (clang/lib/Headers/
+safec.h) so the Safe C annotations are available (and are no-ops) on compilers
+that do not understand them. No code is taken; it is a header of macros.
+
+    Part of the LLVM Project, under the Apache License v2.0 with LLVM
+    Exceptions. See https://llvm.org/LICENSE.txt for license information.
+    SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

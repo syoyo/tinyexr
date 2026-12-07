@@ -100,7 +100,8 @@ static int check_chunks(exr_gpu_context *ctx, const uint8_t *blob,
                 uint32_t st, y;
                 if (!rec->i32_eligible) continue;
                 st = (rec->width + 7u) & ~7u;
-                rc = exr_jph_decode_one_block_i32(rec, plan.data, cpu + offs[i], st);
+                rc = exr_jph_decode_one_block_i32(rec, plan.data, plan.data_size,
+                    cpu + offs[i], total - offs[i], st, cctx.alloc);
                 if (rc != EXR_SUCCESS) {
                     printf("  FAIL %s: cpu decode rec %zu: %s\n", label, i,
                            exr_result_string(rc));
@@ -223,7 +224,8 @@ static void test_encode_image(exr_gpu_context *ctx, const char *rel) {
         uint32_t cmiss = 0, clen0 = 0; size_t csize = 0;
         if (!r->plane_is_i32 || r->kmax < 1 || r->kmax > 30) continue;
         ++eligible;
-        rc = exr_jph_encode_one_block_i32(r, plan.coeffs + r->coeff_offset, cpu_buf,
+        rc = exr_jph_encode_one_block_i32(r, plan.coeffs + r->coeff_offset,
+                                          plan.coeff_count - r->coeff_offset, cpu_buf,
                                           65536u + 3072u + 2u, &cmiss, &clen0, &csize);
         if (rc != EXR_SUCCESS) { printf("  FAIL enc %s: cpu encode rec %zu\n", rel, i); bad = 1; break; }
         if (cmiss != gmiss[i] || clen0 != glen0[i] || (size_t)gsize[i] != csize) {

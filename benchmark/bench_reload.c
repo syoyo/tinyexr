@@ -61,6 +61,15 @@ typedef enum load_mode {
 
 static const char *mode_names[] = {"file", "file+ctx"};
 
+static exr_context *create_context(const exr_allocator *alloc) {
+#ifdef EXR_BENCH_LEGACY_CONTEXT_CREATE
+    exr_context *ctx = NULL;
+    return exr_context_create(alloc, &ctx) == EXR_SUCCESS ? ctx : NULL;
+#else
+    return exr_context_create(alloc, NULL);
+#endif
+}
+
 static exr_result do_load(load_mode mode, exr_context *ctx, const char *path,
                           const exr_allocator *alloc) {
     exr_image image = {0};
@@ -114,7 +123,7 @@ int main(int argc, char **argv) {
         size_t peak;
         int i;
 
-        if (mode == LOAD_CTX && exr_context_create(NULL, &ctx) != EXR_SUCCESS) {
+        if (mode == LOAD_CTX && (ctx = create_context(NULL)) == NULL) {
             fprintf(stderr, "bench_reload: context creation failed\n");
             return 4;
         }
@@ -146,7 +155,7 @@ int main(int argc, char **argv) {
                 exr_allocator metered = {&m, meter_alloc, meter_free};
                 exr_context *mctx = NULL;
                 if (mode == LOAD_CTX) {
-                    if (exr_context_create(&metered, &mctx) != EXR_SUCCESS) {
+                    if ((mctx = create_context(&metered)) == NULL) {
                         fprintf(stderr,
                                 "bench_reload: metered context creation failed\n");
                         return 4;

@@ -12,6 +12,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_jph_entropy_reader.h"
 #include "exr_internal.h"
 
 #if defined(EXR_X86)
@@ -23,6 +24,149 @@
 #define EXR_TARGET(x)
 #endif
 
+/* Typed unaligned loads and stores. The constant-sized byte copies lower to
+ * vector instructions on x86 while keeping the source and destination spans. */
+#define JPH_VECTOR_TYPES(OP, name, vec, bytes, init, isa) \
+    OP(name, vec, bytes, init, isa, uint8_t, u8) \
+    OP(name, vec, bytes, init, isa, uint16_t, u16) \
+    OP(name, vec, bytes, init, isa, uint32_t, u32) \
+    OP(name, vec, bytes, init, isa, uint64_t, u64) \
+    OP(name, vec, bytes, init, isa, int32_t, i32) \
+    OP(name, vec, bytes, init, isa, int64_t, i64)
+#define JPH_VECTOR_OPERATIONS(LOAD, STORE) \
+    JPH_VECTOR_TYPES(LOAD, jph_load64, __m128i, 8, = _mm_setzero_si128(), "sse2") \
+    JPH_VECTOR_TYPES(LOAD, jph_load128, __m128i, 16, , "sse2") \
+    JPH_VECTOR_TYPES(LOAD, jph_load256, __m256i, 32, , "avx2") \
+    JPH_VECTOR_TYPES(STORE, jph_store64, __m128i, 8, , "sse2") \
+    JPH_VECTOR_TYPES(STORE, jph_store128, __m128i, 16, , "sse2") \
+    JPH_VECTOR_TYPES(STORE, jph_store256, __m256i, 32, , "avx2")
+
+#include "exr_jph_x86_targets.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#define JPH_VECTOR_COPY __builtin_memcpy
+#else
+#define JPH_VECTOR_COPY memcpy
+#endif
+
+#define JPH_DEFINE_LOAD(name, vec, bytes, init, isa, type, tag) \
+    static inline vec name##_##tag(const type *__counted_by(bytes / sizeof(type)) p) { \
+        vec value init; \
+        JPH_VECTOR_COPY(&value, p, bytes); \
+        return value; \
+    }
+#define JPH_DEFINE_STORE(name, vec, bytes, init, isa, type, tag) \
+    static inline void name##_##tag(type *__counted_by(bytes / sizeof(type)) p, vec value) { \
+        JPH_VECTOR_COPY(p, &value, bytes); \
+    }
+JPH_VECTOR_OPERATIONS(JPH_DEFINE_LOAD, JPH_DEFINE_STORE)
+#undef JPH_DEFINE_LOAD
+#undef JPH_DEFINE_STORE
+#undef JPH_VECTOR_OPERATIONS
+#undef JPH_VECTOR_TYPES
+
+#define JPH_VECTOR_OP(name, p) _Generic(*(p), \
+    uint8_t: name##_u8, uint16_t: name##_u16, uint32_t: name##_u32, \
+    uint64_t: name##_u64, int32_t: name##_i32, int64_t: name##_i64)
+#define jph_load64(p) JPH_VECTOR_OP(jph_load64, p)(p)
+#define jph_load128(p) JPH_VECTOR_OP(jph_load128, p)(p)
+#define jph_load256(p) JPH_VECTOR_OP(jph_load256, p)(p)
+#define jph_store64(p, v) JPH_VECTOR_OP(jph_store64, p)(p, v)
+#define jph_store128(p, v) JPH_VECTOR_OP(jph_store128, p)(p, v)
+#define jph_store256(p, v) JPH_VECTOR_OP(jph_store256, p)(p, v)
+
+exr_result jph_validate_forward_stuffing_avx2(
+    const uint8_t *__counted_by(size) data, size_t size, uint8_t max_after_ff) {
+    size_t i = 0u;
+    int prev_ff = 0;
+    const __m256i ff = _mm256_set1_epi8((char)0xff);
+    if (size < 32u) return EXR_ERROR_INVALID_ARGUMENT;
+    while (size - i >= 32u) {
+        __m256i v = jph_load256(data + i);
+        uint32_t marks = (uint32_t)_mm256_movemask_epi8(
+            _mm256_cmpeq_epi8(v, ff));
+        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
+        while (marks) {
+            uint32_t j = (uint32_t)__builtin_ctz(marks);
+            if (i + (size_t)j + 1u < size &&
+                data[i + (size_t)j + 1u] > max_after_ff)
+                return EXR_ERROR_CORRUPT;
+            marks &= marks - 1u;
+        }
+        prev_ff = data[i + 31u] == 0xffu;
+        i += 32u;
+    }
+    for (; i < size; ++i) {
+        if (prev_ff && data[i] > max_after_ff) return EXR_ERROR_CORRUPT;
+        prev_ff = data[i] == 0xffu;
+    }
+    return EXR_SUCCESS;
+}
+
+JphReverseWord jph_vlc_unpack_avx2(uint32_t val, uint32_t prior_unstuff) {
+    __m128i tmp_vec, unstuff_vec, inc_sum;
+    __m128i shift, packed;
+    uint32_t total_bits;
+    uint32_t tmp;
+
+    tmp_vec = _mm_set1_epi32((int32_t)val);
+    tmp_vec = _mm_srlv_epi32(tmp_vec, _mm_setr_epi32(24, 16, 8, 0));
+    tmp_vec = _mm_and_si128(tmp_vec, _mm_set1_epi32(0xff));
+
+    unstuff_vec = _mm_cmpgt_epi32(tmp_vec, _mm_set1_epi32(0x8f));
+    uint32_t next_unstuff =
+        (uint32_t)(_mm_extract_epi32(unstuff_vec, 3) != 0);
+    unstuff_vec = _mm_slli_si128(unstuff_vec, 4);
+    unstuff_vec = _mm_insert_epi32(
+        unstuff_vec, prior_unstuff ? -1 : 0, 0);
+    unstuff_vec = _mm_and_si128(
+        unstuff_vec,
+        _mm_cmpeq_epi32(_mm_and_si128(tmp_vec, _mm_set1_epi32(0x7f)),
+                        _mm_set1_epi32(0x7f)));
+    unstuff_vec = _mm_srli_epi32(unstuff_vec, 31);
+
+    inc_sum = _mm_sub_epi32(_mm_set1_epi32(8), unstuff_vec);
+    inc_sum = _mm_add_epi32(inc_sum, _mm_slli_si128(inc_sum, 4));
+    inc_sum = _mm_add_epi32(inc_sum, _mm_slli_si128(inc_sum, 8));
+    total_bits = (uint32_t)_mm_extract_epi32(inc_sum, 3);
+
+    shift = _mm_slli_si128(inc_sum, 4);
+    tmp_vec = _mm_sllv_epi32(tmp_vec, shift);
+    packed = _mm_or_si128(tmp_vec, _mm_srli_si128(tmp_vec, 8));
+    /* The two low lanes contain alternating byte positions after the
+     * 8-byte lane fold; OR them in the low 32 bits to restore the backward
+     * byte stream. */
+    tmp = (uint32_t)_mm_cvtsi128_si32(packed) |
+          (uint32_t)_mm_extract_epi32(packed, 1);
+
+    return (JphReverseWord){tmp, total_bits, next_unstuff};
+}
+
+/* Repack two rows of quad significance into the column-oriented SPP map.
+ * This is the AVX2 form of the scalar transform below; scratch is padded by
+ * the caller, so the final 16-byte load is safe for a four-column tail. */
+void jph_build_sigma_row_avx2(uint16_t *__counted_by(2 * ((width + 7u) / 8u) + 1u) dst, const uint16_t *__counted_by(2u * stride) src,
+                                     uint32_t stride, uint32_t width) {
+    const __m128i mask3 = _mm_set1_epi32(0x30);
+    const __m128i maskc = _mm_set1_epi32(0xc0);
+    const __m128i shuffle = _mm_set_epi32(-1, -1, -1, 0x0c080400);
+    uint32_t x;
+    for (x = 0u; x < width; x += 8u) {
+        __m128i s0 = jph_load128(src + x);
+        __m128i s1 = jph_load128(src + stride + x);
+        __m128i t0 = _mm_or_si128(
+            _mm_srli_epi32(_mm_and_si128(s0, mask3), 4),
+            _mm_srli_epi32(_mm_and_si128(s0, maskc), 2));
+        __m128i t1 = _mm_or_si128(
+            _mm_srli_epi32(_mm_and_si128(s1, mask3), 2),
+            _mm_and_si128(s1, maskc));
+        __m128i r = _mm_shuffle_epi8(_mm_or_si128(t0, t1), shuffle);
+        uint32_t packed = (uint32_t)_mm_cvtsi128_si32(r);
+        JPH_VECTOR_COPY(dst + x / 4u, &packed, sizeof(packed));
+    }
+    dst[x / 4u] = 0u;
+}
+
 /* ----------------------------------------------------------------------------
  * NLT type-3 (float non-linearity), the OpenEXR HTJ2K float transform. It is an
  * involution applied to int64 coefficient planes:  if (v < 0) v = -v - bias;
@@ -30,13 +174,12 @@
  * and encode (forward), which are identical.
  * ------------------------------------------------------------------------- */
 
-EXR_TARGET("sse2")
-void jph_nlt_type3_i64_sse2(int64_t *data, size_t count, int64_t bias) {
+void jph_nlt_type3_i64_sse2(int64_t *__counted_by(count) data, size_t count, int64_t bias) {
     size_t i = 0;
     __m128i vbias = _mm_set1_epi64x(bias);
     __m128i zero = _mm_setzero_si128();
     for (; i + 2 <= count; i += 2) {
-        __m128i v = _mm_loadu_si128((const __m128i *)(data + i));
+        __m128i v = jph_load128((data + i));
         /* neg = (0 - v) - bias */
         __m128i neg = _mm_sub_epi64(_mm_sub_epi64(zero, v), vbias);
         /* mask = (v < 0) per 64-bit lane: broadcast the high-dword sign bit.
@@ -47,23 +190,22 @@ void jph_nlt_type3_i64_sse2(int64_t *data, size_t count, int64_t bias) {
         /* result = (mask ? neg : v) */
         __m128i r = _mm_or_si128(_mm_and_si128(mask, neg),
                                  _mm_andnot_si128(mask, v));
-        _mm_storeu_si128((__m128i *)(data + i), r);
+        jph_store128((data + i), r);
     }
     for (; i < count; ++i)
         if (data[i] < 0) data[i] = -data[i] - bias;
 }
 
-EXR_TARGET("avx2")
-void jph_nlt_type3_i64_avx2(int64_t *data, size_t count, int64_t bias) {
+void jph_nlt_type3_i64_avx2(int64_t *__counted_by(count) data, size_t count, int64_t bias) {
     size_t i = 0;
     __m256i vbias = _mm256_set1_epi64x(bias);
     __m256i zero = _mm256_setzero_si256();
     for (; i + 4 <= count; i += 4) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(data + i));
+        __m256i v = jph_load256((data + i));
         __m256i neg = _mm256_sub_epi64(_mm256_sub_epi64(zero, v), vbias);
         __m256i mask = _mm256_cmpgt_epi64(zero, v); /* v < 0 */
         __m256i r = _mm256_blendv_epi8(v, neg, mask);
-        _mm256_storeu_si256((__m256i *)(data + i), r);
+        jph_store256((data + i), r);
     }
     for (; i < count; ++i)
         if (data[i] < 0) data[i] = -data[i] - bias;
@@ -72,36 +214,34 @@ void jph_nlt_type3_i64_avx2(int64_t *data, size_t count, int64_t bias) {
 /* int32 NLT type-3 (bit_depth<=31): if v<0, v = ~v - biasm1 (== -v-bias, which
  * always fits int32 there). Pure int32, masked - no overflow, native compare. */
 
-EXR_TARGET("sse2")
-void jph_nlt_type3_i32_sse2(int32_t *data, size_t count, int32_t biasm1) {
+void jph_nlt_type3_i32_sse2(int32_t *__counted_by(count) data, size_t count, int32_t biasm1) {
     size_t i = 0;
     __m128i vb = _mm_set1_epi32(biasm1);
     __m128i ones = _mm_set1_epi32(-1);
     __m128i zero = _mm_setzero_si128();
     for (; i + 4 <= count; i += 4) {
-        __m128i v = _mm_loadu_si128((const __m128i *)(data + i));
+        __m128i v = jph_load128((data + i));
         __m128i neg = _mm_sub_epi32(_mm_xor_si128(v, ones), vb); /* ~v - biasm1 */
         __m128i mask = _mm_cmplt_epi32(v, zero);
         __m128i r = _mm_or_si128(_mm_and_si128(mask, neg),
                                  _mm_andnot_si128(mask, v));
-        _mm_storeu_si128((__m128i *)(data + i), r);
+        jph_store128((data + i), r);
     }
     for (; i < count; ++i)
         if (data[i] < 0) data[i] = ~data[i] - biasm1;
 }
 
-EXR_TARGET("avx2")
-void jph_nlt_type3_i32_avx2(int32_t *data, size_t count, int32_t biasm1) {
+void jph_nlt_type3_i32_avx2(int32_t *__counted_by(count) data, size_t count, int32_t biasm1) {
     size_t i = 0;
     __m256i vb = _mm256_set1_epi32(biasm1);
     __m256i ones = _mm256_set1_epi32(-1);
     __m256i zero = _mm256_setzero_si256();
     for (; i + 8 <= count; i += 8) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(data + i));
+        __m256i v = jph_load256((data + i));
         __m256i neg = _mm256_sub_epi32(_mm256_xor_si256(v, ones), vb);
         __m256i mask = _mm256_cmpgt_epi32(zero, v); /* v < 0 */
         __m256i r = _mm256_blendv_epi8(v, neg, mask);
-        _mm256_storeu_si256((__m256i *)(data + i), r);
+        jph_store256((data + i), r);
     }
     for (; i < count; ++i)
         if (data[i] < 0) data[i] = ~data[i] - biasm1;
@@ -114,15 +254,14 @@ void jph_nlt_type3_i32_avx2(int32_t *data, size_t count, int32_t biasm1) {
  * to the scalar (uint16_t)v store even for out-of-range/corrupt coefficients.
  * ------------------------------------------------------------------------- */
 
-EXR_TARGET("sse4.1")
-void jph_pack_i32_to_half_sse41(uint8_t *dst, const int32_t *src, size_t n) {
+void jph_pack_i32_to_half_sse41(uint8_t *__counted_by(2 * n) dst, const int32_t *__counted_by(n) src, size_t n) {
     size_t i = 0;
     const __m128i sh = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13,
                                      -1, -1, -1, -1, -1, -1, -1, -1);
     for (; i + 4 <= n; i += 4) {
-        __m128i v = _mm_loadu_si128((const __m128i *)(src + i));
+        __m128i v = jph_load128((src + i));
         __m128i s = _mm_shuffle_epi8(v, sh);
-        _mm_storel_epi64((__m128i *)(dst + 2u * i), s);
+        jph_store64((dst + 2u * i), s);
     }
     for (; i < n; ++i) {
         uint16_t b = (uint16_t)src[i];
@@ -131,18 +270,17 @@ void jph_pack_i32_to_half_sse41(uint8_t *dst, const int32_t *src, size_t n) {
     }
 }
 
-EXR_TARGET("avx2")
-void jph_pack_i32_to_half_avx2(uint8_t *dst, const int32_t *src, size_t n) {
+void jph_pack_i32_to_half_avx2(uint8_t *__counted_by(2 * n) dst, const int32_t *__counted_by(n) src, size_t n) {
     size_t i = 0;
     const __m256i sh = _mm256_setr_epi8(
         0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1,
         0, 1, 4, 5, 8, 9, 12, 13, -1, -1, -1, -1, -1, -1, -1, -1);
     for (; i + 8 <= n; i += 8) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(src + i));
+        __m256i v = jph_load256((src + i));
         __m256i s = _mm256_shuffle_epi8(v, sh); /* per-128-lane gather */
-        _mm_storel_epi64((__m128i *)(dst + 2u * i),
+        jph_store64((dst + 2u * i),
                          _mm256_castsi256_si128(s));
-        _mm_storel_epi64((__m128i *)(dst + 2u * i + 8u),
+        jph_store64((dst + 2u * i + 8u),
                          _mm256_extracti128_si256(s, 1));
     }
     for (; i < n; ++i) {
@@ -164,10 +302,9 @@ void jph_pack_i32_to_half_avx2(uint8_t *dst, const int32_t *src, size_t n) {
 static int64_t jph_sra64_ref(int64_t v, unsigned s) {
     int64_t d = (int64_t)1 << s;
     if (v >= 0) return v / d;
-    return -(((-v) + d - 1) / d);
+    return v / d - (v % d != 0);
 }
 
-EXR_TARGET("avx2")
 static __m256i jph_sra64x4(__m256i x, int s) {
     /* arithmetic >> s on 4x int64 (s in 1..2); == floor div by 2^s */
     __m256i sign = _mm256_srai_epi32(_mm256_shuffle_epi32(x, _MM_SHUFFLE(3, 3, 1, 1)), 31);
@@ -177,13 +314,11 @@ static __m256i jph_sra64x4(__m256i x, int s) {
 }
 
 /* widen 4x int32 (low 128) -> 4x int64 */
-EXR_TARGET("avx2")
-static __m256i jph_widen_i32x4(const int32_t *p) {
-    return _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)p));
+static __m256i jph_widen_i32x4(const int32_t *__counted_by(4) p) {
+    return _mm256_cvtepi32_epi64(jph_load128(p));
 }
 
 /* narrow 4x int64 (in int32 range) -> 4x int32 (__m128i), by truncation */
-EXR_TARGET("avx2")
 static __m128i jph_narrow_i64x4(__m256i v) {
     const __m256i sh = _mm256_setr_epi8(
         0, 1, 2, 3, 8, 9, 10, 11, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -193,11 +328,10 @@ static __m128i jph_narrow_i64x4(__m256i v) {
                               _mm256_extracti128_si256(s, 1));
 }
 
-EXR_TARGET("avx2")
-exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
-                                   const int32_t *high, size_t high_count,
-                                   int32_t *out, size_t out_count,
-                                   int64_t *ev, int64_t *od) {
+exr_result jph_inverse_53_i32_avx2(const int32_t *__counted_by(low_count) low, size_t low_count,
+                                   const int32_t *__counted_by(high_count) high, size_t high_count,
+                                   int32_t *__counted_by(out_count) out, size_t out_count,
+                                   int64_t *__counted_by(low_count) ev, int64_t *__counted_by(high_count) od) {
     size_t i;
     size_t expected_low = (out_count + 1u) / 2u;
     size_t expected_high = out_count / 2u;
@@ -220,7 +354,7 @@ exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
         __m256i dr = jph_widen_i32x4(high + i);
         __m256i lo = jph_widen_i32x4(low + i);
         __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(dl, dr), two), 2);
-        _mm256_storeu_si256((__m256i *)(ev + i), _mm256_sub_epi64(lo, q));
+        jph_store256((ev + i), _mm256_sub_epi64(lo, q));
     }
     for (; i < low_count; ++i) {
         int64_t dl = high[i - 1];
@@ -231,11 +365,11 @@ exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
     /* ---- update: od[i] = high[i] + floor((ev[i]+ev[i+1])/2) ---- */
     i = 0;
     for (; i + 4 <= high_count && i + 4 < low_count; i += 4) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1));
+        __m256i e0 = jph_load256((ev + i));
+        __m256i e1 = jph_load256((ev + i + 1));
         __m256i hi = jph_widen_i32x4(high + i);
         __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
-        _mm256_storeu_si256((__m256i *)(od + i), _mm256_add_epi64(hi, q));
+        jph_store256((od + i), _mm256_add_epi64(hi, q));
     }
     for (; i < high_count; ++i) {
         int64_t e0 = ev[i];
@@ -246,8 +380,8 @@ exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
     /* ---- narrow + interleave with int32-range check ---- */
     i = 0;
     for (; i + 4 <= high_count; i += 4) {
-        __m256i e = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i o = _mm256_loadu_si256((const __m256i *)(od + i));
+        __m256i e = jph_load256((ev + i));
+        __m256i o = jph_load256((od + i));
         __m128i e32, o32;
         ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(e, imax));
         ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(imin, e));
@@ -255,8 +389,8 @@ exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
         ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(imin, o));
         e32 = jph_narrow_i64x4(e);
         o32 = jph_narrow_i64x4(o);
-        _mm_storeu_si128((__m128i *)(out + 2u * i), _mm_unpacklo_epi32(e32, o32));
-        _mm_storeu_si128((__m128i *)(out + 2u * i + 4u),
+        jph_store128((out + 2u * i), _mm_unpacklo_epi32(e32, o32));
+        jph_store128((out + 2u * i + 4u),
                          _mm_unpackhi_epi32(e32, o32));
     }
     if (!_mm256_testz_si256(ovf, ovf)) return EXR_ERROR_CORRUPT;
@@ -274,13 +408,12 @@ exr_result jph_inverse_53_i32_avx2(const int32_t *low, size_t low_count,
     return EXR_SUCCESS;
 }
 
-EXR_TARGET("avx2")
-exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *low,
+exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *__counted_by(low_count) low,
                                            size_t low_count,
-                                           const int32_t *high,
-                                           size_t high_count, int32_t *out,
-                                           size_t out_count, int64_t *ev,
-                                           int64_t *od) {
+                                           const int32_t *__counted_by(high_count) high,
+                                           size_t high_count, int32_t *__counted_by(out_count) out,
+                                           size_t out_count, int64_t *__counted_by(low_count) ev,
+                                           int64_t *__counted_by(high_count) od) {
     size_t i;
     size_t expected_low = (out_count + 1u) / 2u;
     size_t expected_high = out_count / 2u;
@@ -299,7 +432,7 @@ exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *low,
         __m256i dr = jph_widen_i32x4(high + i);
         __m256i lo = jph_widen_i32x4(low + i);
         __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(dl, dr), two), 2);
-        _mm256_storeu_si256((__m256i *)(ev + i), _mm256_sub_epi64(lo, q));
+        jph_store256((ev + i), _mm256_sub_epi64(lo, q));
     }
     for (; i < low_count; ++i) {
         int64_t dl = high[i - 1];
@@ -309,11 +442,11 @@ exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *low,
 
     i = 0;
     for (; i + 4 <= high_count && i + 4 < low_count; i += 4) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1));
+        __m256i e0 = jph_load256((ev + i));
+        __m256i e1 = jph_load256((ev + i + 1));
         __m256i hi = jph_widen_i32x4(high + i);
         __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
-        _mm256_storeu_si256((__m256i *)(od + i), _mm256_add_epi64(hi, q));
+        jph_store256((od + i), _mm256_add_epi64(hi, q));
     }
     for (; i < high_count; ++i) {
         int64_t e0 = ev[i];
@@ -324,11 +457,11 @@ exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *low,
     i = 0;
     for (; i + 4 <= high_count; i += 4) {
         __m128i e32 = jph_narrow_i64x4(
-            _mm256_loadu_si256((const __m256i *)(ev + i)));
+            jph_load256((ev + i)));
         __m128i o32 = jph_narrow_i64x4(
-            _mm256_loadu_si256((const __m256i *)(od + i)));
-        _mm_storeu_si128((__m128i *)(out + 2u * i), _mm_unpacklo_epi32(e32, o32));
-        _mm_storeu_si128((__m128i *)(out + 2u * i + 4u),
+            jph_load256((od + i)));
+        jph_store128((out + 2u * i), _mm_unpacklo_epi32(e32, o32));
+        jph_store128((out + 2u * i + 4u),
                          _mm_unpackhi_epi32(e32, o32));
     }
     for (; i < high_count; ++i) {
@@ -343,11 +476,10 @@ exr_result jph_inverse_53_i32_bounded_avx2(const int32_t *low,
  * lifting intermediates fit in int32. Keep the hot horizontal pass in 32-bit
  * AVX2 arithmetic, matching OpenJPH; the checked kernel above remains the
  * source of truth for unrestricted int32 input. */
-EXR_TARGET("avx2")
 static inline exr_result jph_inverse_53_i32_bounded_fast_core(
-    const int32_t *low, size_t low_count, const int32_t *high,
-    size_t high_count, int32_t *out, size_t out_count, int32_t *ev,
-    int32_t *od) {
+    const int32_t *__counted_by(low_count) low, size_t low_count, const int32_t *__counted_by(high_count) high,
+    size_t high_count, int32_t *__counted_by(out_count) out, size_t out_count, int32_t *__counted_by(low_count) ev,
+    int32_t *__counted_by(high_count) od) {
     size_t i;
     size_t expected_low = (out_count + 1u) / 2u;
     size_t expected_high = out_count / 2u;
@@ -366,12 +498,12 @@ static inline exr_result jph_inverse_53_i32_bounded_fast_core(
                                     2));
     i = 1u;
     for (; i + 8u <= high_count; i += 8u) {
-        __m256i dl = _mm256_loadu_si256((const __m256i *)(high + i - 1u));
-        __m256i dr = _mm256_loadu_si256((const __m256i *)(high + i));
-        __m256i lo = _mm256_loadu_si256((const __m256i *)(low + i));
+        __m256i dl = jph_load256((high + i - 1u));
+        __m256i dr = jph_load256((high + i));
+        __m256i lo = jph_load256((low + i));
         __m256i q = _mm256_srai_epi32(
             _mm256_add_epi32(_mm256_add_epi32(dl, dr), two), 2);
-        _mm256_storeu_si256((__m256i *)(ev + i), _mm256_sub_epi32(lo, q));
+        jph_store256((ev + i), _mm256_sub_epi32(lo, q));
     }
     for (; i < low_count; ++i) {
         int64_t dl = high[i - 1u];
@@ -382,21 +514,21 @@ static inline exr_result jph_inverse_53_i32_bounded_fast_core(
 
     i = 0u;
     for (; i + 8u <= high_count; i += 8u) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
+        __m256i e0 = jph_load256((ev + i));
         __m256i e1;
         if (i + 8u < low_count) {
-            e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1u));
+            e1 = jph_load256((ev + i + 1u));
         } else {
             /* Even-length boundary: the final low sample is replicated. */
-            __m128i lo = _mm_loadu_si128((const __m128i *)(ev + i + 1u));
+            __m128i lo = jph_load128((ev + i + 1u));
             __m128i high_tail = _mm_set_epi32(
                 ev[i + 7u], ev[i + 7u], ev[i + 6u], ev[i + 5u]);
             e1 = _mm256_inserti128_si256(
                 _mm256_castsi128_si256(lo), high_tail, 1);
         }
-        __m256i hi = _mm256_loadu_si256((const __m256i *)(high + i));
+        __m256i hi = jph_load256((high + i));
         __m256i q = _mm256_srai_epi32(_mm256_add_epi32(e0, e1), 1);
-        _mm256_storeu_si256((__m256i *)(od + i), _mm256_add_epi32(hi, q));
+        jph_store256((od + i), _mm256_add_epi32(hi, q));
     }
     for (; i < high_count; ++i) {
         int64_t e0 = ev[i];
@@ -405,11 +537,11 @@ static inline exr_result jph_inverse_53_i32_bounded_fast_core(
     }
 
     for (i = 0u; i + 4u <= high_count; i += 4u) {
-        __m128i e = _mm_loadu_si128((const __m128i *)(ev + i));
-        __m128i o = _mm_loadu_si128((const __m128i *)(od + i));
-        _mm_storeu_si128((__m128i *)(out + 2u * i),
+        __m128i e = jph_load128((ev + i));
+        __m128i o = jph_load128((od + i));
+        jph_store128((out + 2u * i),
                          _mm_unpacklo_epi32(e, o));
-        _mm_storeu_si128((__m128i *)(out + 2u * i + 4u),
+        jph_store128((out + 2u * i + 4u),
                          _mm_unpackhi_epi32(e, o));
     }
     for (; i < high_count; ++i) {
@@ -420,19 +552,17 @@ static inline exr_result jph_inverse_53_i32_bounded_fast_core(
     return EXR_SUCCESS;
 }
 
-EXR_TARGET("avx2")
 exr_result jph_inverse_53_i32_bounded_fast_avx2(
-    const int32_t *low, size_t low_count, const int32_t *high,
-    size_t high_count, int32_t *out, size_t out_count, int32_t *ev,
-    int32_t *od) {
+    const int32_t *__counted_by(low_count) low, size_t low_count, const int32_t *__counted_by(high_count) high,
+    size_t high_count, int32_t *__counted_by(out_count) out, size_t out_count, int32_t *__counted_by(low_count) ev,
+    int32_t *__counted_by(high_count) od) {
     return jph_inverse_53_i32_bounded_fast_core(
         low, low_count, high, high_count, out, out_count, ev, od);
 }
 
-EXR_TARGET("avx2")
 exr_result jph_inverse_53_i32_bounded_rows_avx2(
-    const int32_t *data, size_t width, size_t rw, size_t rh, int32_t *temp,
-    int32_t *ev, int32_t *od) {
+    const int32_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh, int32_t *__counted_by(rw * rh) temp,
+    int32_t *__counted_by(rw / 2 + rw % 2) ev, int32_t *__counted_by(rw / 2) od) {
     size_t y;
     size_t low_count = (rw + 1u) / 2u;
     size_t high_count = rw / 2u;
@@ -455,10 +585,9 @@ exr_result jph_inverse_53_i32_bounded_rows_avx2(
  * int32. temp and data are distinct buffers; even rows (2i) and odd rows (2i+1)
  * are disjoint, so the phase-2 read-back of even rows is safe.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-exr_result jph_inverse_53_vert_i32_avx2(const int32_t *temp, size_t rw,
+exr_result jph_inverse_53_vert_i32_avx2(const int32_t *__counted_by(rw * (lh + hh)) temp, size_t rw,
                                         size_t lh, size_t hh,
-                                        int32_t *data, size_t width) {
+                                        int32_t *__counted_by(width * (lh + hh)) data, size_t width) {
     size_t i, c;
     __m256i two = _mm256_set1_epi64x(2);
     __m256i imin = _mm256_set1_epi64x(INT32_MIN);
@@ -487,7 +616,7 @@ exr_result jph_inverse_53_vert_i32_avx2(const int32_t *temp, size_t rw,
             __m256i e = _mm256_sub_epi64(lov, q);
             ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(e, imax));
             ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(imin, e));
-            _mm_storeu_si128((__m128i *)(dst + c), jph_narrow_i64x4(e));
+            jph_store128((dst + c), jph_narrow_i64x4(e));
         }
         for (; c < rw; ++c) {
             int64_t e = (int64_t)lo[c] -
@@ -514,7 +643,7 @@ exr_result jph_inverse_53_vert_i32_avx2(const int32_t *temp, size_t rw,
             __m256i o = _mm256_add_epi64(hv, q);
             ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(o, imax));
             ovf = _mm256_or_si256(ovf, _mm256_cmpgt_epi64(imin, o));
-            _mm_storeu_si128((__m128i *)(dst + c), jph_narrow_i64x4(o));
+            jph_store128((dst + c), jph_narrow_i64x4(o));
         }
         for (; c < rw; ++c) {
             int64_t o = (int64_t)hi[c] +
@@ -527,10 +656,9 @@ exr_result jph_inverse_53_vert_i32_avx2(const int32_t *temp, size_t rw,
     return EXR_SUCCESS;
 }
 
-EXR_TARGET("avx2")
-exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
+exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *__counted_by(rw * (lh + hh)) temp, size_t rw,
                                                size_t lh, size_t hh,
-                                               int32_t *data, size_t width) {
+                                               int32_t *__counted_by(width * (lh + hh)) data, size_t width) {
     size_t i, c;
     __m256i two = _mm256_set1_epi32(2);
 
@@ -546,14 +674,14 @@ exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
         const int32_t *hR = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
         int32_t *dst = data + (2u * i) * width;
         for (c = 0u; c + 8u <= rw; c += 8u) {
-            __m256i dl = _mm256_loadu_si256((const __m256i *)(hL + c));
-            __m256i dr = _mm256_loadu_si256((const __m256i *)(hR + c));
-            __m256i lov = _mm256_loadu_si256((const __m256i *)(lo + c));
+            __m256i dl = jph_load256((hL + c));
+            __m256i dr = jph_load256((hR + c));
+            __m256i lov = jph_load256((lo + c));
             __m256i q =
                 _mm256_srai_epi32(_mm256_add_epi32(_mm256_add_epi32(dl, dr), two),
                                   2);
             __m256i e = _mm256_sub_epi32(lov, q);
-            _mm256_storeu_si256((__m256i *)(dst + c), e);
+            jph_store256((dst + c), e);
         }
         for (; c < rw; ++c) {
             int64_t e = (int64_t)lo[c] -
@@ -568,12 +696,12 @@ exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
         const int32_t *e1p = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
         int32_t *dst = data + (2u * i + 1u) * width;
         for (c = 0u; c + 8u <= rw; c += 8u) {
-            __m256i e0 = _mm256_loadu_si256((const __m256i *)(e0p + c));
-            __m256i e1 = _mm256_loadu_si256((const __m256i *)(e1p + c));
-            __m256i hv = _mm256_loadu_si256((const __m256i *)(hi + c));
+            __m256i e0 = jph_load256((e0p + c));
+            __m256i e1 = jph_load256((e1p + c));
+            __m256i hv = jph_load256((hi + c));
             __m256i q = _mm256_srai_epi32(_mm256_add_epi32(e0, e1), 1);
             __m256i o = _mm256_add_epi32(hv, q);
-            _mm256_storeu_si256((__m256i *)(dst + c), o);
+            jph_store256((dst + c), o);
         }
         for (; c < rw; ++c) {
             int64_t o = (int64_t)hi[c] +
@@ -590,12 +718,11 @@ exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
  * check (the final samples are narrowed to int32 at store). ev/od are caller
  * scratch of >= low_count / >= high_count int64 each.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
 EXR_NO_SANITIZE_SIO
-exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
-                                   const int64_t *high, size_t high_count,
-                                   int64_t *out, size_t out_count,
-                                   int64_t *ev, int64_t *od) {
+exr_result jph_inverse_53_i64_avx2(const int64_t *__counted_by(low_count) low, size_t low_count,
+                                   const int64_t *__counted_by(high_count) high, size_t high_count,
+                                   int64_t *__counted_by(out_count) out, size_t out_count,
+                                   int64_t *__counted_by(low_count) ev, int64_t *__counted_by(high_count) od) {
     size_t i;
     size_t expected_low = (out_count + 1u) / 2u;
     size_t expected_high = out_count / 2u;
@@ -609,11 +736,11 @@ exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
     ev[0] = low[0] - jph_sra64_ref(high[0] + high[0] + 2, 2);
     i = 1;
     for (; i + 4 <= high_count; i += 4) {
-        __m256i dl = _mm256_loadu_si256((const __m256i *)(high + i - 1));
-        __m256i dr = _mm256_loadu_si256((const __m256i *)(high + i));
-        __m256i lo = _mm256_loadu_si256((const __m256i *)(low + i));
+        __m256i dl = jph_load256((high + i - 1));
+        __m256i dr = jph_load256((high + i));
+        __m256i lo = jph_load256((low + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(dl, dr), two), 2);
-        _mm256_storeu_si256((__m256i *)(ev + i), _mm256_sub_epi64(lo, q));
+        jph_store256((ev + i), _mm256_sub_epi64(lo, q));
     }
     for (; i < low_count; ++i) {
         int64_t dl = high[i - 1];
@@ -624,11 +751,11 @@ exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
     /* update: od[i] = high[i] + floor((ev[i]+ev[i+1])/2) */
     i = 0;
     for (; i + 4 <= high_count && i + 4 < low_count; i += 4) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1));
-        __m256i hi = _mm256_loadu_si256((const __m256i *)(high + i));
+        __m256i e0 = jph_load256((ev + i));
+        __m256i e1 = jph_load256((ev + i + 1));
+        __m256i hi = jph_load256((high + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
-        _mm256_storeu_si256((__m256i *)(od + i), _mm256_add_epi64(hi, q));
+        jph_store256((od + i), _mm256_add_epi64(hi, q));
     }
     for (; i < high_count; ++i) {
         int64_t e0 = ev[i];
@@ -639,13 +766,13 @@ exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
     /* interleave ev/od -> out (no narrowing) */
     i = 0;
     for (; i + 4 <= high_count; i += 4) {
-        __m256i e = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i o = _mm256_loadu_si256((const __m256i *)(od + i));
+        __m256i e = jph_load256((ev + i));
+        __m256i o = jph_load256((od + i));
         __m256i lo = _mm256_unpacklo_epi64(e, o);
         __m256i hi = _mm256_unpackhi_epi64(e, o);
-        _mm256_storeu_si256((__m256i *)(out + 2u * i),
+        jph_store256((out + 2u * i),
                             _mm256_permute2x128_si256(lo, hi, 0x20));
-        _mm256_storeu_si256((__m256i *)(out + 2u * i + 4u),
+        jph_store256((out + 2u * i + 4u),
                             _mm256_permute2x128_si256(lo, hi, 0x31));
     }
     for (; i < high_count; ++i) { out[2u * i] = ev[i]; out[2u * i + 1u] = od[i]; }
@@ -659,11 +786,10 @@ exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
  * lh low-rows then hh high-rows (stride rw) -> rh interleaved rows in data
  * (stride width). temp and data are distinct; even/odd output rows are disjoint.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
 EXR_NO_SANITIZE_SIO
-exr_result jph_inverse_53_vert_i64_avx2(const int64_t *temp, size_t rw,
+exr_result jph_inverse_53_vert_i64_avx2(const int64_t *__counted_by(rw * (lh + hh)) temp, size_t rw,
                                         size_t lh, size_t hh,
-                                        int64_t *data, size_t width) {
+                                        int64_t *__counted_by(width * (lh + hh)) data, size_t width) {
     size_t i, c;
     __m256i two = _mm256_set1_epi64x(2);
     if (lh == 0u) return EXR_SUCCESS;
@@ -676,12 +802,12 @@ exr_result jph_inverse_53_vert_i64_avx2(const int64_t *temp, size_t rw,
         const int64_t *hR = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
         int64_t *dst = data + (2u * i) * width;
         for (c = 0u; c + 4u <= rw; c += 4u) {
-            __m256i l = _mm256_loadu_si256((const __m256i *)(lo + c));
-            __m256i a = _mm256_loadu_si256((const __m256i *)(hL + c));
-            __m256i b = _mm256_loadu_si256((const __m256i *)(hR + c));
+            __m256i l = jph_load256((lo + c));
+            __m256i a = jph_load256((hL + c));
+            __m256i b = jph_load256((hR + c));
             __m256i q =
                 jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(a, b), two), 2);
-            _mm256_storeu_si256((__m256i *)(dst + c), _mm256_sub_epi64(l, q));
+            jph_store256((dst + c), _mm256_sub_epi64(l, q));
         }
         for (; c < rw; ++c) dst[c] = lo[c] - jph_sra64_ref(hL[c] + hR[c] + 2, 2);
     }
@@ -692,11 +818,11 @@ exr_result jph_inverse_53_vert_i64_avx2(const int64_t *temp, size_t rw,
         const int64_t *e1p = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
         int64_t *dst = data + (2u * i + 1u) * width;
         for (c = 0u; c + 4u <= rw; c += 4u) {
-            __m256i h = _mm256_loadu_si256((const __m256i *)(hi + c));
-            __m256i e0 = _mm256_loadu_si256((const __m256i *)(e0p + c));
-            __m256i e1 = _mm256_loadu_si256((const __m256i *)(e1p + c));
+            __m256i h = jph_load256((hi + c));
+            __m256i e0 = jph_load256((e0p + c));
+            __m256i e1 = jph_load256((e1p + c));
             __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
-            _mm256_storeu_si256((__m256i *)(dst + c), _mm256_add_epi64(h, q));
+            jph_store256((dst + c), _mm256_add_epi64(h, q));
         }
         for (; c < rw; ++c) dst[c] = hi[c] + jph_sra64_ref(e0p[c] + e1p[c], 1);
     }
@@ -710,23 +836,22 @@ exr_result jph_inverse_53_vert_i64_avx2(const int64_t *temp, size_t rw,
  * sign-extended to int64. Bit-identical to the scalar loop in jph_decode_block.
  * mag is always in [0, 2^31-1] so -mag never reaches INT32_MIN -- no overflow.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-void jph_extract_signmag_i32_to_i64_avx2(int64_t *out, const uint32_t *buf,
+void jph_extract_signmag_i32_to_i64_avx2(int64_t *__counted_by(n) out, const uint32_t *__counted_by(n) buf,
                                          size_t n, unsigned shift) {
     size_t i = 0;
     const __m256i magmask = _mm256_set1_epi32(0x7fffffff);
     const __m256i zero = _mm256_setzero_si256();
     const __m128i sh = _mm_cvtsi32_si128((int)shift);
     for (; i + 8 <= n; i += 8) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(buf + i));
+        __m256i v = jph_load256((buf + i));
         __m256i mag = _mm256_srl_epi32(_mm256_and_si256(v, magmask), sh);
         __m256i neg = _mm256_sub_epi32(zero, mag);
         __m256i smask = _mm256_srai_epi32(v, 31); /* all-ones where sign set */
         __m256i r = _mm256_blendv_epi8(mag, neg, smask); /* int32 result/lane */
         /* widen 8x int32 -> 2x 4x int64 (sign-extend) and store */
-        _mm256_storeu_si256((__m256i *)(out + i),
+        jph_store256((out + i),
                             _mm256_cvtepi32_epi64(_mm256_castsi256_si128(r)));
-        _mm256_storeu_si256((__m256i *)(out + i + 4),
+        jph_store256((out + i + 4),
                             _mm256_cvtepi32_epi64(_mm256_extracti128_si256(r, 1)));
     }
     for (; i < n; ++i) {
@@ -736,20 +861,19 @@ void jph_extract_signmag_i32_to_i64_avx2(int64_t *out, const uint32_t *buf,
     }
 }
 
-EXR_TARGET("avx2")
-void jph_extract_signmag_i32_to_i32_avx2(int32_t *out, const uint32_t *buf,
+void jph_extract_signmag_i32_to_i32_avx2(int32_t *__counted_by(n) out, const uint32_t *__counted_by(n) buf,
                                          size_t n, unsigned shift) {
     size_t i = 0;
     const __m256i magmask = _mm256_set1_epi32(0x7fffffff);
     const __m256i zero = _mm256_setzero_si256();
     const __m128i sh = _mm_cvtsi32_si128((int)shift);
     for (; i + 8 <= n; i += 8) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(buf + i));
+        __m256i v = jph_load256((buf + i));
         __m256i mag = _mm256_srl_epi32(_mm256_and_si256(v, magmask), sh);
         __m256i neg = _mm256_sub_epi32(zero, mag);
         __m256i smask = _mm256_srai_epi32(v, 31);
         __m256i r = _mm256_blendv_epi8(mag, neg, smask);
-        _mm256_storeu_si256((__m256i *)(out + i), r);
+        jph_store256((out + i), r);
     }
     for (; i < n; ++i) {
         uint32_t v = buf[i];
@@ -758,19 +882,18 @@ void jph_extract_signmag_i32_to_i32_avx2(int32_t *out, const uint32_t *buf,
     }
 }
 
-EXR_TARGET("avx2")
-void jph_extract_signmag_i64_to_i64_avx2(int64_t *out, const uint64_t *buf,
+void jph_extract_signmag_i64_to_i64_avx2(int64_t *__counted_by(n) out, const uint64_t *__counted_by(n) buf,
                                          size_t n, unsigned shift) {
     size_t i = 0u;
     const __m256i magmask = _mm256_set1_epi64x(INT64_C(0x7fffffffffffffff));
     const __m256i zero = _mm256_setzero_si256();
     const __m128i sh = _mm_cvtsi32_si128((int)shift);
     for (; i + 4u <= n; i += 4u) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(buf + i));
+        __m256i v = jph_load256((buf + i));
         __m256i mag = _mm256_srl_epi64(_mm256_and_si256(v, magmask), sh);
         __m256i sign = _mm256_sub_epi64(zero, _mm256_srli_epi64(v, 63));
         __m256i r = _mm256_sub_epi64(_mm256_xor_si256(mag, sign), sign);
-        _mm256_storeu_si256((__m256i *)(out + i), r);
+        jph_store256((out + i), r);
     }
     for (; i < n; ++i) {
         uint64_t v = buf[i];
@@ -780,47 +903,46 @@ void jph_extract_signmag_i64_to_i64_avx2(int64_t *out, const uint64_t *buf,
     }
 }
 
-static inline uint64_t jph_simd_fetch64_at(const uint64_t *buf,
+static inline uint64_t jph_simd_fetch64_at(const uint64_t *__counted_by(real_bits / 64u + 2u) buf,
                                            uint64_t real_bits, uint64_t c) {
     uint64_t v, avail;
     uint32_t off;
     if (c >= real_bits) return ~UINT64_C(0);
     off = (uint32_t)(c & 63u);
     v = buf[c >> 6u] >> off;
-    if (off) v |= buf[(c >> 6u) + 1u] << (64u - off);
     avail = real_bits - c;
+    if (off && avail > 64u - off) v |= buf[(c >> 6u) + 1u] << (64u - off);
     if (avail < 64u) v |= ~UINT64_C(0) << avail;
     return v;
 }
 
-static inline __m128i jph_simd_fetch128_at(const uint64_t *buf,
+static inline __m128i jph_simd_fetch128_at(const uint64_t *__counted_by(real_bits / 64u + 2u) buf,
                                            uint64_t real_bits, uint64_t c) {
     uint64_t lo = jph_simd_fetch64_at(buf, real_bits, c);
     uint64_t hi = jph_simd_fetch64_at(buf, real_bits, c + 64u);
     return _mm_set_epi64x((int64_t)hi, (int64_t)lo);
 }
 
-EXR_TARGET("avx2")
 static inline void jph_frwd_read_ff_avx2(JphFrwdAvx2 *msp) {
     __m128i offset, val, validity, all_xff, ff_bytes;
     uint32_t flags, next_unstuff;
     int bytes, bits = 128;
     int cur_bytes, cur_bits, consumed_bits, upper;
 
-    if (msp->size >= 16) {
-        val = _mm_loadu_si128((const __m128i *)msp->data);
+    size_t left = msp->size - msp->pos;
+    if (left >= 16) {
+        val = jph_load128(msp->data + msp->pos);
         bytes = 16;
     } else {
         /* tmp[32..47] is scratch beyond the active 32-byte bit window. It
          * avoids a stack tail buffer on every codeblock decoder invocation. */
         uint8_t *tail = msp->tmp + 32;
-        bytes = msp->size > 0 ? msp->size : 0;
+        bytes = (int)left;
         memset(tail, 0xff, 16u);
-        if (bytes) memcpy(tail, msp->data, (size_t)bytes);
-        val = _mm_loadu_si128((const __m128i *)tail);
+        if (bytes) memcpy(tail, msp->data + msp->pos, (size_t)bytes);
+        val = jph_load128(tail);
     }
-    msp->data += bytes;
-    msp->size -= bytes;
+    msp->pos += (size_t)bytes;
 
     offset = _mm_set_epi64x(INT64_C(0x0F0E0D0C0B0A0908),
                             INT64_C(0x0706050403020100));
@@ -856,9 +978,9 @@ static inline void jph_frwd_read_ff_avx2(JphFrwdAvx2 *msp) {
         __m128i b2 = _mm_slli_si128(val, 8);
         b2 = _mm_srl_epi64(b2, _mm_set1_epi64x(64 - cur_bits));
         b1 = _mm_or_si128(b1, b2);
-        b2 = _mm_loadu_si128((const __m128i *)(msp->tmp + cur_bytes));
+        b2 = jph_load128((msp->tmp + cur_bytes));
         b2 = _mm_or_si128(b1, b2);
-        _mm_storeu_si128((__m128i *)(msp->tmp + cur_bytes), b2);
+        jph_store128((msp->tmp + cur_bytes), b2);
     }
 
     consumed_bits = bits < 128 - cur_bits ? bits : 128 - cur_bits;
@@ -870,36 +992,31 @@ static inline void jph_frwd_read_ff_avx2(JphFrwdAvx2 *msp) {
     msp->unstuff = next_unstuff;
 }
 
-EXR_TARGET("avx2")
-void jph_frwd_init_ff_avx2(JphFrwdAvx2 *msp, const uint8_t *data, int size) {
-    msp->data = data;
-    _mm_storeu_si128((__m128i *)msp->tmp, _mm_setzero_si128());
-    _mm_storeu_si128((__m128i *)(msp->tmp + 16), _mm_setzero_si128());
-    _mm_storeu_si128((__m128i *)(msp->tmp + 32), _mm_setzero_si128());
-    msp->bits = 0;
-    msp->unstuff = 0;
-    msp->size = size;
-    jph_frwd_read_ff_avx2(msp);
+JphFrwdAvx2 jph_frwd_make_ff_avx2(
+    const uint8_t *__counted_by(size) data, size_t size) {
+    JphFrwdAvx2 reader = {.data = data, .size = size};
+    jph_frwd_read_ff_avx2(&reader);
+    return reader;
 }
 
-EXR_TARGET("avx2")
 static inline __m128i jph_frwd_fetch_ff_avx2(JphFrwdAvx2 *msp) {
     if (msp->bits <= 128u) {
         jph_frwd_read_ff_avx2(msp);
         if (msp->bits <= 128u) jph_frwd_read_ff_avx2(msp);
     }
-    return _mm_loadu_si128((const __m128i *)msp->tmp);
+    return jph_load128(msp->tmp);
 }
 
-EXR_TARGET("avx2")
 static inline void jph_frwd_advance_avx2(JphFrwdAvx2 *msp, uint32_t num_bits) {
-    __m128i *p = (__m128i *)(msp->tmp + ((num_bits >> 3u) & 0x18u));
+    if (num_bits > 128u) num_bits = 128u;
+    if (num_bits > msp->bits) num_bits = msp->bits;
+    const uint8_t *p = msp->tmp + ((num_bits >> 3u) & 0x18u);
     __m128i v0, v1, c0, c1, t;
     msp->bits -= num_bits;
     num_bits &= 63u;
 
-    v0 = _mm_loadu_si128(p);
-    v1 = _mm_loadu_si128(p + 1);
+    v0 = jph_load128(p);
+    v1 = jph_load128(p + 16);
     c0 = _mm_srl_epi64(v0, _mm_set1_epi64x((int)num_bits));
     t = _mm_srli_si128(v0, 8);
     t = _mm_sll_epi64(t, _mm_set1_epi64x((int)(64u - num_bits)));
@@ -907,27 +1024,26 @@ static inline void jph_frwd_advance_avx2(JphFrwdAvx2 *msp, uint32_t num_bits) {
     t = _mm_slli_si128(v1, 8);
     t = _mm_sll_epi64(t, _mm_set1_epi64x((int)(64u - num_bits)));
     c0 = _mm_or_si128(c0, t);
-    _mm_storeu_si128((__m128i *)msp->tmp, c0);
+    jph_store128(msp->tmp, c0);
 
     c1 = _mm_srl_epi64(v1, _mm_set1_epi64x((int)num_bits));
     t = _mm_srli_si128(v1, 8);
     t = _mm_sll_epi64(t, _mm_set1_epi64x((int)(64u - num_bits)));
     c1 = _mm_or_si128(c1, t);
-    _mm_storeu_si128((__m128i *)(msp->tmp + 16), c1);
+    jph_store128((msp->tmp + 16), c1);
 }
 
 /* Four-quad MagSgn decode for the <=15-bit cleanup path. Derived from
  * OpenJPH's decode_four_quad16, adapted to TinyEXR's pre-unstuffed bit buffer.
  */
-EXR_TARGET("avx2")
-void jph_decode_four_quad16_avx2(uint32_t *row0, uint32_t *row1,
-                                 uint16_t bottom_vn[8],
-                                 const uint16_t *inf_uq,
-                                 const uint32_t u_q[4],
-                                 const uint64_t *bits, uint64_t real_bits,
+void jph_decode_four_quad16_avx2(uint32_t *__counted_by(8) row0, uint32_t *__counted_by(8) row1,
+                                 uint16_t *__counted_by(8) bottom_vn,
+                                 const uint16_t *__counted_by(8) inf_uq,
+                                 const uint32_t *__counted_by(4) u_q,
+                                 const uint64_t *__counted_by(real_bits / 64u + 2u) bits, uint64_t real_bits,
                                  uint64_t *cursor, unsigned p16) {
     __m256i row = _mm256_setzero_si256();
-    __m128i inf = _mm_loadu_si128((const __m128i *)inf_uq);
+    __m128i inf = jph_load128(inf_uq);
     __m128i Uq = _mm_setr_epi32((int)u_q[0], (int)u_q[1],
                                 (int)u_q[2], (int)u_q[3]);
     __m128i ddd = _mm_shuffle_epi8(
@@ -1044,7 +1160,7 @@ void jph_decode_four_quad16_avx2(uint32_t *row0, uint32_t *row1,
         w0 = _mm256_slli_epi16(ms_vec, 15);
         ms_vec = _mm256_or_si256(ms_vec, ones);
         tvn = _mm256_andnot_si256(insig, ms_vec);
-        _mm256_storeu_si256((__m256i *)vn_lane, tvn);
+        jph_store256(vn_lane, tvn);
 
         ms_vec = _mm256_add_epi16(ms_vec, twos);
         ms_vec = _mm256_slli_epi16(ms_vec, (int)p16 - 1);
@@ -1063,8 +1179,8 @@ void jph_decode_four_quad16_avx2(uint32_t *row0, uint32_t *row1,
                                   0x0706, -1, 0x0302, -1,
                                   0x0F0E, -1, 0x0B0A, -1,
                                   0x0706, -1, 0x0302, -1));
-        _mm256_storeu_si256((__m256i *)row0, r0);
-        _mm256_storeu_si256((__m256i *)row1, r1);
+        jph_store256(row0, r0);
+        jph_store256(row1, r1);
     }
 
     bottom_vn[0] = vn_lane[1];
@@ -1080,15 +1196,14 @@ void jph_decode_four_quad16_avx2(uint32_t *row0, uint32_t *row1,
 /* Same four-quad kernel, but using OpenJPH's rolling forward MagSgn reader to
  * avoid pre-unstuffing the cleanup bitstream into a separate random-access
  * buffer. */
-EXR_TARGET("avx2")
-void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
-                                      uint16_t bottom_vn[8],
-                                      const uint16_t *inf_uq,
-                                      const uint32_t u_q[4],
+void jph_decode_four_quad16_frwd_avx2(uint32_t *__counted_by(8) row0, uint32_t *__counted_by(8) row1,
+                                      uint16_t *__counted_by(8) bottom_vn,
+                                      const uint16_t *__counted_by(8) inf_uq,
+                                      const uint32_t *__counted_by(4) u_q,
                                       JphFrwdAvx2 *magsgn,
                                       unsigned p16) {
     __m256i row = _mm256_setzero_si256();
-    __m128i inf = _mm_loadu_si128((const __m128i *)inf_uq);
+    __m128i inf = jph_load128(inf_uq);
     __m128i Uq = _mm_setr_epi32((int)u_q[0], (int)u_q[1],
                                 (int)u_q[2], (int)u_q[3]);
     __m128i ddd = _mm_shuffle_epi8(
@@ -1205,7 +1320,7 @@ void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
         w0 = _mm256_slli_epi16(ms_vec, 15);
         ms_vec = _mm256_or_si256(ms_vec, ones);
         tvn = _mm256_andnot_si256(insig, ms_vec);
-        _mm256_storeu_si256((__m256i *)vn_lane, tvn);
+        jph_store256(vn_lane, tvn);
 
         ms_vec = _mm256_add_epi16(ms_vec, twos);
         ms_vec = _mm256_slli_epi16(ms_vec, (int)p16 - 1);
@@ -1224,8 +1339,8 @@ void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
                                   0x0706, -1, 0x0302, -1,
                                   0x0F0E, -1, 0x0B0A, -1,
                                   0x0706, -1, 0x0302, -1));
-        _mm256_storeu_si256((__m256i *)row0, r0);
-        _mm256_storeu_si256((__m256i *)row1, r1);
+        jph_store256(row0, r0);
+        jph_store256(row1, r1);
     }
 
     bottom_vn[0] = vn_lane[1];
@@ -1239,21 +1354,18 @@ void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
 }
 
 /* OpenJPH AVX2 32-bit cleanup path: two HT quads (4 columns x 2 rows). */
-EXR_TARGET("avx2")
-void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
-                                     uint32_t bottom_vn[4],
-                                     const uint16_t *inf_uq,
-                                     const uint32_t u_q[2],
+void jph_decode_two_quad32_frwd_avx2(uint32_t *__counted_by(4) row0, uint32_t *__counted_by(4) row1,
+                                     uint32_t *__counted_by(4) bottom_vn,
+                                     const uint16_t *__counted_by(4) inf_uq,
+                                     const uint32_t *__counted_by(2) u_q,
                                      JphFrwdAvx2 *magsgn, unsigned p) {
     __m256i row = _mm256_setzero_si256();
     const __m256i quad_dup = _mm256_setr_epi32(0, 0, 0, 0,
                                                 1, 1, 1, 1);
     __m256i inf = _mm256_permutevar8x32_epi32(
-        _mm256_castsi128_si256(_mm_loadl_epi64(
-            (const __m128i *)(const void *)inf_uq)), quad_dup);
+        _mm256_castsi128_si256(jph_load64(inf_uq)), quad_dup);
     __m256i Uq = _mm256_permutevar8x32_epi32(
-        _mm256_castsi128_si256(_mm_loadl_epi64(
-            (const __m128i *)(const void *)u_q)), quad_dup);
+        _mm256_castsi128_si256(jph_load64(u_q)), quad_dup);
     __m256i flags = _mm256_and_si256(
         inf, _mm256_set_epi32(0x8880, 0x4440, 0x2220, 0x1110,
                               0x8880, 0x4440, 0x2220, 0x1110));
@@ -1337,7 +1449,7 @@ void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
         {
             __m256i vn = _mm256_permutevar8x32_epi32(
                 tvn, _mm256_setr_epi32(1, 3, 5, 7, 1, 3, 5, 7));
-            _mm_storeu_si128((__m128i *)bottom_vn,
+            jph_store128(bottom_vn,
                              _mm256_castsi256_si128(vn));
         }
 
@@ -1346,16 +1458,16 @@ void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
         ms_vec = _mm256_or_si256(ms_vec, w0);
         row = _mm256_andnot_si256(insig, ms_vec);
     } else {
-        _mm_storeu_si128((__m128i *)bottom_vn, _mm_setzero_si128());
+        jph_store128(bottom_vn, _mm_setzero_si128());
     }
 
     row = _mm256_permutevar8x32_epi32(
         row, _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7));
-    _mm_storeu_si128((__m128i *)row0, _mm256_castsi256_si128(row));
-    _mm_storeu_si128((__m128i *)row1, _mm256_extracti128_si256(row, 1));
+    jph_store128(row0, _mm256_castsi256_si128(row));
+    jph_store128(row1, _mm256_extracti128_si256(row, 1));
 }
 
-static inline uint32_t jph_sigprop_fetch32(const uint64_t *bits,
+static inline uint32_t jph_sigprop_fetch32(const uint64_t *__counted_by(real_bits / 64u + 2u) bits,
                                            uint64_t real_bits,
                                            uint64_t cursor) {
     uint64_t v;
@@ -1364,8 +1476,8 @@ static inline uint32_t jph_sigprop_fetch32(const uint64_t *bits,
     if (cursor >= real_bits) return 0u;
     off = (uint32_t)(cursor & 63u);
     v = bits[cursor >> 6u] >> off;
-    if (off) v |= bits[(cursor >> 6u) + 1u] << (64u - off);
     avail = real_bits - cursor;
+    if (off && avail > 64u - off) v |= bits[(cursor >> 6u) + 1u] << (64u - off);
     if (avail < 32u) v &= (UINT64_C(1) << avail) - 1u;
     return (uint32_t)v;
 }
@@ -1373,11 +1485,10 @@ static inline uint32_t jph_sigprop_fetch32(const uint64_t *bits,
 /* AVX2 significance-propagation update for one 4x4 quad group. The candidate
  * discovery order and bit consumption are intentionally the same as the
  * scalar loop in exr_jph.c; only the sign/sample placement is vectorized. */
-EXR_TARGET("avx2")
-void jph_sigprop_quad_avx2(uint32_t *dpp, uint32_t sstr,
-                           uint16_t *prev_sig, const uint16_t *cur_sig,
+void jph_sigprop_quad_avx2(uint32_t *__counted_by(3u * sstr + 4u) dpp, uint32_t sstr,
+                           uint16_t *__counted_by(2) prev_sig, const uint16_t *__counted_by(mstr + 2u) cur_sig,
                            uint32_t mstr, uint32_t prev, uint32_t pattern,
-                           const uint64_t *bits, uint64_t real_bits,
+                           const uint64_t *__counted_by(real_bits / 64u + 2u) bits, uint64_t real_bits,
                            uint64_t *cursor, unsigned p,
                            uint32_t *out_prev) {
     uint32_t ps = (uint32_t)prev_sig[0] | ((uint32_t)prev_sig[1] << 16u);
@@ -1468,14 +1579,14 @@ void jph_sigprop_quad_avx2(uint32_t *dpp, uint32_t sstr,
             v = _mm_shuffle_epi8(cwd_vec, ex_sum);
 
             for (int c = 0; c < 4; ++c) {
-                __m128i old = _mm_loadu_si128((const __m128i *)dpp);
+                uint32_t *row = dpp + (size_t)c * sstr;
+                __m128i old = jph_load128(row);
                 __m128i active = _mm_shuffle_epi8(new_sig_vec, sample_mask);
                 __m128i sign = _mm_shuffle_epi8(v, sample_mask);
                 sign = _mm_or_si128(_mm_slli_epi32(sign, 31), val);
                 active = _mm_cmpeq_epi32(active, _mm_set1_epi32(0xff));
                 old = _mm_or_si128(old, _mm_and_si128(sign, active));
-                _mm_storeu_si128((__m128i *)dpp, old);
-                dpp += sstr;
+                jph_store128(row, old);
                 sample_mask = _mm_add_epi32(sample_mask, _mm_set1_epi32(1));
             }
         }
@@ -1497,10 +1608,9 @@ void jph_sigprop_quad_avx2(uint32_t *dpp, uint32_t sstr,
  * then predict (high) and update (low) with floor-div-by-2^s == arithmetic
  * shift. Output low[]/high[] are separate contiguous arrays (no scatter).
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-exr_result jph_forward_53_i64_avx2(const int64_t *src, size_t n, int64_t *low,
-                                   size_t low_count, int64_t *high,
-                                   size_t high_count, int64_t *ev, int64_t *od) {
+exr_result jph_forward_53_i64_avx2(const int64_t *__counted_by(n) src, size_t n, int64_t *__counted_by(low_count) low,
+                                   size_t low_count, int64_t *__counted_by(high_count) high,
+                                   size_t high_count, int64_t *__counted_by(low_count) ev, int64_t *__counted_by(high_count) od) {
     size_t nl = (n + 1u) / 2u, nh = n / 2u, i;
     __m256i two = _mm256_set1_epi64x(2);
 
@@ -1513,11 +1623,11 @@ exr_result jph_forward_53_i64_avx2(const int64_t *src, size_t n, int64_t *low,
     /* predict: high[i] = od[i] - floor((ev[i] + ev[i+1]) / 2) */
     i = 0;
     for (; i + 4 <= nh && i + 4 < nl; i += 4) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1));
-        __m256i o = _mm256_loadu_si256((const __m256i *)(od + i));
+        __m256i e0 = jph_load256((ev + i));
+        __m256i e1 = jph_load256((ev + i + 1));
+        __m256i o = jph_load256((od + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
-        _mm256_storeu_si256((__m256i *)(high + i), _mm256_sub_epi64(o, q));
+        jph_store256((high + i), _mm256_sub_epi64(o, q));
     }
     for (; i < nh; ++i) {
         int64_t e0 = ev[i];
@@ -1533,11 +1643,11 @@ exr_result jph_forward_53_i64_avx2(const int64_t *src, size_t n, int64_t *low,
     low[0] = ev[0] + jph_sra64_ref((int64_t)high[0] + (int64_t)high[0] + 2, 2);
     i = 1;
     for (; i + 4 <= nh; i += 4) {
-        __m256i hl = _mm256_loadu_si256((const __m256i *)(high + i - 1));
-        __m256i hr = _mm256_loadu_si256((const __m256i *)(high + i));
-        __m256i ee = _mm256_loadu_si256((const __m256i *)(ev + i));
+        __m256i hl = jph_load256((high + i - 1));
+        __m256i hr = jph_load256((high + i));
+        __m256i ee = jph_load256((ev + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(hl, hr), two), 2);
-        _mm256_storeu_si256((__m256i *)(low + i), _mm256_add_epi64(ee, q));
+        jph_store256((low + i), _mm256_add_epi64(ee, q));
     }
     for (; i < nl; ++i) {
         int64_t dl = high[i - 1];
@@ -1554,11 +1664,10 @@ exr_result jph_forward_53_i64_avx2(const int64_t *src, size_t n, int64_t *low,
  * high-rows. Columns are the SIMD axis: each lifting step is a contiguous 4-lane
  * int64 vector op over the row -- no gather/scatter. data and temp are distinct.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
 EXR_NO_SANITIZE_SIO
-exr_result jph_forward_53_vert_i64_avx2(const int64_t *data, size_t width,
+exr_result jph_forward_53_vert_i64_avx2(const int64_t *__counted_by(width * (lh + hh)) data, size_t width,
                                         size_t rw, size_t lh, size_t hh,
-                                        int64_t *temp) {
+                                        int64_t *__counted_by(rw * (lh + hh)) temp) {
     size_t i, c;
     __m256i two = _mm256_set1_epi64x(2);
 
@@ -1569,11 +1678,11 @@ exr_result jph_forward_53_vert_i64_avx2(const int64_t *data, size_t width,
         const int64_t *od = data + (2u * i + 1u) * width;
         int64_t *hd = temp + (lh + i) * rw;
         for (c = 0u; c + 4u <= rw; c += 4u) {
-            __m256i a = _mm256_loadu_si256((const __m256i *)(e0 + c));
-            __m256i b = _mm256_loadu_si256((const __m256i *)(e1 + c));
-            __m256i o = _mm256_loadu_si256((const __m256i *)(od + c));
+            __m256i a = jph_load256((e0 + c));
+            __m256i b = jph_load256((e1 + c));
+            __m256i o = jph_load256((od + c));
             __m256i q = jph_sra64x4(_mm256_add_epi64(a, b), 1);
-            _mm256_storeu_si256((__m256i *)(hd + c), _mm256_sub_epi64(o, q));
+            jph_store256((hd + c), _mm256_sub_epi64(o, q));
         }
         for (; c < rw; ++c)
             hd[c] = od[c] - jph_sra64_ref(e0[c] + e1[c], 1);
@@ -1591,12 +1700,12 @@ exr_result jph_forward_53_vert_i64_avx2(const int64_t *data, size_t width,
             const int64_t *hl = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
             const int64_t *hr = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
             for (c = 0u; c + 4u <= rw; c += 4u) {
-                __m256i a = _mm256_loadu_si256((const __m256i *)(e0 + c));
-                __m256i l = _mm256_loadu_si256((const __m256i *)(hl + c));
-                __m256i r = _mm256_loadu_si256((const __m256i *)(hr + c));
+                __m256i a = jph_load256((e0 + c));
+                __m256i l = jph_load256((hl + c));
+                __m256i r = jph_load256((hr + c));
                 __m256i q =
                     jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(l, r), two), 2);
-                _mm256_storeu_si256((__m256i *)(ld + c), _mm256_add_epi64(a, q));
+                jph_store256((ld + c), _mm256_add_epi64(a, q));
             }
             for (; c < rw; ++c)
                 ld[c] = e0[c] + jph_sra64_ref(hl[c] + hr[c] + 2, 2);
@@ -1611,10 +1720,9 @@ exr_result jph_forward_53_vert_i64_avx2(const int64_t *data, size_t width,
  * then predict (high) and update (low) with floor-div-by-2^s. Outputs int32
  * low/high. ev/od scratch must be >= ceil(n/2) int64 each.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
-                                    size_t low_count, int32_t *high,
-                                    size_t high_count, int64_t *ev, int64_t *od) {
+exr_result jph_forward_53_i32_avx2(const int32_t *__counted_by(n) src, size_t n, int32_t *__counted_by(low_count) low,
+                                    size_t low_count, int32_t *__counted_by(high_count) high,
+                                    size_t high_count, int64_t *__counted_by(low_count) ev, int64_t *__counted_by(high_count) od) {
     size_t nl = (n + 1u) / 2u, nh = n / 2u, i;
     __m256i two = _mm256_set1_epi64x(2);
 
@@ -1626,17 +1734,17 @@ exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
      * Load 8 int32, permute even lanes (0,2,4,6) to ev and odd (1,3,5,7) to od,
      * then sign-extend to int64. */
     for (i = 0; i + 4 <= nl; i += 4) {
-        __m256i v = _mm256_loadu_si256((const __m256i *)(src + 2u * i));
+        __m256i v = jph_load256((src + 2u * i));
         __m128i ev32 = _mm256_castsi256_si128(
             _mm256_permutevar8x32_epi32(v,
                 _mm256_setr_epi32(0, 2, 4, 6, 0, 0, 0, 0)));
-        _mm256_storeu_si256((__m256i *)(ev + i),
+        jph_store256((ev + i),
             _mm256_cvtepi32_epi64(ev32));
         if (i < nh) {
             __m128i od32 = _mm256_castsi256_si128(
                 _mm256_permutevar8x32_epi32(v,
                     _mm256_setr_epi32(1, 3, 5, 7, 0, 0, 0, 0)));
-            _mm256_storeu_si256((__m256i *)(od + i),
+            jph_store256((od + i),
                 _mm256_cvtepi32_epi64(od32));
         }
     }
@@ -1648,14 +1756,14 @@ exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
     /* predict: high[i] = od[i] - floor((ev[i] + ev[i+1]) / 2) */
     i = 0;
     for (; i + 4 <= nh && i + 4 < nl; i += 4) {
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(ev + i));
-        __m256i e1 = _mm256_loadu_si256((const __m256i *)(ev + i + 1));
-        __m256i o = _mm256_loadu_si256((const __m256i *)(od + i));
+        __m256i e0 = jph_load256((ev + i));
+        __m256i e1 = jph_load256((ev + i + 1));
+        __m256i o = jph_load256((od + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(e0, e1), 1);
         __m256i hv = _mm256_sub_epi64(o, q);
         /* narrow int64 -> int32 and store */
         __m128i hv32 = jph_narrow_i64x4(hv);
-        _mm_storeu_si128((__m128i *)(high + i), hv32);
+        jph_store128((high + i), hv32);
     }
     for (; i < nh; ++i) {
         int64_t e0 = ev[i];
@@ -1671,13 +1779,13 @@ exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
     low[0] = (int32_t)(ev[0] + jph_sra64_ref((int64_t)high[0] + (int64_t)high[0] + 2, 2));
     i = 1;
     for (; i + 4 <= nh; i += 4) {
-        __m256i hl = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(high + i - 1)));
-        __m256i hr = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(high + i)));
-        __m256i ee = _mm256_loadu_si256((const __m256i *)(ev + i));
+        __m256i hl = _mm256_cvtepi32_epi64(jph_load128((high + i - 1)));
+        __m256i hr = _mm256_cvtepi32_epi64(jph_load128((high + i)));
+        __m256i ee = jph_load256((ev + i));
         __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(hl, hr), two), 2);
         __m256i lv = _mm256_add_epi64(ee, q);
         __m128i lv32 = jph_narrow_i64x4(lv);
-        _mm_storeu_si128((__m128i *)(low + i), lv32);
+        jph_store128((low + i), lv32);
     }
     for (; i < nl; ++i) {
         int64_t dl = (int64_t)high[i - 1];
@@ -1695,10 +1803,9 @@ exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
  * int32 data from even/odd rows and computes in int64, storing int32 results.
  * data and temp are distinct buffers.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
+exr_result jph_forward_53_vert_i32_avx2(const int32_t *__counted_by(width * (lh + hh)) data, size_t width,
                                         size_t rw, size_t lh, size_t hh,
-                                        int32_t *temp) {
+                                        int32_t *__counted_by(rw * (lh + hh)) temp) {
     size_t i, c;
     __m256i two = _mm256_set1_epi64x(2);
 
@@ -1709,22 +1816,22 @@ exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
         const int32_t *od = data + (2u * i + 1u) * width;
         int32_t *hd = temp + (lh + i) * rw;
         for (c = 0u; c + 8u <= rw; c += 8u) {
-            __m256i a = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e0 + c)));
-            __m256i b = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e1 + c)));
-            __m256i o = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(od + c)));
+            __m256i a = _mm256_cvtepi32_epi64(jph_load128((e0 + c)));
+            __m256i b = _mm256_cvtepi32_epi64(jph_load128((e1 + c)));
+            __m256i o = _mm256_cvtepi32_epi64(jph_load128((od + c)));
             __m256i q = jph_sra64x4(_mm256_add_epi64(a, b), 1);
             __m256i hv = _mm256_sub_epi64(o, q);
             /* narrow first 4 -> store, then next 4 */
             __m128i lo32 = jph_narrow_i64x4(hv);
             /* second 4-wide int64 */
-            __m256i a2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e0 + c + 4)));
-            __m256i b2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e1 + c + 4)));
-            __m256i o2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(od + c + 4)));
+            __m256i a2 = _mm256_cvtepi32_epi64(jph_load128((e0 + c + 4)));
+            __m256i b2 = _mm256_cvtepi32_epi64(jph_load128((e1 + c + 4)));
+            __m256i o2 = _mm256_cvtepi32_epi64(jph_load128((od + c + 4)));
             __m256i q2 = jph_sra64x4(_mm256_add_epi64(a2, b2), 1);
             __m256i hv2 = _mm256_sub_epi64(o2, q2);
             __m128i hi32 = jph_narrow_i64x4(hv2);
-            _mm_storeu_si128((__m128i *)(hd + c), lo32);
-            _mm_storeu_si128((__m128i *)(hd + c + 4), hi32);
+            jph_store128((hd + c), lo32);
+            jph_store128((hd + c + 4), hi32);
         }
         for (; c < rw; ++c)
             hd[c] = (int32_t)((int64_t)od[c] -
@@ -1743,21 +1850,21 @@ exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
             const int32_t *hl = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
             const int32_t *hr = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
             for (c = 0u; c + 8u <= rw; c += 8u) {
-                __m256i a = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e0 + c)));
-                __m256i l = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(hl + c)));
-                __m256i r = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(hr + c)));
+                __m256i a = _mm256_cvtepi32_epi64(jph_load128((e0 + c)));
+                __m256i l = _mm256_cvtepi32_epi64(jph_load128((hl + c)));
+                __m256i r = _mm256_cvtepi32_epi64(jph_load128((hr + c)));
                 __m256i q = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(l, r), two), 2);
                 __m256i lv = _mm256_add_epi64(a, q);
                 __m128i lo32 = jph_narrow_i64x4(lv);
                 /* second 4-wide */
-                __m256i a2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(e0 + c + 4)));
-                __m256i l2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(hl + c + 4)));
-                __m256i r2 = _mm256_cvtepi32_epi64(_mm_loadu_si128((const __m128i *)(hr + c + 4)));
+                __m256i a2 = _mm256_cvtepi32_epi64(jph_load128((e0 + c + 4)));
+                __m256i l2 = _mm256_cvtepi32_epi64(jph_load128((hl + c + 4)));
+                __m256i r2 = _mm256_cvtepi32_epi64(jph_load128((hr + c + 4)));
                 __m256i q2 = jph_sra64x4(_mm256_add_epi64(_mm256_add_epi64(l2, r2), two), 2);
                 __m256i lv2 = _mm256_add_epi64(a2, q2);
                 __m128i hi32 = jph_narrow_i64x4(lv2);
-                _mm_storeu_si128((__m128i *)(ld + c), lo32);
-                _mm_storeu_si128((__m128i *)(ld + c + 4), hi32);
+                jph_store128((ld + c), lo32);
+                jph_store128((ld + c + 4), hi32);
             }
             for (; c < rw; ++c)
                 ld[c] = (int32_t)((int64_t)e0[c] +
@@ -1781,10 +1888,9 @@ exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
  * (= (x,y),(x,y+1),(x+1,y),(x+1,y+1)), compute rho/e_q/s/e_qmax/max_val. The
  * int64- and int32-reading entry points below differ only in how they load and
  * assemble `samples`. */
-EXR_TARGET("sse2")
 static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
                                            uint32_t p, int *rho, int *e_qmax,
-                                           int e_q[4], uint64_t s[4],
+                                           int *__counted_by(4) e_q, uint64_t *__counted_by(4) s,
                                            uint64_t *max_val) {
     __m128i sign_mask, abs_v;
     __m128i sign32, shifted, t_val, val, val_m1, is_nz;
@@ -1800,7 +1906,7 @@ static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
     /* Track max absolute value (scalar extraction after SIMD compute) */
     sign_mask = _mm_srai_epi32(samples, 31);
     abs_v = _mm_sub_epi32(_mm_xor_si128(samples, sign_mask), sign_mask);
-    _mm_storeu_si128((__m128i *)s_tmp, abs_v);
+    jph_store128(s_tmp, abs_v);
     if (max_val) {
         abs_scalar = (uint64_t)s_tmp[0];
         if (abs_scalar > *max_val) *max_val = abs_scalar;
@@ -1835,7 +1941,7 @@ static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
     eq_simd = _mm_and_si128(eq_simd, is_nz);
 
     /* Store e_q[0..3] */
-    _mm_storeu_si128((__m128i *)e_q, eq_simd);
+    jph_store128(e_q, eq_simd);
 
     /* Compute s values:  s = (val - 2) + (t >> 31) */
     {
@@ -1849,7 +1955,7 @@ static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
     /* Zero s for insignificant lanes (val==0), matching the scalar prepare
      * (which sets s=0 when val==0). */
     s_val_simd = _mm_and_si128(s_val_simd, is_nz);
-    _mm_storeu_si128((__m128i *)s_tmp, s_val_simd);
+    jph_store128(s_tmp, s_val_simd);
     for (i = 0; i < 4; ++i) s[i] = (uint64_t)s_tmp[i];
 
     /* Build rho bits: OR the per-sample bit flags (1,2,4,8) where not zero */
@@ -1879,17 +1985,16 @@ static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
 }
 
 /* int64-plane entry: low 32 bits of each int64 element are the int32 sample. */
-EXR_TARGET("sse2")
-void jph_encode_prepare_quad_i32_sse2(const int64_t *plane_data,
+void jph_encode_prepare_quad_i32_sse2(const int64_t *__counted_by(((size_t)y0 + y + 1u) * stride + (size_t)x0 + x + 2u) plane_data,
                                        uint32_t stride, uint32_t x0,
                                        uint32_t y0, uint32_t x, uint32_t y,
                                        uint32_t shift, uint32_t p,
-                                       int *rho, int *e_qmax, int e_q[4],
-                                       uint64_t s[4], uint64_t *max_val) {
+                                       int *rho, int *e_qmax, int *__counted_by(4) e_q,
+                                       uint64_t *__counted_by(4) s, uint64_t *max_val) {
     __m128i row0, row1, r0_lo, r1_lo, combined, samples;
     /* Load 2 int64 each from rows y and y+1, extract low 32 bits */
-    row0 = _mm_loadu_si128((const __m128i *)(plane_data + (y0 + y) * stride + (x0 + x)));
-    row1 = _mm_loadu_si128((const __m128i *)(plane_data + (y0 + y + 1u) * stride + (x0 + x)));
+    row0 = jph_load128((plane_data + ((size_t)y0 + y) * stride + ((size_t)x0 + x)));
+    row1 = jph_load128((plane_data + ((size_t)y0 + y + 1u) * stride + ((size_t)x0 + x)));
     /* Gather the low 32 bits (the int32 sample) of each int64 into the low
      * lanes: _MM_SHUFFLE(2,0,2,0) -> lane0=row[0], lane1=row[2] = [s0,s2,..]. */
     r0_lo = _mm_shuffle_epi32(row0, _MM_SHUFFLE(2, 0, 2, 0));
@@ -1901,17 +2006,16 @@ void jph_encode_prepare_quad_i32_sse2(const int64_t *plane_data,
 
 /* int32-plane entry (all-HALF native path): each element is the int32 sample.
  * Loads 2 int32 from row y and 2 from row y+1, interleaving to [s0,s1,s2,s3]. */
-EXR_TARGET("sse2")
-void jph_encode_prepare_quad_from32_sse2(const int32_t *plane_data,
+void jph_encode_prepare_quad_from32_sse2(const int32_t *__counted_by(((size_t)y0 + y + 1u) * stride + (size_t)x0 + x + 2u) plane_data,
                                           uint32_t stride, uint32_t x0,
                                           uint32_t y0, uint32_t x, uint32_t y,
                                           uint32_t shift, uint32_t p,
-                                          int *rho, int *e_qmax, int e_q[4],
-                                          uint64_t s[4], uint64_t *max_val) {
+                                          int *rho, int *e_qmax, int *__counted_by(4) e_q,
+                                          uint64_t *__counted_by(4) s, uint64_t *max_val) {
     __m128i r0, r1, samples;
     /* r0 = [(x,y),(x+1,y)], r1 = [(x,y+1),(x+1,y+1)] in the low 64 bits */
-    r0 = _mm_loadl_epi64((const __m128i *)(plane_data + (y0 + y) * stride + (x0 + x)));
-    r1 = _mm_loadl_epi64((const __m128i *)(plane_data + (y0 + y + 1u) * stride + (x0 + x)));
+    r0 = jph_load64((plane_data + ((size_t)y0 + y) * stride + ((size_t)x0 + x)));
+    r1 = jph_load64((plane_data + ((size_t)y0 + y + 1u) * stride + ((size_t)x0 + x)));
     /* unpacklo_epi32 -> [(x,y),(x,y+1),(x+1,y),(x+1,y+1)] = [s0,s1,s2,s3] */
     samples = _mm_unpacklo_epi32(r0, r1);
     jph_prep_quad_body_sse2(samples, shift, p, rho, e_qmax, e_q, s, max_val);
@@ -1936,11 +2040,10 @@ void jph_encode_prepare_quad_from32_sse2(const int32_t *plane_data,
  * and folds the maximum |coefficient| into *max_val. Sample order within a quad
  * is [s0,s1,s2,s3] = (col,row),(col,row+1),(col+1,row),(col+1,row+1).
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
+void jph_enc_proc_pixel_8q_avx2(const int32_t *__counted_by(16 + 16 * contiguous) row0, const int32_t *__counted_by(16) row1,
                                 int contiguous, uint32_t shift, uint32_t p,
-                                int32_t eq[32], int32_t sarr[32],
-                                int32_t rho8[8], int32_t eqmax8[8],
+                                int32_t *__counted_by(32) eq, int32_t *__counted_by(32) sarr,
+                                int32_t *__counted_by(8) rho8, int32_t *__counted_by(8) eqmax8,
                                 uint64_t *max_val) {
     const __m256i zero = _mm256_setzero_si256();
     const __m256i one = _mm256_set1_epi32(1);
@@ -1951,14 +2054,14 @@ void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
 
     /* src[0]=row0 cols0-7, src[1]=row1 cols0-7, src[2]=row0 cols8-15,
      * src[3]=row1 cols8-15 (matches OpenJPH proc_pixel src_vec layout). */
-    src[0] = _mm256_loadu_si256((const __m256i *)(row0 + 0));
-    src[2] = _mm256_loadu_si256((const __m256i *)(row0 + 8));
+    src[0] = jph_load256((row0 + 0));
+    src[2] = jph_load256((row0 + 8));
     if (contiguous) {
-        src[1] = _mm256_loadu_si256((const __m256i *)(row0 + 16));
-        src[3] = _mm256_loadu_si256((const __m256i *)(row0 + 24));
+        src[1] = jph_load256((row0 + 16));
+        src[3] = jph_load256((row0 + 24));
     } else {
-        src[1] = _mm256_loadu_si256((const __m256i *)(row1 + 0));
-        src[3] = _mm256_loadu_si256((const __m256i *)(row1 + 8));
+        src[1] = jph_load256((row1 + 0));
+        src[3] = jph_load256((row1 + 8));
     }
 
     for (i = 0; i < 4; ++i) {
@@ -1994,15 +2097,15 @@ void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
         for (i = 0; i < 2; ++i) {
             t1 = _mm256_permutevar8x32_epi32(_eq[0 + i], idx);
             t2 = _mm256_permutevar8x32_epi32(_eq[2 + i], idx);
-            _mm256_storeu_si256((__m256i *)(eq + (0 + i) * 8),
+            jph_store256((eq + (0 + i) * 8),
                                 _mm256_permute2x128_si256(t1, t2, 0x20));
-            _mm256_storeu_si256((__m256i *)(eq + (2 + i) * 8),
+            jph_store256((eq + (2 + i) * 8),
                                 _mm256_permute2x128_si256(t1, t2, 0x31));
             t1 = _mm256_permutevar8x32_epi32(_s[0 + i], idx);
             t2 = _mm256_permutevar8x32_epi32(_s[2 + i], idx);
-            _mm256_storeu_si256((__m256i *)(sarr + (0 + i) * 8),
+            jph_store256((sarr + (0 + i) * 8),
                                 _mm256_permute2x128_si256(t1, t2, 0x20));
-            _mm256_storeu_si256((__m256i *)(sarr + (2 + i) * 8),
+            jph_store256((sarr + (2 + i) * 8),
                                 _mm256_permute2x128_si256(t1, t2, 0x31));
             t1 = _mm256_permutevar8x32_epi32(_rho[0 + i], idx);
             t2 = _mm256_permutevar8x32_epi32(_rho[2 + i], idx);
@@ -2017,12 +2120,12 @@ void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
             _mm256_or_si256(_rho[0], _mm256_slli_epi32(_rho[1], 1)),
             _mm256_or_si256(_mm256_slli_epi32(_rho[2], 2),
                             _mm256_slli_epi32(_rho[3], 3)));
-        __m256i em = _mm256_loadu_si256((const __m256i *)(eq + 0));
-        em = _mm256_max_epi32(em, _mm256_loadu_si256((const __m256i *)(eq + 8)));
-        em = _mm256_max_epi32(em, _mm256_loadu_si256((const __m256i *)(eq + 16)));
-        em = _mm256_max_epi32(em, _mm256_loadu_si256((const __m256i *)(eq + 24)));
-        _mm256_storeu_si256((__m256i *)rho8, r);
-        _mm256_storeu_si256((__m256i *)eqmax8, em);
+        __m256i em = jph_load256((eq + 0));
+        em = _mm256_max_epi32(em, jph_load256((eq + 8)));
+        em = _mm256_max_epi32(em, jph_load256((eq + 16)));
+        em = _mm256_max_epi32(em, jph_load256((eq + 24)));
+        jph_store256(rho8, r);
+        jph_store256(eqmax8, em);
     }
 
     /* Fold horizontal max of |coefficient| into *max_val. */
@@ -2054,20 +2157,19 @@ void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
  * Bit-identical to the scalar bookkeeping. e_line/cx_line must be zero-init at
  * codeblock start and sized for n_vec*8 + a few slack lanes.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("avx2")
-void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
-                             const int32_t rho8[8], const int32_t eqmax8[8],
-                             int32_t *e_line, int32_t *cx_line, uint32_t xv,
+void jph_enc_context_8q_avx2(int initial, const int32_t *__counted_by(32) eq,
+                             const int32_t *__counted_by(8) rho8, const int32_t *__counted_by(8) eqmax8,
+                             int32_t *__counted_by(528) e_line, int32_t *__counted_by(528) cx_line, uint32_t xv,
                              int *prev_cq, int *prev_e, int *prev_cx,
-                             int32_t cq8[8], int32_t eps8[8], int32_t uq8[8],
-                             int32_t Uq8[8]) {
+                             int32_t *__counted_by(8) cq8, int32_t *__counted_by(8) eps8, int32_t *__counted_by(8) uq8,
+                             int32_t *__counted_by(8) Uq8) {
     const __m256i zero = _mm256_setzero_si256();
     const __m256i one = _mm256_set1_epi32(1);
     const __m256i left_shift = _mm256_set_epi32(6, 5, 4, 3, 2, 1, 0, 7);
-    __m256i rho = _mm256_loadu_si256((const __m256i *)rho8);
-    __m256i eqmax = _mm256_loadu_si256((const __m256i *)eqmax8);
-    __m256i e1 = _mm256_loadu_si256((const __m256i *)(eq + 8));   /* sample 1 */
-    __m256i e3 = _mm256_loadu_si256((const __m256i *)(eq + 24));  /* sample 3 */
+    __m256i rho = jph_load256(rho8);
+    __m256i eqmax = jph_load256(eqmax8);
+    __m256i e1 = jph_load256((eq + 8));   /* sample 1 */
+    __m256i e3 = jph_load256((eq + 24));  /* sample 3 */
     __m256i kappa, Uq, uq, tmp;
 
     /* kappa: 1 in the initial row; else (rho not a single bit) ? max(max_e,1):1,
@@ -2075,8 +2177,8 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
     if (initial) {
         kappa = one;
     } else {
-        __m256i v0 = _mm256_loadu_si256((const __m256i *)(e_line + xv * 8));
-        __m256i v1 = _mm256_loadu_si256((const __m256i *)(e_line + xv * 8 + 1));
+        __m256i v0 = jph_load256((e_line + xv * 8));
+        __m256i v1 = jph_load256((e_line + xv * 8 + 1));
         __m256i maxe = _mm256_sub_epi32(_mm256_max_epi32(v0, v1), one);
         __m256i t = _mm256_and_si256(rho, _mm256_sub_epi32(rho, one));
         __m256i ispow2 = _mm256_cmpeq_epi32(t, zero);
@@ -2090,8 +2192,8 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
     /* eps = (u_q>0) ? OR_k (e_q[k]==e_qmax)<<k : 0 */
     {
         __m256i uqmask = _mm256_cmpgt_epi32(uq, zero);
-        __m256i e0 = _mm256_loadu_si256((const __m256i *)(eq + 0));
-        __m256i e2 = _mm256_loadu_si256((const __m256i *)(eq + 16));
+        __m256i e0 = jph_load256((eq + 0));
+        __m256i e2 = jph_load256((eq + 16));
         __m256i eps = _mm256_srli_epi32(_mm256_cmpeq_epi32(e0, eqmax), 31);
         eps = _mm256_or_si256(eps, _mm256_slli_epi32(
             _mm256_srli_epi32(_mm256_cmpeq_epi32(e1, eqmax), 31), 1));
@@ -2100,7 +2202,7 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
         eps = _mm256_or_si256(eps, _mm256_slli_epi32(
             _mm256_srli_epi32(_mm256_cmpeq_epi32(e3, eqmax), 31), 3));
         eps = _mm256_and_si256(eps, uqmask);
-        _mm256_storeu_si256((__m256i *)eps8, eps);
+        jph_store256(eps8, eps);
     }
 
     /* c_q: initial -> (rho>>1)|(rho&1) of the previous quad; main -> proc_cq2.
@@ -2110,8 +2212,8 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
         tmp = _mm256_or_si256(_mm256_srli_epi32(rho, 1),
                               _mm256_and_si256(rho, one));
     } else {
-        __m256i c1 = _mm256_loadu_si256((const __m256i *)(cx_line + xv * 8 + 1));
-        __m256i c2 = _mm256_loadu_si256((const __m256i *)(cx_line + xv * 8 + 2));
+        __m256i c1 = jph_load256((cx_line + xv * 8 + 1));
+        __m256i c2 = jph_load256((cx_line + xv * 8 + 2));
         __m256i base = _mm256_add_epi32(c1, _mm256_slli_epi32(c2, 2));
         __m256i rt = _mm256_or_si256(
             _mm256_srli_epi32(_mm256_and_si256(rho, _mm256_set1_epi32(4)), 1),
@@ -2122,7 +2224,7 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
         __m256i cq = _mm256_permutevar8x32_epi32(tmp, left_shift);
         cq = _mm256_insert_epi32(cq, *prev_cq, 0);
         *prev_cq = _mm256_extract_epi32(tmp, 7);
-        _mm256_storeu_si256((__m256i *)cq8, cq);
+        jph_store256(cq8, cq);
     }
 
     /* update_lep: e_line[P] = max(e_q1[q], e_q3[q-1]); carry prev_e = e_q3[7]. */
@@ -2130,7 +2232,7 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
         __m256i e3s = _mm256_permutevar8x32_epi32(e3, left_shift);
         e3s = _mm256_insert_epi32(e3s, *prev_e, 0);
         *prev_e = _mm256_extract_epi32(e3, 7);
-        _mm256_storeu_si256((__m256i *)(e_line + xv * 8),
+        jph_store256((e_line + xv * 8),
                             _mm256_max_epi32(e1, e3s));
     }
     /* update_lcxp: cx_line[P] = ((rho[q-1]&8)>>3) | ((rho[q]&2)>>1). */
@@ -2142,12 +2244,12 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
                                       3);
         __m256i b = _mm256_srli_epi32(_mm256_and_si256(rho, _mm256_set1_epi32(2)),
                                       1);
-        _mm256_storeu_si256((__m256i *)(cx_line + xv * 8),
+        jph_store256((cx_line + xv * 8),
                             _mm256_or_si256(a, b));
     }
 
-    _mm256_storeu_si256((__m256i *)uq8, uq);
-    _mm256_storeu_si256((__m256i *)Uq8, Uq);
+    jph_store256(uq8, uq);
+    jph_store256(Uq8, Uq);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2161,14 +2263,13 @@ void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
  * caller. Sample-major output: index [k*8 + q]. i32 path only (m_n <= kmax <= 30,
  * so the per-sample mask fits 32 bits). tuple8 holds the raw VLC table entries
  * (low 4 bits select the magnitude bits). Bit-identical to the scalar prep. */
-EXR_TARGET("avx2")
-void jph_enc_ms_prep_8q_avx2(const int32_t rho8[8], const int32_t Uq8[8],
-                             const int32_t tuple8[8], const int32_t sarr[32],
-                             int32_t m_n[32], int32_t cwd_s[32]) {
+void jph_enc_ms_prep_8q_avx2(const int32_t *__counted_by(8) rho8, const int32_t *__counted_by(8) Uq8,
+                             const int32_t *__counted_by(8) tuple8, const int32_t *__counted_by(32) sarr,
+                             int32_t *__counted_by(32) m_n, int32_t *__counted_by(32) cwd_s) {
     const __m256i one = _mm256_set1_epi32(1);
-    __m256i rho = _mm256_loadu_si256((const __m256i *)rho8);
-    __m256i Uq = _mm256_loadu_si256((const __m256i *)Uq8);
-    __m256i tuple = _mm256_loadu_si256((const __m256i *)tuple8);
+    __m256i rho = jph_load256(rho8);
+    __m256i Uq = jph_load256(Uq8);
+    __m256i tuple = jph_load256(tuple8);
     int k;
     for (k = 0; k < 4; ++k) {
         __m256i bit = _mm256_set1_epi32(1 << k);
@@ -2179,11 +2280,11 @@ void jph_enc_ms_prep_8q_avx2(const int32_t rho8[8], const int32_t Uq8[8],
         __m256i notset = _mm256_cmpeq_epi32(_mm256_and_si256(rho, bit),
                                             _mm256_setzero_si256());
         m = _mm256_andnot_si256(notset, m);     /* keep m where rho bit set */
-        _mm256_storeu_si256((__m256i *)(m_n + k * 8), m);
+        jph_store256((m_n + k * 8), m);
         /* cwd_s = s & ((1<<m) - 1); m in [0,30] so the shift is well defined. */
         __m256i mask = _mm256_sub_epi32(_mm256_sllv_epi32(one, m), one);
-        __m256i s = _mm256_loadu_si256((const __m256i *)(sarr + k * 8));
-        _mm256_storeu_si256((__m256i *)(cwd_s + k * 8),
+        __m256i s = jph_load256((sarr + k * 8));
+        jph_store256((cwd_s + k * 8),
                             _mm256_and_si256(s, mask));
     }
 }
@@ -2193,18 +2294,17 @@ void jph_enc_ms_prep_8q_avx2(const int32_t rho8[8], const int32_t Uq8[8],
  * Reads `count` little-endian uint16 half-pixel values from `src` and writes
  * int32 to `dst`. The count is rounded down to the SIMD width.
  * ------------------------------------------------------------------------- */
-EXR_TARGET("sse2")
-size_t jph_deinterleave_half_sse2(const uint8_t *src, int32_t *dst,
+size_t jph_deinterleave_half_sse2(const uint8_t *__counted_by(2 * count) src, int32_t *__counted_by(count) dst,
                                    size_t count) {
     size_t i = 0, n8 = (count / 8u) * 8u;
     __m128i raw, lo, hi;
     for (; i < n8; i += 8) {
-        raw = _mm_loadu_si128((const __m128i *)(src + i * 2u));
+        raw = jph_load128((src + i * 2u));
         lo = _mm_unpacklo_epi16(raw, raw);
-        _mm_storeu_si128((__m128i *)(dst + i),
+        jph_store128((dst + i),
                          _mm_srai_epi32(lo, 16));
         hi = _mm_unpackhi_epi16(raw, raw);
-        _mm_storeu_si128((__m128i *)(dst + i + 4),
+        jph_store128((dst + i + 4),
                          _mm_srai_epi32(hi, 16));
     }
     for (; i < count; ++i)
@@ -2213,25 +2313,24 @@ size_t jph_deinterleave_half_sse2(const uint8_t *src, int32_t *dst,
     return i;
 }
 
-EXR_TARGET("avx2")
-size_t jph_deinterleave_half_avx2(const uint8_t *src, int32_t *dst,
+size_t jph_deinterleave_half_avx2(const uint8_t *__counted_by(2 * count) src, int32_t *__counted_by(count) dst,
                                    size_t count) {
     size_t i = 0, n16 = (count / 16u) * 16u;
     __m256i raw;
     __m128i lo, hi;
     for (; i < n16; i += 16) {
-        raw = _mm256_loadu_si256((const __m256i *)(src + i * 2u));
+        raw = jph_load256((src + i * 2u));
         lo = _mm256_castsi256_si128(raw);
-        _mm_storeu_si128((__m128i *)(dst + i),
+        jph_store128((dst + i),
                          _mm_cvtepi16_epi32(lo));
         hi = _mm_srli_si128(lo, 8);
-        _mm_storeu_si128((__m128i *)(dst + i + 4),
+        jph_store128((dst + i + 4),
                          _mm_cvtepi16_epi32(hi));
         lo = _mm256_extracti128_si256(raw, 1);
-        _mm_storeu_si128((__m128i *)(dst + i + 8),
+        jph_store128((dst + i + 8),
                          _mm_cvtepi16_epi32(lo));
         hi = _mm_srli_si128(lo, 8);
-        _mm_storeu_si128((__m128i *)(dst + i + 12),
+        jph_store128((dst + i + 12),
                          _mm_cvtepi16_epi32(hi));
     }
     for (; i < count; ++i)
@@ -2258,97 +2357,92 @@ size_t jph_deinterleave_half_avx2(const uint8_t *src, int32_t *dst,
  * ------------------------------------------------------------------------- */
 #define JPH_RCT_SAFE_BITS 28
 
-EXR_TARGET("avx2")
-size_t jph_inverse_rct_i32_avx2(int32_t *c0, int32_t *c1, int32_t *c2,
+size_t jph_inverse_rct_i32_avx2(int32_t *__counted_by(count) c0, int32_t *__counted_by(count) c1, int32_t *__counted_by(count) c2,
                                 size_t count) {
     size_t i = 0, n8 = count & ~(size_t)7;
     const __m256i lim = _mm256_set1_epi32((1 << JPH_RCT_SAFE_BITS) - 1);
     for (; i < n8; i += 8) {
-        __m256i y = _mm256_loadu_si256((const __m256i *)(c0 + i));
-        __m256i db = _mm256_loadu_si256((const __m256i *)(c1 + i));
-        __m256i dr = _mm256_loadu_si256((const __m256i *)(c2 + i));
+        __m256i y = jph_load256((c0 + i));
+        __m256i db = jph_load256((c1 + i));
+        __m256i dr = jph_load256((c2 + i));
         __m256i amax = _mm256_max_epi32(_mm256_abs_epi32(y),
                        _mm256_max_epi32(_mm256_abs_epi32(db),
                                         _mm256_abs_epi32(dr)));
         if (_mm256_movemask_epi8(_mm256_cmpgt_epi32(amax, lim))) break;
         __m256i g = _mm256_sub_epi32(y, _mm256_srai_epi32(
                                             _mm256_add_epi32(db, dr), 2));
-        _mm256_storeu_si256((__m256i *)(c0 + i), _mm256_add_epi32(dr, g));
-        _mm256_storeu_si256((__m256i *)(c1 + i), g);
-        _mm256_storeu_si256((__m256i *)(c2 + i), _mm256_add_epi32(db, g));
+        jph_store256((c0 + i), _mm256_add_epi32(dr, g));
+        jph_store256((c1 + i), g);
+        jph_store256((c2 + i), _mm256_add_epi32(db, g));
     }
     return i;
 }
 
-EXR_TARGET("avx2")
-size_t jph_forward_rct_i32_avx2(int32_t *c0, int32_t *c1, int32_t *c2,
+size_t jph_forward_rct_i32_avx2(int32_t *__counted_by(count) c0, int32_t *__counted_by(count) c1, int32_t *__counted_by(count) c2,
                                 size_t count) {
     size_t i = 0, n8 = count & ~(size_t)7;
     const __m256i lim = _mm256_set1_epi32((1 << JPH_RCT_SAFE_BITS) - 1);
     for (; i < n8; i += 8) {
-        __m256i r = _mm256_loadu_si256((const __m256i *)(c0 + i));
-        __m256i g = _mm256_loadu_si256((const __m256i *)(c1 + i));
-        __m256i b = _mm256_loadu_si256((const __m256i *)(c2 + i));
+        __m256i r = jph_load256((c0 + i));
+        __m256i g = jph_load256((c1 + i));
+        __m256i b = jph_load256((c2 + i));
         __m256i amax = _mm256_max_epi32(_mm256_abs_epi32(r),
                        _mm256_max_epi32(_mm256_abs_epi32(g),
                                         _mm256_abs_epi32(b)));
         if (_mm256_movemask_epi8(_mm256_cmpgt_epi32(amax, lim))) break;
         __m256i t = _mm256_add_epi32(_mm256_add_epi32(r, b),
                                      _mm256_slli_epi32(g, 1));
-        _mm256_storeu_si256((__m256i *)(c0 + i), _mm256_srai_epi32(t, 2));
-        _mm256_storeu_si256((__m256i *)(c1 + i), _mm256_sub_epi32(b, g));
-        _mm256_storeu_si256((__m256i *)(c2 + i), _mm256_sub_epi32(r, g));
+        jph_store256((c0 + i), _mm256_srai_epi32(t, 2));
+        jph_store256((c1 + i), _mm256_sub_epi32(b, g));
+        jph_store256((c2 + i), _mm256_sub_epi32(r, g));
     }
     return i;
 }
 
 /* SSE2 lacks _mm_abs_epi32; compute abs via (x ^ (x>>31)) - (x>>31). */
-EXR_TARGET("sse2")
 static inline __m128i jph_abs_epi32_sse2(__m128i v) {
     __m128i m = _mm_srai_epi32(v, 31);
     return _mm_sub_epi32(_mm_xor_si128(v, m), m);
 }
 
-EXR_TARGET("sse2")
-size_t jph_inverse_rct_i32_sse2(int32_t *c0, int32_t *c1, int32_t *c2,
+size_t jph_inverse_rct_i32_sse2(int32_t *__counted_by(count) c0, int32_t *__counted_by(count) c1, int32_t *__counted_by(count) c2,
                                 size_t count) {
     size_t i = 0, n4 = count & ~(size_t)3;
     const __m128i lim = _mm_set1_epi32((1 << JPH_RCT_SAFE_BITS) - 1);
     for (; i < n4; i += 4) {
-        __m128i y = _mm_loadu_si128((const __m128i *)(c0 + i));
-        __m128i db = _mm_loadu_si128((const __m128i *)(c1 + i));
-        __m128i dr = _mm_loadu_si128((const __m128i *)(c2 + i));
+        __m128i y = jph_load128((c0 + i));
+        __m128i db = jph_load128((c1 + i));
+        __m128i dr = jph_load128((c2 + i));
         if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(y), lim),
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(db), lim)),
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(dr), lim))))
             break;
         __m128i g = _mm_sub_epi32(y, _mm_srai_epi32(_mm_add_epi32(db, dr), 2));
-        _mm_storeu_si128((__m128i *)(c0 + i), _mm_add_epi32(dr, g));
-        _mm_storeu_si128((__m128i *)(c1 + i), g);
-        _mm_storeu_si128((__m128i *)(c2 + i), _mm_add_epi32(db, g));
+        jph_store128((c0 + i), _mm_add_epi32(dr, g));
+        jph_store128((c1 + i), g);
+        jph_store128((c2 + i), _mm_add_epi32(db, g));
     }
     return i;
 }
 
-EXR_TARGET("sse2")
-size_t jph_forward_rct_i32_sse2(int32_t *c0, int32_t *c1, int32_t *c2,
+size_t jph_forward_rct_i32_sse2(int32_t *__counted_by(count) c0, int32_t *__counted_by(count) c1, int32_t *__counted_by(count) c2,
                                 size_t count) {
     size_t i = 0, n4 = count & ~(size_t)3;
     const __m128i lim = _mm_set1_epi32((1 << JPH_RCT_SAFE_BITS) - 1);
     for (; i < n4; i += 4) {
-        __m128i r = _mm_loadu_si128((const __m128i *)(c0 + i));
-        __m128i g = _mm_loadu_si128((const __m128i *)(c1 + i));
-        __m128i b = _mm_loadu_si128((const __m128i *)(c2 + i));
+        __m128i r = jph_load128((c0 + i));
+        __m128i g = jph_load128((c1 + i));
+        __m128i b = jph_load128((c2 + i));
         if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(r), lim),
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(g), lim)),
                 _mm_cmpgt_epi32(jph_abs_epi32_sse2(b), lim))))
             break;
         __m128i t = _mm_add_epi32(_mm_add_epi32(r, b), _mm_slli_epi32(g, 1));
-        _mm_storeu_si128((__m128i *)(c0 + i), _mm_srai_epi32(t, 2));
-        _mm_storeu_si128((__m128i *)(c1 + i), _mm_sub_epi32(b, g));
-        _mm_storeu_si128((__m128i *)(c2 + i), _mm_sub_epi32(r, g));
+        jph_store128((c0 + i), _mm_srai_epi32(t, 2));
+        jph_store128((c1 + i), _mm_sub_epi32(b, g));
+        jph_store128((c2 + i), _mm_sub_epi32(r, g));
     }
     return i;
 }

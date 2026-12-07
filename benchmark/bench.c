@@ -396,7 +396,12 @@ static void bench_deflate(const char *path) {
             do {
                 if (out) free(out);
                 out = NULL;
-                if (v[k].kind == 0) exr_deflate_zlib(a, tmp, n, &out, &os);
+                if (v[k].kind == 0) {
+                    exr_out_buf compressed = {0};
+                    exr_deflate_zlib(a, tmp, n, &compressed);
+                    out = compressed.data;
+                    os = compressed.size;
+                }
                 else exr_fpnge_deflate(a, tmp, n, &out, &os, v[k].kind == 2);
                 ++it;
             } while (now_sec() - t0 < 0.3);

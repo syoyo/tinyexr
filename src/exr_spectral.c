@@ -8,10 +8,8 @@
  * module provides the channel-name parsing/formatting helpers and a high-level
  * wavelength-cube (exr_spectral_image) with load/save.
  *
- * This is an optional, hosted module (excluded from the freestanding core). It
- * deliberately avoids the stdio header (the freestanding gate forbids that
- * outside exr_stdio.c), so wavelength formatting is done by hand and parsing
- * uses a locale-independent decimal reader (no atof, no snprintf).
+ * The core uses caller-owned memory and readers. File paths are handled by
+ * exr_stdio.c. Wavelength formatting and parsing are locale-independent.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
@@ -391,10 +389,13 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
 
 /* Negative part selects the first supported spectral part. Decode only the
  * selected part so unrelated multipart pixel payloads need not be read. */
-static exr_result spectral_read(exr_reader *r, int32_t part,
-                                 const exr_allocator *a, exr_spectral_image *out) {
+exr_result exr_spectral_read_part(exr_reader *r, int32_t part, exr_spectral_image *out) {
     exr_part native = {0};
-    exr_result rc = exr_reader_parse_header(r);
+    exr_result rc;
+    if (!out) return EXR_ERROR_INVALID_ARGUMENT;
+    memset(out, 0, sizeof(*out));
+    if (!r) return EXR_ERROR_INVALID_ARGUMENT;
+    rc = exr_reader_parse_header(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part == -1) {
         int32_t i;
@@ -412,39 +413,26 @@ static exr_result spectral_read(exr_reader *r, int32_t part,
             !exr_is_spectral(h)) return EXR_ERROR_UNSUPPORTED;
     }
     rc = exr_reader_read_part(r, part, &native);
-    if (rc == EXR_SUCCESS)
-        rc = spectral_fill(a, &native, exr_reader_image_limit(r), out);
-    exr_part_free(a, &native);
+    if (rc == EXR_SUCCESS) {
+        out->alloc = r->alloc;
+        rc = spectral_fill(&r->alloc, &native, exr_reader_image_limit(r), out);
+        if (rc != EXR_SUCCESS) exr_spectral_image_free(out);
+    }
+    exr_part_free(&r->alloc, &native);
     return rc;
 }
 
 exr_result exr_spectral_load_part_from_memory(const void *data, size_t size,
                                               int32_t part, const exr_allocator *alloc,
                                               exr_spectral_image *out) {
-    const exr_allocator *a = alloc ? alloc : exr_default_allocator();
     exr_reader *r = NULL;
     exr_result rc;
     if (!out) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out)); out->alloc = *a;
-    rc = exr_reader_open_memory(data, size, a, &r);
-    if (rc == EXR_SUCCESS) rc = spectral_read(r, part, a, out);
+    memset(out, 0, sizeof(*out));
+    rc = exr_reader_open_memory(data, size, alloc, &r);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = exr_spectral_read_part(r, part, out);
     exr_reader_close(r);
-    if (rc != EXR_SUCCESS) exr_spectral_image_free(out);
-    return rc;
-}
-
-exr_result exr_spectral_load_part_from_file(const char *path, int32_t part,
-                                            const exr_allocator *alloc,
-                                            exr_spectral_image *out) {
-    const exr_allocator *a = alloc ? alloc : exr_default_allocator();
-    exr_reader *r = NULL;
-    exr_result rc;
-    if (!out) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out)); out->alloc = *a;
-    rc = exr_reader_open_file(path, a, &r);
-    if (rc == EXR_SUCCESS) rc = spectral_read(r, part, a, out);
-    exr_reader_close(r);
-    if (rc != EXR_SUCCESS) exr_spectral_image_free(out);
     return rc;
 }
 
@@ -452,12 +440,6 @@ exr_result exr_spectral_load_from_memory(const void *data, size_t size,
                                          const exr_allocator *alloc,
                                          exr_spectral_image *out) {
     return exr_spectral_load_part_from_memory(data, size, -1, alloc, out);
-}
-
-exr_result exr_spectral_load_from_file(const char *path,
-                                       const exr_allocator *alloc,
-                                       exr_spectral_image *out) {
-    return exr_spectral_load_part_from_file(path, -1, alloc, out);
 }
 
 /* ------------------------------------------------------------- accessors */

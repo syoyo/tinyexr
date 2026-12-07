@@ -13,8 +13,9 @@
  * flip axis, the planar axes) follows that convention. The decoders here emit
  * row-major RGBA8, so the transposition happens once, on output.
  */
+#include "safec.h"
 #include "texcomp.h"
-#include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <string.h>
 
@@ -261,18 +262,21 @@ static uint8_t tc_eac_r11_to_u8(uint16_t v) {
 
 tc_result tc_etc2_decompress_rgba8(const uint8_t *etc2, uint32_t width,
                                    uint32_t height, int alpha, size_t stride,
-                                   uint8_t *out_rgba, size_t out_size) {
-    uint32_t bxc, bx, by, xx, yy;
+                                   uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
+    size_t bxc, bx, by, xx, yy;
     size_t bsz = alpha ? 16u : 8u;
     if (!etc2 || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
-    if (out_size < (size_t)(height - 1u) * stride + (size_t)width * 4u)
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    size_t compressed_size = alpha ? tc_etc2_rgba_compressed_size(width, height)
+                              : tc_etc2_rgb_compressed_size(width, height);
+    if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    bxc = (width + 3u) / 4u;
+    const uint8_t *blocks = tc_input_span(etc2, compressed_size);
+    bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint8_t px[16][4], a[16];
-            const uint8_t *blk = etc2 + ((size_t)(by / 4u) * bxc + bx / 4u) * bsz;
+            const uint8_t *blk = blocks + ((size_t)(by / 4u) * bxc + bx / 4u) * bsz;
             if (alpha) {
                 /* ETC2 RGBA: an EAC alpha block, then the RGB block. */
                 tc_decode_eac_a8_block(blk, a);
@@ -296,18 +300,21 @@ tc_result tc_etc2_decompress_rgba8(const uint8_t *etc2, uint32_t width,
 
 tc_result tc_eac_decompress_rgba8(const uint8_t *eac, uint32_t width,
                                   uint32_t height, int rg11, size_t stride,
-                                  uint8_t *out_rgba, size_t out_size) {
-    uint32_t bxc, bx, by, xx, yy;
+                                  uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
+    size_t bxc, bx, by, xx, yy;
     size_t bsz = rg11 ? 16u : 8u;
     if (!eac || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
-    if (out_size < (size_t)(height - 1u) * stride + (size_t)width * 4u)
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    size_t compressed_size = rg11 ? tc_eac_rg11_compressed_size(width, height)
+                             : tc_eac_r11_compressed_size(width, height);
+    if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    bxc = (width + 3u) / 4u;
+    const uint8_t *blocks = tc_input_span(eac, compressed_size);
+    bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint16_t r[16], g[16];
-            const uint8_t *blk = eac + ((size_t)(by / 4u) * bxc + bx / 4u) * bsz;
+            const uint8_t *blk = blocks + ((size_t)(by / 4u) * bxc + bx / 4u) * bsz;
             tc_decode_eac_r11_block(blk, r);
             if (rg11) tc_decode_eac_r11_block(blk + 8u, g);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)

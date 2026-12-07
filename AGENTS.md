@@ -81,7 +81,11 @@ models. It is validated differentially against this C library and the
 OpenEXR corpus — no Lean change is "done" until its gate is green.
 
 Build / test:
-- `make lean-check`   — full `lake build` of `ExrSpec` + the exes (must stay green).
+- `make lean-cache`   — hydrate the pinned Mathlib cache.
+- `make lean-check`   — `lake build ExrSpec exrcheck exrgen codecgen` (must stay green).
+  Checker exes are no longer default targets: `lake build` builds only the
+  `ExrSpec` library; `make lean-tools` builds the library + core tooling, and
+  each `*-diff` target builds its own checker exe on demand.
 - `make lean-diff`    — structural differential: Lean model vs tinyexr v3 +
   corpus (`test/v3/lean_diff.py`, `build/lean-gen/*`, `~/work/openexr-images`).
 - `make codec-diff`   — codec differential (`test/v3/codec_diff.c` vs
@@ -101,6 +105,80 @@ Conventions (matching the C side):
   encoder-side disagreements are found by `codec-diff`, structural ones by
   `lean-diff` — fixing the model, not breaking the C, unless the C is proven
   wrong (then record the bug in `lean/README.md`).
+
+### Safe C compile path (optional; safe-c-project/safe-c)
+
+Optional build/check path with the **Safe C** compiler (a Clang fork; `safecc`
+= `clang -fsafe-c`, `bin/clang` = safe-c toolchain plain C). Point `SAFE_C_DIR`
+at a safe-c release tree (default `/mnt/data/local/safe-c-linux-x86_64`;
+`SAFECC` / `SAFECLANG` overridable). Nothing changes for the default gcc build;
+sources stay plain C11.
+
+Two tiers (mirror the `c11-gate` naming):
+- **Tier A — safe-c toolchain, no source changes.** `make safe-c-clang-gate`
+  (`$(MAKE) c11-gate CC=$(SAFECLANG)`), `make safe-c-clang-lib`; tocio:
+  `tocio-safe-c-clang-gate` / `tocio-safe-c-clang-lib`; texcomp:
+  `texcomp-safe-c-clang-gate` / `texcomp-safe-c-clang-lib`. Also `make c11-gate
+  CC=$(SAFECLANG)`. Builds keep working with GCC/MSVC.
+- `make freestanding-lib` and `make safe-c-freestanding-lib` build archives
+  with no libc or libm linkage. The mixed archive uses Safe C for the current
+  ratchet and plain C11 for the other modules. `EXR_FREESTANDING_ZSTD=1` enables
+  caller-allocated Zstandard encode and decode. Build variants have separate
+  artifact directories.
+- **Tier B — strict Safe C (`-fsafe-c`), per-file ratchet.**
+  `make safe-c-check` / `tocio-safe-c-check` / `texcomp-safe-c-check` =
+  `safecc -fsyntax-only` on `SAFE_C_FILES_V3` / `_TOCIO` / `_TEXCOMP` (start
+  seeded `src/exr_math.c src/exr_freestanding.c src/exr_libdeflate.c
+  src/exr_simd_neon.c src/exr_util_simd_neon.c src/exr_jph_simd_neon.c
+  src/exr_thread.c src/exr_tonemap.c src/exr_half.c src/exr_rle.c src/exr_zip.c
+  src/exr_zstd.c src/exr_pxr24.c src/exr_source.c src/exr_attr.c
+  src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c
+  src/exr_jph_profile.c src/exr_jph_readers.c src/exr_jph_scalar.c
+  src/exr_jph_workspace.c src/exr_jph_wavelet.c src/exr_jph_pixels.c
+  src/exr_jph_writer.c src/exr_jph_block.c src/exr_jph_decode32.c
+  src/exr_jph_encode.c src/exr_jph_packet_encode.c src/exr_jph_simd.c
+  src/exr_jph.c`
+  (v3), `toc_strbuf.c`
+  (tocio), and the texcomp math, UNI, BC1/3/5, ETC2, EAC and ETC2 decoder files;
+  grow as files reach level 2/3; `safe-c-report` prints per-file counts).
+  `make safe-c-jph-arm-smoke` cross-builds the strict HTJ2K path and runs it
+  under QEMU.
+  `texcomp-safe-c-lib` builds a mixed archive with the current texcomp ratchet
+  plus the remaining plain C11 files. `texcomp-safe-c-test` runs its unit suite.
+  Vendored v3 zstd/libdeflate stay plain C. Knob
+  `SAFE_C_OWNERSHIP=0` -> `-mllvm -safe-c-ownership=false`.
+  Vendored deps are `-isystem`; **not-ready headers** use `#pragma clang
+  safe_c legacy` (guard `#ifdef __SAFE_C__`; applied to not-yet-ported
+  `include/exr.h`, `src/exr_internal.h`); hard
+  spots use `__unsafe { }`. NOTE: `__unsafe` lifts Safe C's ownership/null
+  rules but NOT Apple `-fbounds-safety` span checks; pointer arithmetic needs
+  `__counted_by`/`__unsafe_indexable`/`__unsafe_forge_*`, and
+  `__unsafe _No_bounds_checks` removes only *run-time* checks. `-fsafe-c`
+  cannot be weakened.
+
+Conventions kept Safe C-clean (and harmless on other compilers):
+- **C11 `<stdatomic.h>`, not `__atomic_*`.** `exr_internal.h` uses
+  `exr_atomic_long` (`_Atomic long`, MSVC `volatile long` + `_Interlocked*`)
+  for `exr_once_*` / `exr_input_*`; callers declare `exr_atomic_long`.
+- **Checked overflow:** `exr_mul_ovf` / `exr_add_ovf`, tocio `toc_mul_ovf`,
+  texcomp `tc_mul_ovf_size` use the portable checked path under `__SAFE_C__`
+  (Safe C rejects `__builtin_*_overflow` writing through a pointer);
+  `EXR_NO_SANITIZE_SIO` is empty under `__SAFE_C__`.
+- **Little-endian readers/writers** `exr_rd_u16/u32/u64/i32/f32`,
+  `exr_wr_u16/u32/u64/i32/f32` carry Safe C `__counted_by(N)` byte spans
+  (no-op without Safe C).
+- **Owned output struct:** `src/exr_out_buf.h` (non-legacy, `_Owned` data) for
+  compress APIs that used `T **`; include it *before* `exr_internal.h` so
+  `_Owned` is visible (legacy would hide it). `src/exr_safec_helpers.h` has the
+  audited `exr_safec_malloc_u8` (`__unsafe` + `__unsafe_forge_bidi_indexable`,
+  `__counted_by(n)`) and `exr_safec_free` (`_Owned`), plus
+  `#pragma clang assume_nonnull` for stock-clang nullability.
+- **`safec.h` vendored** at `src/safec.h` (Safe C annotations; no-op without
+  Safe C; see NOTICE, Apache-2.0+LLVM-exception). `#include "safec.h"`.
+- Still green: `c11-gate`, `test-c`, `fuzz-corpus`, `freestanding-gate`,
+  `libm-free-gate`, `tocio-*`, `texcomp-*`, Lean gates, secret-scan (AGENTS
+  above). Safe C inserts runtime checks but must not change results
+  (bit-identical; run the differential suites).
 
 ### tocio (sandbox/tocio) — pure-C11 OCIO Config Processor
 

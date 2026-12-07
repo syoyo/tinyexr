@@ -53,7 +53,20 @@ echo "baseline=$base_ref loads=$loads reps=$reps fixture=$fixture" >&2
 
 git -C "$root" worktree add --detach "$tmp/base" "$base_ref" >/dev/null
 ( cd "$tmp/base" && make -B -j "$JOBS" lib THREADS=1 >/dev/null )
-"$CC" -std=c11 -O2 -I"$tmp/base/include" "$here/bench_reload.c" \
+
+# Probe the baseline header so the same benchmark can span the API migration.
+if "$CC" -std=c11 -I"$tmp/base/include" -x c -fsyntax-only - >/dev/null 2>&1 <<'EOF'
+#include "exr.h"
+_Static_assert(_Generic(&exr_context_create,
+    exr_result (*)(const exr_allocator *, exr_context **): 1, default: 0),
+    "legacy context constructor");
+EOF
+then
+    set -- -DEXR_BENCH_LEGACY_CONTEXT_CREATE
+else
+    set --
+fi
+"$CC" -std=c11 -O2 "$@" -I"$tmp/base/include" "$here/bench_reload.c" \
     "$tmp/base/build/libtinyexr3.a" -lm -o "$tmp/bench_base"
 
 ( cd "$root" && make -B -j "$JOBS" lib THREADS=1 >/dev/null )

@@ -5,18 +5,28 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
+
+__unsafe static exr_channel *_Owned _Nullable __counted_by(count)
+allocate_channels(const exr_allocator *a, size_t count) {
+    size_t bytes;
+    if (exr_mul_ovf(count, sizeof(exr_channel), &bytes)) return NULL;
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(exr_channel *,
+            (exr_channel *)exr_calloc(a, 1, bytes), bytes);
+    }
+}
 
 /* Parse a "chlist" attribute value into a channel array (sorted as stored). */
-exr_result exr_parse_chlist(const exr_allocator *a, const uint8_t *data,
-                            uint32_t size, exr_channel **out_channels,
-                            int32_t *out_count) {
-    exr_channel *chans = NULL;
+__unsafe exr_result exr_parse_chlist(const exr_allocator *a,
+    const uint8_t *__counted_by(size) data, uint32_t size, exr_channel_list *out) {
+    exr_channel *_Owned _Nullable chans = NULL;
     int32_t count = 0, cap = 0;
     uint32_t pos = 0;
 
-    *out_channels = NULL;
-    *out_count = 0;
+    out->count = 0;
 
     while (pos < size) {
         uint32_t name_start, name_len;
@@ -39,7 +49,7 @@ exr_result exr_parse_chlist(const exr_allocator *a, const uint8_t *data,
         if (name_len >= EXR_MAX_NAME) goto corrupt;
 
         /* fixed 16-byte tail: type(4) pLinear(1) reserved(3) xSamp(4) ySamp(4) */
-        if (pos + 16 > size) goto corrupt;
+        if (size - pos < 16) goto corrupt;
 
         ch = zero;
         memcpy(ch.name, data + name_start, name_len);
@@ -61,15 +71,14 @@ exr_result exr_parse_chlist(const exr_allocator *a, const uint8_t *data,
             if (cap >= EXR_MAX_CHANNELS) goto corrupt;
             ncap = cap ? cap * 2 : 4;
             if (ncap <= cap || ncap > EXR_MAX_CHANNELS) goto corrupt;
-            exr_channel *nc = (exr_channel *)exr_calloc(a, (size_t)ncap,
-                                                        sizeof(exr_channel));
+            exr_channel *_Owned _Nullable nc = allocate_channels(a, (size_t)ncap);
             if (!nc) {
-                exr_free(a, chans);
+                exr_safec_free(a, chans);
                 return EXR_ERROR_OUT_OF_MEMORY;
             }
             if (chans) {
-                memcpy(nc, chans, (size_t)count * sizeof(exr_channel));
-                exr_free(a, chans);
+                for (int32_t i = 0; i < count; ++i) nc[i] = chans[i];
+                exr_safec_free(a, chans);
             }
             chans = nc;
             cap = ncap;
@@ -80,11 +89,12 @@ exr_result exr_parse_chlist(const exr_allocator *a, const uint8_t *data,
     }
 
     if (count == 0) goto corrupt;
-    *out_channels = chans;
-    *out_count = count;
+    (void)_Take(out->channels);
+    out->channels = chans;
+    out->count = count;
     return EXR_SUCCESS;
 
 corrupt:
-    exr_free(a, chans);
+    exr_safec_free(a, chans);
     return EXR_ERROR_CORRUPT;
 }

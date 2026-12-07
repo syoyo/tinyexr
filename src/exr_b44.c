@@ -10,7 +10,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -24,9 +26,10 @@
  * entries; see the b44 table test in test_exr_v3.c).
  * ------------------------------------------------------------------------- */
 
-static uint16_t g_b44_exp_table[65536];
-static uint16_t g_b44_log_table[65536];
-static volatile long g_b44_tables_ready = 0;
+/* Written by the elected initializer and read after its release store. */
+__unsafe static uint16_t g_b44_exp_table[65536];
+__unsafe static uint16_t g_b44_log_table[65536];
+static exr_atomic_long g_b44_tables_ready = 0;
 
 static float b44_h2f(uint16_t h) {
     union { uint32_t i; float f; } u;
@@ -109,7 +112,7 @@ static double b44_log(double x) {
     return (double)e * LN2 + s;
 }
 
-static void b44_init_tables(void) {
+__unsafe static void b44_init_tables(void) {
     int i;
     int owner = exr_once_begin(&g_b44_tables_ready);
     if (owner <= 0) {
@@ -142,10 +145,10 @@ static void b44_init_tables(void) {
 }
 
 /* Internal hook for the table-correctness test (forces init, returns tables). */
-void exr_b44_debug_tables(const uint16_t **exp_tbl, const uint16_t **log_tbl) {
+const uint16_t *__counted_by(65536) exr_b44_debug_table(int logarithmic) {
     b44_init_tables();
-    if (exp_tbl) *exp_tbl = g_b44_exp_table;
-    if (log_tbl) *log_tbl = g_b44_log_table;
+    if (logarithmic) return g_b44_log_table;
+    return g_b44_exp_table;
 }
 
 /* ---- block unpack (matches OpenEXR unpack14 / unpack3) --------------------- */
@@ -192,138 +195,159 @@ static void b44_unpack3(uint16_t dst[16], const uint8_t s[3]) {
     for (i = 0; i < 16; ++i) dst[i] = h;
 }
 
-/* ---- decode --------------------------------------------------------------- */
+/* The channel layout holds offsets into one scratch allocation. */
+typedef struct {
+    size_t offset, width, height, stride, row_bytes, bytes, columns, rows, emitted;
+    int sampling, half, linear;
+} b44_channel;
 
-exr_result exr_b44_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
-                              size_t src_size, uint8_t *dst, size_t dst_size,
-                              int optimize_flat) {
-    const exr_allocator *a = ctx->alloc;
-    int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
-    const uint8_t *in = src, *in_end = src + src_size;
-    uint16_t **half = NULL;        /* per-channel decoded scratch (HALF) */
-    const uint8_t **nonhalf = NULL; /* per-channel raw ptr (UINT/FLOAT) */
-    int *cw = NULL, *ch = NULL, *cpw = NULL;
-    int *emitted = NULL;
-    int c, line, need_tables = 0;
-    exr_result rc = EXR_SUCCESS;
-    uint8_t *out, *out_end;
-
-    (void)optimize_flat; /* flat blocks are detected per-block by shift value */
-
-    for (c = 0; c < ctx->num_channels; ++c)
-        if (ctx->channels[c].p_linear) need_tables = 1;
-    if (need_tables) b44_init_tables();
-
-    half = (uint16_t **)exr_calloc(a, (size_t)ctx->num_channels, sizeof(*half));
-    nonhalf = (const uint8_t **)exr_calloc(a, (size_t)ctx->num_channels,
-                                           sizeof(*nonhalf));
-    cw = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    ch = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    cpw = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    emitted = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    if (!half || !nonhalf || !cw || !ch || !cpw || !emitted) {
-        rc = EXR_ERROR_OUT_OF_MEMORY;
-        goto done;
+__unsafe static b44_channel *_Owned _Nullable __counted_by(n)
+b44_alloc_channels(const exr_allocator *a, size_t n) {
+    size_t bytes;
+    if (exr_mul_ovf(n, sizeof(b44_channel), &bytes)) return NULL;
+    b44_channel *p = (b44_channel *)exr_calloc(a, n, sizeof(b44_channel));
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(b44_channel *, p, bytes);
     }
+}
 
-    /* Pass A: decode each channel from the stream into scratch. */
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int xs = ctx->channels[c].x_sampling, ys = ctx->channels[c].y_sampling;
-        int width, height, pw, ph, bx, by, nbx, nby;
-        if (xs <= 0 || ys <= 0) { rc = EXR_ERROR_CORRUPT; goto done; }
-        width = exr_num_samples(xmin, xmax, xs);
-        height = exr_num_samples(ctx->y, (int64_t)ctx->y + ctx->num_lines - 1, ys);
-        if (width < 0) width = 0;
-        if (height < 0) height = 0;
-        cw[c] = width;
-        ch[c] = height;
+__unsafe static exr_result b44_layout(const exr_codec_ctx *ctx,
+    b44_channel *__counted_by(nc) layout, size_t nc, int decode,
+    size_t canonical_size, size_t *scratch_size, size_t *packed_size) {
+    int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
+    int64_t ymax = (int64_t)ctx->y + ctx->num_lines - 1;
+    size_t total = 0, packed = 0, canonical = 0;
+    int need_tables = 0;
+    const exr_channel *channels;
+    __unsafe {
+        channels = __unsafe_forge_bidi_indexable(const exr_channel *, ctx->channels,
+                                                   nc * sizeof(exr_channel));
+    }
+    for (size_t c = 0; c < nc; ++c) {
+        const exr_channel *src = channels + c;
+        b44_channel *ch = layout + c;
+        size_t height, raw_bytes, contribution;
+        if (src->x_sampling <= 0 || src->y_sampling <= 0) return EXR_ERROR_CORRUPT;
+        ch->width = (size_t)exr_num_samples(ctx->x, xmax, src->x_sampling);
+        ch->height = (size_t)exr_num_samples(ctx->y, ymax, src->y_sampling);
+        ch->sampling = src->y_sampling;
+        ch->half = src->pixel_type == EXR_PIXEL_HALF;
+        ch->linear = src->p_linear;
+        ch->offset = total;
+        ch->emitted = 0;
+        ch->columns = ch->width / 4 + (ch->width % 4 != 0);
+        ch->rows = ch->height / 4 + (ch->height % 4 != 0);
+        if (exr_mul_ovf(ch->width, ch->half ? 2 : 4, &ch->row_bytes) ||
+            exr_mul_ovf(ch->row_bytes, ch->height, &raw_bytes) ||
+            exr_add_ovf(canonical, raw_bytes, &canonical))
+            return EXR_ERROR_CORRUPT;
+        ch->stride = ch->row_bytes;
+        height = ch->height;
+        contribution = raw_bytes;
+        if (ch->half) {
+            size_t blocks;
+            if (exr_mul_ovf(ch->columns, ch->rows, &blocks) ||
+                exr_mul_ovf(blocks, 14, &contribution))
+                return EXR_ERROR_CORRUPT;
+            if (decode && (exr_mul_ovf(ch->columns, 8, &ch->stride) ||
+                           exr_mul_ovf(ch->rows, 4, &height)))
+                return EXR_ERROR_CORRUPT;
+        }
+        if (exr_mul_ovf(ch->stride, height, &ch->bytes) ||
+            ((!decode || ch->half) && exr_add_ovf(total, ch->bytes, &total)) ||
+            exr_add_ovf(packed, contribution, &packed))
+            return EXR_ERROR_CORRUPT;
+        if (ch->half && ch->linear) need_tables = 1;
+    }
+    if (canonical != canonical_size) return EXR_ERROR_CORRUPT;
+    if (need_tables) b44_init_tables();
+    *scratch_size = total;
+    *packed_size = packed;
+    return EXR_SUCCESS;
+}
 
-        if (ctx->channels[c].pixel_type != EXR_PIXEL_HALF) {
-            size_t bytes = (size_t)width * (size_t)height * 4u;
-            if ((size_t)(in_end - in) < bytes) { rc = EXR_ERROR_CORRUPT; goto done; }
-            nonhalf[c] = in;
-            in += bytes;
+/* Move scanline rows between the canonical block and the channel planes.
+ * On decode, non-HALF planes are already packed verbatim in encoded. */
+static exr_result b44_reorder(const exr_codec_ctx *ctx,
+    b44_channel *__counted_by(nc) layout, size_t nc,
+    const uint8_t *__counted_by(in_size) input, size_t in_size,
+    uint8_t *__counted_by(out_size) output, size_t out_size,
+    const uint8_t *__counted_by_or_null(encoded_size) encoded, size_t encoded_size) {
+    size_t pos = 0, n = encoded ? out_size : in_size;
+    (void)encoded_size;
+    for (int line = 0; line < ctx->num_lines; ++line) {
+        int64_t y = (int64_t)ctx->y + line;
+        for (size_t c = 0; c < nc; ++c) {
+            b44_channel *ch = layout + c;
+            if (y % ch->sampling != 0 || ch->row_bytes == 0) continue;
+            if (ch->emitted >= ch->height || n - pos < ch->row_bytes)
+                return EXR_ERROR_CORRUPT;
+            size_t offset = ch->offset + ch->emitted++ * ch->stride;
+            if (encoded && !ch->half) {
+                memcpy(output + pos, encoded + offset, ch->row_bytes);
+            } else if (encoded) {
+                memcpy(output + pos, input + offset, ch->row_bytes);
+            } else {
+                memcpy(output + offset, input + pos, ch->row_bytes);
+            }
+            pos += ch->row_bytes;
+        }
+    }
+    return pos == n ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
+}
+
+exr_result exr_b44_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size, int optimize_flat) {
+    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    if (ctx->num_channels <= 0 || ctx->width <= 0 || ctx->num_lines <= 0)
+        return EXR_ERROR_CORRUPT;
+    size_t nc = (size_t)ctx->num_channels, scratch_size, packed_size, pos = 0;
+    b44_channel *_Owned _Nullable layout = b44_alloc_channels(a, nc);
+    uint8_t *_Owned _Nullable scratch = NULL;
+    exr_result rc;
+    (void)optimize_flat; /* A marker in the stream identifies a flat block. */
+    if (!layout) return EXR_ERROR_OUT_OF_MEMORY;
+    rc = b44_layout(ctx, layout, nc, 1, dst_size, &scratch_size, &packed_size);
+    if (!EXR_OK(rc)) goto done;
+    scratch = exr_safec_malloc_u8(a, scratch_size ? scratch_size : 1);
+    if (!scratch) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+
+    for (size_t c = 0; c < nc; ++c) {
+        b44_channel *ch = layout + c;
+        if (!ch->half) {
+            if (src_size - pos < ch->bytes) { rc = EXR_ERROR_CORRUPT; goto done; }
+            ch->offset = pos;
+            pos += ch->bytes;
             continue;
         }
-
-        pw = ((width + 3) / 4) * 4;
-        ph = ((height + 3) / 4) * 4;
-        cpw[c] = pw;
-        nbx = pw / 4;
-        nby = ph / 4;
-        if (pw > 0 && ph > 0) {
-            size_t n;
-            if (exr_mul_ovf((size_t)pw, (size_t)ph, &n)) { rc = EXR_ERROR_CORRUPT; goto done; }
-            half[c] = (uint16_t *)exr_calloc(a, n, sizeof(uint16_t));
-            if (!half[c]) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        }
-        for (by = 0; by < nby; ++by) {
-            for (bx = 0; bx < nbx; ++bx) {
+        for (size_t by = 0; by < ch->rows; ++by) {
+            for (size_t bx = 0; bx < ch->columns; ++bx) {
                 uint16_t block[16];
-                int dy;
-                if (in + 3 > in_end) { rc = EXR_ERROR_CORRUPT; goto done; }
-                if (in[2] >= (13 << 2)) {
-                    b44_unpack3(block, in);
-                    in += 3;
+                if (src_size - pos < 3) { rc = EXR_ERROR_CORRUPT; goto done; }
+                if (src[pos + 2] >= (13 << 2)) {
+                    b44_unpack3(block, src + pos);
+                    pos += 3;
                 } else {
-                    if (in + 14 > in_end) { rc = EXR_ERROR_CORRUPT; goto done; }
-                    b44_unpack14(block, in);
-                    in += 14;
+                    if (src_size - pos < 14) { rc = EXR_ERROR_CORRUPT; goto done; }
+                    b44_unpack14(block, src + pos);
+                    pos += 14;
                 }
-                if (ctx->channels[c].p_linear) {
-                    int i;
-                    for (i = 0; i < 16; ++i) block[i] = g_b44_exp_table[block[i]];
-                }
-                for (dy = 0; dy < 4; ++dy) {
-                    int dx;
-                    for (dx = 0; dx < 4; ++dx)
-                        half[c][(size_t)(by * 4 + dy) * pw + (bx * 4 + dx)] =
-                            block[dy * 4 + dx];
+                for (size_t dy = 0; dy < 4; ++dy) {
+                    size_t offset = ch->offset + (by * 4 + dy) * ch->stride + bx * 8;
+                    for (size_t dx = 0; dx < 4; ++dx) {
+                        uint16_t v = block[dy * 4 + dx];
+                        if (ch->linear) v = g_b44_exp_table[v];
+                        exr_safec_wr_u16(scratch + offset + dx * 2, v);
+                    }
                 }
             }
         }
     }
-
-    /* Pass B: emit canonical block layout (per line, per sampled channel). */
-    out = dst;
-    out_end = dst + dst_size;
-    for (line = 0; line < ctx->num_lines; ++line) {
-        int yy = ctx->y + line;
-        for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = ctx->channels[c].y_sampling;
-            int row, x, width = cw[c];
-            if ((yy % ys) != 0) continue;
-            row = emitted[c]++;
-            if (row >= ch[c]) { rc = EXR_ERROR_CORRUPT; goto done; }
-            if (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) {
-                const uint16_t *r = half[c] + (size_t)row * cpw[c];
-                if (out + (size_t)width * 2 > out_end) { rc = EXR_ERROR_CORRUPT; goto done; }
-                for (x = 0; x < width; ++x) {
-                    out[0] = (uint8_t)(r[x] & 0xff);
-                    out[1] = (uint8_t)(r[x] >> 8);
-                    out += 2;
-                }
-            } else {
-                size_t bytes = (size_t)width * 4u;
-                const uint8_t *r = nonhalf[c] + (size_t)row * bytes;
-                if (out + bytes > out_end) { rc = EXR_ERROR_CORRUPT; goto done; }
-                memcpy(out, r, bytes);
-                out += bytes;
-            }
-        }
-    }
-    if ((size_t)(out - dst) != dst_size) rc = EXR_ERROR_CORRUPT;
-
+    rc = b44_reorder(ctx, layout, nc, scratch, scratch_size, dst, dst_size, src, src_size);
 done:
-    if (half) {
-        for (c = 0; c < ctx->num_channels; ++c) exr_free(a, half[c]);
-        exr_free(a, half);
-    }
-    exr_free(a, (void *)nonhalf);
-    exr_free(a, cw);
-    exr_free(a, ch);
-    exr_free(a, cpw);
-    exr_free(a, emitted);
+    exr_safec_free(a, scratch);
+    exr_safec_free(a, layout);
     return rc;
 }
 
@@ -339,7 +363,8 @@ static int b44_shift_round(int x, int shift) {
 }
 
 /* Pack a 4x4 block of HALF values into 14 bytes (or 3 for a flat block). */
-static int b44_pack(uint8_t *out, const uint16_t *blk, int flatfields) {
+static int b44_pack(uint8_t *__counted_by(14) out,
+                    const uint16_t *__counted_by(16) blk, int flatfields) {
     int d[16], r[15], rMin, rMax, shift = -1, i;
     uint16_t t[16], tMax = 0;
     const int bias = 0x20;
@@ -388,137 +413,61 @@ static int b44_pack(uint8_t *out, const uint16_t *blk, int flatfields) {
     return 14;
 }
 
-exr_result exr_b44_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size,
-                            int optimize_flat) {
-    const exr_allocator *a = ctx->alloc;
-    int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
-    uint16_t **hp = NULL;
-    uint8_t **np = NULL;
-    int *cw = NULL, *ch = NULL, *emit = NULL;
-    int c, line, need_tables = 0;
-    size_t maxout = 0, pos = 0;
-    uint8_t *out = NULL;
-    const uint8_t *bp;
-    exr_result rc = EXR_SUCCESS;
+exr_result exr_b44_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out, int optimize_flat) {
+    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    out->size = 0;
+    if (ctx->num_channels <= 0 || ctx->width <= 0 || ctx->num_lines <= 0)
+        return out->status = EXR_ERROR_CORRUPT;
+    size_t nc = (size_t)ctx->num_channels, scratch_size, maxout, pos = 0;
+    b44_channel *_Owned _Nullable layout = b44_alloc_channels(a, nc);
+    uint8_t *_Owned _Nullable scratch = NULL, *_Owned _Nullable data = NULL;
+    exr_result rc;
+    if (!layout) return out->status = EXR_ERROR_OUT_OF_MEMORY;
+    rc = b44_layout(ctx, layout, nc, 0, n, &scratch_size, &maxout);
+    if (!EXR_OK(rc)) goto done;
+    scratch = exr_safec_malloc_u8(a, scratch_size ? scratch_size : 1);
+    data = exr_safec_malloc_u8(a, maxout ? maxout : 1);
+    if (!scratch || !data) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    rc = b44_reorder(ctx, layout, nc, block, n, scratch, scratch_size, NULL, 0);
+    if (!EXR_OK(rc)) goto done;
 
-    *out_data = NULL;
-    *out_size = 0;
-    for (c = 0; c < ctx->num_channels; ++c)
-        if (ctx->channels[c].p_linear) need_tables = 1;
-    if (need_tables) b44_init_tables();
-
-    hp = (uint16_t **)exr_calloc(a, (size_t)ctx->num_channels, sizeof(*hp));
-    np = (uint8_t **)exr_calloc(a, (size_t)ctx->num_channels, sizeof(*np));
-    cw = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    ch = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    emit = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    if (!hp || !np || !cw || !ch || !emit) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int xs = ctx->channels[c].x_sampling, ys = ctx->channels[c].y_sampling;
-        int w, h;
-        if (xs <= 0 || ys <= 0) { rc = EXR_ERROR_CORRUPT; goto done; }
-        w = exr_num_samples(xmin, xmax, xs);
-        h = exr_num_samples(ctx->y, (int64_t)ctx->y + ctx->num_lines - 1, ys);
-        if (w < 0) w = 0;
-        if (h < 0) h = 0;
-        cw[c] = w;
-        ch[c] = h;
-        if (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) {
-            int nbx = (w + 3) / 4, nby = (h + 3) / 4;
-            size_t blocks, add, pixels;
-            if (exr_mul_ovf((size_t)nbx, (size_t)nby, &blocks) ||
-                exr_mul_ovf(blocks, 14, &add) ||
-                exr_add_ovf(maxout, add, &maxout) ||
-                exr_mul_ovf((size_t)(w ? w : 1), (size_t)(h ? h : 1), &pixels)) {
-                rc = EXR_ERROR_CORRUPT; goto done;
-            }
-            hp[c] = (uint16_t *)exr_calloc(a, pixels,
-                                           sizeof(uint16_t));
-            if (!hp[c]) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        } else {
-            size_t pixels, add;
-            if (exr_mul_ovf((size_t)(w ? w : 1), (size_t)(h ? h : 1),
-                            &pixels) || exr_mul_ovf(pixels, 4, &add) ||
-                exr_add_ovf(maxout, add, &maxout)) {
-                rc = EXR_ERROR_CORRUPT; goto done;
-            }
-            np[c] = (uint8_t *)exr_calloc(a, add, 1);
-            if (!np[c]) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    for (size_t c = 0; c < nc; ++c) {
+        const b44_channel *ch = layout + c;
+        if (!ch->half) {
+            if (ch->bytes) memcpy(data + pos, scratch + ch->offset, ch->bytes);
+            pos += ch->bytes;
+            continue;
         }
-    }
-
-    /* reorganize canonical block (dense per line/channel) -> channel planar */
-    bp = block;
-    for (line = 0; line < ctx->num_lines; ++line) {
-        int yy = ctx->y + line;
-        for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = ctx->channels[c].y_sampling, x, row, w = cw[c];
-            if ((yy % ys) != 0) continue;
-            row = emit[c]++;
-            if (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) {
-                uint16_t *dst = hp[c] + (size_t)row * w;
-                for (x = 0; x < w; ++x) { dst[x] = exr_rd_u16(bp); bp += 2; }
-            } else {
-                uint8_t *dst = np[c] + (size_t)row * w * 4;
-                memcpy(dst, bp, (size_t)w * 4);
-                bp += (size_t)w * 4;
-            }
-        }
-    }
-
-    out = (uint8_t *)exr_malloc(a, maxout ? maxout : 1);
-    if (!out) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int w = cw[c], h = ch[c];
-        if (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) {
-            int nbx = (w + 3) / 4, nby = (h + 3) / 4, by, bx;
-            int plinear = ctx->channels[c].p_linear;
-            for (by = 0; by < nby; ++by) {
-                for (bx = 0; bx < nbx; ++bx) {
-                    uint16_t blk[16];
-                    int dy;
-                    for (dy = 0; dy < 4; ++dy) {
-                        int yy = by * 4 + dy, sy = (yy >= h) ? (h - 1) : yy, dx;
-                        for (dx = 0; dx < 4; ++dx) {
-                            int xx = bx * 4 + dx, sx = (xx >= w) ? (w - 1) : xx;
-                            uint16_t v = (w > 0 && h > 0) ? hp[c][(size_t)sy * w + sx] : 0;
-                            if (plinear) v = g_b44_log_table[v];
-                            blk[dy * 4 + dx] = v;
-                        }
+        for (size_t by = 0; by < ch->rows; ++by) {
+            for (size_t bx = 0; bx < ch->columns; ++bx) {
+                uint16_t blk[16];
+                for (size_t dy = 0; dy < 4; ++dy) {
+                    size_t y = by * 4 + dy;
+                    if (y >= ch->height) y = ch->height - 1;
+                    size_t offset = ch->offset + y * ch->stride;
+                    for (size_t dx = 0; dx < 4; ++dx) {
+                        size_t x = bx * 4 + dx;
+                        if (x >= ch->width) x = ch->width - 1;
+                        uint16_t v = exr_safec_rd_u16(scratch + offset + x * 2);
+                        blk[dy * 4 + dx] = ch->linear ? g_b44_log_table[v] : v;
                     }
-                    pos += (size_t)b44_pack(out + pos, blk, optimize_flat);
                 }
+                pos += (size_t)b44_pack(data + pos, blk, optimize_flat);
             }
-        } else {
-            size_t cb = (size_t)w * h * 4;
-            memcpy(out + pos, np[c], cb);
-            pos += cb;
         }
     }
 
-    if (pos >= n) { /* store the canonical block raw */
-        exr_free(a, out);
-        out = (uint8_t *)exr_malloc(a, n ? n : 1);
-        if (!out) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        memcpy(out, block, n);
-        *out_data = out;
-        *out_size = n;
-        out = NULL;
-        goto done;
+    if (pos >= n) {
+        if (n) memcpy(data, block, n);
+        pos = n;
     }
-    *out_data = out;
-    *out_size = pos;
-    out = NULL;
-
+    (void)_Take(out->data);
+    out->data = _Take(data);
+    out->size = pos;
 done:
-    if (hp) { for (c = 0; c < ctx->num_channels; ++c) exr_free(a, hp[c]); exr_free(a, hp); }
-    if (np) { for (c = 0; c < ctx->num_channels; ++c) exr_free(a, np[c]); exr_free(a, np); }
-    exr_free(a, cw);
-    exr_free(a, ch);
-    exr_free(a, emit);
-    exr_free(a, out);
-    return rc;
+    exr_safec_free(a, data);
+    exr_safec_free(a, scratch);
+    exr_safec_free(a, layout);
+    return out->status = rc;
 }

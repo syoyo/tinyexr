@@ -7,11 +7,30 @@
 
 #ifndef TINYEXR_INTERNAL_H_
 #define TINYEXR_INTERNAL_H_
+#ifdef __SAFE_C__
+/* not yet ported to strict Safe C: trust declarations, do not check code */
+#pragma clang safe_c legacy
+#endif
+
 
 #include "exr.h"
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* C11 atomics for exr_once_* / exr_input_* (Safe C requires _Atomic, not
+ * __atomic_* builtins). MSVC has no <stdatomic.h>; it uses _Interlocked*. */
+#if !defined(_MSC_VER)
+#include <stdatomic.h>
+#endif
+
+/* Safe C (safe-c-project/safe-c) annotation macros. With the Safe C compiler
+ * (-fsafe-c / safecc) they are checked; with any other compiler they expand to
+ * nothing, so this header stays plain C11. Vendored copy; see NOTICE. */
+#include "safec.h"
+
+#include "exr_out_buf.h"
+#include "exr_jph_plan.h"
 
 /*
  * Freestanding builds (EXR_FREESTANDING) must not pull hosted <string.h>. We
@@ -20,12 +39,7 @@
  * versions as before; no call sites change either way.
  */
 #ifdef EXR_FREESTANDING
-void *memcpy(void *dst, const void *src, size_t n);
-void *memmove(void *dst, const void *src, size_t n);
-void *memset(void *dst, int c, size_t n);
-int memcmp(const void *a, const void *b, size_t n);
-size_t strlen(const char *s);
-int strcmp(const char *a, const char *b);
+#include "freestanding/string.h"
 #else
 #include <string.h>
 #endif
@@ -34,33 +48,45 @@ int strcmp(const char *a, const char *b);
 #include <intrin.h>
 #endif
 
-/* 0 = uninitialized, 1 = one thread initializing, 2 = ready. */
-static inline int exr_once_begin(volatile long *state) {
+/* 0 = uninitialized, 1 = one thread initializing, 2 = ready.
+ *
+ * C11 <stdatomic.h> everywhere Safe C can see it (`_Atomic`, not `volatile` +
+ * `__atomic_*` builtins, which Safe C rejects); MSVC has no _Atomic, so it
+ * keeps `volatile long` + `_Interlocked*`. `exr_atomic_long` names the type so
+ * callers declare `exr_atomic_long state` once. */
+#if defined(_MSC_VER)
+typedef volatile long exr_atomic_long;
+#else
+typedef _Atomic long exr_atomic_long;
+#endif
+
+static inline int exr_once_begin(exr_atomic_long *state) {
 #if defined(_MSC_VER)
     long v = _InterlockedCompareExchange(state, 1, 0);
     return (v == 0) ? 1 : ((v == 2) ? 0 : -1);
 #else
     long expected = 0;
-    if (__atomic_compare_exchange_n(state, &expected, 1, 0,
-                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    if (atomic_compare_exchange_strong_explicit(state, &expected, 1,
+                                                memory_order_acq_rel,
+                                                memory_order_acquire))
         return 1;
     return (expected == 2) ? 0 : -1;
 #endif
 }
 
-static inline long exr_once_load(const volatile long *state) {
+static inline long exr_once_load(const exr_atomic_long *state) {
 #if defined(_MSC_VER)
     return _InterlockedCompareExchange((volatile long *)state, 2, 2);
 #else
-    return __atomic_load_n(state, __ATOMIC_ACQUIRE);
+    return atomic_load_explicit(state, memory_order_acquire);
 #endif
 }
 
-static inline void exr_once_finish(volatile long *state) {
+static inline void exr_once_finish(exr_atomic_long *state) {
 #if defined(_MSC_VER)
     _InterlockedExchange(state, 2);
 #else
-    __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+    atomic_store_explicit(state, 2, memory_order_release);
 #endif
 }
 
@@ -94,7 +120,9 @@ static inline void exr_once_finish(volatile long *state) {
  * ========================================================================== */
 
 static inline int exr_mul_ovf(size_t a, size_t b, size_t *out) {
-#if defined(__GNUC__) || defined(__clang__)
+    /* Safe C rejects __builtin_*_overflow writing through `out`; use the
+     * portable checked path there (identical result). */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__SAFE_C__)
     return __builtin_mul_overflow(a, b, out);
 #else
     if (a != 0 && b > SIZE_MAX / a) return 1;
@@ -104,7 +132,7 @@ static inline int exr_mul_ovf(size_t a, size_t b, size_t *out) {
 }
 
 static inline int exr_add_ovf(size_t a, size_t b, size_t *out) {
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__SAFE_C__)
     return __builtin_add_overflow(a, b, out);
 #else
     if (b > SIZE_MAX - a) return 1;
@@ -123,52 +151,56 @@ static inline int exr_ceil_div_pos(int value, int divisor) {
  * the sanitizer on the synthetic random-int64 parity inputs. The attribute
  * changes no generated code, so annotated transforms stay bit-identical; other
  * UBSan checks (bounds, null, etc.) remain active inside the function. */
-#if defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 8)
+#if defined(__SAFE_C__)
+/* Safe C has no rule for `no_sanitize`; its own integer checks replace it. */
+#define EXR_NO_SANITIZE_SIO
+#elif defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 8)
 #define EXR_NO_SANITIZE_SIO __attribute__((no_sanitize("signed-integer-overflow")))
 #else
 #define EXR_NO_SANITIZE_SIO
 #endif
 
 /* ============================================================================
- * Little-endian readers / writers (EXR is always little-endian on disk)
+ * Little-endian readers / writers (EXR is always little-endian on disk).
+ * Safe C `__counted_by(N)` states the byte span; a no-op on other compilers.
  * ========================================================================== */
 
-static inline uint16_t exr_rd_u16(const uint8_t *p) {
+static inline uint16_t exr_rd_u16(const uint8_t *__counted_by(2) p) {
     return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
-static inline uint32_t exr_rd_u32(const uint8_t *p) {
+static inline uint32_t exr_rd_u32(const uint8_t *__counted_by(4) p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
-static inline int32_t exr_rd_i32(const uint8_t *p) {
+static inline int32_t exr_rd_i32(const uint8_t *__counted_by(4) p) {
     return (int32_t)exr_rd_u32(p);
 }
-static inline uint64_t exr_rd_u64(const uint8_t *p) {
+static inline uint64_t exr_rd_u64(const uint8_t *__counted_by(8) p) {
     return (uint64_t)exr_rd_u32(p) | ((uint64_t)exr_rd_u32(p + 4) << 32);
 }
-static inline float exr_rd_f32(const uint8_t *p) {
+static inline float exr_rd_f32(const uint8_t *__counted_by(4) p) {
     float f;
     uint32_t u = exr_rd_u32(p);
     memcpy(&f, &u, sizeof(f));
     return f;
 }
 
-static inline void exr_wr_u16(uint8_t *p, uint16_t v) {
+static inline void exr_wr_u16(uint8_t *__counted_by(2) p, uint16_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
 }
-static inline void exr_wr_u32(uint8_t *p, uint32_t v) {
+static inline void exr_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
     p[2] = (uint8_t)(v >> 16);
     p[3] = (uint8_t)(v >> 24);
 }
-static inline void exr_wr_i32(uint8_t *p, int32_t v) { exr_wr_u32(p, (uint32_t)v); }
-static inline void exr_wr_u64(uint8_t *p, uint64_t v) {
+static inline void exr_wr_i32(uint8_t *__counted_by(4) p, int32_t v) { exr_wr_u32(p, (uint32_t)v); }
+static inline void exr_wr_u64(uint8_t *__counted_by(8) p, uint64_t v) {
     exr_wr_u32(p, (uint32_t)v);
     exr_wr_u32(p + 4, (uint32_t)(v >> 32));
 }
-static inline void exr_wr_f32(uint8_t *p, float f) {
+static inline void exr_wr_f32(uint8_t *__counted_by(4) p, float f) {
     uint32_t u;
     memcpy(&u, &f, sizeof(u));
     exr_wr_u32(p, u);
@@ -241,18 +273,19 @@ void exr_wait_queue_unlock(exr_wait_queue *q);
 void exr_wait_queue_wait(exr_wait_queue *q);
 void exr_wait_queue_notify(exr_wait_queue *q);
 void exr_thread_yield(void);
-static inline void exr_input_lock(volatile long *lock) {
+static inline void exr_input_lock(exr_atomic_long *lock) {
 #if defined(_MSC_VER)
     while (_InterlockedExchange(lock, 1)) exr_thread_yield();
 #else
-    while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE)) exr_thread_yield();
+    while (atomic_exchange_explicit(lock, 1, memory_order_acquire))
+        exr_thread_yield();
 #endif
 }
-static inline void exr_input_unlock(volatile long *lock) {
+static inline void exr_input_unlock(exr_atomic_long *lock) {
 #if defined(_MSC_VER)
     _InterlockedExchange(lock, 0);
 #else
-    __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+    atomic_store_explicit(lock, 0, memory_order_release);
 #endif
 }
 
@@ -348,34 +381,29 @@ void jph_extract_signmag_i32_to_i32_avx2(int32_t *out, const uint32_t *buf,
                                          size_t n, unsigned shift);
 void jph_extract_signmag_i64_to_i64_avx2(int64_t *out, const uint64_t *buf,
                                          size_t n, unsigned shift);
+void jph_build_sigma_row_avx2(uint16_t *dst, const uint16_t *src,
+                              uint32_t stride, uint32_t width);
 /* AVX2 cleanup-pass MagSgn reconstruction for the <=15-bit path. Decodes four
  * HT quads (8 columns x 2 rows) from interleaved scratch inf/u words and writes
  * OpenJPH sign-magnitude codeblock words. bottom_vn receives left/right bottom
  * v_n values for each quad: L0,R0,L1,R1,L2,R2,L3,R3. */
 void jph_decode_four_quad16_avx2(uint32_t *row0, uint32_t *row1,
-                                 uint16_t bottom_vn[8],
+                                 uint16_t *bottom_vn,
                                  const uint16_t *inf_uq,
-                                 const uint32_t u_q[4],
+                                 const uint32_t *u_q,
                                  const uint64_t *bits, uint64_t real_bits,
                                  uint64_t *cursor, unsigned p16);
-typedef struct {
-    const uint8_t *data;
-    uint8_t tmp[48];
-    uint32_t bits;
-    uint32_t unstuff;
-    int size;
-} JphFrwdAvx2;
-void jph_frwd_init_ff_avx2(JphFrwdAvx2 *msp, const uint8_t *data, int size);
+typedef struct JphFrwdAvx2 JphFrwdAvx2;
 void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
-                                      uint16_t bottom_vn[8],
+                                      uint16_t *bottom_vn,
                                       const uint16_t *inf_uq,
-                                      const uint32_t u_q[4],
+                                      const uint32_t *u_q,
                                       JphFrwdAvx2 *magsgn,
                                       unsigned p16);
 void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
-                                     uint32_t bottom_vn[4],
+                                     uint32_t *bottom_vn,
                                      const uint16_t *inf_uq,
-                                     const uint32_t u_q[2],
+                                     const uint32_t *u_q,
                                      JphFrwdAvx2 *magsgn, unsigned p);
 
 void jph_sigprop_quad_avx2(uint32_t *dpp, uint32_t sstr,
@@ -410,40 +438,40 @@ void jph_encode_prepare_quad_i32_sse2(const int64_t *plane_data,
                                        uint32_t stride, uint32_t x0,
                                        uint32_t y0, uint32_t x, uint32_t y,
                                        uint32_t shift, uint32_t p,
-                                       int *rho, int *e_qmax, int e_q[4],
-                                       uint64_t s[4], uint64_t *max_val);
+                                       int *rho, int *e_qmax, int *e_q,
+                                       uint64_t *s, uint64_t *max_val);
 void jph_encode_prepare_quad_from32_sse2(const int32_t *plane_data,
                                           uint32_t stride, uint32_t x0,
                                           uint32_t y0, uint32_t x, uint32_t y,
                                           uint32_t shift, uint32_t p,
-                                          int *rho, int *e_qmax, int e_q[4],
-                                          uint64_t s[4], uint64_t *max_val);
+                                          int *rho, int *e_qmax, int *e_q,
+                                          uint64_t *s, uint64_t *max_val);
 /* AVX2 8-quad (16x2) sample preparation: computes e_q/s/rho/e_qmax for 8 quads
  * from a zero-padded contiguous tile (row0[16] then row1[16]), folding the max
  * |coefficient| into *max_val. Outputs are sample-major: index [k*8+q] is sample
  * k (0..3) of quad q (0..7). Bit-identical to jph_prep_quad_body_sse2 per quad. */
 void jph_enc_proc_pixel_8q_avx2(const int32_t *row0, const int32_t *row1,
                                 int contiguous, uint32_t shift, uint32_t p,
-                                int32_t eq[32], int32_t sarr[32],
-                                int32_t rho8[8], int32_t eqmax8[8],
+                                int32_t *eq, int32_t *sarr,
+                                int32_t *rho8, int32_t *eqmax8,
                                 uint64_t *max_val);
 /* AVX2 8-quad context kernel: vectorizes the per-quad bookkeeping (c_q, eps,
  * kappa, U_q, u_q) and the E/CX line-state updates, bit-identical to the scalar
  * encoder. e_line/cx_line are a flat int32 line-state indexed by quad position
  * (zero-init at codeblock start, sized n_vec*8 + slack). initial!=0 -> y=0 row
  * (proc_cq1, kappa==1); else main rows (proc_cq2, max_e-derived kappa). */
-void jph_enc_context_8q_avx2(int initial, const int32_t eq[32],
-                             const int32_t rho8[8], const int32_t eqmax8[8],
+void jph_enc_context_8q_avx2(int initial, const int32_t *eq,
+                             const int32_t *rho8, const int32_t *eqmax8,
                              int32_t *e_line, int32_t *cx_line, uint32_t xv,
                              int *prev_cq, int *prev_e, int *prev_cx,
-                             int32_t cq8[8], int32_t eps8[8], int32_t uq8[8],
-                             int32_t Uq8[8]);
+                             int32_t *cq8, int32_t *eps8, int32_t *uq8,
+                             int32_t *Uq8);
 /* AVX2 8-quad MagSgn-prep kernel: computes m_n and the masked magnitude
  * cwd_s = s & ((1<<m_n)-1) for all 8 quads (sample-major [k*8+q]); the serial
  * pair assembly + bit-append stay with the caller. i32 path only (m_n<=30). */
-void jph_enc_ms_prep_8q_avx2(const int32_t rho8[8], const int32_t Uq8[8],
-                             const int32_t tuple8[8], const int32_t sarr[32],
-                             int32_t m_n[32], int32_t cwd_s[32]);
+void jph_enc_ms_prep_8q_avx2(const int32_t *rho8, const int32_t *Uq8,
+                             const int32_t *tuple8, const int32_t *sarr,
+                             int32_t *m_n, int32_t *cwd_s);
 /* Half-pixel deinterleave: bytes → int32 (SSE2/AVX2), sign-extending LE uint16.
  * Returns the number of pixels processed by the SIMD loop. */
 size_t jph_deinterleave_half_sse2(const uint8_t *src, int32_t *dst,
@@ -465,9 +493,6 @@ size_t jph_forward_rct_i32_avx2(int32_t *c0, int32_t *c1, int32_t *c2,
 #endif
 
 /* Scalar references for the JPH NLT type-3 involution (v<0 -> -v-bias). */
-void jph_nlt_type3_i64_scalar(int64_t *data, size_t count, int64_t bias);
-void jph_nlt_type3_i32_scalar(int32_t *data, size_t count, int32_t biasm1);
-void jph_pack_i32_to_half_scalar(uint8_t *dst, const int32_t *src, size_t n);
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 #define EXR_NEON 1
 /* NEON half<->float via FCVTL/FCVTN (mirrors the x86 F16C kernels). */
@@ -629,10 +654,9 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
                                 const uint8_t *data, uint32_t size);
 
 /* Parse one channel-list ("chlist") attribute into a freshly allocated channel
- * array. Returns EXR_SUCCESS and sets *out_channels / *out_count. */
+ * array. Pass a zero-initialized output and free any returned channels. */
 exr_result exr_parse_chlist(const exr_allocator *a, const uint8_t *data,
-                            uint32_t size, exr_channel **out_channels,
-                            int32_t *out_count);
+                            uint32_t size, exr_channel_list *out);
 
 /* ============================================================================
  * Header deep-copy / free
@@ -735,7 +759,7 @@ struct exr_reader {
 
 /* Callback input retains metadata and active chunk ranges, never the file. */
 exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
-                             int counts_only, uint8_t **data, size_t *size);
+                             int counts_only, exr_out_buf *out);
 exr_result exr_reader_tile_index(const exr_int_part *p, int tx, int ty,
                                   int lx, int ly, uint32_t *index);
 exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
@@ -749,8 +773,18 @@ exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
                                 exr_part *out);
 void exr_source_operation_free(exr_reader *r);
-exr_result exr_reader_fetch(exr_reader *r, uint64_t offset, size_t size,
-                            void *scratch, const uint8_t **out_ptr);
+typedef struct { const uint8_t *data; } exr_input_range;
+exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
+                                  exr_input_range *out);
+static inline exr_result exr_reader_fetch(exr_reader *r, uint64_t offset, size_t size,
+                                          void *scratch, const uint8_t **out_ptr) {
+    exr_input_range range;
+    (void)scratch;
+    if (!out_ptr) return EXR_ERROR_INVALID_ARGUMENT;
+    exr_result rc = exr_reader_fetch_range(r, offset, size, &range);
+    if (rc == EXR_SUCCESS) *out_ptr = range.data;
+    return rc;
+}
 exr_result exr_load_reader(exr_reader *r, const exr_allocator *a, exr_image *out);
 
 /* Mipmap pyramid generation for tiled writing (exr_mip.c). Channels stay in
@@ -844,7 +878,7 @@ typedef struct exr_codec_ctx {
     const exr_allocator *alloc;
     exr_context *context;
     exr_compression compression;
-    const exr_channel *channels;
+    const exr_channel *__counted_by_or_null(num_channels) channels;
     int32_t num_channels;
     int32_t x; /* data window x origin (for sampling alignment) */
     int32_t y; /* first scanline of this block (data window coords) */
@@ -852,12 +886,22 @@ typedef struct exr_codec_ctx {
     int32_t num_lines; /* scanlines in this block */
 } exr_codec_ctx;
 
+struct exr_piz_workspace;
+struct exr_jph_context_state;
+
+struct exr_context {
+    exr_allocator alloc;
+    struct exr_jph_context_state *jph_state;
+    struct exr_piz_workspace *piz_state;
+    uint64_t max_image_bytes;
+    uint64_t max_file_bytes;
+    uint64_t max_header_bytes;
+};
+
 /* Codec-specific lifetime hook for the generic public context.  The JPH
  * implementation owns the opaque state and may leave it NULL when unused. */
 void exr_jph_context_free(exr_context *ctx);
-void **exr_context_jph_slot(exr_context *ctx);
 void exr_piz_context_free(exr_context *ctx);
-void **exr_context_piz_slot(exr_context *ctx);
 const exr_allocator *exr_context_allocator(const exr_context *ctx);
 uint64_t exr_context_max_image_bytes(const exr_context *ctx);
 uint64_t exr_context_max_file_bytes(const exr_context *ctx);
@@ -928,8 +972,8 @@ exr_result exr_b44_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
                               int optimize_flat);
 exr_result exr_zstd_decompress(const exr_allocator *a, const uint8_t *src,
                                size_t src_size, uint8_t *dst, size_t dst_size);
-exr_result exr_jph_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
-                              size_t src_size, uint8_t *dst, size_t dst_size);
+exr_result exr_jph_decompress(const exr_codec_ctx *ctx, const uint8_t *__counted_by(src_size) src,
+                              size_t src_size, uint8_t *__counted_by(dst_size) dst, size_t dst_size);
 
 /* ---- GPU HTJ2K seam ------------------------------------------------------
  * The HT block coder is bit-serial within a code-block but embarrassingly
@@ -939,30 +983,9 @@ exr_result exr_jph_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
  * read-only seams expose the plan, the (runtime-built) HT tables, and a single
  * reference/fallback block decode, without leaking the file-local jph structs.
  */
-typedef struct exr_jph_cb_record {
-    uint32_t width, height;       /* code-block dims (<=128 x <=32) */
-    uint32_t missing_msbs, active_passes;
-    uint32_t length0, length1;    /* lcup, len2 */
-    uint32_t kmax;
-    uint32_t comp, res, band, x0, y0;
-    uint32_t dst_row, dst_col;    /* origin in the component plane */
-    uint32_t plane_w, plane_h;    /* component plane dims */
-    size_t   data_offset;         /* byte offset into plan->data */
-    size_t   data_size;
-    int      i32_eligible;        /* missing_msbs<30 && kmax<=30 (else CPU) */
-} exr_jph_cb_record;
-
-typedef struct exr_jph_cb_plan {
-    exr_jph_cb_record *records;
-    size_t num_records;
-    uint8_t *data;                /* contiguous copy of the tile codestream */
-    size_t data_size;
-    int num_components;
-} exr_jph_cb_plan;
-
-/* Parse an HTJ2K chunk and collect its code-block plan (no decode). */
+/* Parse an HTJ2K chunk and collect its code-block plan into an empty plan. */
 exr_result exr_jph_collect_codeblocks(const exr_codec_ctx *ctx,
-                                      const uint8_t *src, size_t src_size,
+                                      const uint8_t *__counted_by(src_size) src, size_t src_size,
                                       exr_jph_cb_plan *out);
 void exr_jph_cb_plan_free(const exr_allocator *a, exr_jph_cb_plan *plan);
 
@@ -977,53 +1000,30 @@ typedef exr_result (*exr_jph_gpu_block_decode_fn)(void *user,
                                                   const size_t *tile_offsets,
                                                   size_t coeff_count,
                                                   int32_t *coeffs);
-exr_result exr_jph_decompress_gpu(const exr_codec_ctx *ctx, const uint8_t *src,
-                                  size_t src_size, uint8_t *dst, size_t dst_size,
+exr_result exr_jph_decompress_gpu(const exr_codec_ctx *ctx, const uint8_t *__counted_by(src_size) src,
+                                  size_t src_size, uint8_t *__counted_by(dst_size) dst, size_t dst_size,
                                   exr_jph_gpu_block_decode_fn fn, void *user);
-
-/* The runtime-built HT VLC tables (opaque to the backend; layout: four arrays
- * vlc_tbl0[1024], vlc_tbl1[1024], uvlc_tbl0[320], uvlc_tbl1[256], all uint16).
- * Returns pointers + element counts so the backend can upload them verbatim. */
-exr_result exr_jph_ht_tables(const uint16_t **vlc0, const uint16_t **vlc1,
-                             const uint16_t **uvlc0, const uint16_t **uvlc1);
 
 /* Reference/fallback: decode one code-block (i32 path) into out[stride*h]. */
 exr_result exr_jph_decode_one_block_i32(const exr_jph_cb_record *rec,
-                                        const uint8_t *data, int32_t *out,
-                                        uint32_t out_stride);
+                                        const uint8_t *__counted_by(data_size) data, size_t data_size,
+                                        int32_t *__counted_by(out_count) out, size_t out_count,
+                                        uint32_t out_stride, const exr_allocator *a);
 
 /* ---- GPU HTJ2K encode seam ----------------------------------------------
  * Symmetric to the decode plan: collect every code-block's (post-transform)
  * int32 coefficient tile + dims/kmax so the GPU can encode them all in one
  * launch, then the CPU assembles the codestream. */
-typedef struct exr_jph_enc_record {
-    uint32_t width, height, kmax;
-    int      plane_is_i32;        /* all-HALF i32 plane (GPU-eligible path) */
-    size_t   coeff_offset;        /* int32 element offset into plan->coeffs */
-} exr_jph_enc_record;
-
-typedef struct exr_jph_enc_plan {
-    exr_jph_enc_record *records;
-    size_t num_records;
-    int32_t *coeffs;              /* concatenated cb_w*cb_h tiles, stride=cb_w */
-    size_t coeff_count;
-} exr_jph_enc_plan;
-
-/* Run the forward transforms for one EXR block and collect its code-block
- * encode plan (no entropy coding / codestream emission). */
+/* Run the forward transforms for one EXR block and fill an empty encode plan. */
 exr_result exr_jph_collect_encode_blocks(const exr_codec_ctx *ctx,
-                                         const uint8_t *block, size_t n,
+                                         const uint8_t *__counted_by(n) block, size_t n,
                                          exr_jph_enc_plan *out);
 void exr_jph_enc_plan_free(const exr_allocator *a, exr_jph_enc_plan *plan);
 
-/* Runtime-built HT encode tables: g_vlc_enc_tbl0/1 (uint16[2048] each) and the
- * uvlc table packed as uint8[75*6] = {pre,pre_len,suf,suf_len,ext,ext_len}. */
-exr_result exr_jph_ht_enc_tables(const uint16_t **vlc0, const uint16_t **vlc1,
-                                 const uint8_t **uvlc_packed);
-
 /* Reference/fallback: encode one i32 code-block (cleanup pass) from its tile. */
 exr_result exr_jph_encode_one_block_i32(const exr_jph_enc_record *rec,
-                                        const int32_t *coeffs, uint8_t *out,
+                                        const int32_t *__counted_by(coeff_count) coeffs, size_t coeff_count,
+                                        uint8_t *__counted_by(out_cap) out,
                                         size_t out_cap, uint32_t *out_missing,
                                         uint32_t *out_len0, size_t *out_size);
 
@@ -1035,120 +1035,18 @@ exr_result exr_jph_encode_one_block_i32(const exr_jph_enc_record *rec,
  * EXR_ERROR_UNSUPPORTED (caller falls back to exr_jph_compress) when any
  * code-block is not i32-eligible. (exr_jph_gpu_block_encode_fn is declared
  * above, near exr_writer_set_gpu_jph_encoder.) */
-exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx, const uint8_t *block,
-                                size_t n, uint8_t **out_data, size_t *out_size,
+exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx, const uint8_t *__counted_by(n) block,
+                                size_t n, exr_out_buf *out,
                                 exr_jph_gpu_block_encode_fn fn, void *user);
 
-exr_result exr_jph_inverse_53_i32(const int32_t *low, size_t low_count,
-                                  const int32_t *high, size_t high_count,
-                                  int32_t *out, size_t out_count);
 /* Row-wise vertical inverse 5/3 (int32); source of truth for the AVX2 variant. */
-exr_result exr_jph_inverse_53_vert_i32(const int32_t *temp, size_t rw,
-                                       size_t lh, size_t hh,
-                                       int32_t *data, size_t width);
 /* Row-wise vertical forward 5/3 (int64); source of truth for the AVX2 variant. */
-exr_result jph_forward_53_vert_i64(const int64_t *data, size_t width,
-                                   size_t rw, size_t lh, size_t hh,
-                                   int64_t *temp);
 /* int64 inverse 5/3 1D + row-wise vertical scalar refs (sources of truth for
  * the AVX2 variants). */
-exr_result jph_inverse_53_i64(const int64_t *low, size_t low_count,
-                              const int64_t *high, size_t high_count,
-                              int64_t *out, size_t out_count);
-exr_result jph_inverse_53_vert_i64(const int64_t *temp, size_t rw,
-                                   size_t lh, size_t hh,
-                                   int64_t *data, size_t width);
-exr_result exr_jph_inverse_53_2d_i32(const exr_allocator *a, int32_t *data,
-                                     size_t width, size_t height,
-                                     unsigned levels);
-exr_result exr_jph_inverse_rct_i32(int32_t *c0, int32_t *c1, int32_t *c2,
-                                   size_t count);
-exr_result exr_jph_apply_nlt_type3_i32(int32_t *data, size_t count,
-                                       uint32_t bit_depth);
 
-typedef struct exr_jph_bitreader {
-    const uint8_t *p;
-    const uint8_t *end;
-    uint64_t bits;
-    unsigned bit_count;
-    int prev_ff;
-} exr_jph_bitreader;
-
-void exr_jph_bitreader_init(exr_jph_bitreader *br, const uint8_t *data,
-                            size_t size);
-exr_result exr_jph_bitreader_read(exr_jph_bitreader *br, unsigned nbits,
-                                  uint32_t *out);
-void exr_jph_bitreader_align(exr_jph_bitreader *br);
-exr_result exr_jph_packet_read_pass_count(exr_jph_bitreader *br,
-                                          uint32_t *raw_passes,
-                                          uint32_t *active_passes,
-                                          uint32_t *placeholder_groups);
-exr_result exr_jph_packet_read_pass_lengths(exr_jph_bitreader *br,
-                                            uint32_t active_passes,
-                                            uint32_t placeholder_groups,
-                                            uint32_t lengths[2]);
-
-typedef struct exr_jph_ht_forward_reader {
-    const uint8_t *p;
-    const uint8_t *end;
-    uint64_t bits;
-    unsigned bit_count;
-    uint8_t fill_byte;
-    int prev_ff;
-} exr_jph_ht_forward_reader;
-
-typedef struct exr_jph_ht_reverse_reader {
-    const uint8_t *start;
-    const uint8_t *p;
-    uint64_t bits;
-    unsigned bit_count;
-    int unstuff;
-    int zero_fill;
-} exr_jph_ht_reverse_reader;
-
-typedef struct exr_jph_mel_reader {
-    const uint8_t *p;
-    const uint8_t *end;
-    uint64_t bits;
-    unsigned bit_count;
-    int prev_ff;
-    int k;
-} exr_jph_mel_reader;
-
-void exr_jph_ht_forward_init(exr_jph_ht_forward_reader *r,
-                             const uint8_t *data, size_t size,
-                             uint8_t fill_byte);
-exr_result exr_jph_ht_forward_read(exr_jph_ht_forward_reader *r,
-                                   unsigned nbits, uint32_t *out);
-void exr_jph_ht_reverse_init(exr_jph_ht_reverse_reader *r,
-                             const uint8_t *data, size_t size,
-                             int initial_unstuff, int zero_fill);
-exr_result exr_jph_ht_reverse_read(exr_jph_ht_reverse_reader *r,
-                                   unsigned nbits, uint32_t *out);
-void exr_jph_mel_init(exr_jph_mel_reader *r, const uint8_t *data,
-                      size_t size);
-exr_result exr_jph_mel_get_run(exr_jph_mel_reader *r, uint32_t *zero_run,
-                               int *has_one);
-
-#define EXR_JPH_TAGTREE_MAX_LEVELS 32
-typedef struct exr_jph_tag_tree {
-    uint32_t num_levels;
-    uint32_t width[EXR_JPH_TAGTREE_MAX_LEVELS];
-    uint32_t height[EXR_JPH_TAGTREE_MAX_LEVELS];
-    size_t offset[EXR_JPH_TAGTREE_MAX_LEVELS];
-    size_t node_count;
-    uint32_t *value;
-    uint8_t *known;
-} exr_jph_tag_tree;
-
-exr_result exr_jph_tag_tree_init(const exr_allocator *a,
-                                 exr_jph_tag_tree *tree, uint32_t width,
-                                 uint32_t height);
-void exr_jph_tag_tree_free(const exr_allocator *a, exr_jph_tag_tree *tree);
-exr_result exr_jph_tag_tree_decode(exr_jph_tag_tree *tree,
-                                   exr_jph_bitreader *br, uint32_t leaf_x,
-                                   uint32_t leaf_y, uint32_t threshold,
-                                   uint32_t *out_value);
+#include "exr_jph_readers.h"
+#include "exr_jph_scalar.h"
+#include "exr_jph_workspace.h"
 
 /* Raw zlib (DEFLATE) inflate used by ZIP/ZIPS/PXR24. Returns the number of
  * decoded bytes in *out_size; fails on truncation/corruption. */
@@ -1164,10 +1062,10 @@ void exr_interleave_decode(const uint8_t *src, uint8_t *dst, size_t n);
 void exr_interleave_encode(const uint8_t *src, uint8_t *dst, size_t n);
 void exr_predictor_encode(uint8_t *p, size_t n);
 
-/* Raw zlib (DEFLATE) compress. Allocates *out_data (caller frees with the same
- * allocator); *out_size is the exact compressed length. */
+/* Raw zlib (DEFLATE) compress. Pass a zero-initialized output. The caller
+ * frees its data using the same allocator. */
 exr_result exr_deflate_zlib(const exr_allocator *a, const uint8_t *src,
-                            size_t n, uint8_t **out_data, size_t *out_size);
+                            size_t n, exr_out_buf *out);
 
 /* Debug hooks for the Lean DEFLATE-encoder LZ77 differential gate. They expose
  * the in-tree encoder's hash, scalar common-prefix length and greedy token
@@ -1183,56 +1081,22 @@ uint32_t exr_adler32(const uint8_t *data, size_t n, uint32_t adler);
 /* libdeflate backend for ZIP/ZIPS/PXR24 (compiled in for DEFLATE=auto|libdeflate
  * via EXR_USE_LIBDEFLATE). The in-tree encoder/inflate above remain the only
  * path for freestanding and WASM builds. ZIP/PXR24 reach whichever backend is
- * active through the exr_zlib_inflate / exr_zlib_deflate pointers below. */
+ * active through the exr_zlib_inflate / exr_zlib_deflate functions below. */
 #ifdef EXR_USE_LIBDEFLATE
 exr_result exr_ld_deflate_zlib(const exr_allocator *a, const uint8_t *src,
-                               size_t n, uint8_t **out_data, size_t *out_size);
+                               size_t n, exr_out_buf *out);
 exr_result exr_ld_inflate_zlib(const uint8_t *src, size_t src_size, uint8_t *dst,
                                size_t dst_cap, size_t *out_size);
 #endif
 
-/* Build-time default for the runtime backend when both are compiled in. The
- * Makefile sets this to 1 for DEFLATE=auto|libdeflate. Freestanding and WASM
- * builds never define EXR_USE_LIBDEFLATE, so only the in-tree path is linked
- * and the pointers below resolve to it regardless of this value. */
+/* Runtime-selectable zlib backend (statically in-tree in freestanding builds). */
 #ifndef EXR_ZLIB_DEFAULT_LIBDEFLATE
 #define EXR_ZLIB_DEFAULT_LIBDEFLATE 0
 #endif
-
-/* Runtime-selectable zlib backend. ZIP/ZIPS/PXR24 call through these pointers
- * (defined in exr_codec.c, statically initialised to the build default). When
- * libdeflate is not compiled in they can only ever point at the in-tree codec.
- * Override with exr_zlib_set_backend() (public, exr.h) before decoding; the
- * pointers are read-only during decode, so do not flip them mid-run. */
-typedef exr_result (*exr_zlib_inflate_fn)(const uint8_t *src, size_t src_size,
-                                          uint8_t *dst, size_t dst_cap,
-                                          size_t *out_size);
-typedef exr_result (*exr_zlib_deflate_fn)(const exr_allocator *a,
-                                          const uint8_t *src, size_t n,
-                                          uint8_t **out_data, size_t *out_size);
-/* MSVC's C compiler does not accept C11 _Atomic without the experimental
- * /experimental:c11atomics flag (not set anywhere in this project's build --
- * enabling an experimental compiler mode for a foundational vendored library
- * is a bigger footprint than this one qualifier needs). Fall back to
- * volatile: naturally-aligned, pointer-sized loads/stores are atomic in
- * practice on every architecture/compiler this project ships on (x86/x64/
- * ARM/ARM64 with MSVC/GCC/Clang), which is exactly the "old-or-new, never
- * torn" property the comment below asks for -- it does not need _Atomic's
- * additional (and here unused) formal ordering/fence guarantees. */
-#if defined(_MSC_VER) && !defined(__clang__)
-#define EXR_ZLIB_BACKEND_QUALIFIER volatile
-#else
-#define EXR_ZLIB_BACKEND_QUALIFIER _Atomic
-#endif
-
-/* EXR_ZLIB_BACKEND_QUALIFIER (see above) so a write in exr_zlib_set_backend()
- * races defined-behaviour-ly with reads in the codec functions: a concurrent
- * reader sees old-or-new, never a torn value. (The documented contract is
- * still "set before decoding"; this is belt-and-suspenders.) Pointer-sized
- * atomics are lock-free and lower to plain loads/stores, so this adds no
- * libcall and stays freestanding-clean. */
-extern EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_inflate_fn exr_zlib_inflate;
-extern EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_deflate_fn exr_zlib_deflate;
+exr_result exr_zlib_inflate(const uint8_t *src, size_t src_size,
+                            uint8_t *dst, size_t dst_cap, size_t *out_size);
+exr_result exr_zlib_deflate(const exr_allocator *a, const uint8_t *src,
+                            size_t n, exr_out_buf *out);
 
 /* fpnge-derived literal DEFLATE encoder with a PSHUFB Huffman-table lookup.
  * The PSHUFB-friendly table: symbols 0-15 and 240-255 are looked up by low
@@ -1284,43 +1148,46 @@ size_t exr_fpnge_pack16_avx2(const uint8_t *nb, const uint8_t *blo,
 exr_result exr_fpnge_deflate(const exr_allocator *a, const uint8_t *src, size_t n,
                              uint8_t **out_data, size_t *out_size, int use_simd);
 
-/* Codec encoders (compress one canonical block). Each allocates *out_data
- * (caller frees) holding the chunk payload; if compression does not shrink the
- * data the codec stores it verbatim and *out_size == src_size. */
+/* Codec encoders compress one canonical block into an initially empty result.
+ * The caller owns the payload. If compression does not shrink the block,
+ * the payload is the original bytes. */
 exr_result exr_rle_compress(const exr_allocator *a, const uint8_t *src,
-                            size_t n, uint8_t **out_data, size_t *out_size);
+                            size_t n, exr_out_buf *out);
 exr_result exr_zip_compress(const exr_allocator *a, const uint8_t *src,
-                            size_t n, uint8_t **out_data, size_t *out_size);
+                            size_t n, exr_out_buf *out);
 exr_result exr_piz_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size);
+                            size_t n, exr_out_buf *out);
 exr_result exr_pxr24_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                              size_t n, uint8_t **out_data, size_t *out_size);
+                              size_t n, exr_out_buf *out);
 exr_result exr_b44_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size,
-                            int optimize_flat);
+                            size_t n, exr_out_buf *out, int optimize_flat);
 /* Test hook: force B44 perceptual-table init and expose the two tables so a
  * hosted test can verify them bit-for-bit against a libm reference. */
-void exr_b44_debug_tables(const uint16_t **exp_tbl, const uint16_t **log_tbl);
+const uint16_t *__counted_by(65536) exr_b44_debug_table(int logarithmic);
+static inline void exr_b44_debug_tables(const uint16_t **exp_tbl, const uint16_t **log_tbl) {
+    if (exp_tbl) *exp_tbl = exr_b44_debug_table(0);
+    if (log_tbl) *log_tbl = exr_b44_debug_table(1);
+}
 exr_result exr_zstd_compress(const exr_allocator *a, const uint8_t *src,
-                             size_t n, uint8_t **out_data, size_t *out_size);
-exr_result exr_jph_forward_53_2d_i32(const exr_allocator *a,
-                                      int32_t *data, size_t width,
-                                      size_t height, unsigned levels);
-exr_result exr_jph_forward_rct_i32(int32_t *c0, int32_t *c1, int32_t *c2,
-                                   size_t count);
-exr_result exr_jph_forward_nlt_type3_i32(int32_t *data, size_t count,
-                                         uint32_t bit_depth);
-exr_result exr_jph_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size);
+                             size_t n, exr_out_buf *out);
+exr_result exr_jph_compress(const exr_codec_ctx *ctx, const uint8_t *__counted_by(n) block,
+                            size_t n, exr_out_buf *out);
 
-/* Build the HTJ2K encode VLC/UVLC tables up front. Call once on a single thread
- * before compressing chunks concurrently: the lazy table init in exr_jph_compress
- * is not thread-safe (sets its ready flag before the table is built), so the
- * parallel encode path warms it here instead of racing in the workers. */
+/* Build the shared HTJ2K encode VLC/UVLC tables before compressing chunks.
+ * Lazy initialization is safe when more than one caller requests the tables. */
 void exr_jph_warmup_encode_tables(void);
 
 /* Encode dispatch: compress one canonical block per ctx->compression. */
-exr_result exr_compress_block(const exr_codec_ctx *ctx, const uint8_t *block,
-                              size_t n, uint8_t **out_data, size_t *out_size);
+exr_result exr_compress_block_owned(const exr_codec_ctx *ctx, const uint8_t *block,
+                                    size_t n, exr_out_buf *out);
+/* Legacy writer callers still store the pointer and size in separate fields. */
+static inline exr_result exr_compress_block(const exr_codec_ctx *ctx, const uint8_t *block,
+                                            size_t n, uint8_t **data, size_t *size) {
+    exr_out_buf out = {0};
+    exr_result rc = exr_compress_block_owned(ctx, block, n, &out);
+    *data = out.data;
+    *size = out.size;
+    return rc;
+}
 
 #endif /* TINYEXR_INTERNAL_H_ */

@@ -90,8 +90,8 @@ void tc_bc7_options_init(tc_bc7_options *opt) {
 size_t tc_bc7_compressed_size(uint32_t width, uint32_t height) {
     size_t bx, by, blocks;
     if (!width || !height) return 0;
-    bx = ((size_t)width + 3u) >> 2;
-    by = ((size_t)height + 3u) >> 2;
+    bx = width / 4u + (width % 4u != 0);
+    by = height / 4u + (height % 4u != 0);
     if (tc_mul_ovf_size(bx, by, &blocks)) return 0;
     if (blocks > SIZE_MAX / 16u) return 0;
     return blocks * 16u;

@@ -5,57 +5,67 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
 
-/* ---- runtime zlib backend selection (ZIP/ZIPS/PXR24) ---------------------
- * Statically initialised to the build default: libdeflate when it is compiled
- * in and chosen as the default (DEFLATE=auto|libdeflate), otherwise the in-tree
- * pure-C codec. exr_zlib_set_backend() overrides at runtime for tests/bench. */
-#if defined(EXR_USE_LIBDEFLATE) && EXR_ZLIB_DEFAULT_LIBDEFLATE
-EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_inflate_fn exr_zlib_inflate = exr_ld_inflate_zlib;
-EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_deflate_fn exr_zlib_deflate = exr_ld_deflate_zlib;
+/* One atomic selector keeps encode, decode, and reporting on the same backend. */
+#ifdef EXR_USE_LIBDEFLATE
+#if EXR_ZLIB_DEFAULT_LIBDEFLATE
+#define EXR_ZLIB_DEFAULT EXR_ZLIB_LIBDEFLATE
 #else
-EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_inflate_fn exr_zlib_inflate = exr_inflate_zlib;
-EXR_ZLIB_BACKEND_QUALIFIER exr_zlib_deflate_fn exr_zlib_deflate = exr_deflate_zlib;
+#define EXR_ZLIB_DEFAULT EXR_ZLIB_INTREE
+#endif
+static exr_atomic_long g_zlib_backend = EXR_ZLIB_DEFAULT;
 #endif
 
 exr_result exr_zlib_set_backend(exr_zlib_backend backend) {
-#if defined(EXR_USE_LIBDEFLATE)
-    switch (backend) {
-    case EXR_ZLIB_INTREE:
-        exr_zlib_inflate = exr_inflate_zlib;
-        exr_zlib_deflate = exr_deflate_zlib;
-        return EXR_SUCCESS;
-    case EXR_ZLIB_LIBDEFLATE:
-        exr_zlib_inflate = exr_ld_inflate_zlib;
-        exr_zlib_deflate = exr_ld_deflate_zlib;
-        return EXR_SUCCESS;
-    case EXR_ZLIB_AUTO:
-    default:
-#if EXR_ZLIB_DEFAULT_LIBDEFLATE
-        exr_zlib_inflate = exr_ld_inflate_zlib;
-        exr_zlib_deflate = exr_ld_deflate_zlib;
+#ifdef EXR_USE_LIBDEFLATE
+    if (backend != EXR_ZLIB_INTREE && backend != EXR_ZLIB_LIBDEFLATE)
+        backend = EXR_ZLIB_DEFAULT;
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)_InterlockedExchange(&g_zlib_backend, backend);
 #else
-        exr_zlib_inflate = exr_inflate_zlib;
-        exr_zlib_deflate = exr_deflate_zlib;
+    g_zlib_backend = backend;
 #endif
-        return EXR_SUCCESS;
-    }
 #else
-    /* Only the in-tree codec is linked; libdeflate cannot be selected. */
     if (backend == EXR_ZLIB_LIBDEFLATE) return EXR_ERROR_UNSUPPORTED;
-    exr_zlib_inflate = exr_inflate_zlib;
-    exr_zlib_deflate = exr_deflate_zlib;
-    return EXR_SUCCESS;
 #endif
+    return EXR_SUCCESS;
 }
 
-const char *exr_zlib_backend_name(void) {
-#if defined(EXR_USE_LIBDEFLATE)
-    return exr_zlib_inflate == exr_ld_inflate_zlib ? "libdeflate" : "in-tree";
+#ifdef EXR_USE_LIBDEFLATE
+static int zlib_uses_libdeflate(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _InterlockedCompareExchange(&g_zlib_backend, 0, 0) == EXR_ZLIB_LIBDEFLATE;
 #else
-    return "in-tree";
+    return g_zlib_backend == EXR_ZLIB_LIBDEFLATE;
 #endif
+}
+#endif
+
+const char *__null_terminated exr_zlib_backend_name(void) {
+#ifdef EXR_USE_LIBDEFLATE
+    if (zlib_uses_libdeflate()) return "libdeflate";
+#endif
+    return "in-tree";
+}
+
+__unsafe exr_result exr_zlib_inflate(const uint8_t *src, size_t src_size,
+                                     uint8_t *dst, size_t dst_cap, size_t *out_size) {
+#ifdef EXR_USE_LIBDEFLATE
+    if (zlib_uses_libdeflate())
+        return exr_ld_inflate_zlib(src, src_size, dst, dst_cap, out_size);
+#endif
+    return exr_inflate_zlib(src, src_size, dst, dst_cap, out_size);
+}
+
+__unsafe exr_result exr_zlib_deflate(const exr_allocator *a, const uint8_t *src,
+                                     size_t n, exr_out_buf *out) {
+#ifdef EXR_USE_LIBDEFLATE
+    if (zlib_uses_libdeflate()) return exr_ld_deflate_zlib(a, src, n, out);
+#endif
+    return exr_deflate_zlib(a, src, n, out);
 }
 
 /*
@@ -66,8 +76,9 @@ const char *exr_zlib_backend_name(void) {
  * uncompressed block, the data was stored verbatim (compression did not help),
  * so all codecs fall through to a plain copy in that case.
  */
-exr_result exr_decompress_block(const exr_codec_ctx *ctx, const uint8_t *src,
-                                size_t src_size, uint8_t *dst, size_t dst_size) {
+__unsafe exr_result exr_decompress_block(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by_or_null(src_size) src, size_t src_size,
+    uint8_t *__counted_by_or_null(dst_size) dst, size_t dst_size) {
     if (!ctx || !src || !dst) return EXR_ERROR_INVALID_ARGUMENT;
     if (src_size == 0 || dst_size == 0) {
         if (src_size != dst_size) return EXR_ERROR_CORRUPT;
@@ -119,46 +130,43 @@ exr_result exr_decompress_block(const exr_codec_ctx *ctx, const uint8_t *src,
     return EXR_ERROR_UNSUPPORTED;
 }
 
-/* Encode dispatch: compress one canonical block per ctx->compression.
- * Allocates *out_data (caller frees); NONE/store-raw yields *out_size == n. */
-exr_result exr_compress_block(const exr_codec_ctx *ctx, const uint8_t *block,
-                              size_t n, uint8_t **out_data, size_t *out_size) {
+__unsafe exr_result exr_compress_block_owned(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out) {
+    out->size = 0;
+    out->status = EXR_SUCCESS;
     switch (ctx->compression) {
     case EXR_COMPRESSION_NONE: {
-        *out_data = (uint8_t *)exr_malloc(ctx->alloc, n ? n : 1);
-        if (!*out_data) return EXR_ERROR_OUT_OF_MEMORY;
-        memcpy(*out_data, block, n);
-        *out_size = n;
+        uint8_t *_Owned _Nullable data = exr_safec_malloc_u8(ctx->alloc, n ? n : 1);
+        if (!data) return out->status = EXR_ERROR_OUT_OF_MEMORY;
+        if (n != 0) memcpy(data, block, n);
+        (void)_Take(out->data);
+        out->data = data;
+        out->size = n;
         return EXR_SUCCESS;
     }
     case EXR_COMPRESSION_RLE:
-        return exr_rle_compress(ctx->alloc, block, n, out_data, out_size);
+        return exr_rle_compress(ctx->alloc, block, n, out);
     case EXR_COMPRESSION_ZIP:
     case EXR_COMPRESSION_ZIPS:
-        return exr_zip_compress(ctx->alloc, block, n, out_data, out_size);
-    case EXR_COMPRESSION_PIZ:
-        return exr_piz_compress(ctx, block, n, out_data, out_size);
+        return exr_zip_compress(ctx->alloc, block, n, out);
     case EXR_COMPRESSION_PXR24:
-        return exr_pxr24_compress(ctx, block, n, out_data, out_size);
-    case EXR_COMPRESSION_B44:
-        return exr_b44_compress(ctx, block, n, out_data, out_size, 0);
-    case EXR_COMPRESSION_B44A:
-        return exr_b44_compress(ctx, block, n, out_data, out_size, 1);
+        return exr_pxr24_compress(ctx, block, n, out);
+#ifndef EXR_NO_ZSTD
     case EXR_COMPRESSION_ZSTD:
-#ifdef EXR_NO_ZSTD
-        return EXR_ERROR_UNSUPPORTED;
-#else
-        return exr_zstd_compress(ctx->alloc, block, n, out_data, out_size);
+        return exr_zstd_compress(ctx->alloc, block, n, out);
 #endif
+    case EXR_COMPRESSION_B44:
+    case EXR_COMPRESSION_B44A:
+        return exr_b44_compress(ctx, block, n, out, ctx->compression == EXR_COMPRESSION_B44A);
+    case EXR_COMPRESSION_PIZ:
+        return exr_piz_compress(ctx, block, n, out);
+#ifndef EXR_NO_JPH
     case EXR_COMPRESSION_HTJ2K256:
     case EXR_COMPRESSION_HTJ2K32:
-#ifdef EXR_NO_JPH
-        return EXR_ERROR_UNSUPPORTED;
-#else
-        return exr_jph_compress(ctx, block, n, out_data, out_size);
+        return exr_jph_compress(ctx, block, n, out);
 #endif
     default:
-        return EXR_ERROR_UNSUPPORTED;
+        return out->status = EXR_ERROR_UNSUPPORTED;
     }
 }
 
@@ -169,7 +177,7 @@ exr_result exr_compress_block(const exr_codec_ctx *ctx, const uint8_t *block,
  *   interleave: source is the even-byte half followed by the odd-byte half.
  * ------------------------------------------------------------------------- */
 
-void exr_predictor_decode_scalar(uint8_t *p, size_t n) {
+void exr_predictor_decode_scalar(uint8_t *__counted_by(n) p, size_t n) {
     size_t i;
     for (i = 1; i < n; ++i) {
         int d = (int)p[i - 1] + (int)p[i] - 128;
@@ -177,30 +185,31 @@ void exr_predictor_decode_scalar(uint8_t *p, size_t n) {
     }
 }
 
-void exr_predictor_decode(uint8_t *p, size_t n) {
+__unsafe void exr_predictor_decode(uint8_t *p, size_t n) {
     exr_simd_init();
     exr_simd.predictor_decode(p, n);
 }
 
-void exr_interleave_decode(const uint8_t *src, uint8_t *dst, size_t n) {
+__unsafe void exr_interleave_decode(const uint8_t *src, uint8_t *dst, size_t n) {
     exr_simd_init();
     exr_simd.interleave(src, dst, n);
 }
 
 /* Forward byte split: even-position bytes into the first half, odd into the
  * second. Inverse of exr_interleave_decode. */
-void exr_interleave_encode(const uint8_t *src, uint8_t *dst, size_t n) {
-    const uint8_t *s = src, *stop = src + n;
-    uint8_t *t1 = dst, *t2 = dst + (n + 1) / 2;
-    while (s < stop) {
-        *t1++ = *s++;
-        if (s < stop) *t2++ = *s++;
+void exr_interleave_encode(const uint8_t *__counted_by(n) src,
+                           uint8_t *__counted_by(n) dst, size_t n) {
+    size_t odd = n / 2 + n % 2;
+    for (size_t i = 0; i < n / 2; ++i) {
+        dst[i] = src[2 * i];
+        dst[odd + i] = src[2 * i + 1];
     }
+    if (n % 2 != 0) dst[odd - 1] = src[n - 1];
 }
 
 /* Forward delta predictor: store (cur - prev + 128) per byte. Inverse of
  * exr_predictor_decode. */
-void exr_predictor_encode_scalar(uint8_t *p, size_t n) {
+void exr_predictor_encode_scalar(uint8_t *__counted_by(n) p, size_t n) {
     size_t i;
     int prev;
     if (n == 0) return;
@@ -212,7 +221,7 @@ void exr_predictor_encode_scalar(uint8_t *p, size_t n) {
     }
 }
 
-void exr_predictor_encode(uint8_t *p, size_t n) {
+__unsafe void exr_predictor_encode(uint8_t *p, size_t n) {
     exr_simd_init();
     exr_simd.predictor_encode(p, n);
 }

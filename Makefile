@@ -91,9 +91,9 @@ ifeq ($(EXR_JPH_HOST_NEON),1)
 endif
 V3_SRC   = $(wildcard src/*.c)
 V3_OBJ   = $(patsubst src/%.c,build/%.o,$(V3_SRC))
-# Freestanding core: everything except the optional stdio layer, the spectral
-# helpers (hosted-only convenience), and the (freestanding-only) mem/str impls.
-V3_CORE_SRC = $(filter-out src/exr_stdio.c src/exr_freestanding.c src/exr_spectral.c src/exr_gpu_cuda.c src/exr_vk_vulkan.c,$(V3_SRC))
+# Core shared by hosted and freestanding builds. File paths and GPU loaders
+# live in optional hosted adapters.
+V3_CORE_SRC = $(filter-out src/exr_stdio.c src/exr_freestanding.c src/exr_gpu_cuda.c src/exr_vk_vulkan.c,$(V3_SRC))
 ZSTD_SRC = deps/zstd/tinyexr_zstd.c
 ZSTD_OBJ = build/tinyexr_zstd.o
 V3_TEST_OBJ = $(patsubst src/%.c,build/test-%.o,$(V3_SRC))
@@ -203,10 +203,14 @@ build/exr_vk_vulkan.o: src/exr_vk_vulkan.c include/exr_vk.h include/exr.h \
                        src/exr_internal.h src/exr_vk_shaders.spv.inc | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) -O2 -g -c $< -o $@
 
-# Keep the host-tuned JPH build isolated to this TU.  Runtime capability
-# checks remain in exr_jph.c; EXR_JPH_HOST_AVX2=1 is intentionally a host-only
+# Keep the host-tuned JPH build isolated to the front end and entropy traversal.
+# EXR_JPH_HOST_AVX2=1 is intentionally a host-only
 # build mode and must not be used for baseline-distributed binaries.
-build/exr_jph.o: src/exr_jph.c src/exr_jph_avx2_inline.h include/exr.h \
+build/exr_jph.o: src/exr_jph.c src/exr_jph_readers.h \
+                 src/exr_jph_profile.h src/exr_jph_scalar.h src/exr_jph_workspace.h \
+                 src/exr_jph_writer.h src/exr_jph_entropy_writer.h src/exr_jph_entropy_reader.h \
+                 src/exr_jph_block.h src/exr_jph_packet_encode.h src/exr_jph_plan.h \
+                 src/exr_safec_helpers.h include/exr.h \
                  src/exr_internal.h deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(V3_OPT) $(V3_ARCH) $(JPH_HOST_OPT) -g -c $< -o $@
 
@@ -217,6 +221,27 @@ build/exr_math.o: src/exr_math.c deps/math/exr_math.h deps/math/exr_math_impl.h 
 
 build/%.o: src/%.c include/exr.h src/exr_internal.h deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(V3_OPT) $(V3_ARCH) -g -c $< -o $@
+
+build/exr_jph_profile.o build/test-exr_jph_profile.o: src/exr_jph_profile.h src/exr_safec_helpers.h
+build/exr_jph_readers.o build/test-exr_jph_readers.o: src/exr_jph_readers.h src/exr_safec_helpers.h
+build/exr_jph_readers.o build/test-exr_jph_readers.o build/exr_jph_simd.o build/test-exr_jph_simd.o: src/exr_jph_entropy_reader.h
+build/exr_jph_simd.o build/test-exr_jph_simd.o: src/exr_jph_x86_targets.h
+build/exr_jph_scalar.o build/test-exr_jph_scalar.o: src/exr_jph_scalar.h
+build/exr_jph_block.o build/test-exr_jph_block.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_readers.h src/exr_jph_entropy_reader.h src/exr_safec_helpers.h
+build/exr_jph_decode32.o build/test-exr_jph_decode32.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_readers.h src/exr_jph_entropy_reader.h src/exr_safec_helpers.h
+build/exr_jph_encode.o build/test-exr_jph_encode.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_entropy_writer.h
+build/exr_jph_packet_encode.o build/test-exr_jph_packet_encode.o: src/exr_jph_packet_encode.h src/exr_jph_block.h src/exr_jph_writer.h src/exr_safec_helpers.h
+build/exr_jph_decode32.o build/exr_jph_encode.o: private V3_ARCH += $(JPH_HOST_OPT)
+build/exr_jph_workspace.o build/test-exr_jph_workspace.o: src/exr_jph_workspace.h src/exr_jph_plan.h src/exr_safec_helpers.h
+build/exr_jph_wavelet.o build/test-exr_jph_wavelet.o: src/exr_jph_workspace.h src/exr_jph_profile.h src/exr_jph_scalar.h src/exr_safec_helpers.h
+build/exr_jph_pixels.o build/test-exr_jph_pixels.o: src/exr_jph_workspace.h src/exr_jph_scalar.h src/exr_safec_helpers.h
+build/exr_jph_writer.o build/test-exr_jph_writer.o: src/exr_jph_writer.h src/exr_jph_readers.h src/exr_jph_entropy_writer.h
+build/test-exr_jph.o: src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_scalar.h \
+                       src/exr_jph_workspace.h src/exr_jph_writer.h src/exr_jph_entropy_writer.h \
+                       src/exr_jph_entropy_reader.h src/exr_jph_block.h src/exr_jph_packet_encode.h \
+                       src/exr_jph_plan.h src/exr_safec_helpers.h
+build/exr_gpu_cuda.o build/test-exr_gpu_cuda.o: src/exr_jph_block.h src/exr_jph_plan.h
+$(V3_OBJ) $(V3_TEST_OBJ): src/exr_jph_plan.h
 
 build/tinyexr_zstd.o: $(ZSTD_SRC) deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_INC) -O2 -g -w -c $< -o $@
@@ -277,6 +302,108 @@ c11-gate: | build
 	done
 	@echo "pure-C11 gate: OK"
 
+# ---- Safe C (safe-c-project/safe-c) compile path ---------------------------
+# Optional build/check path with the Safe C compiler. Point SAFE_C_DIR at a
+# safe-c release tree (bin/safecc, bin/clang, lib/clang, share/safe-c-*); the
+# default is the pinned local toolchain. Two tiers:
+#
+#   Tier A (safe-c TOOLCHAIN, no source changes, always available):
+#     make safe-c-clang-gate         strict C11 -Werror with safe-c clang
+#     make safe-c-clang-lib          build libtinyexr3.a with safe-c clang
+#   Tier B (strict Safe C, -fsafe-c, per-file ratchet; needs ported sources):
+#     make safe-c-check              safecc -fsyntax-only on $(SAFE_C_FILES_V3)
+#     (tocio-safe-c-lib / texcomp-safe-c-lib build first-party *-safec.a)
+#   (tocio-safe-c-* / texcomp-safe-c-* mirror this for sandbox/tocio, tools/texcomp)
+#
+# Safe C can also be driven with no new targets: `make c11-gate CC=$(SAFECLANG)`.
+SAFE_C_DIR ?= /mnt/data/local/safe-c-linux-x86_64
+SAFECC    ?= $(SAFE_C_DIR)/bin/safecc      # clang -fsafe-c
+SAFECLANG ?= $(SAFE_C_DIR)/bin/clang       # safe-c toolchain clang, plain C
+# Ownership checker (Safe C _Owned/_Take): 1=on (default), 0=off for porting.
+SAFE_C_OWNERSHIP ?= 1
+SAFE_CFLAGS = $(if $(filter 0,$(SAFE_C_OWNERSHIP)),-mllvm -safe-c-ownership=false,)
+# Vendored Safe C headers ship safec.h; -isystem keeps vendored deps trusted.
+SAFE_C_INC = -isystem deps/zstd -isystem deps/math -isystem deps/libdeflate \
+             -isystem third_party/cuew -isystem third_party/vkew
+# Per-file ratchet lists for Tier B. Grow these as files reach level 2/3.
+SAFE_C_FILES_JPH   := $(wildcard src/exr_jph*.c)
+SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
+    src/exr_libdeflate.c src/exr_simd_neon.c src/exr_util_simd_neon.c \
+    src/exr_thread.c src/exr_tonemap.c src/exr_half.c \
+    src/exr_rle.c src/exr_zip.c src/exr_zstd.c src/exr_pxr24.c src/exr_source.c \
+    src/exr_attr.c src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c \
+    $(SAFE_C_FILES_JPH)
+SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c
+SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \
+    tools/texcomp/src/texcomp_bc1.c tools/texcomp/src/texcomp_bc3.c tools/texcomp/src/texcomp_bc5.c \
+    tools/texcomp/src/texcomp_etc2.c tools/texcomp/src/texcomp_eac.c tools/texcomp/src/texcomp_etc2_decode.c
+
+.PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-report \
+        tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib \
+        texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test
+
+# ---- Tier A: safe-c toolchain, plain C11 (no Safe C checking) --------------
+safe-c-clang-gate: | build
+	$(MAKE) c11-gate CC=$(SAFECLANG)
+
+tocio-safe-c-clang-gate: | build
+	$(MAKE) tocio-c11-gate CC=$(SAFECLANG)
+
+texcomp-safe-c-clang-gate: | build
+	$(MAKE) texcomp-c11-gate CC=$(SAFECLANG)
+
+safe-c-clang-lib:
+	$(MAKE) -B lib CC=$(SAFECLANG)
+
+tocio-safe-c-clang-lib:
+	$(MAKE) -B tocio-lib CC=$(SAFECLANG)
+
+texcomp-safe-c-clang-lib:
+	$(MAKE) -B texcomp CC=$(SAFECLANG)
+
+# ---- Tier B: strict Safe C (safecc -fsafe-c), check-only + full build ------
+safe-c-check: | build
+	@for f in $(SAFE_C_FILES_V3); do \
+	  echo "  SAFE-C $$f"; \
+	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) $(SAFE_CFLAGS) \
+	    -ferror-limit=0 -fsyntax-only $$f || exit 1; \
+	done
+	@echo "safe-c check: OK"
+
+tocio-safe-c-check: | build
+	@for f in $(SAFE_C_FILES_TOCIO); do \
+	  echo "  SAFE-C $$f"; \
+	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(TOC_INC) $(SAFE_CFLAGS) \
+	    -ffp-contract=off -ferror-limit=0 -fsyntax-only $$f || exit 1; \
+	done
+	@echo "tocio safe-c check: OK"
+
+texcomp-safe-c-check: | build
+	@for f in $(SAFE_C_FILES_TEXCOMP); do \
+	  echo "  SAFE-C $$f"; \
+	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(TEXCOMP_INC) $(SAFE_CFLAGS) \
+	    -ferror-limit=0 -fsyntax-only $$f || exit 1; \
+	done
+	@echo "texcomp safe-c check: OK"
+
+# Non-gating report over ALL sources; seeds the SAFE_C_FILES_* ratchet lists.
+safe-c-report: | build
+	@for f in $(V3_SRC); do \
+	  n=`$(SAFECC) $(V3_CSTD) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) $(SAFE_CFLAGS) \
+	    -ferror-limit=0 -fsyntax-only $$f 2>&1 | grep -c 'error:' || true`; \
+	  echo "$$n $$f"; \
+	done | sort -rn
+
+safe-c: safe-c-clang-gate safe-c-clang-lib safe-c-check
+
+tocio-safe-c-lib: | build
+	@for f in $(TOC_SRC); do \
+	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(TOC_INC) $(SAFE_CFLAGS) -ffp-contract=off \
+	    -O1 -g -c $$f -o build/toc-safec-`basename $$f .c`.o || exit 1; \
+	done
+	$(AR) rcs build/libtocio-safec.a build/toc-safec-*.o
+	@echo "built build/libtocio-safec.a"
+
 # ---- libm-free math validation ---------------------------------------------
 # Hosted-only ULP harness: the implementation under test is libm-free, libm is
 # only the oracle. `make math-test` is the structured CI slice; `math-ulp-full`
@@ -307,7 +434,8 @@ build/math_vectors: test/v3/math_vectors.c build/exr_math.o deps/math/exr_math.h
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_INC) -O2 -ffp-contract=off \
 	  $< build/exr_math.o -o $@
 
-math-diff: build/math_vectors lean-tools
+math-diff: build/math_vectors
+	cd lean && $(LAKE) build mathcheck
 	./build/math_vectors > build/math_vectors.txt
 	./lean/.lake/build/bin/mathcheck build/math_vectors.txt
 	@echo "math-diff: OK"
@@ -329,12 +457,14 @@ libm-free-gate: lib resize-lib texcomp tocio-lib test/v3/libm_free_smoke.c | bui
 	ASAN_OPTIONS=detect_leaks=0 ./build/libm_free_smoke
 	@echo "libm-free gate: OK"
 
-# Lean 4 + mathlib formalization of the OpenEXR format (lean/). Fetches the
-# prebuilt mathlib olean cache on first run (needs network once).
+# Lean formalization. Hydrate the pinned dependency cache with make lean-cache.
 LEAN ?= lean
 LAKE ?= lake
-lean-check:
-	cd lean && $(LAKE) exe cache get && $(LAKE) build && $(LAKE) build exrcheck exrgen codecgen
+.PHONY: lean-cache
+lean-cache:
+	cd lean && $(LAKE) exe cache get
+
+lean-check: lean-tools
 	@echo "lean-check: OK"
 
 .PHONY: texcomp-lean-check
@@ -343,100 +473,100 @@ texcomp-lean-check:
 	@echo "texcomp-lean-check: OK"
 
 .PHONY: tocio-bounds-diff
-tocio-bounds-diff: lean-tools
+tocio-bounds-diff:
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src \
 	  test/v3/tocio_bounds_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/tocio_bounds_vectors
 	./build/tocio_bounds_vectors > build/lean-gen/tocio_bounds_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tocioboundscheck
+	cd lean && $(LAKE) build tocioboundscheck
 	./lean/.lake/build/bin/tocioboundscheck build/lean-gen/tocio_bounds_vectors.txt
 	@echo "tocio-bounds-diff: OK"
 
 .PHONY: tocio-codegen-semantics-diff
-tocio-codegen-semantics-diff: lean-tools
+tocio-codegen-semantics-diff:
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src \
 	  -O1 -ffp-contract=off test/v3/tocio_model_vectors.c sandbox/tocio/src/*.c \
 	  -lm -ldl -o build/tocio_model_vectors
 	./build/tocio_model_vectors > build/lean-gen/tocio_model_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tociocgsemcheck
+	cd lean && $(LAKE) build tociocgsemcheck
 	./lean/.lake/build/bin/tociocgsemcheck build/lean-gen/tocio_model_vectors.txt
 	@echo "tocio-codegen-semantics-diff: OK"
 
 .PHONY: tocio-model-diff
-tocio-model-diff: lean-tools
+tocio-model-diff:
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src \
 	  -O1 -ffp-contract=off test/v3/tocio_model_vectors.c sandbox/tocio/src/*.c \
 	  -lm -ldl -o build/tocio_model_vectors
 	./build/tocio_model_vectors > build/lean-gen/tocio_model_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tociomodelcheck
+	cd lean && $(LAKE) build tociomodelcheck
 	./lean/.lake/build/bin/tociomodelcheck build/lean-gen/tocio_model_vectors.txt
 	@echo "tocio-model-diff: OK"
 
 .PHONY: tile-geometry-diff
-tile-geometry-diff: lean-tools
+tile-geometry-diff:
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/tile_geom_vectors.c \
 	  -o build/tile_geom_vectors
 	./build/tile_geom_vectors > build/lean-gen/tile_geom_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tilegeomcheck
+	cd lean && $(LAKE) build tilegeomcheck
 	./lean/.lake/build/bin/tilegeomcheck build/lean-gen/tile_geom_vectors.txt
 	@echo "tile-geometry-diff: OK"
 
 .PHONY: image-budget-diff
-image-budget-diff: lib lean-tools
+image-budget-diff: lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/image_budget_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/image_budget_vectors
 	./build/image_budget_vectors > build/lean-gen/image_budget_vectors.txt
-	cd lean && $(LAKE) build ExrSpec imagebudgetcheck
+	cd lean && $(LAKE) build imagebudgetcheck
 	./lean/.lake/build/bin/imagebudgetcheck build/lean-gen/image_budget_vectors.txt
 	@echo "image-budget-diff: OK"
 
 .PHONY: reader-state-diff
-reader-state-diff: lib lean-tools
+reader-state-diff: lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/reader_state_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/reader_state_vectors
 	./build/reader_state_vectors > build/lean-gen/reader_state_vectors.txt
-	cd lean && $(LAKE) build ExrSpec readerstatecheck
+	cd lean && $(LAKE) build readerstatecheck
 	./lean/.lake/build/bin/readerstatecheck build/lean-gen/reader_state_vectors.txt
 	@echo "reader-state-diff: OK"
 
 .PHONY: header-validate-diff
-header-validate-diff: lib lean-tools
+header-validate-diff: lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/header_validate_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/header_validate_vectors
 	./build/header_validate_vectors > build/lean-gen/header_validate_vectors.txt
-	cd lean && $(LAKE) build ExrSpec headervalidatecheck
+	cd lean && $(LAKE) build headervalidatecheck
 	./lean/.lake/build/bin/headervalidatecheck build/lean-gen/header_validate_vectors.txt
 	@echo "header-validate-diff: OK"
 
 .PHONY: deflate-diff
-deflate-diff: lib lean-tools
+deflate-diff: lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/deflate_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/deflate_vectors
 	./build/deflate_vectors > build/lean-gen/deflate_vectors.txt
-	cd lean && $(LAKE) build ExrSpec deflatecheck
+	cd lean && $(LAKE) build deflatecheck
 	./lean/.lake/build/bin/deflatecheck build/lean-gen/deflate_vectors.txt
 	@echo "deflate-diff: OK"
 
 .PHONY: deflate-enc-diff
-deflate-enc-diff: lib lean-tools
+deflate-enc-diff: lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/deflate_enc_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/deflate_enc_vectors
 	./build/deflate_enc_vectors > build/lean-gen/deflate_enc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec deflateenccheck
+	cd lean && $(LAKE) build deflateenccheck
 	./lean/.lake/build/bin/deflateenccheck build/lean-gen/deflate_enc_vectors.txt
 	@echo "deflate-enc-diff: OK"
 
 .PHONY: jph-diff
-jph-diff: lean-tools
+jph-diff:
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Werror test/v3/jph_vectors.c -o build/jph_vectors
 	./build/jph_vectors \
@@ -444,12 +574,12 @@ jph-diff: lean-tools
 	  test/unit/regression/tiled_htj2k256.exr \
 	  test/fuzzer/corpus_jph/2by2_htj2k32.exr \
 	  test/fuzzer/corpus_jph/tiled_htj2k256.exr > build/lean-gen/jph_vectors.txt
-	cd lean && $(LAKE) build ExrSpec jphcheck
+	cd lean && $(LAKE) build jphcheck
 	./lean/.lake/build/bin/jphcheck build/lean-gen/jph_vectors.txt
 	@echo "jph-diff: OK"
 
 .PHONY: texcomp-bc5-enc-img-diff
-texcomp-bc5-enc-img-diff: texcomp lean-tools
+texcomp-bc5-enc-img-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc \
 	  -Iexamples/common test/v3/tc_bc5_enc_img_vectors.c \
@@ -459,14 +589,16 @@ texcomp-bc5-enc-img-diff: texcomp lean-tools
 	  -Iexamples/common test/v3/tc_bc6h_enc_img_vectors.c \
 	  build/libtexcomp.a build/libtinyexr3.a -lm -pthread -o build/tc_bc6h_enc_img_vectors
 	./build/tc_bc6h_enc_img_vectors > build/lean-gen/tc_bc6h_enc_img_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tcbc5encimgcheck
+	cd lean && $(LAKE) build tcbc5encimgcheck
 	./lean/.lake/build/bin/tcbc5encimgcheck build/lean-gen/tc_bc5_enc_img_vectors.txt
 	./lean/.lake/build/bin/tcbc5encimgcheck build/lean-gen/tc_bc6h_enc_img_vectors.txt
 	@echo "texcomp-bc5-enc-img-diff: OK"
 
 .PHONY: texcomp-bc-img-diff
 .PHONY: b44-table-diff
-b44-table-diff: lib lean-tools
+b44-table-diff: lib
+	mkdir -p build/lean-gen
+	cd lean && $(LAKE) build b44tablecheck
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/b44_table_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/b44_table_vectors
 	./build/b44_table_vectors > build/lean-gen/b44_table_vectors.txt
@@ -474,23 +606,26 @@ b44-table-diff: lib lean-tools
 	@echo "b44-table-diff: OK"
 
 .PHONY: b44-interior-diff
-b44-interior-diff: lib lean-tools
+b44-interior-diff: lib
+	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/b44_interior_vectors.c \
 	  build/libtinyexr3.a -lm -pthread -o build/b44_interior_vectors
 	./build/b44_interior_vectors > build/lean-gen/b44_interior_vectors.txt
-	cd lean && $(LAKE) build ExrSpec b44interiorcheck
+	cd lean && $(LAKE) build b44interiorcheck
 	./lean/.lake/build/bin/b44interiorcheck build/lean-gen/b44_interior_vectors.txt
 	@echo "b44-interior-diff: OK"
 
 .PHONY: texcomp-float-dec-diff
-texcomp-float-dec-diff: $(TEXCOMP_OBJ) lean-tools
+texcomp-float-dec-diff: $(TEXCOMP_OBJ)
+	mkdir -p build/lean-gen
+	cd lean && $(LAKE) build tcfloatdeccheck
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O2 -g \
 	  test/v3/tc_float_dec_vectors.c $(TEXCOMP_OBJ) -lm -pthread -o build/tc_float_dec_vectors
 	./build/tc_float_dec_vectors > build/lean-gen/tc_float_dec_vectors.txt
 	./lean/.lake/build/bin/tcfloatdeccheck build/lean-gen/tc_float_dec_vectors.txt
 	@echo "texcomp-float-dec-diff: OK"
 
-texcomp-bc-img-diff: texcomp texcomp-bc135-diff lean-tools
+texcomp-bc-img-diff: texcomp texcomp-bc135-diff
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc \
 	  -Iexamples/common -Itools/texcomp/src test/v3/tc_bc_img_vectors.c \
@@ -500,476 +635,476 @@ texcomp-bc-img-diff: texcomp texcomp-bc135-diff lean-tools
 	  -Iexamples/common test/v3/tc_etc2_img_vectors.c \
 	  build/libtexcomp.a build/libtinyexr3.a -lm -pthread -o build/tc_etc2_img_vectors
 	./build/tc_etc2_img_vectors > build/lean-gen/tc_etc2_img_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tcbcimgcheck
+	cd lean && $(LAKE) build tcbcimgcheck
 	./lean/.lake/build/bin/tcbcimgcheck build/lean-gen/tc_bc_img_vectors.txt
 	./lean/.lake/build/bin/tcbcimgcheck build/lean-gen/tc_etc2_img_vectors.txt
 	@echo "texcomp-bc-img-diff: OK"
 
 .PHONY: texcomp-bc6h-diff
-texcomp-bc6h-diff: texcomp lean-tools
+texcomp-bc6h-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_gen
 	./build/bc6h_gen build/lean-gen/bc6h_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hcheck
+	cd lean && $(LAKE) build bc6hcheck
 	./lean/.lake/build/bin/bc6hcheck build/lean-gen/bc6h_vectors.txt
 
 .PHONY: texcomp-bc7-diff
-texcomp-bc7-diff: texcomp lean-tools
+texcomp-bc7-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_gen
 	./build/bc7_gen build/lean-gen/bc7_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7check
+	cd lean && $(LAKE) build bc7check
 	./lean/.lake/build/bin/bc7check build/lean-gen/bc7_vectors.txt
 
 .PHONY: texcomp-bc135-diff
-texcomp-bc135-diff: texcomp lean-tools
+texcomp-bc135-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc135_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc135_gen
 	./build/bc135_gen build/lean-gen/bc135_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc135check
+	cd lean && $(LAKE) build bc135check
 	./lean/.lake/build/bin/bc135check build/lean-gen/bc135_vectors.txt
 
 .PHONY: texcomp-etc2-diff
-texcomp-etc2-diff: texcomp lean-tools
+texcomp-etc2-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/etc2_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/etc2_gen
 	./build/etc2_gen build/lean-gen/etc2_vectors.txt
-	cd lean && $(LAKE) build ExrSpec etc2check
+	cd lean && $(LAKE) build etc2check
 	./lean/.lake/build/bin/etc2check build/lean-gen/etc2_vectors.txt
 
 .PHONY: texcomp-astc-diff
-texcomp-astc-diff: texcomp lean-tools
+texcomp-astc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/astc_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/astc_gen
 	./build/astc_gen build/lean-gen/astc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astccheck
+	cd lean && $(LAKE) build astccheck
 	./lean/.lake/build/bin/astccheck build/lean-gen/astc_vectors.txt
 
 .PHONY: texcomp-astc-hdr-diff
-texcomp-astc-hdr-diff: texcomp lean-tools
+texcomp-astc-hdr-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/astc_hdr_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/astc_hdr_gen
 	./build/astc_hdr_gen build/lean-gen/astc_hdr_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astchdrcheck
+	cd lean && $(LAKE) build astchdrcheck
 	./lean/.lake/build/bin/astchdrcheck build/lean-gen/astc_hdr_vectors.txt
 
 .PHONY: texcomp-astc-pack-diff
-texcomp-astc-pack-diff: texcomp lean-tools
+texcomp-astc-pack-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_pack_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/astc_pack_gen
 	./build/astc_pack_gen build/lean-gen/astc_pack_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcpackcheck
+	cd lean && $(LAKE) build astcpackcheck
 	./lean/.lake/build/bin/astcpackcheck build/lean-gen/astc_pack_vectors.txt
 
 .PHONY: texcomp-container-diff
-texcomp-container-diff: texcomp lean-tools
+texcomp-container-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/dds_ktx_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/dds_ktx_gen
 	./build/dds_ktx_gen build/lean-gen/dds_ktx_vectors.txt
-	cd lean && $(LAKE) build ExrSpec ddsktxcheck
+	cd lean && $(LAKE) build ddsktxcheck
 	./lean/.lake/build/bin/ddsktxcheck build/lean-gen/dds_ktx_vectors.txt
 
 .PHONY: texcomp-bc1-enc-diff
-texcomp-bc1-enc-diff: texcomp lean-tools
+texcomp-bc1-enc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc1_enc_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc1_enc_gen
 	./build/bc1_enc_gen build/lean-gen/bc1_enc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc1enccheck
+	cd lean && $(LAKE) build bc1enccheck
 	./lean/.lake/build/bin/bc1enccheck build/lean-gen/bc1_enc_vectors.txt
 
 .PHONY: texcomp-bc4-enc-diff
-texcomp-bc4-enc-diff: texcomp lean-tools
+texcomp-bc4-enc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc4_enc_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc4_enc_gen
 	./build/bc4_enc_gen build/lean-gen/bc4_enc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc4enccheck
+	cd lean && $(LAKE) build bc4enccheck
 	./lean/.lake/build/bin/bc4enccheck build/lean-gen/bc4_enc_vectors.txt
 
 .PHONY: texcomp-astc-quant-diff
-texcomp-astc-quant-diff: texcomp lean-tools
+texcomp-astc-quant-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/astc_quant_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/astc_quant_gen
 	./build/astc_quant_gen build/lean-gen/astc_quant_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcquantcheck
+	cd lean && $(LAKE) build astcquantcheck
 	./lean/.lake/build/bin/astcquantcheck build/lean-gen/astc_quant_vectors.txt
 
 .PHONY: texcomp-bc7-pack-diff
-texcomp-bc7-pack-diff: texcomp lean-tools
+texcomp-bc7-pack-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_pack_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_pack_gen
 	./build/bc7_pack_gen build/lean-gen/bc7_pack_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7packcheck
+	cd lean && $(LAKE) build bc7packcheck
 	./lean/.lake/build/bin/bc7packcheck build/lean-gen/bc7_pack_vectors.txt
 
 .PHONY: texcomp-bc7-m6-diff
-texcomp-bc7-m6-diff: texcomp lean-tools
+texcomp-bc7-m6-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_mode6_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_m6_gen
 	./build/bc7_m6_gen build/lean-gen/bc7_mode6_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7m6check
+	cd lean && $(LAKE) build bc7m6check
 	./lean/.lake/build/bin/bc7m6check build/lean-gen/bc7_mode6_vectors.txt
 
 .PHONY: texcomp-bc7-seed-diff
-texcomp-bc7-seed-diff: texcomp lean-tools
+texcomp-bc7-seed-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_seed_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_seed_gen
 	./build/bc7_seed_gen build/lean-gen/bc7_seed_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7seedcheck
+	cd lean && $(LAKE) build bc7seedcheck
 	./lean/.lake/build/bin/bc7seedcheck build/lean-gen/bc7_seed_vectors.txt
 
 .PHONY: texcomp-bc7-enc-diff
-texcomp-bc7-enc-diff: texcomp lean-tools
+texcomp-bc7-enc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_enc_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_enc_gen
 	./build/bc7_enc_gen build/lean-gen/bc7_enc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7enccheck2
+	cd lean && $(LAKE) build bc7enccheck2
 	./lean/.lake/build/bin/bc7enccheck2 build/lean-gen/bc7_enc_vectors.txt
 
 .PHONY: texcomp-bc6h-kern-diff
-texcomp-bc6h-kern-diff: texcomp lean-tools
+texcomp-bc6h-kern-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_kernel_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_kern_gen
 	./build/bc6h_kern_gen build/lean-gen/bc6h_kernel_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hkerncheck
+	cd lean && $(LAKE) build bc6hkerncheck
 	./lean/.lake/build/bin/bc6hkerncheck build/lean-gen/bc6h_kernel_vectors.txt
 
 .PHONY: texcomp-bc6h-m0-diff
-texcomp-bc6h-m0-diff: texcomp lean-tools
+texcomp-bc6h-m0-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_mode0_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_m0_gen
 	./build/bc6h_m0_gen build/lean-gen/bc6h_mode0_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hm0check
+	cd lean && $(LAKE) build bc6hm0check
 	./lean/.lake/build/bin/bc6hm0check build/lean-gen/bc6h_mode0_vectors.txt
 
 .PHONY: tocio-sqrt-diff
-tocio-sqrt-diff: tocio-lib lean-tools
+tocio-sqrt-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src \
 	  test/v3/sqrt_vectors.c sandbox/tocio/src/toc_math.c -lm \
 	  -o build/sqrt_gen
 	./build/sqrt_gen build/lean-gen/sqrt_vectors.txt
-	cd lean && $(LAKE) build ExrSpec sqrtcheck
+	cd lean && $(LAKE) build sqrtcheck
 	./lean/.lake/build/bin/sqrtcheck build/lean-gen/sqrt_vectors.txt
 
 .PHONY: texcomp-bc6h-m1213-diff
-texcomp-bc6h-m1213-diff: texcomp lean-tools
+texcomp-bc6h-m1213-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_mode1213_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_m1213_gen
 	./build/bc6h_m1213_gen build/lean-gen/bc6h_mode1213_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hm1213check
+	cd lean && $(LAKE) build bc6hm1213check
 	./lean/.lake/build/bin/bc6hm1213check build/lean-gen/bc6h_mode1213_vectors.txt
 
 .PHONY: texcomp-bc6h-m234-diff
-texcomp-bc6h-m234-diff: texcomp lean-tools
+texcomp-bc6h-m234-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_mode234_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_m234_gen
 	./build/bc6h_m234_gen build/lean-gen/bc6h_mode234_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hm234check
+	cd lean && $(LAKE) build bc6hm234check
 	./lean/.lake/build/bin/bc6hm234check build/lean-gen/bc6h_mode234_vectors.txt
 
 .PHONY: texcomp-bc6h-m678-diff
-texcomp-bc6h-m678-diff: texcomp lean-tools
+texcomp-bc6h-m678-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_mode678_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_m678_gen
 	./build/bc6h_m678_gen build/lean-gen/bc6h_mode678_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hm678check
+	cd lean && $(LAKE) build bc6hm678check
 	./lean/.lake/build/bin/bc6hm678check build/lean-gen/bc6h_mode678_vectors.txt
 
 .PHONY: texcomp-bc6h-m19-diff
-texcomp-bc6h-m19-diff: texcomp lean-tools
+texcomp-bc6h-m19-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_mode19_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_m19_gen
 	./build/bc6h_m19_gen build/lean-gen/bc6h_mode19_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hm19check
+	cd lean && $(LAKE) build bc6hm19check
 	./lean/.lake/build/bin/bc6hm19check build/lean-gen/bc6h_mode19_vectors.txt
 
 .PHONY: texcomp-bc6h-sf16-diff
-texcomp-bc6h-sf16-diff: texcomp lean-tools
+texcomp-bc6h-sf16-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_sf16_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_sf16_gen
 	./build/bc6h_sf16_gen build/lean-gen/bc6h_sf16_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hsf16check
+	cd lean && $(LAKE) build bc6hsf16check
 	./lean/.lake/build/bin/bc6hsf16check build/lean-gen/bc6h_sf16_vectors.txt
 
 .PHONY: texcomp-bc6h-block-diff
-texcomp-bc6h-block-diff: texcomp lean-tools
+texcomp-bc6h-block-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc6h_block_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc6h_block_gen
 	./build/bc6h_block_gen build/lean-gen/bc6h_block_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc6hblockcheck
+	cd lean && $(LAKE) build bc6hblockcheck
 	./lean/.lake/build/bin/bc6hblockcheck build/lean-gen/bc6h_block_vectors.txt
 
 .PHONY: texcomp-bc7-rdo-diff
-texcomp-bc7-rdo-diff: texcomp lean-tools
+texcomp-bc7-rdo-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  test/v3/bc7_rdo_vectors.c build/libtexcomp.a build/libtinyexr3.a -lm -pthread \
 	  -o build/bc7_rdo_gen
 	./build/bc7_rdo_gen build/lean-gen/bc7_rdo_vectors.txt
-	cd lean && $(LAKE) build ExrSpec bc7rdocheck
+	cd lean && $(LAKE) build bc7rdocheck
 	./lean/.lake/build/bin/bc7rdocheck build/lean-gen/bc7_rdo_vectors.txt
 
 .PHONY: texcomp-astc-decim-diff
-texcomp-astc-decim-diff: texcomp lean-tools
+texcomp-astc-decim-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_decim_vectors.c build/libtexcomp.a build/libtinyexr3.a \
 	  -lm -pthread -o build/astc_decim_gen
 	./build/astc_decim_gen build/lean-gen/astc_decim_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcdecimcheck
+	cd lean && $(LAKE) build astcdecimcheck
 	./lean/.lake/build/bin/astcdecimcheck build/lean-gen/astc_decim_vectors.txt
 
 .PHONY: texcomp-astc-infill-diff
-texcomp-astc-infill-diff: texcomp lean-tools
+texcomp-astc-infill-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_infill_vectors.c build/libtexcomp.a build/libtinyexr3.a \
 	  -lm -pthread -o build/astc_infill_gen
 	./build/astc_infill_gen build/lean-gen/astc_infill_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcinfillcheck
+	cd lean && $(LAKE) build astcinfillcheck
 	./lean/.lake/build/bin/astcinfillcheck build/lean-gen/astc_infill_vectors.txt
 
 .PHONY: texcomp-astc-blockmode-diff
-texcomp-astc-blockmode-diff: texcomp lean-tools
+texcomp-astc-blockmode-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_blockmode_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_blockmode_gen
 	./build/astc_blockmode_gen build/lean-gen/astc_blockmode_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcblockmodecheck
+	cd lean && $(LAKE) build astcblockmodecheck
 	./lean/.lake/build/bin/astcblockmodecheck build/lean-gen/astc_blockmode_vectors.txt
 
 .PHONY: texcomp-astc-partition-diff
-texcomp-astc-partition-diff: texcomp lean-tools
+texcomp-astc-partition-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_partition_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_partition_gen
 	./build/astc_partition_gen build/lean-gen/astc_partition_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcpartitioncheck
+	cd lean && $(LAKE) build astcpartitioncheck
 	./lean/.lake/build/bin/astcpartitioncheck build/lean-gen/astc_partition_vectors.txt
 
 .PHONY: texcomp-astc-candidates-diff
-texcomp-astc-candidates-diff: texcomp lean-tools
+texcomp-astc-candidates-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_candidates_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_candidates_gen
 	./build/astc_candidates_gen build/lean-gen/astc_candidates_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astccandidatescheck
+	cd lean && $(LAKE) build astccandidatescheck
 	./lean/.lake/build/bin/astccandidatescheck build/lean-gen/astc_candidates_vectors.txt
 
 .PHONY: texcomp-astc-endpoints-diff
-texcomp-astc-endpoints-diff: texcomp lean-tools
+texcomp-astc-endpoints-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_endpoints_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_endpoints_gen
 	./build/astc_endpoints_gen build/lean-gen/astc_endpoints_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcendpointscheck
+	cd lean && $(LAKE) build astcendpointscheck
 	./lean/.lake/build/bin/astcendpointscheck build/lean-gen/astc_endpoints_vectors.txt
 
 .PHONY: texcomp-astc-fits-diff
-texcomp-astc-fits-diff: texcomp lean-tools
+texcomp-astc-fits-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_fits_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_fits_gen
 	./build/astc_fits_gen build/lean-gen/astc_fits_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcfitscheck
+	cd lean && $(LAKE) build astcfitscheck
 	./lean/.lake/build/bin/astcfitscheck build/lean-gen/astc_fits_vectors.txt
 
 .PHONY: texcomp-astc-lsq-diff
-texcomp-astc-lsq-diff: texcomp lean-tools
+texcomp-astc-lsq-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_lsq_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_lsq_gen
 	./build/astc_lsq_gen build/lean-gen/astc_lsq_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astclsqcheck
+	cd lean && $(LAKE) build astclsqcheck
 	./lean/.lake/build/bin/astclsqcheck build/lean-gen/astc_lsq_vectors.txt
 
 .PHONY: texcomp-astc-partsel-diff
-texcomp-astc-partsel-diff: texcomp lean-tools
+texcomp-astc-partsel-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_partsel_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_partsel_gen
 	./build/astc_partsel_gen build/lean-gen/astc_partsel_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcpartselcheck
+	cd lean && $(LAKE) build astcpartselcheck
 	./lean/.lake/build/bin/astcpartselcheck build/lean-gen/astc_partsel_vectors.txt
 
 .PHONY: texcomp-astc-score-diff
-texcomp-astc-score-diff: texcomp lean-tools
+texcomp-astc-score-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_score_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_score_gen
 	./build/astc_score_gen build/lean-gen/astc_score_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcscorecheck
+	cd lean && $(LAKE) build astcscorecheck
 	./lean/.lake/build/bin/astcscorecheck build/lean-gen/astc_score_vectors.txt
 
 .PHONY: texcomp-astc-ise-diff
-texcomp-astc-ise-diff: texcomp lean-tools
+texcomp-astc-ise-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_ise_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_ise_gen
 	./build/astc_ise_gen build/lean-gen/astc_ise_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcisecheck
+	cd lean && $(LAKE) build astcisecheck
 	./lean/.lake/build/bin/astcisecheck build/lean-gen/astc_ise_vectors.txt
 
 .PHONY: texcomp-astc-partenc-diff
-texcomp-astc-partenc-diff: texcomp lean-tools
+texcomp-astc-partenc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_partenc_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_partenc_gen
 	./build/astc_partenc_gen build/lean-gen/astc_partenc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcpartenccheck
+	cd lean && $(LAKE) build astcpartenccheck
 	./lean/.lake/build/bin/astcpartenccheck build/lean-gen/astc_partenc_vectors.txt
 
 .PHONY: texcomp-astc-dual-diff
-texcomp-astc-dual-diff: texcomp lean-tools
+texcomp-astc-dual-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_dual_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_dual_gen
 	./build/astc_dual_gen build/lean-gen/astc_dual_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcdualcheck
+	cd lean && $(LAKE) build astcdualcheck
 	./lean/.lake/build/bin/astcdualcheck build/lean-gen/astc_dual_vectors.txt
 
 .PHONY: texcomp-astc-ldr-diff
-texcomp-astc-ldr-diff: texcomp lean-tools
+texcomp-astc-ldr-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_ldr_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_ldr_gen
 	./build/astc_ldr_gen build/lean-gen/astc_ldr_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcldrcheck
+	cd lean && $(LAKE) build astcldrcheck
 	./lean/.lake/build/bin/astcldrcheck build/lean-gen/astc_ldr_vectors.txt
 
 .PHONY: texcomp-astc-uastc-diff
-texcomp-astc-uastc-diff: texcomp lean-tools
+texcomp-astc-uastc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_uastc_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_uastc_gen
 	./build/astc_uastc_gen build/lean-gen/astc_uastc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcuastccheck
+	cd lean && $(LAKE) build astcuastccheck
 	./lean/.lake/build/bin/astcuastccheck build/lean-gen/astc_uastc_vectors.txt
 
 .PHONY: texcomp-astc-hdrimg-diff
-texcomp-astc-hdrimg-diff: texcomp lean-tools
+texcomp-astc-hdrimg-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_hdrimg_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_hdrimg_gen
 	./build/astc_hdrimg_gen build/lean-gen/astc_hdrimg_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astchdrimgcheck
+	cd lean && $(LAKE) build astchdrimgcheck
 	./lean/.lake/build/bin/astchdrimgcheck build/lean-gen/astc_hdrimg_vectors.txt
 
 .PHONY: texcomp-astc-ldrimg-diff
-texcomp-astc-ldrimg-diff: texcomp lean-tools
+texcomp-astc-ldrimg-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_ldrimg_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_ldrimg_gen
 	./build/astc_ldrimg_gen build/lean-gen/astc_ldrimg_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcldrimgcheck
+	cd lean && $(LAKE) build astcldrimgcheck
 	./lean/.lake/build/bin/astcldrimgcheck build/lean-gen/astc_ldrimg_vectors.txt
 
 .PHONY: texcomp-astc-ldrdec-diff
-texcomp-astc-ldrdec-diff: texcomp lean-tools
+texcomp-astc-ldrdec-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_ldrdec_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_ldrdec_gen
 	./build/astc_ldrdec_gen build/lean-gen/astc_ldrdec_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astcldrdeccheck
+	cd lean && $(LAKE) build astcldrdeccheck
 	./lean/.lake/build/bin/astcldrdeccheck build/lean-gen/astc_ldrdec_vectors.txt
 
 .PHONY: texcomp-uni-diff
-texcomp-uni-diff: texcomp lean-tools
+texcomp-uni-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include test/v3/astc_uni_vectors.c \
 	  build/libtexcomp.a -lm -pthread -o build/astc_uni_gen
 	./build/astc_uni_gen build/lean-gen/astc_uni_vectors.txt
-	cd lean && $(LAKE) build ExrSpec unicheck
+	cd lean && $(LAKE) build unicheck
 	./lean/.lake/build/bin/unicheck build/lean-gen/astc_uni_vectors.txt
 
 .PHONY: texcomp-uni-transcode-diff
-texcomp-uni-transcode-diff: texcomp lean-tools
+texcomp-uni-transcode-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include test/v3/astc_uni_transcode_vectors.c \
 	  build/libtexcomp.a -lm -pthread -o build/astc_uni_transcode_gen
 	./build/astc_uni_transcode_gen build/lean-gen/astc_uni_transcode_vectors.txt
-	cd lean && $(LAKE) build ExrSpec unitranscodecheck
+	cd lean && $(LAKE) build unitranscodecheck
 	./lean/.lake/build/bin/unitranscodecheck build/lean-gen/astc_uni_transcode_vectors.txt
 
 .PHONY: texcomp-etc2-enc-diff
-texcomp-etc2-enc-diff: texcomp lean-tools
+texcomp-etc2-enc-diff: texcomp
 	mkdir -p build/lean-gen
-	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Itools/texcomp/src test/v3/etc2_enc_vectors.c \
+	$(CC) -std=c11 -Wall -Wextra $(TEXCOMP_INC) -Itools/texcomp/src test/v3/etc2_enc_vectors.c \
 	  build/libtexcomp.a -lm -pthread -o build/etc2_enc_gen
 	./build/etc2_enc_gen build/lean-gen/etc2_enc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec etc2enccheck
+	cd lean && $(LAKE) build etc2enccheck
 	./lean/.lake/build/bin/etc2enccheck build/lean-gen/etc2_enc_vectors.txt
 
 .PHONY: texcomp-astc-hdrenc-diff
-texcomp-astc-hdrenc-diff: texcomp lean-tools
+texcomp-astc-hdrenc-diff: texcomp
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common \
 	  -Itools/texcomp/src test/v3/astc_hdrenc_vectors.c build/libtexcomp.a \
 	  build/libtinyexr3.a -lm -pthread -o build/astc_hdrenc_gen
 	./build/astc_hdrenc_gen build/lean-gen/astc_hdrenc_vectors.txt
-	cd lean && $(LAKE) build ExrSpec astchdrenccheck
+	cd lean && $(LAKE) build astchdrenccheck
 	./lean/.lake/build/bin/astchdrenccheck build/lean-gen/astc_hdrenc_vectors.txt
 
 .PHONY: tocio-lean-check
@@ -978,13 +1113,13 @@ tocio-lean-check:
 	@echo "tocio-lean-check: OK"
 
 .PHONY: tocio-diff
-tocio-diff: tocio-lib lean-tools
+tocio-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/tocio_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/tocio_gen
 	./build/tocio_gen build/lean-gen/tocio_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tociocheck
+	cd lean && $(LAKE) build tociocheck
 	./lean/.lake/build/bin/tociocheck build/lean-gen/tocio_vectors.txt
 
 .PHONY: texcomp-lean-diff
@@ -992,88 +1127,88 @@ texcomp-lean-diff: texcomp-test
 	@echo "texcomp-lean-diff: C tests passed"
 
 .PHONY: tocio-lut-diff
-tocio-lut-diff: tocio-lib lean-tools
+tocio-lut-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/lutfile_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/lutfile_gen
 	./build/lutfile_gen build/lean-gen/lutfile_vectors.txt
-	cd lean && $(LAKE) build ExrSpec lutcheck
+	cd lean && $(LAKE) build lutcheck
 	./lean/.lake/build/bin/lutcheck build/lean-gen/lutfile_vectors.txt
 
 .PHONY: tocio-spi-diff
-tocio-spi-diff: tocio-lib lean-tools
+tocio-spi-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/spi_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/spi_gen
 	./build/spi_gen build/lean-gen/spi_vectors.txt
-	cd lean && $(LAKE) build ExrSpec spicheck
+	cd lean && $(LAKE) build spicheck
 	./lean/.lake/build/bin/spicheck build/lean-gen/spi_vectors.txt
 
 .PHONY: tocio-clf-diff
-tocio-clf-diff: tocio-lib lean-tools
+tocio-clf-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/clf_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/clf_gen
 	./build/clf_gen build/lean-gen/clf_vectors.txt
-	cd lean && $(LAKE) build ExrSpec clfcheck
+	cd lean && $(LAKE) build clfcheck
 	./lean/.lake/build/bin/clfcheck build/lean-gen/clf_vectors.txt
 
 .PHONY: tocio-csp-diff
-tocio-csp-diff: tocio-lib lean-tools
+tocio-csp-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/csp_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/csp_gen
 	./build/csp_gen build/lean-gen/csp_vectors.txt
-	cd lean && $(LAKE) build ExrSpec cspcheck
+	cd lean && $(LAKE) build cspcheck
 	./lean/.lake/build/bin/cspcheck build/lean-gen/csp_vectors.txt
 
-tocio-yaml-diff: tocio-lib lean-tools
+tocio-yaml-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/yaml_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/yaml_gen
 	./build/yaml_gen build/lean-gen/yaml_vectors.txt
-	cd lean && $(LAKE) build ExrSpec yamlcheck
+	cd lean && $(LAKE) build yamlcheck
 	./lean/.lake/build/bin/yamlcheck build/lean-gen/yaml_vectors.txt
 
-tocio-config-diff: tocio-lib lean-tools
+tocio-config-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/config_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/config_gen
 	./build/config_gen build/lean-gen/config_vectors.txt
-	cd lean && $(LAKE) build ExrSpec configcheck
+	cd lean && $(LAKE) build configcheck
 	./lean/.lake/build/bin/configcheck build/lean-gen/config_vectors.txt
 
-tocio-proc-diff: tocio-lib lean-tools
+tocio-proc-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/processor_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/proc_gen
 	./build/proc_gen build/lean-gen/processor_vectors.txt
-	cd lean && $(LAKE) build ExrSpec proccheck
+	cd lean && $(LAKE) build proccheck
 	./lean/.lake/build/bin/proccheck build/lean-gen/processor_vectors.txt
 
-tocio-codegen-diff: tocio-lib lean-tools
+tocio-codegen-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/codegen_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/cg_gen
 	./build/cg_gen build/lean-gen/codegen_vectors.txt
-	cd lean && $(LAKE) build ExrSpec codegencheck
+	cd lean && $(LAKE) build codegencheck
 	./lean/.lake/build/bin/codegencheck build/lean-gen/codegen_vectors.txt
 
-tocio-glsl-diff: tocio-lib lean-tools
+tocio-glsl-diff: tocio-lib
 	mkdir -p build/lean-gen
 	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
 	  test/v3/glsl_vectors.c sandbox/tocio/src/*.c -lm -ldl \
 	  -o build/glsl_gen
 	./build/glsl_gen build/lean-gen/glsl_vectors.txt
-	cd lean && $(LAKE) build ExrSpec glslcheck
+	cd lean && $(LAKE) build glslcheck
 	./lean/.lake/build/bin/glslcheck build/lean-gen/glsl_vectors.txt
 
 .PHONY: tocio-lean-diff
@@ -1099,18 +1234,21 @@ lean-diff-all:
 	done
 	@echo "lean-diff-all: $$(echo '$(LEAN_DIFF_TARGETS)' | wc -w) differential targets passed"
 
-.PHONY: lean-tools lean-validation-test lean-axiom-check
-lean-tools:
-	cd lean && $(LAKE) build
+.PHONY: lean-tools lean-core-tools lean-validation-test lean-axiom-check
+lean-tools: lean-core-tools
+	cd lean && $(LAKE) build ExrSpec
+
+lean-core-tools:
+	cd lean && $(LAKE) build exrcheck exrgen codecgen
 
 lean-axiom-check: lean-tools
 	cd lean && $(LAKE) env lean AxiomAudit.lean
 
-lean-validation-test: $(CODEC_DIFF) $(PARSE_HARNESS) lean-tools
+lean-validation-test: $(CODEC_DIFF) $(PARSE_HARNESS) build/rewrite_harness lean-tools
 	python3 test/v3/test_lean_validation.py
 
 .PHONY: lean-validation-sanitize
-lean-validation-sanitize: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(PARSE_HARNESS) lean-tools
+lean-validation-sanitize: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(PARSE_HARNESS) build/rewrite_harness lean-tools
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
 	  test/v3/codec_diff.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/codec_diff_sanitize
 	@set -e; for seed in $(CODEC_SEEDS); do \
@@ -1128,14 +1266,14 @@ build/openexr_zero_probe: test/v3/openexr_zero_probe.cpp | build
 build/rewrite_harness: test/v3/rewrite_harness.c build/libtinyexr3.a | build
 	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -O2 $< build/libtinyexr3.a $(THREAD_LIBS) -lm -o $@
 
-lean-openexr-test: build/openexr_zero_probe build/rewrite_harness $(PARSE_HARNESS) lean-tools
-	LEAN_OPENEXR_TEST_BIN="$(CURDIR)/build/openexr_zero_probe" python3 test/v3/test_lean_validation.py ValidationTests.test_seeded_structures ValidationTests.test_openexr_probe_checks_samples ValidationTests.test_openexr_reads_c_deep_edge_tiles
+lean-openexr-test: build/openexr_zero_probe build/rewrite_harness $(PARSE_HARNESS) lean-core-tools
+	LEAN_OPENEXR_TEST_BIN="$(CURDIR)/build/openexr_zero_probe" python3 test/v3/test_lean_validation.py ValidationTests.test_seeded_structures ValidationTests.test_openexr_probe_checks_samples ValidationTests.test_openexr_reads_c_deep_edge_tiles ValidationTests.test_deep_rle_chunk_payloads ValidationTests.test_deep_rle_raw_fallback
 
 # Differential structural check: Lean model vs tinyexr v3 vs generated files.
 LEAN_EXRCHECK = lean/.lake/build/bin/exrcheck
 LEAN_EXRGEN = lean/.lake/build/bin/exrgen
 LEAN_CODECGEN = lean/.lake/build/bin/codecgen
-lean-diff: lib $(PARSE_HARNESS) lean-tools
+lean-diff: lib $(PARSE_HARNESS) lean-core-tools
 	@mkdir -p build/lean-gen
 	@set -e; for k in scanline tiled mipmap ripmap deepscanline deeptiled multipart; do \
 	  $(LEAN_EXRGEN) build/lean-gen/$$k.exr 1 $$k >/dev/null; done
@@ -1151,7 +1289,7 @@ $(CODEC_DIFF): test/v3/codec_diff.c src/exr_piz.c build/libtinyexr3.a | build
 
 CODEC_SEEDS ?= 12345 1 7 42 999 20240101 65535
 
-codec-diff: $(CODEC_DIFF) lib lean-tools
+codec-diff: $(CODEC_DIFF) lib lean-core-tools
 	@mkdir -p build
 	@set -e; for seed in $(CODEC_SEEDS); do \
 	  $(LEAN_CODECGEN) $(CODEC_VECTORS) $$seed >/dev/null; \
@@ -1160,7 +1298,7 @@ codec-diff: $(CODEC_DIFF) lib lean-tools
 	  ./$(CODEC_DIFF) $(CODEC_VECTORS) --intree; \
 	done
 
-lean-gen: lib lean-tools
+lean-gen: lib lean-core-tools
 	@mkdir -p build/lean-gen
 	@set -e; for k in scanline tiled mipmap ripmap deepscanline deeptiled multipart; do \
 	  $(LEAN_EXRGEN) build/lean-gen/$$k.exr 1 $$k >/dev/null; done
@@ -1168,14 +1306,14 @@ lean-gen: lib lean-tools
 	@echo "lean-gen: build/lean-gen/{scanline,tiled,mipmap,ripmap,deepscanline,deeptiled,deeptiled-edge,multipart}.exr"
 
 # Regenerate the committed Lean fixtures in place (run after changing ExrGen).
-lean-gen-update: lib lean-tools
+lean-gen-update: lib lean-core-tools
 	@set -e; for k in scanline tiled mipmap ripmap deepscanline deeptiled multipart; do \
 	  $(LEAN_EXRGEN) test/unit/regression/leangen-$$k.exr 1 $$k >/dev/null; done
 	$(LEAN_EXRGEN) test/unit/regression/leangen-deeptiled-edge.exr 42 deeptiled >/dev/null
 	@echo "lean-gen-update: test/unit/regression/leangen-*.exr regenerated"
 
 # Fail if the committed fixtures do not match the current exrgen.
-lean-gen-check: lib lean-tools
+lean-gen-check: lib lean-core-tools
 	@mkdir -p build/lean-gen-check
 	@set -e; for k in scanline tiled mipmap ripmap deepscanline deeptiled multipart; do \
 	  $(LEAN_EXRGEN) build/lean-gen-check/$$k.exr 1 $$k >/dev/null; \
@@ -1233,9 +1371,13 @@ TEXCOMP_SRC = tools/texcomp/src/texcomp.c \
   tools/texcomp/src/texcomp_etc2_decode.c \
   tools/texcomp/src/texcomp_bc6h_decode.c \
   tools/texcomp/src/texcomp_math.c
-TEXCOMP_HDRS = tools/texcomp/include/texcomp.h tools/texcomp/src/texcomp_internal.h
+TEXCOMP_HDRS = tools/texcomp/include/texcomp.h tools/texcomp/src/texcomp_internal.h \
+               tools/texcomp/src/texcomp_spans.h src/safec.h
 TEXCOMP_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/%.o,$(TEXCOMP_SRC))
 TEXCOMP_TEST_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/test-%.o,$(TEXCOMP_SRC))
+TEXCOMP_SAFEC_SRC = $(filter $(SAFE_C_FILES_TEXCOMP),$(TEXCOMP_SRC))
+TEXCOMP_SAFEC_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/safec/%.o,$(TEXCOMP_SAFEC_SRC))
+TEXCOMP_PLAIN_OBJ = $(filter-out $(patsubst tools/texcomp/src/%.c,build/texcomp/%.o,$(TEXCOMP_SAFEC_SRC)),$(TEXCOMP_OBJ))
 TEXCOMP_OPT ?= -O3
 TEXCOMP_WASM_OPT ?= -O3
 TEXCOMP_WASM_CACHE ?= /tmp/tinyexr-emcc-cache
@@ -1264,6 +1406,24 @@ build/texcomp/test-%.o: tools/texcomp/src/%.c $(TEXCOMP_HDRS) | build/texcomp
 
 build/texcomp/test-texcomp_math.o: tools/texcomp/src/texcomp_math.c $(TEXCOMP_HDRS) deps/math/exr_math.h deps/math/exr_math_impl.h | build/texcomp
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O1 -g $(SAN) -ffp-contract=off -c $< -o $@
+
+build/texcomp/safec: | build/texcomp
+	@mkdir -p $@
+
+build/texcomp/safec/texcomp_math.o: private TEXCOMP_SAFEC_FP = -ffp-contract=off
+build/texcomp/safec/%.o: tools/texcomp/src/%.c $(TEXCOMP_HDRS) FORCE | build/texcomp/safec
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(TEXCOMP_INC) $(SAFE_CFLAGS) $(TEXCOMP_SAFEC_FP) \
+	  $(TEXCOMP_OPT) -g -c $< -o $@
+
+texcomp-safe-c-lib: $(TEXCOMP_PLAIN_OBJ) $(TEXCOMP_SAFEC_OBJ) | build/texcomp
+	rm -f build/libtexcomp-safec.a.tmp
+	$(AR) rcs build/libtexcomp-safec.a.tmp $^
+	mv build/libtexcomp-safec.a.tmp build/libtexcomp-safec.a
+
+texcomp-safe-c-test: texcomp-safe-c-lib
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O2 -g -pthread \
+	  tools/texcomp/test/test_texcomp.c build/libtexcomp-safec.a -lm -o build/test_texcomp_safec
+	./build/test_texcomp_safec
 
 texcomp: lib $(TEXCOMP_OBJ) tools/texcomp/src/texcomp_cli.c | build/texcomp
 	$(AR) rcs build/libtexcomp.a $(TEXCOMP_OBJ)
@@ -1742,6 +1902,16 @@ fuzz-jph-corpus: test/fuzzer/fuzz_jph.c | build
 	clang $(V3_CSTD) -Wall $(V3_INC) -O1 -g $(SAN) -DEXR_JPH_FUZZ_STANDALONE \
 	  test/fuzzer/fuzz_jph.c $(V3_SRC) $(ZSTD_SRC) -lm -o build/fuzz_jph_replay
 
+# Regenerate the encoder-produced seeds while preserving the historical corpus.
+.PHONY: regen-jph-corpus
+regen-jph-corpus: lib
+	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_INC) -O2 test/fuzzer/gen_jph_corpus.c \
+	  build/libtinyexr3.a $(THREAD_LIBS) -lm -o build/gen_jph_corpus
+	@set -e; output=$$(mktemp -d build/jph-corpus.XXXXXX); \
+	  trap 'rm -f "$$output"/generated-jph*; rmdir "$$output"' EXIT; \
+	  ./build/gen_jph_corpus "$$output"; \
+	  cp "$$output"/generated-jph* test/fuzzer/corpus_jph/
+
 # Deterministic corpus replay under ASan+UBSan (no libFuzzer needed; CI gate).
 fuzz-corpus: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
@@ -1818,6 +1988,7 @@ wasm-source-test: | build
 #   make arm-smoke ARM_CC=aarch64-linux-gnu-gcc ARM_QEMU=qemu-aarch64
 ARM_CC   ?= aarch64-linux-gnu-gcc-13
 ARM_QEMU ?= qemu-aarch64-static
+ARM_SAFECC ?= $(SAFECC) --target=aarch64-linux-gnu
 ARM_SMOKE_SRC = $(filter-out src/exr_zstd.c,$(V3_SRC))
 
 arm-smoke: test/v3/neon_smoke.c | build
@@ -1834,63 +2005,107 @@ host-smoke: test/v3/neon_smoke.c | build
 	./build/neon_smoke_host
 
 # ---- freestanding gate ----------------------------------------------------
-# Compile the core with only stdint/stddef/limits, prove there are no forbidden
-# libc dependencies (nm scan), and run a functional memory round-trip.
-# Opt-in zstd DECODE in the freestanding build (default off). Adds the vendored
-# zstd amalgamation (~hundreds of KB) and routes decode through zstd's no-malloc
-# static-DCtx API with malloc/calloc/free stubbed out, so the forbidden-symbol
-# scan still passes. Decode-only: zstd ENCODE stays UNSUPPORTED in freestanding.
+# Check the complete core link without standard libraries, then exercise the
+# resulting archive through caller-allocated round-trips.
+# Opt-in Zstandard uses its one-shot static workspaces with caller allocation.
 EXR_FREESTANDING_ZSTD ?= 0
+FS_SAFEC ?= 0
+FS_VARIANT = $(if $(filter 1,$(EXR_FREESTANDING_ZSTD)),-zstd)$(if $(filter 1,$(FS_SAFEC)),-safec)
+FS_DIR = build/freestanding$(FS_VARIANT)
+FS_ARCHIVE = build/libtinyexr3-freestanding$(FS_VARIANT).a
+
 ifeq ($(EXR_FREESTANDING_ZSTD),1)
-  FS_ZSTD_CFG  = -DEXR_ZSTD_DECODE_ONLY
-  FS_ZSTD_SKIP =
-  FS_ZSTD_OBJ  = build/fs-tinyexr_zstd.o
-  FS_SMOKE_CFG = -DEXR_FREESTANDING_ZSTD -Itest/v3
+  FS_ZSTD_OBJ = $(FS_DIR)/tinyexr_zstd.o
+  FS_SMOKE_CFG = -DEXR_FREESTANDING_ZSTD
 else
-  FS_ZSTD_CFG  = -DEXR_NO_ZSTD
+  FS_ZSTD_CFG = -DEXR_NO_ZSTD
   FS_ZSTD_SKIP = src/exr_zstd.c
-  FS_ZSTD_OBJ  =
-  FS_SMOKE_CFG =
+endif
+
+# Avoid out-of-line atomic helpers from the compiler runtime on Linux AArch64.
+FS_MACHINE := $(shell $(CC) -dumpmachine)
+ifneq ($(and $(filter aarch64%,$(FS_MACHINE)),$(findstring linux,$(FS_MACHINE))),)
+  FS_ATOMIC_FLAGS = -mno-outline-atomics
 endif
 FS_FLAGS = -DEXR_FREESTANDING $(FS_ZSTD_CFG) -ffreestanding -fno-builtin \
-           -fno-stack-protector $(V3_CSTD) $(V3_WARN) $(V3_INC) -O2 -g
-# Default: exclude the zstd glue (EXR_NO_ZSTD), dispatch returns UNSUPPORTED, no
-# amalgamation pulled in. EXR_FREESTANDING_ZSTD=1 includes both (decode path).
-FS_CORE_SRC = $(filter-out $(FS_ZSTD_SKIP),$(V3_CORE_SRC))
-FS_OBJ = $(patsubst src/%.c,build/fs-%.o,$(FS_CORE_SRC)) build/fs-exr_freestanding.o \
-         $(FS_ZSTD_OBJ)
+           -fno-stack-protector $(FS_ATOMIC_FLAGS) $(V3_CSTD) $(V3_WARN) $(V3_INC) -O2 -g
+FS_CORE_SRC = $(filter-out $(FS_ZSTD_SKIP),$(V3_CORE_SRC)) src/exr_freestanding.c
+FS_OBJ = $(patsubst src/%.c,$(FS_DIR)/%.o,$(FS_CORE_SRC)) $(FS_ZSTD_OBJ)
 FS_FORBIDDEN = fopen|fread|fwrite|fseek|ftell|fclose|fprintf|printf|snprintf|malloc|calloc|realloc|free|abort|exit|qsort|$(LIBM_FORBIDDEN)
+FS_SAFECC = $(SAFECC) $(SAFE_C_INC) $(SAFE_CFLAGS) -mllvm -safec-panic-messages=false
+FS_COMPILER = $(if $(and $(filter 1,$(FS_SAFEC)),$(filter $<,$(SAFE_C_FILES_V3))),$(FS_SAFECC),$(CC))
+FS_HEADERS = include/exr.h src/exr_internal.h src/safec.h src/exr_out_buf.h src/exr_safec_helpers.h \
+             src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_scalar.h src/exr_jph_workspace.h \
+             src/exr_jph_writer.h src/exr_jph_entropy_writer.h src/exr_jph_entropy_reader.h src/exr_jph_block.h \
+             src/exr_jph_x86_targets.h src/exr_jph_packet_encode.h src/exr_jph_plan.h \
+             src/freestanding/string.h deps/zstd/tinyexr_zstd.h Makefile
 
-build/fs-%.o: src/%.c include/exr.h src/exr_internal.h | build
-	$(CC) $(FS_FLAGS) -c $< -o $@
+$(FS_DIR): | build
+	mkdir -p $@
 
-build/fs-exr_math.o: src/exr_math.c deps/math/exr_math.h deps/math/exr_math_impl.h \
-                     src/exr_internal.h include/exr.h | build
-	$(CC) $(FS_FLAGS) -ffp-contract=off -c $< -o $@
+$(FS_DIR)/.flags: FORCE | $(FS_DIR)
+	@{ printf '%s\n' 'CC=$(CC)' 'FLAGS=$(FS_FLAGS)' \
+	   'SAFE_C=$(if $(filter 1,$(FS_SAFEC)),$(FS_SAFECC) $(SAFE_C_FILES_V3))'; } > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@
 
-# Freestanding zstd amalgamation: no-malloc (static-DCtx) build with the libc
-# allocator entry points stubbed to NULL/no-op (the static decode path never
-# calls them), so the object carries no forbidden symbols.
-build/fs-tinyexr_zstd.o: deps/zstd/tinyexr_zstd.c deps/zstd/tinyexr_zstd.h | build
+$(FS_DIR)/exr_math.o: private FS_FLAGS += -ffp-contract=off
+$(FS_DIR)/exr_math.o: deps/math/exr_math.h deps/math/exr_math_impl.h
+
+$(FS_DIR)/%.o: src/%.c $(FS_HEADERS) $(FS_DIR)/.flags | $(FS_DIR)
+	$(FS_COMPILER) $(FS_FLAGS) -c $< -o $@
+
+# The vendored Zstandard build uses no libc allocator.
+$(FS_DIR)/tinyexr_zstd.o: deps/zstd/tinyexr_zstd.c src/freestanding/string.h Makefile $(FS_DIR)/.flags | $(FS_DIR)
 	$(CC) -DEXR_FREESTANDING -ffreestanding -fno-builtin -fno-stack-protector \
-	  -DNDEBUG -DZSTD_DEPS_MALLOC -D'ZSTD_malloc(s)=((void*)0)' \
+	  $(FS_ATOMIC_FLAGS) -DNDEBUG -DXXH_NO_STDLIB -DZSTD_DEPS_MALLOC -D'ZSTD_malloc(s)=((void*)0)' \
 	  -D'ZSTD_calloc(n,s)=((void*)0)' -D'ZSTD_free(p)=((void)0)' \
-	  -Ideps/zstd $(V3_CSTD) -O2 -g -w -c $< -o $@
+	  -Isrc/freestanding -Ideps/zstd $(V3_CSTD) -O2 -g -w -Werror=implicit-function-declaration -c $< -o $@
 
-freestanding-gate: $(FS_OBJ) test/v3/freestanding_smoke.c | build
-	@echo "  scan: only exr_stdio.c may include <stdio.h> (GPU backends are hosted-only)"
-	@bad=`grep -rl '<stdio.h>' src/ | grep -vE 'src/(exr_stdio|exr_gpu_cuda|exr_vk_vulkan)\.c' || true`; \
-	  if [ -n "$$bad" ]; then echo "  FAIL: stdio leaked into: $$bad"; exit 1; fi
-	@echo "  scan: no forbidden libc symbols referenced by the freestanding core"
-	@for o in $(FS_OBJ); do \
-	  hit=`nm -u $$o 2>/dev/null | awk '{print $$NF}' | grep -wE '$(FS_FORBIDDEN)' || true`; \
-	  if [ -n "$$hit" ]; then echo "  FAIL: $$o references:" $$hit; exit 1; fi; \
-	done
-	@echo "  run: freestanding-compiled core + custom-allocator round-trip"
+# A relocatable link resolves all internal references without pulling in CRT,
+# libc, libm, or compiler libraries. The GOT is linker-provided on ELF.
+define freestanding-link
+	$(CC) -nostdlib -r -o $@ $^
+	@undefined=$$(nm -u $@) || { rm -f $@; exit 1; }; \
+	  unresolved=$$(printf '%s\n' "$$undefined" | awk 'NF && $$NF != "_GLOBAL_OFFSET_TABLE_" { print $$NF }') && \
+	  if [ -n "$$unresolved" ]; then \
+	    printf 'Unresolved symbols in %s:\n%s\n' "$@" "$$unresolved"; rm -f $@; exit 1; \
+	  fi
+endef
+
+$(FS_DIR)/core.o: $(FS_OBJ)
+	$(freestanding-link)
+
+$(FS_ARCHIVE): $(FS_DIR)/core.o
+	$(AR) rcs $@ $<
+
+.PHONY: freestanding-lib safe-c-freestanding-gate safe-c-freestanding-lib safe-c-jph-arm-smoke
+freestanding-lib: $(FS_ARCHIVE)
+	@echo "built $(FS_ARCHIVE)"
+
+freestanding-gate: $(FS_ARCHIVE) test/v3/freestanding_smoke.c
 	$(CC) $(V3_CSTD) -Wall -Wextra $(FS_SMOKE_CFG) -Iinclude -Isrc -O2 \
-	  test/v3/freestanding_smoke.c $(FS_OBJ) -o build/fs_smoke
-	./build/fs_smoke
+	  test/v3/freestanding_smoke.c $(FS_ARCHIVE) -o $(FS_DIR)/smoke
+	./$(FS_DIR)/smoke
 	@echo "freestanding gate: OK"
+
+safe-c-freestanding-lib:
+	$(MAKE) freestanding-lib FS_SAFEC=1
+
+safe-c-freestanding-gate:
+	$(MAKE) freestanding-gate FS_SAFEC=1
+
+# Compile the NEON path with strict Safe C and run both HTJ2K round-trips
+# under QEMU. The rest of the library is plain C on this cross build.
+safe-c-jph-arm-smoke: private FS_SAFEC = 1
+safe-c-jph-arm-smoke:
+	$(MAKE) freestanding-lib CC="$(ARM_CC)" SAFECC="$(ARM_SAFECC)" FS_SAFEC=1 \
+	  SAFE_C_FILES_V3="$(SAFE_C_FILES_JPH)" \
+	  FS_DIR=build/freestanding-jph-arm$(FS_VARIANT) \
+	  FS_ARCHIVE=build/libtinyexr3-freestanding-jph-arm$(FS_VARIANT).a
+	$(ARM_CC) -static $(V3_CSTD) -Wall -Wextra -Werror $(FS_SMOKE_CFG) -Iinclude -Isrc -O2 \
+	  test/v3/freestanding_smoke.c build/libtinyexr3-freestanding-jph-arm$(FS_VARIANT).a \
+	  -o build/freestanding-jph-arm$(FS_VARIANT)/smoke
+	$(ARM_QEMU) ./build/freestanding-jph-arm$(FS_VARIANT)/smoke
 
 # Regenerate the freestanding zstd decode fixture (test/v3/fs_zstd_blob.inc).
 gen-fs-zstd-blob: lib
@@ -1899,12 +2114,8 @@ gen-fs-zstd-blob: lib
 	./build/gen_fs_zstd_blob > test/v3/fs_zstd_blob.inc
 	@echo "regenerated test/v3/fs_zstd_blob.inc"
 
-# Freestanding gate with the opt-in zstd DECODE path enabled (proves the
-# stubbed-malloc amalgamation stays forbidden-symbol-clean and decodes).
-# The fs-*.o objects are not flag-tracked, so remove any built with different
-# zstd flags (e.g. a prior `make freestanding-gate`) to force a correct rebuild.
+# The Zstandard variant has separate objects and an archive.
 freestanding-zstd-gate:
-	rm -f build/fs-*.o build/fs_smoke
 	$(MAKE) freestanding-gate EXR_FREESTANDING_ZSTD=1
 
 # ---- tocio (sandbox: tiny OpenColorIO config engine + codegen) ------------
@@ -1937,10 +2148,20 @@ tocio-c11-gate: | build
 	@echo "tocio pure-C11 gate: OK"
 
 build/toc-fs-%.o: sandbox/tocio/src/%.c $(TOC_HDRS) | build
-	$(CC) -DTOC_FREESTANDING -ffreestanding -fno-builtin -fno-stack-protector \
+	$(CC) -DTOC_FREESTANDING -ffreestanding -fno-builtin -fno-stack-protector $(FS_ATOMIC_FLAGS) \
 	  $(V3_CSTD) $(V3_WARN) $(TOC_INC) -ffp-contract=off -O2 -g -c $< -o $@
 
-tocio-freestanding-gate: $(TOC_FS_OBJ) sandbox/tocio/tests/toc_fs_smoke.c | build
+build/toc-freestanding-core.o: $(TOC_FS_OBJ)
+	$(freestanding-link)
+
+build/libtocio-freestanding.a: build/toc-freestanding-core.o
+	$(AR) rcs $@ $<
+
+.PHONY: tocio-freestanding-lib
+tocio-freestanding-lib: build/libtocio-freestanding.a
+	@echo "built $<"
+
+tocio-freestanding-gate: build/libtocio-freestanding.a sandbox/tocio/tests/toc_fs_smoke.c | build
 	@echo "  scan: only toc_stdio.c may include <stdio.h>"
 	@bad=`grep -rl '<stdio.h>' sandbox/tocio/src/ | grep -v 'toc_stdio.c' || true`; \
 	  if [ -n "$$bad" ]; then echo "  FAIL: stdio leaked into: $$bad"; exit 1; fi
@@ -1951,7 +2172,7 @@ tocio-freestanding-gate: $(TOC_FS_OBJ) sandbox/tocio/tests/toc_fs_smoke.c | buil
 	done
 	@echo "  run: freestanding-compiled core + custom-allocator round-trip"
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O2 \
-	  sandbox/tocio/tests/toc_fs_smoke.c $(TOC_FS_OBJ) -o build/toc_fs_smoke
+	  sandbox/tocio/tests/toc_fs_smoke.c build/libtocio-freestanding.a -o build/toc_fs_smoke
 	./build/toc_fs_smoke
 	@echo "tocio freestanding gate: OK"
 
@@ -2173,22 +2394,24 @@ build/tir_vectors: test/v3/tir_vectors.c $(TIR_HDRS) resize-lib | build
 build/tir_kernel_vectors: test/v3/tir_kernel_vectors.c $(TIR_HDRS) resize-lib | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(TIR_INC) -O2 -g $< build/libtir.a -lm -o $@
 
-tir-kernel-diff: build/tir_kernel_vectors lean-tools
+tir-kernel-diff: build/tir_kernel_vectors
+	cd lean && $(LAKE) build tirkernelcheck
 	./build/tir_kernel_vectors > build/tir_kernel_vectors.txt
 	./lean/.lake/build/bin/tirkernelcheck build/tir_kernel_vectors.txt
 	@echo "tir-kernel-diff: OK"
 
 .PHONY: tir-streaming-diff
-tir-streaming-diff: resize-lib lean-tools
+tir-streaming-diff: resize-lib
 	mkdir -p build/lean-gen
 	$(CC) $(V3_CSTD) $(V3_WARN) $(TIR_INC) test/v3/tir_streaming_vectors.c \
 	  build/libtir.a -lm -o build/tir_streaming_vectors
 	./build/tir_streaming_vectors > build/lean-gen/tir_streaming_vectors.txt
-	cd lean && $(LAKE) build ExrSpec tirstreamcheck
+	cd lean && $(LAKE) build tirstreamcheck
 	./lean/.lake/build/bin/tirstreamcheck build/lean-gen/tir_streaming_vectors.txt
 	@echo "tir-streaming-diff: OK"
 
-tir-diff: build/tir_vectors lean-tools
+tir-diff: build/tir_vectors
+	cd lean && $(LAKE) build tircheck
 	./build/tir_vectors > build/tir_vectors.txt
 	./lean/.lake/build/bin/tircheck build/tir_vectors.txt
 	@echo "tir-diff: OK"
@@ -2269,6 +2492,16 @@ help:
 	@echo "make test-c-threads - unit tests with multithreading (THREADS=1)"
 	@echo "make test-c-tsan - threaded unit tests under ThreadSanitizer"
 	@echo "make c11-gate - strict C11 -Werror compile of all src/*.c"
+	@echo "Safe C (safe-c-project/safe-c; SAFE_C_DIR=/mnt/data/local/safe-c-linux-x86_64):"
+	@echo "  make safe-c-clang-gate   strict C11 -Werror with safe-c toolchain clang (no source changes)"
+	@echo "  make safe-c-clang-lib    build libtinyexr3.a with safe-c toolchain clang"
+	@echo "  make safe-c-check        strict safecc -fsafe-c -fsyntax-only on SAFE_C_FILES_V3 (ratchet)"
+	@echo "  make safe-c-report       non-gating per-file safe-c finding counts over all sources"
+	@echo "  make tocio-safe-c-lib    build libtocio-safec.a with safecc (Tier B; needs ported sources)"
+	@echo "  make texcomp-safe-c-lib  build libtexcomp-safec.a using Safe C for the current ratchet"
+	@echo "  make texcomp-safe-c-test run the texcomp unit suite against the mixed archive"
+	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"
+	@echo "  knob: SAFE_C_OWNERSHIP=0 -> -mllvm -safe-c-ownership=false"
 	@echo "make lean-check - build Lean 4 + mathlib formalization of the OpenEXR format (lean/)"
 	@echo "make lean-diff - differential structural check: Lean model vs tinyexr v3 + corpus"
 	@echo "make lean-gen  - generate valid structural EXR files with the Lean exrgen tool"
@@ -2299,8 +2532,11 @@ help:
 	@echo "make parse-test - parse/load openexr-images corpus, classify PASS/XFAIL/FAIL"
 	@echo "make examples-c - build native v3 example (build/exrinfo)"
 	@echo "make wasm    - Emscripten WASM build of the v3 C API (build/exr_v3.mjs)"
-	@echo "make freestanding-gate - prove the core builds with no libc (stdint/stddef only)"
+	@echo "make freestanding-gate - link the full core without standard libraries and run archive smoke tests"
+	@echo "make freestanding-lib - build the caller-allocated TinyEXR archive"
+	@echo "make safe-c-freestanding-gate - validate the mixed Safe C and C11 archive"
 	@echo "make arm-smoke - cross-build (aarch64) + run NEON SIMD smoke under qemu"
+	@echo "make safe-c-jph-arm-smoke - cross-build strict Safe C HTJ2K + run under qemu"
 	@echo "make host-smoke - build + run the SIMD smoke test natively"
 	@echo "make resize-test - tools/resize (tir) unit tests, ASan+UBSan"
 	@echo "make resize-bench - tir throughput vs exr_resize_float (STB=1 adds stb2)"

@@ -459,7 +459,7 @@ int main(int argc, char **argv) {
         op.u.fixedfunc.style = style;
         int np = 0;
         /* baked defaults used by the node parser */
-        float p[] = {0};
+        float p[8] = {0}; /* up to 7 params (GamutComp13); params[8] in toc_op */
         if (style >= TOC_FF_ACES_GLOW03 && style <= TOC_FF_ACES_GLOW10_INV) { np = 2; p[0] = 0.05f; p[1] = 0.08f; if (style == TOC_FF_ACES_GLOW03 || style == TOC_FF_ACES_GLOW03_INV) { p[0] = 0.075f; p[1] = 0.1f; } }
         else if (style >= TOC_FF_ACES_DARKTODIM10 && style <= TOC_FF_ACES_DARKTODIM10_INV) { np = 1; p[0] = (style & 1) ? 1.0192640913260627f : 0.9811f; }
         else if (style >= TOC_FF_ACES_GAMUTCOMP13 && style <= TOC_FF_ACES_GAMUTCOMP13_INV) { np = 7; for (int k = 0; k < 6; k++) p[k] = randf(); p[6] = 1.0f + randf(); }

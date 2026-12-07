@@ -9,16 +9,31 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "toc_internal.h"
 
-void toc_sb_init(toc_sb *sb, const toc_allocator *a) {
+__unsafe void toc_sb_init(toc_sb *sb, const toc_allocator *a) {
     sb->alloc = a ? *a : *toc_default_allocator();
     sb->buf = NULL;
     sb->len = sb->cap = 0;
     sb->oom = 0;
 }
 
-static int sb_reserve(toc_sb *sb, size_t extra) {
+/* The public builder stores a legacy pointer and its allocation capacity. */
+__unsafe static char *__bidi_indexable sb_buffer(toc_sb *sb) {
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(char *, sb->buf, sb->cap);
+    }
+}
+
+__unsafe static char *_Nullable __counted_by(cap) sb_alloc(toc_sb *sb, size_t cap) {
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(char *,
+            (char *)toc_malloc(&sb->alloc, cap), cap);
+    }
+}
+
+__unsafe static int sb_reserve(toc_sb *sb, size_t extra) {
     size_t need;
     if (sb->oom) return 0;
     if (extra > SIZE_MAX - sb->len - 1) { sb->oom = 1; return 0; }
@@ -32,10 +47,10 @@ static int sb_reserve(toc_sb *sb, size_t extra) {
             ncap *= 2;
         }
         if (ncap < need) { sb->oom = 1; return 0; }
-        n = (char *)toc_malloc(&sb->alloc, ncap);
+        n = sb_alloc(sb, ncap);
         if (!n) { sb->oom = 1; return 0; }
         if (sb->buf) {
-            memcpy(n, sb->buf, sb->len);
+            memcpy(n, sb_buffer(sb), sb->len);
             toc_free(&sb->alloc, sb->buf);
         }
         sb->buf = n;
@@ -46,18 +61,20 @@ static int sb_reserve(toc_sb *sb, size_t extra) {
 
 int toc_sb_putc(toc_sb *sb, char c) {
     if (!sb_reserve(sb, 1)) return 0;
-    sb->buf[sb->len++] = c;
-    sb->buf[sb->len] = 0;
+    char *buf = sb_buffer(sb);
+    buf[sb->len++] = c;
+    buf[sb->len] = 0;
     return 1;
 }
-int toc_sb_putn(toc_sb *sb, const char *s, size_t n) {
+int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
     if (!sb_reserve(sb, n)) return 0;
-    memcpy(sb->buf + sb->len, s, n);
+    char *buf = sb_buffer(sb);
+    memcpy(buf + sb->len, s, n);
     sb->len += n;
-    sb->buf[sb->len] = 0;
+    buf[sb->len] = 0;
     return 1;
 }
-int toc_sb_puts(toc_sb *sb, const char *s) { return toc_sb_putn(sb, s, strlen(s)); }
+int toc_sb_puts(toc_sb *sb, const char *s) { return toc_sb_putn(sb, __null_terminated_to_indexable(s), strlen(s)); }
 
 int toc_sb_int(toc_sb *sb, long v) {
     char tmp[24];
@@ -179,16 +196,16 @@ int toc_sb_decfloat(toc_sb *sb, float fv) {
     return 1;
 }
 
-char *toc_sb_take(toc_sb *sb, size_t *out_len) {
-    char *b = sb->buf;
+__unsafe char *toc_sb_take(toc_sb *sb, size_t *out_len) {
     if (sb->oom) return NULL;
     if (out_len) *out_len = sb->len;
+    char *__single b = sb->buf;
     sb->buf = NULL;
     sb->len = sb->cap = 0;
     return b;
 }
 
-void toc_sb_free(toc_sb *sb) {
+__unsafe void toc_sb_free(toc_sb *sb) {
     if (sb->buf) toc_free(&sb->alloc, sb->buf);
     sb->buf = NULL;
     sb->len = sb->cap = 0;

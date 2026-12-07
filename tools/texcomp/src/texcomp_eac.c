@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "safec.h"
 #include "texcomp.h"
-#include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -32,7 +33,7 @@ static const int32_t tc_eac_alpha_range[16] = {
     0x100FF / (1 + 9 - -10),  0x100FF / (1 + 9 - -10),
     0x100FF / (1 + 8 - -9),   0x100FF / (1 + 8 - -9)};
 
-uint64_t tc_encode_eac_alpha(const uint8_t alpha[16]) {
+uint64_t tc_encode_eac_alpha(const uint8_t *__counted_by(16) alpha) {
     uint32_t i, j, tab;
     uint8_t minv = 255, maxv = 0, mid;
     int32_t range, best_err = INT_MAX, best_tab = 0, best_mul = 0;
@@ -90,16 +91,18 @@ uint64_t tc_encode_eac_alpha(const uint8_t alpha[16]) {
 
 tc_result tc_eac_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride,
-                                int rg11, uint8_t *out_eac, size_t out_size) {
-    uint32_t bx, by, x, y, xx, yy;
+                                int rg11, uint8_t *__counted_by_or_null(out_size) out_eac, size_t out_size) {
+    size_t bx, by, x, y, xx, yy;
     uint8_t red[16], green[16];
     size_t need, off = 0;
 
     if (!rgba || !out_eac || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = rg11 ? tc_eac_rg11_compressed_size(width, height)
                 : tc_eac_r11_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    const uint8_t *pixels = tc_input_span(rgba, image_size);
 
     for (by = 0; by < height; by += 4u) {
         for (bx = 0; bx < width; bx += 4u) {
@@ -110,7 +113,7 @@ tc_result tc_eac_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rgba + (size_t)y * stride + (size_t)x * 4u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 4u;
                     /* Column-major (index = x*4 + y), as EAC numbers its texels
                      * and as the selector packing in tc_encode_eac_alpha
                      * assumes; see the same note in texcomp_etc2.c. */
@@ -118,10 +121,10 @@ tc_result tc_eac_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     green[xx * 4u + yy] = src[1];
                 }
             }
-            tc_wr_u64(out_eac + off, tc_encode_eac_alpha(red));
+            tc_store_block_word(out_eac + off, tc_encode_eac_alpha(red));
             off += 8u;
             if (rg11) {
-                tc_wr_u64(out_eac + off, tc_encode_eac_alpha(green));
+                tc_store_block_word(out_eac + off, tc_encode_eac_alpha(green));
                 off += 8u;
             }
         }

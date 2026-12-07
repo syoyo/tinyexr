@@ -14,7 +14,10 @@
  *
  * Build (deterministic corpus replay):
  *   make fuzz-jph-corpus
- *   ./build/fuzz_jph_replay test/unit/regression/*.exr test/fuzzer/corpus_jph/*
+ *   ./build/fuzz_jph_replay test/fuzzer/corpus_jph/generated-jph*
+ *
+ * Refresh the valid chunk payloads with make regen-jph-corpus.
+ * The same replay binary also accepts the historical seeds and EXR fixtures.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
@@ -136,8 +139,7 @@ static void fuzz_encode(const uint8_t *data, size_t size,
     exr_codec_ctx ctx;
     size_t in_sz;
     uint8_t *block;
-    uint8_t *comp = NULL;
-    size_t   comp_sz = 0;
+    exr_out_buf comp = {0};
 
     make_ctx(&ctx, chans, c, w, h);
     in_sz = block_size(c, w, h);
@@ -155,8 +157,8 @@ static void fuzz_encode(const uint8_t *data, size_t size,
         memset(block, 0, in_sz);
     }
 
-    if (exr_jph_compress(&ctx, block, in_sz, &comp, &comp_sz) == EXR_SUCCESS)
-        free(comp);
+    if (exr_jph_compress(&ctx, block, in_sz, &comp) == EXR_SUCCESS)
+        free(comp.data);
 
     free(block);
 }
@@ -171,8 +173,7 @@ static void fuzz_roundtrip(const uint8_t *data, size_t size,
     exr_codec_ctx ctx;
     size_t in_sz;
     uint8_t *orig = NULL, *decoded = NULL;
-    uint8_t *comp = NULL;
-    size_t   comp_sz = 0;
+    exr_out_buf comp = {0};
     size_t i;
 
     make_ctx(&ctx, chans, c, w, h);
@@ -190,11 +191,11 @@ static void fuzz_roundtrip(const uint8_t *data, size_t size,
         memset(orig, 0, in_sz);
     }
 
-    if (exr_jph_compress(&ctx, orig, in_sz, &comp, &comp_sz) != EXR_SUCCESS)
+    if (exr_jph_compress(&ctx, orig, in_sz, &comp) != EXR_SUCCESS)
         goto done;
 
     memset(decoded, 0xAA, in_sz);
-    if (exr_jph_decompress(&ctx, comp, comp_sz, decoded, in_sz) != EXR_SUCCESS)
+    if (exr_jph_decompress(&ctx, comp.data, comp.size, decoded, in_sz) != EXR_SUCCESS)
         goto done;
 
     /* HTJ2K with the 5/3 reversible wavelet is lossless for all pixel types.
@@ -203,7 +204,7 @@ static void fuzz_roundtrip(const uint8_t *data, size_t size,
         __builtin_trap(); /* Deliberately crash so libFuzzer records the input. */
 
 done:
-    free(comp);
+    free(comp.data);
     free(orig);
     free(decoded);
 }

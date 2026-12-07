@@ -190,28 +190,33 @@ selected part's pixels are decoded; deep spectral parts remain unsupported.
 
 ## Freestanding / embedded / WASM
 
-The core (`src/*.c` except `src/exr_stdio.c`) is freestanding: it depends only
-on `<stdint.h>`, `<stddef.h>`, and `<limits.h>` — no `<stdio.h>`, `<stdlib.h>`,
-`<string.h>`, or `<math.h>`.
+The freestanding archive uses caller-provided allocators and I/O callbacks.
+The core supplies its own memory and string primitives and uses in-tree math.
+Path-based helpers, including spectral file loads, live in the optional hosted
+`src/exr_stdio.c` adapter. GPU backends are also hosted. Spectral memory reads,
+`exr_spectral_read_part` on a callback reader, and spectral image construction
+are available in the freestanding archive.
 
-- **No stdio in the core.** All file I/O lives in the optional `src/exr_stdio.c`
-  (`exr_load_from_file`, `exr_save_to_file`, `exr_writer_finalize_to_file`,
-  `exr_writer_begin_stream_file`, `exr_reader_open_file`). Link it for the
-  convenient path-based helpers; omit it for embedded/WASM. Everything else does
-  I/O through caller callbacks: `exr_data_source` (read) for the reader and
-  `exr_data_sink` (write/seek/close) for the streaming writer.
-- **`-DEXR_FREESTANDING`** drops the default malloc/free allocator (the caller
-  must pass an `exr_allocator`; `exr_default_allocator()` returns NULL) and uses
-  the internal mem/str implementations in `src/exr_freestanding.c` instead of
-  `<string.h>`. `-DEXR_NO_ZSTD` drops the vendored zstd codec (and its
-  allocator); `-DEXR_NO_B44` drops the B44 codec. The B44 perceptual tables are
-  computed once at runtime (into `.bss`) using a small in-tree `exp`/`log`
-  (`src/exr_b44.c`), so the core needs no `<math.h>` and bakes no large table
-  into the object; the table test verifies they match a libm reference
-  bit-for-bit (`tools/gen_b44_tables.c` regenerates a precomputed variant if one
-  is ever wanted).
-- `make freestanding-gate` proves the core builds with no libc (scans every
-  object with `nm` for forbidden symbols) and runs a memory round-trip.
+- `make freestanding-lib` builds `build/libtinyexr3-freestanding.a`.
+- `make safe-c-freestanding-lib` builds
+  `build/libtinyexr3-freestanding-safec.a`. It compiles the current ratchet
+  with Safe C and the remaining modules and vendored code as plain C11.
+  Failed Safe C runtime checks trap without a hosted panic reporter.
+- Add `EXR_FREESTANDING_ZSTD=1` for a separate Zstandard archive with encode
+  and decode. Both use static workspaces backed by the caller's allocator.
+  The default archive omits Zstandard.
+- `make freestanding-gate` and `make safe-c-freestanding-gate` link the
+  complete core without standard libraries, check for unresolved symbols,
+  and run the archive through ZIP and spectral callback round-trips.
+  `make freestanding-zstd-gate` also covers Zstandard encode and decode.
+- `make tocio-freestanding-lib` builds `build/libtocio-freestanding.a` with
+  the same complete-link check.
+
+**C API migration.** Rebuild callers of `exr_context_create`,
+`exr_reader_open_file`, and `exr_reader_open_file_ctx`. These functions now
+return the owned handle directly, or NULL on failure. Their last argument is
+an optional `exr_result *`. Release the handle with the corresponding
+destroy or close function.
 
 **WASM** (`make wasm`, needs `emcc`): builds `build/exr_v3.mjs` + `.wasm` from
 the core plus the pure-C binding `examples/wasm/exr_wasm.c`

@@ -11,6 +11,10 @@
 #ifndef TOCIO_INTERNAL_H_
 #define TOCIO_INTERNAL_H_
 
+#ifdef __SAFE_C__
+#pragma clang safe_c legacy
+#endif
+
 #include "tocio.h"
 
 #include <stddef.h>
@@ -52,7 +56,9 @@ static inline int toc_values_fit(size_t count, const char *p, const char *end) {
 #define TOC_MAX_OPS 65536
 
 static inline int toc_mul_ovf(size_t a, size_t b, size_t *out) {
-#if defined(__GNUC__) || defined(__clang__)
+    /* Safe C rejects __builtin_*_overflow writing through `out`; portable
+     * checked path there (identical result). */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__SAFE_C__)
     return __builtin_mul_overflow(a, b, out);
 #else
     if (a != 0 && b > SIZE_MAX / a) return 1;

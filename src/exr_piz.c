@@ -9,7 +9,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
 #include <limits.h>
 
 #define PIZ_BITMAP_SIZE 8192
@@ -29,69 +31,108 @@
 #define SHORTEST_LONG_RUN (2 + LONG_ZEROCODE_RUN - SHORT_ZEROCODE_RUN)
 
 typedef struct {
-    uint32_t *p;  /* long-code symbol list */
-    uint32_t lit; /* short: symbol; long: count */
+    uint32_t offset, count; /* range in long_storage */
 } HufDec;
 
 typedef struct {
-    uint16_t *start;
-    int nx, ny, size;
+    size_t offset, width, height, lanes, row_samples, samples, emitted;
+    int sampling;
 } PizChan;
 
 typedef struct {
-    int64_t *hcode;
-    uint8_t *lengths;
-    uint32_t *symbols;
+    int64_t *_Owned _Nullable __bidi_indexable hcode;
+    uint8_t *_Owned _Nullable __bidi_indexable lengths;
+    uint32_t *_Owned _Nullable __bidi_indexable symbols;
     size_t symbols_capacity;
-    uint32_t *fast;
-    HufDec *longdec;
-    uint32_t *counts;
-    uint32_t *long_storage;
+    uint32_t *_Owned _Nullable __bidi_indexable fast;
+    HufDec *_Owned _Nullable __bidi_indexable longdec;
+    uint32_t *_Owned _Nullable __bidi_indexable counts;
+    uint32_t *_Owned _Nullable __bidi_indexable long_storage;
     size_t long_capacity;
-    uint32_t *ids;
+    uint32_t *_Owned _Nullable __bidi_indexable ids;
     size_t ids_capacity;
-    uint16_t *rev_lut;
-    uint16_t *tmp;
+} PizHuffman;
+
+typedef struct exr_piz_workspace {
+    PizHuffman huffman;
+    uint16_t *_Owned _Nullable __bidi_indexable rev_lut;
+    uint16_t *_Owned _Nullable __bidi_indexable tmp;
     size_t tmp_capacity;
-    PizChan *channels;
+    PizChan *_Owned _Nullable __bidi_indexable channels;
     size_t channels_capacity;
-    int *emitted;
-    size_t emitted_capacity;
-    uint8_t *bitmap;
+    uint8_t *_Owned _Nullable __bidi_indexable bitmap;
     uint16_t bitmap_max;
     int bitmap_valid;
 } PizHufWorkspace;
 
-void exr_piz_context_free(exr_context *ctx) {
-    PizHufWorkspace *w;
-    const exr_allocator *a;
-    void **slot;
-    if (!ctx) return;
-    slot = exr_context_piz_slot(ctx);
-    w = slot ? (PizHufWorkspace *)*slot : NULL;
-    if (!w) return;
-    a = exr_context_allocator(ctx);
-    exr_free(a, w->long_storage);
-    exr_free(a, w->ids);
-    exr_free(a, w->emitted);
-    exr_free(a, w->channels);
-    exr_free(a, w->tmp);
-    exr_free(a, w->rev_lut);
-    exr_free(a, w->bitmap);
-    exr_free(a, w->counts);
-    exr_free(a, w->longdec);
-    exr_free(a, w->fast);
-    exr_free(a, w->hcode);
-    exr_free(a, w->lengths);
-    exr_free(a, w->symbols);
-    exr_free(a, w);
-    *slot = NULL;
+/* The allocator promises suitably aligned storage. Keep byte-to-element
+ * conversions here and expose the checked element count to the caller. */
+#define PIZ_ALLOCATOR(type, name) \
+    __unsafe static type *_Owned _Nullable __counted_by(n) \
+    piz_alloc_##name(const exr_allocator *a, size_t n, int clear) { \
+        size_t bytes; \
+        if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
+        type *p = (type *)(clear ? exr_calloc(a, n, sizeof(type)) : exr_malloc(a, bytes)); \
+        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, bytes); } \
+    }
+PIZ_ALLOCATOR(uint16_t, u16)
+PIZ_ALLOCATOR(uint32_t, u32)
+PIZ_ALLOCATOR(int64_t, i64)
+PIZ_ALLOCATOR(int, int)
+PIZ_ALLOCATOR(HufDec, dec)
+PIZ_ALLOCATOR(PizChan, chan)
+#undef PIZ_ALLOCATOR
+
+/* Safe C does not infer the empty aggregate after the individual field moves. */
+__unsafe static void piz_huffman_release(const exr_allocator *a, PizHuffman *_Empties h) {
+    exr_safec_free(a, _Take(h->long_storage));
+    exr_safec_free(a, _Take(h->ids));
+    exr_safec_free(a, _Take(h->counts));
+    exr_safec_free(a, _Take(h->longdec));
+    exr_safec_free(a, _Take(h->fast));
+    exr_safec_free(a, _Take(h->hcode));
+    exr_safec_free(a, _Take(h->lengths));
+    exr_safec_free(a, _Take(h->symbols));
+}
+
+__unsafe static void piz_workspace_release(const exr_allocator *a, PizHufWorkspace *_Empties w) {
+    piz_huffman_release(a, &w->huffman);
+    exr_safec_free(a, _Take(w->channels));
+    exr_safec_free(a, _Take(w->tmp));
+    exr_safec_free(a, _Take(w->rev_lut));
+    exr_safec_free(a, _Take(w->bitmap));
+}
+
+__unsafe void exr_piz_context_free(exr_context *ctx) {
+    if (!ctx || !ctx->piz_state) return;
+    PizHufWorkspace *_Owned w = ctx->piz_state;
+    const exr_allocator *a = exr_context_allocator(ctx);
+    ctx->piz_state = NULL;
+    piz_workspace_release(a, w);
+    exr_safec_free(a, w);
+}
+
+/* A serial reader can reuse its scratch. Reader workers use private scratch
+ * since they share the public context. */
+static int piz_use_cached_workspace(exr_context *_Nullable ctx) {
+    return ctx != NULL && exr_get_num_threads() <= 1;
+}
+
+__unsafe static PizHufWorkspace *_Nullable piz_cached_workspace(exr_context *ctx) {
+    if (!ctx->piz_state) {
+        const exr_allocator *a = exr_context_allocator(ctx);
+        PizHufWorkspace *w = (PizHufWorkspace *)exr_malloc(a, sizeof(*w));
+        if (!w) return NULL;
+        *w = (PizHufWorkspace){0};
+        ctx->piz_state = w;
+    }
+    return ctx->piz_state;
 }
 
 /* ---- range LUT ------------------------------------------------------------ */
 
-static PIZ_OPT_O3 uint16_t reverse_lut_from_bitmap(const uint8_t *bitmap,
-                                                   uint16_t *lut) {
+static PIZ_OPT_O3 uint16_t reverse_lut_from_bitmap(const uint8_t *__counted_by(PIZ_BITMAP_SIZE) bitmap,
+    uint16_t *__counted_by(PIZ_USHORT_RANGE) lut) {
     int k = 1, i;
     lut[0] = 0;
     for (i = 0; i < PIZ_BITMAP_SIZE; ++i) {
@@ -115,20 +156,9 @@ static PIZ_OPT_O3 uint16_t reverse_lut_from_bitmap(const uint8_t *bitmap,
     }
 }
 
-static PIZ_OPT_O3 void apply_lut(const uint16_t *restrict lut,
-                                 uint16_t *restrict data, size_t n) {
-    while (n >= 8) {
-        data[0] = lut[data[0]];
-        data[1] = lut[data[1]];
-        data[2] = lut[data[2]];
-        data[3] = lut[data[3]];
-        data[4] = lut[data[4]];
-        data[5] = lut[data[5]];
-        data[6] = lut[data[6]];
-        data[7] = lut[data[7]];
-        data += 8;
-        n -= 8;
-    }
+static PIZ_OPT_O3 void apply_lut(
+    const uint16_t *__counted_by(PIZ_USHORT_RANGE) lut,
+    uint16_t *__counted_by(n) data, size_t n) {
     for (size_t i = 0; i < n; ++i) data[i] = lut[data[i]];
 }
 
@@ -197,30 +227,25 @@ static void wdec14_4(uint16_t *px, uint16_t *p01, uint16_t *p10,
     *p11 = (uint16_t)di;
 }
 
-static PIZ_OPT_O3 void wav2_decode(uint16_t *in, int nx, int ox, int ny,
-                                   int oy, uint16_t mx) {
+static PIZ_OPT_O3 void wav2_decode(uint16_t *__counted_by(count) in, size_t count,
+    size_t nx, size_t ox, size_t ny, size_t oy, uint16_t mx) {
+    (void)count;
     int w14 = (mx < (1 << 14));
-    int n = (nx > ny) ? ny : nx;
-    int p = 1, p2;
+    size_t n = (nx > ny) ? ny : nx;
+    size_t p = 1, p2;
     uint16_t i00;
 
-    while (p <= n) p <<= 1;
-    p >>= 1;
+    while (p <= n / 2) p <<= 1;
     p2 = p;
     p >>= 1;
 
     while (p >= 1) {
-        uint16_t *py = in;
-        uint16_t *ey = in + oy * (ny - p2);
-        int oy1 = oy * p, oy2 = oy * p2, ox1 = ox * p, ox2 = ox * p2;
-
-        for (; py <= ey; py += oy2) {
-            uint16_t *px = py;
-            uint16_t *ex = py + ox * (nx - p2);
-            for (; px <= ex; px += ox2) {
-                uint16_t *p01 = px + ox1;
-                uint16_t *p10 = px + oy1;
-                uint16_t *p11 = p10 + ox1;
+        size_t y, x;
+        size_t oy1 = oy * p, ox1 = ox * p;
+        for (y = 0; y <= ny - p2; y += p2) {
+            for (x = 0; x <= nx - p2; x += p2) {
+                uint16_t *px = in + y * oy + x * ox;
+                uint16_t *p01 = px + ox1, *p10 = px + oy1, *p11 = p10 + ox1;
                 if (w14) {
                     wdec14_4(px, p01, p10, p11);
                 } else {
@@ -228,6 +253,7 @@ static PIZ_OPT_O3 void wav2_decode(uint16_t *in, int nx, int ox, int ny,
                 }
             }
             if (nx & p) {
+                uint16_t *px = in + y * oy + x * ox;
                 uint16_t *p10 = px + oy1;
                 if (w14)
                     wdec14(*px, *p10, &i00, p10);
@@ -237,9 +263,8 @@ static PIZ_OPT_O3 void wav2_decode(uint16_t *in, int nx, int ox, int ny,
             }
         }
         if (ny & p) {
-            uint16_t *px = py;
-            uint16_t *ex = py + ox * (nx - p2);
-            for (; px <= ex; px += ox2) {
+            for (x = 0; x <= nx - p2; x += p2) {
+                uint16_t *px = in + y * oy + x * ox;
                 uint16_t *p01 = px + ox1;
                 if (w14)
                     wdec14(*px, *p01, &i00, p01);
@@ -255,40 +280,36 @@ static PIZ_OPT_O3 void wav2_decode(uint16_t *in, int nx, int ox, int ny,
 
 /* ---- Huffman -------------------------------------------------------------- */
 
-static void hgetchar(uint64_t *c, int *lc, const uint8_t **in) {
-    *c = (*c << 8) | (uint64_t)(**in);
-    (*in)++;
-    *lc += 8;
+typedef struct {
+    size_t pos;
+    uint64_t bits;
+    int available;
+} piz_reader;
+
+static void hgetchar(piz_reader *r, const uint8_t *__counted_by(size) data, size_t size) {
+    (void)size;
+    r->bits = (r->bits << 8) | data[r->pos++];
+    r->available += 8;
 }
-static void hrefill(uint64_t *c, int *lc, const uint8_t **in, const uint8_t *e) {
-    while (*lc <= 48 && *in < e) {
-        *c = (*c << 8) | (uint64_t)(**in);
-        (*in)++;
-        *lc += 8;
-    }
+
+static void hrefill(piz_reader *r, const uint8_t *__counted_by(size) data, size_t size) {
+    while (r->available <= 48 && r->pos < size) hgetchar(r, data, size);
 }
-/* Bounds-aware bit reader: refills from [*in, end) and zero-fills once the
- * input is exhausted, so a crafted Huffman table cannot read past `end`. */
-static uint64_t hgetbits(int nb, uint64_t *c, int *lc, const uint8_t **in,
-                         const uint8_t *end) {
-    while (*lc < nb) {
-        if (*in < end) {
-            *c = (*c << 8) | (uint64_t)(**in);
-            (*in)++;
-        } else {
-            *c = (*c << 8); /* zero-fill past the end */
-        }
-        *lc += 8;
-    }
-    *lc -= nb;
-    return (*c >> *lc) & ((UINT64_C(1) << nb) - 1u);
+
+static uint64_t hgetbits(piz_reader *r, const uint8_t *__counted_by(size) data,
+                         size_t size, int count) {
+    while (r->available < count) hgetchar(r, data, size);
+    r->available -= count;
+    return (r->bits >> r->available) & ((UINT64_C(1) << count) - 1u);
 }
 
 /* Only hcode[im..iM] can be non-zero (symbols outside that span have length 0);
  * the length-0 count n[0] is never used, so collecting non-zero symbols while
  * unpacking avoids walking all 65537 slots again during table construction. */
-static void canonical_code_table(const uint8_t *lengths, int64_t *hcode,
-                                 const uint32_t *symbols, size_t symbol_count) {
+static void canonical_code_table(
+    const uint8_t *__counted_by(count) lengths, int64_t *__counted_by(count) hcode,
+    size_t count, const uint32_t *__counted_by(symbol_count) symbols, size_t symbol_count) {
+    (void)count;
     int64_t n[59];
     size_t j;
     int i;
@@ -308,7 +329,7 @@ static void canonical_code_table(const uint8_t *lengths, int64_t *hcode,
     }
 }
 
-static void canonical_code_table64(int64_t *hcode, int im, int iM) {
+static void canonical_code_table64(int64_t *__counted_by(iM + 1) hcode, int im, int iM) {
     int64_t n[59];
     int i;
     int64_t c = 0;
@@ -325,24 +346,23 @@ static void canonical_code_table64(int64_t *hcode, int im, int iM) {
     }
 }
 
-static int unpack_enc_table(const uint8_t **pcode, int ni, int im, int iM,
-                            uint8_t *lengths, int64_t *hcode,
-                            uint32_t *symbols, size_t symbols_capacity,
-                            size_t *symbol_count) {
-    const uint8_t *p = *pcode;
-    const uint8_t *end = *pcode + ni;
-    uint64_t c = 0;
-    int lc = 0;
+static int unpack_enc_table(
+    const uint8_t *__counted_by(size) data, size_t size, size_t *bytes_read,
+    int im, int iM, uint8_t *__counted_by(iM + 1) lengths,
+    int64_t *__counted_by(iM + 1) hcode,
+    uint32_t *__counted_by(symbols_capacity) symbols, size_t symbols_capacity,
+    size_t *symbol_count) {
+    piz_reader r = {0};
     size_t n_symbols = 0;
     memset(lengths + im, 0, (size_t)(iM - im + 1));
     for (; im <= iM; im++) {
         int64_t l;
-        if (p - *pcode >= ni) return 0;
-        l = (int64_t)hgetbits(6, &c, &lc, &p, end);
+        if (r.available < 6 && r.pos == size) return 0;
+        l = (int64_t)hgetbits(&r, data, size, 6);
         if (l == (int64_t)LONG_ZEROCODE_RUN) {
             int zerun;
-            if (p - *pcode > ni) return 0;
-            zerun = (int)hgetbits(8, &c, &lc, &p, end) + SHORTEST_LONG_RUN;
+            if (r.available < 8 && r.pos == size) return 0;
+            zerun = (int)hgetbits(&r, data, size, 8) + SHORTEST_LONG_RUN;
             if (im + zerun > iM + 1) return 0;
             im += zerun - 1;
         } else if (l >= (int64_t)SHORT_ZEROCODE_RUN) {
@@ -357,26 +377,25 @@ static int unpack_enc_table(const uint8_t **pcode, int ni, int im, int iM,
             lengths[im] = (uint8_t)l;
         }
     }
-    *pcode = p;
+    *bytes_read = r.pos;
     *symbol_count = n_symbols;
-    canonical_code_table(lengths, hcode, symbols, n_symbols);
+    canonical_code_table(lengths, hcode, (size_t)iM + 1, symbols, n_symbols);
     return 1;
 }
 
-static int build_dec_table(const exr_allocator *a, const int64_t *hcode,
-                           uint32_t *fast, HufDec *longdec, uint32_t *counts,
-                           uint32_t **long_storage, size_t *long_capacity,
-                           const uint32_t *symbols, size_t symbol_count) {
+static int build_dec_table(const exr_allocator *a, PizHuffman *w, size_t symbol_count) {
+    const uint32_t *symbols = w->symbols;
+    const int64_t *hcode = w->hcode;
+    uint32_t *fast = w->fast, *counts = w->counts;
+    HufDec *longdec = w->longdec;
+    if (!symbols || !hcode || !fast || !counts || !longdec) return 0;
     size_t total_long = 0;
     size_t j;
     int i;
 
     memset(counts, 0, HUF_DECSIZE * sizeof(*counts));
     memset(fast, 0, HUF_DECSIZE * sizeof(*fast));
-    for (i = 0; i < HUF_DECSIZE; ++i) {
-        longdec[i].lit = 0;
-        longdec[i].p = NULL;
-    }
+    memset(longdec, 0, HUF_DECSIZE * sizeof(*longdec));
     for (j = 0; j < symbol_count; ++j) {
         i = (int)symbols[j];
         uint64_t code_val = ((uint64_t)hcode[i]) >> 6;
@@ -385,48 +404,36 @@ static int build_dec_table(const exr_allocator *a, const int64_t *hcode,
         if (code_val >> l) return 0;
         if (l > HUF_DECBITS) {
             size_t base = (size_t)(code_val >> (l - HUF_DECBITS));
-            if (fast[base] || longdec[base].p) return 0;
+            if (fast[base]) return 0;
             counts[base]++;
         } else {
             size_t base = (size_t)(code_val << (HUF_DECBITS - l));
             size_t fill = (size_t)1u << (HUF_DECBITS - l), k;
             for (k = 0; k < fill; ++k) {
-                if (counts[base + k] != 0 || fast[base + k] ||
-                    longdec[base + k].p) {
+                if (counts[base + k] != 0 || fast[base + k]) {
                     return 0;
                 }
                 fast[base + k] = ((uint32_t)i << 6) | (uint32_t)l;
             }
         }
     }
+    for (i = 0; i < HUF_DECSIZE; ++i) total_long += counts[i];
+    if (total_long == 0) return 1;
+    if (total_long > w->long_capacity) {
+        uint32_t *_Owned _Nullable storage = piz_alloc_u32(a, total_long, 0);
+        if (!storage) return -1;
+        exr_safec_free(a, _Take(w->long_storage));
+        w->long_storage = storage;
+        w->long_capacity = total_long;
+    }
+    uint32_t *storage = w->long_storage;
+    if (!storage) return 0;
+    size_t offset = 0;
     for (i = 0; i < HUF_DECSIZE; ++i) {
-        if (total_long > SIZE_MAX - counts[i]) return 0;
-        total_long += counts[i];
-    }
-    if (total_long > *long_capacity) {
-        size_t bytes;
-        uint32_t *storage;
-        if (exr_mul_ovf(total_long, sizeof(*storage), &bytes)) return 0;
-        exr_free(a, *long_storage);
-        storage = (uint32_t *)exr_malloc(a, bytes);
-        if (!storage) {
-            *long_storage = NULL;
-            *long_capacity = 0;
-            return -1;
-        }
-        *long_storage = storage;
-        *long_capacity = total_long;
-    }
-    if (total_long > 0) {
-        uint32_t *storage = *long_storage;
-        for (i = 0; i < HUF_DECSIZE; ++i) {
-            if (counts[i] != 0) {
-                longdec[i].p = storage;
-                longdec[i].lit = counts[i];
-                storage += counts[i];
-                counts[i] = 0;
-            }
-        }
+        longdec[i].offset = (uint32_t)offset;
+        longdec[i].count = counts[i];
+        offset += counts[i];
+        counts[i] = 0;
     }
     for (j = 0; j < symbol_count; ++j) {
         int sym = (int)symbols[j];
@@ -434,36 +441,33 @@ static int build_dec_table(const exr_allocator *a, const int64_t *hcode,
         int l = (int)(hcode[sym] & 63);
         if (l > HUF_DECBITS) {
             size_t base = (size_t)(code_val >> (l - HUF_DECBITS));
-            longdec[base].p[counts[base]++] = (uint32_t)sym;
+            storage[longdec[base].offset + counts[base]++] = (uint32_t)sym;
         }
     }
     return 1;
 }
 
-static int get_code(int po, int rlc, uint64_t *c, int *lc, const uint8_t **in,
-                    const uint8_t *ie, uint16_t **out, const uint16_t *ob,
-                    const uint16_t *oe) {
+static int get_code(int po, int rlc, piz_reader *r,
+    const uint8_t *__counted_by(size) data, size_t size, uint16_t *__counted_by(n) out, size_t n, size_t *pos) {
     if (po == rlc) {
-        uint8_t cs;
-        uint16_t s;
-        if (*lc < 8) {
-            if (*in >= ie) return 0;
-            hgetchar(c, lc, in);
+        if (r->available < 8) {
+            if (r->pos == size) return 0;
+            hgetchar(r, data, size);
         }
-        *lc -= 8;
-        cs = (uint8_t)((*c >> *lc) & 0xffu);
-        if (*out <= ob || (size_t)(oe - *out) < (size_t)cs) return 0;
-        s = (*out)[-1];
-        while (cs-- > 0) *(*out)++ = s;
-    } else if (*out < oe) {
-        *(*out)++ = (uint16_t)po;
+        r->available -= 8;
+        size_t count = (size_t)((r->bits >> r->available) & 0xffu);
+        if (*pos == 0 || n - *pos < count) return 0;
+        uint16_t sample = out[*pos - 1];
+        while (count-- > 0) out[(*pos)++] = sample;
+    } else if (*pos < n) {
+        out[(*pos)++] = (uint16_t)po;
     } else {
         return 0;
     }
     return 1;
 }
 
-static uint64_t piz_read64be(const uint8_t *p) {
+static uint64_t piz_read64be(const uint8_t *__counted_by(8) p) {
     return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
            ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
            ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
@@ -475,7 +479,8 @@ static uint64_t piz_read64be(const uint8_t *p) {
  * and never read past `end`. */
 static PIZ_OPT_O3 inline void piz_fast_refill(
     uint64_t *buffer, int num_bits, uint64_t *buffer_back, int *back_bits,
-    const uint8_t **cur, int *bits_left, const uint8_t *end) {
+    const uint8_t *__counted_by(size) src, size_t size, size_t *pos,
+    int *bits_left) {
     int need = num_bits;
     int consume = num_bits;
     *buffer |= *buffer_back >> (64 - num_bits);
@@ -485,16 +490,14 @@ static PIZ_OPT_O3 inline void piz_fast_refill(
         int read_bits = *bits_left;
         uint64_t next = 0;
         if (read_bits >= 64) {
-            next = piz_read64be(*cur);
-            *cur += 8;
+            next = piz_read64be(src + *pos);
+            *pos += 8;
             *bits_left -= 64;
         } else {
             int bytes = (read_bits + 7) / 8;
             int i;
-            if (bytes > (int)(end - *cur))
-                bytes = (int)(end - *cur);
-            for (i = 0; i < bytes && *cur < end; ++i)
-                next |= (uint64_t)*(*cur)++ << (56 - i * 8);
+            for (i = 0; i < bytes && *pos < size; ++i)
+                next |= (uint64_t)src[(*pos)++] << (56 - i * 8);
             *bits_left = 0;
         }
         *buffer_back = next;
@@ -510,11 +513,13 @@ static PIZ_OPT_O3 inline void piz_fast_refill(
 }
 
 static PIZ_OPT_O3 int piz_fast_huf_decode(
-    const uint8_t *src, size_t src_len, int nbits, const uint32_t *fast,
-    const uint32_t *ids, size_t symbol_count, const uint64_t *ljbase,
-    const uint64_t *ljoffset, uint64_t table_min, int max_len, uint32_t rlc,
-    uint16_t *dst, size_t dst_len) {
-    const uint8_t *cur, *end = src + src_len;
+    const uint8_t *__counted_by(src_len) src, size_t src_len, int nbits,
+    const uint32_t *__counted_by(HUF_DECSIZE) fast,
+    const uint32_t *__counted_by(symbol_count) ids, size_t symbol_count,
+    const uint64_t *__counted_by(59) ljbase, const uint64_t *__counted_by(59) ljoffset,
+    uint64_t table_min, int max_len, uint32_t rlc,
+    uint16_t *__counted_by(dst_len) dst, size_t dst_len) {
+    size_t pos = 16;
     uint64_t buffer, buffer_back;
     int buffer_bits = 64, back_bits = 64;
     int bits_left = nbits - 128;
@@ -522,7 +527,6 @@ static PIZ_OPT_O3 int piz_fast_huf_decode(
     size_t out = 0;
 
     if (nbits < 128 || src_len < 16) return 0;
-    cur = src + 16;
     buffer = piz_read64be(src);
     buffer_back = piz_read64be(src + 8);
     while (out < dst_len) {
@@ -537,7 +541,7 @@ static PIZ_OPT_O3 int piz_fast_huf_decode(
             uint64_t id;
             if (buffer_bits < 64) {
                 piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                                &back_bits, &cur, &bits_left, end);
+                                &back_bits, src, src_len, &pos, &bits_left);
                 buffer_bits = 64;
             }
             code_len = HUF_DECBITS + 1;
@@ -556,7 +560,7 @@ static PIZ_OPT_O3 int piz_fast_huf_decode(
             uint32_t count;
             if (buffer_bits < 8) {
                 piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                                &back_bits, &cur, &bits_left, end);
+                                &back_bits, src, src_len, &pos, &bits_left);
                 buffer_bits = 64;
             }
             if (8 > nbits - consumed) return 0;
@@ -575,15 +579,17 @@ static PIZ_OPT_O3 int piz_fast_huf_decode(
         }
         if (buffer_bits < HUF_DECBITS) {
             piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                            &back_bits, &cur, &bits_left, end);
+                            &back_bits, src, src_len, &pos, &bits_left);
             buffer_bits = 64;
         }
     }
     return consumed == nbits;
 }
 
-static int piz_build_fast_table(const int64_t *hcode, const uint32_t *symbols,
-                                size_t symbol_count, uint32_t *fast) {
+static int piz_build_fast_table(
+    const int64_t *__counted_by(PIZ_HUF_ENCSIZE) hcode,
+    const uint32_t *__counted_by(symbol_count) symbols, size_t symbol_count,
+    uint32_t *__counted_by(HUF_DECSIZE) fast) {
     memset(fast, 0, sizeof(*fast) * HUF_DECSIZE);
     for (size_t j = 0; j < symbol_count; ++j) {
         int sym = (int)symbols[j];
@@ -604,33 +610,24 @@ static int piz_build_fast_table(const int64_t *hcode, const uint32_t *symbols,
 }
 
 static PIZ_OPT_O3 int huf_uncompress(
-    const exr_allocator *a, exr_context *context, const uint8_t *in,
-    size_t in_len, uint16_t *out, size_t out_len) {
+    const exr_allocator *a, PizHuffman *w, const uint8_t *__counted_by(in_len) in,
+    size_t in_len, uint16_t *__counted_by(out_len) out, size_t out_len) {
     uint32_t im_val, iM_val, nBits_val;
-    int im, iM, nBits, ni, rlc;
-    PizHufWorkspace local = {0};
-    PizHufWorkspace *w = &local;
-    void **slot;
-    const uint8_t *ptr, *ie;
-    size_t symbol_capacity, symbol_bytes, coded_bytes;
-    const uint8_t *payload_start;
-    size_t symbol_count = 0;
-    uint64_t c = 0;
-    int lc = 0;
-    uint16_t *outb, *outp, *oe;
+    int im, iM, nBits, rlc;
+    size_t symbol_capacity, coded_bytes;
+    size_t symbol_count = 0, table_bytes, out_pos = 0;
     const uint32_t *fast;
     const HufDec *longdec;
     uint64_t ljbase[59], ljoffset[59];
     uint32_t code_count[59], code_write[59], code_pos[59];
     int max_len = 0;
     uint64_t table_min = UINT64_MAX;
-    int ret = 0;
 
     if (out_len == 0) return in_len == 0;
     if (in_len < 20) return 0;
-    memcpy(&im_val, in, 4);
-    memcpy(&iM_val, in + 4, 4);
-    memcpy(&nBits_val, in + 12, 4);
+    im_val = exr_safec_rd_u32(in);
+    iM_val = exr_safec_rd_u32(in + 4);
+    nBits_val = exr_safec_rd_u32(in + 12);
     if (im_val >= PIZ_HUF_ENCSIZE || iM_val >= PIZ_HUF_ENCSIZE ||
         im_val > iM_val || nBits_val > INT_MAX || in_len - 20 > INT_MAX)
         return 0;
@@ -641,53 +638,37 @@ static PIZ_OPT_O3 int huf_uncompress(
         im > iM)
         return 0;
 
-    /* The public context is shared by reader workers. Keep the reusable
-     * workspace on the serial path only; threaded decodes use the local
-     * workspace below so Huffman tables cannot race between workers. */
-    slot = exr_get_num_threads() <= 1 ? exr_context_piz_slot(context) : NULL;
-    if (slot) {
-        a = exr_context_allocator(context);
-        if (!*slot) {
-            *slot = exr_calloc(a, 1, sizeof(*w));
-            if (!*slot) { ret = -1; goto cleanup; }
-        }
-        w = (PizHufWorkspace *)*slot;
-    }
     if (!w->hcode)
-        w->hcode = (int64_t *)exr_malloc(a, sizeof(*w->hcode) * PIZ_HUF_ENCSIZE);
+        w->hcode = piz_alloc_i64(a, PIZ_HUF_ENCSIZE, 0);
     if (!w->lengths)
-        w->lengths = (uint8_t *)exr_malloc(a, sizeof(*w->lengths) * PIZ_HUF_ENCSIZE);
+        w->lengths = exr_safec_malloc_u8(a, PIZ_HUF_ENCSIZE);
     symbol_capacity = (size_t)(iM - im + 1);
-    if (exr_mul_ovf(symbol_capacity, sizeof(*w->symbols), &symbol_bytes))
-        goto cleanup;
     if (!w->symbols || w->symbols_capacity < symbol_capacity) {
-        uint32_t *p = (uint32_t *)exr_malloc(a, symbol_bytes);
-        if (!p) { ret = -1; goto cleanup; }
-        exr_free(a, w->symbols);
+        uint32_t *_Owned _Nullable p = piz_alloc_u32(a, symbol_capacity, 0);
+        if (!p) return -1;
+        exr_safec_free(a, _Take(w->symbols));
         w->symbols = p;
         w->symbols_capacity = symbol_capacity;
     }
     if (!w->fast)
-        w->fast = (uint32_t *)exr_malloc(a, sizeof(*w->fast) * HUF_DECSIZE);
+        w->fast = piz_alloc_u32(a, HUF_DECSIZE, 0);
     if (!w->longdec)
-        w->longdec = (HufDec *)exr_malloc(a, sizeof(*w->longdec) * HUF_DECSIZE);
+        w->longdec = piz_alloc_dec(a, HUF_DECSIZE, 0);
     if (!w->counts)
-        w->counts = (uint32_t *)exr_malloc(a, sizeof(*w->counts) * HUF_DECSIZE);
+        w->counts = piz_alloc_u32(a, HUF_DECSIZE, 0);
     if (!w->hcode || !w->lengths || !w->symbols || !w->fast ||
         !w->longdec || !w->counts) {
-        ret = -1; goto cleanup;
+        return -1;
     }
 
-    ptr = in + 20;
-    ni = (int)(in_len - 20);
-    if (!unpack_enc_table(&ptr, ni, im, iM, w->lengths, w->hcode,
+    if (!unpack_enc_table(in + 20, in_len - 20, &table_bytes, im, iM, w->lengths, w->hcode,
                           w->symbols, w->symbols_capacity, &symbol_count))
-        goto cleanup;
+        return 0;
 
     if (!w->ids || w->ids_capacity < symbol_count) {
-        uint32_t *p = (uint32_t *)exr_malloc(a, symbol_bytes);
-        if (!p) { ret = -1; goto cleanup; }
-        exr_free(a, w->ids);
+        uint32_t *_Owned _Nullable p = piz_alloc_u32(a, symbol_capacity, 0);
+        if (!p) return -1;
+        exr_safec_free(a, _Take(w->ids));
         w->ids = p;
         w->ids_capacity = symbol_capacity;
     }
@@ -726,355 +707,275 @@ static PIZ_OPT_O3 int huf_uncompress(
             break;
         }
     }
-    ni = (int)(in_len - (size_t)(ptr - in));
-    if (nBits < 0 || exr_add_ovf((size_t)nBits, 7u, &coded_bytes)) goto cleanup;
-    coded_bytes /= 8u;
-    if (coded_bytes > (size_t)ni) goto cleanup;
+    const uint8_t *payload = in + 20 + table_bytes;
+    coded_bytes = (size_t)nBits / 8 + (nBits % 8 != 0);
+    if (coded_bytes > in_len - 20 - table_bytes) return 0;
     if (nBits >= 128 &&
         piz_build_fast_table(w->hcode, w->symbols, symbol_count, w->fast) &&
-        piz_fast_huf_decode(ptr, in_len - (size_t)(ptr - in), nBits,
+        piz_fast_huf_decode(payload, coded_bytes, nBits,
                             w->fast, w->ids, symbol_count, ljbase, ljoffset,
                             table_min, max_len, (uint32_t) iM, out, out_len)) {
-        ret = 1;
-        goto cleanup;
+        return 1;
     }
 
     {
-        int built = build_dec_table(a, w->hcode, w->fast, w->longdec,
-                                   w->counts, &w->long_storage, &w->long_capacity,
-                                   w->symbols, symbol_count);
-        if (built <= 0) { ret = built; goto cleanup; }
+        int built = build_dec_table(a, w, symbol_count);
+        if (built <= 0) return built;
     }
     /* Keep the read-only decode tables in local pointers for the symbol loop. */
     fast = w->fast;
     longdec = w->longdec;
 
     rlc = iM;
-    outb = out;
-    outp = out;
-    oe = out + out_len;
-    payload_start = ptr;
-    ie = ptr + coded_bytes;
+    piz_reader r = {0};
 
-    /* The bounded two-window reader is substantially cheaper for ordinary
-     * streams. Keep the original reader below as a correctness fallback for
-     * unusual or malformed tables. */
-    hrefill(&c, &lc, &ptr, ie);
-
-    while (ptr < ie || lc >= HUF_DECBITS) {
-        if (lc < HUF_DECBITS && ptr < ie) hrefill(&c, &lc, &ptr, ie);
-        while (lc >= HUF_DECBITS) {
-            uint32_t code = fast[(c >> (lc - HUF_DECBITS)) & HUF_DECMASK];
+    /* The two-window reader covers common streams. Use this bounded reader
+     * for short payloads and streams that use secondary Huffman entries. */
+    hrefill(&r, payload, coded_bytes);
+    while (r.pos < coded_bytes || r.available >= HUF_DECBITS) {
+        if (r.available < HUF_DECBITS) hrefill(&r, payload, coded_bytes);
+        while (r.available >= HUF_DECBITS) {
+            size_t base = (r.bits >> (r.available - HUF_DECBITS)) & HUF_DECMASK;
+            uint32_t code = fast[base];
             if (code) {
                 int lit = (int)(code >> 6);
-                lc -= (int)(code & 63u);
-                /* Hot path: most symbols are plain literals (not the run-length
-                 * code), which get_code() would emit as a single store. Inline
-                 * that case to avoid a 9-argument call per decoded symbol; only
-                 * the actual RLE marker falls through to get_code(). */
+                r.available -= (int)(code & 63u);
                 if (lit != rlc) {
-                    if (outp >= oe) goto cleanup;
-                    *outp++ = (uint16_t)lit;
-                } else {
-                    uint8_t cs;
-                    uint16_t s;
-                    if (lc < 8) {
-                        if (ptr >= ie) goto cleanup;
-                        hgetchar(&c, &lc, &ptr);
-                    }
-                    lc -= 8;
-                    cs = (uint8_t)((c >> lc) & 0xffu);
-                    if (outp <= outb || (size_t)(oe - outp) < (size_t)cs)
-                        goto cleanup;
-                    s = outp[-1];
-                    while (cs-- > 0) *outp++ = s;
+                    if (out_pos >= out_len) return 0;
+                    out[out_pos++] = (uint16_t)lit;
+                } else if (!get_code(lit, rlc, &r, payload, coded_bytes, out, out_len, &out_pos)) {
+                    return 0;
                 }
             } else {
+                const HufDec *pl = &longdec[base];
+                const uint32_t *storage = w->long_storage;
+                if (!storage || !pl->count) return 0;
                 uint32_t j;
-                const HufDec *pl =
-                    &longdec[(c >> (lc - HUF_DECBITS)) & HUF_DECMASK];
-                if (!pl->p) goto cleanup;
-                for (j = 0; j < pl->lit; ++j) {
-                    int l = (int)(w->hcode[pl->p[j]] & 63);
-                    while (lc < l && ptr < ie) hgetchar(&c, &lc, &ptr);
-                    if (lc >= l) {
-                        uint64_t cv = ((uint64_t)w->hcode[pl->p[j]]) >> 6;
-                        if (cv == ((c >> (lc - l)) & ((UINT64_C(1) << l) - 1u))) {
-                            lc -= l;
-                            if (!get_code((int)pl->p[j], rlc, &c, &lc, &ptr, ie,
-                                          &outp, outb, oe))
-                                goto cleanup;
+                for (j = 0; j < pl->count; ++j) {
+                    uint32_t symbol = storage[pl->offset + j];
+                    int l = (int)(w->hcode[symbol] & 63);
+                    while (r.available < l && r.pos < coded_bytes) hgetchar(&r, payload, coded_bytes);
+                    if (r.available >= l) {
+                        uint64_t cv = ((uint64_t)w->hcode[symbol]) >> 6;
+                        if (cv == ((r.bits >> (r.available - l)) & ((UINT64_C(1) << l) - 1u))) {
+                            r.available -= l;
+                            if (!get_code((int)symbol, rlc, &r, payload, coded_bytes, out, out_len, &out_pos))
+                                return 0;
                             break;
                         }
                     }
                 }
-                if (j == pl->lit) goto cleanup;
+                if (j == pl->count) return 0;
             }
-            if (lc < HUF_DECBITS && ptr < ie) hrefill(&c, &lc, &ptr, ie);
+            if (r.available < HUF_DECBITS && r.pos < coded_bytes) hrefill(&r, payload, coded_bytes);
         }
     }
 
     {
-        size_t loaded_bits;
-        if (lc < 0 || exr_mul_ovf((size_t)(ptr - payload_start), 8u, &loaded_bits) ||
-            loaded_bits < (size_t)lc || loaded_bits - (size_t)lc > (size_t)nBits)
-            goto cleanup;
-        int i = (8 - nBits) & 7;
-        c >>= i;
-        lc -= i;
-        while (lc > 0) {
-            uint32_t code = fast[(c << (HUF_DECBITS - lc)) & HUF_DECMASK];
-            if (code) {
-                int code_len = (int)(code & 63u);
-                if (code_len <= 0 || code_len > lc) goto cleanup;
-                lc -= code_len;
-                if (!get_code((int)(code >> 6), rlc, &c, &lc, &ptr, ie, &outp, outb,
-                              oe))
-                    goto cleanup;
-            } else {
-                const HufDec *pl =
-                    &longdec[(c << (HUF_DECBITS - lc)) & HUF_DECMASK];
-                if (!pl->p) goto cleanup;
-                goto cleanup;
-            }
+        /* coded_bytes is bounded by ceil(INT_MAX / 8). */
+        size_t loaded_bits = r.pos * 8u;
+        if (r.available < 0 ||
+            loaded_bits < (size_t)r.available ||
+            loaded_bits - (size_t)r.available > (size_t)nBits)
+            return 0;
+        int padding = (8 - nBits) & 7;
+        r.bits >>= padding;
+        r.available -= padding;
+        while (r.available > 0) {
+            uint32_t code = fast[(r.bits << (HUF_DECBITS - r.available)) & HUF_DECMASK];
+            int code_len = (int)(code & 63u);
+            if (code_len <= 0 || code_len > r.available) return 0;
+            r.available -= code_len;
+            if (!get_code((int)(code >> 6), rlc, &r, payload, coded_bytes, out, out_len, &out_pos))
+                return 0;
         }
     }
-    ret = outp == oe && lc == 0;
-
-cleanup:
-    if (w == &local) {
-        exr_free(a, w->long_storage);
-        exr_free(a, w->counts);
-        exr_free(a, w->longdec);
-        exr_free(a, w->fast);
-        exr_free(a, w->hcode);
-        exr_free(a, w->lengths);
-        exr_free(a, w->symbols);
-        exr_free(a, w->ids);
-    }
-    return ret;
+    return out_pos == out_len && r.available == 0;
 }
 
 /* ---- orchestrator --------------------------------------------------------- */
 
-exr_result exr_piz_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
-                              size_t src_size, uint8_t *dst, size_t dst_size) {
-    const exr_allocator *a = ctx->alloc;
-    int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
-    const uint8_t *ptr = src, *ptr_end = src + src_size;
-    uint8_t bitmap[PIZ_BITMAP_SIZE];
-    uint16_t *rev_lut = NULL, *tmp = NULL;
-    uint16_t minNonZero, maxNonZero, maxValue;
-    size_t total = 0;
-    PizChan *cd = NULL;
-    uint16_t *chan_ptr;
-    uint32_t huf_length;
-    int c, line;
-    uint8_t *out;
-    int *emitted = NULL;
-    PizHufWorkspace local = {0};
-    PizHufWorkspace *scratch = &local;
-    void **slot = NULL;
-    exr_result rc = EXR_SUCCESS;
+__unsafe static exr_context *_Nullable piz_codec_context(const exr_codec_ctx *ctx) {
+    return ctx->context;
+}
 
-    if (ctx->num_channels <= 0 || ctx->num_channels > 1024)
-        return EXR_ERROR_CORRUPT;
-    if (src_size < 4) return EXR_ERROR_CORRUPT;
+__unsafe static const exr_allocator *piz_context_allocator(exr_context *ctx) {
+    return exr_context_allocator(ctx);
+}
 
-    minNonZero = exr_rd_u16(ptr);
-    maxNonZero = exr_rd_u16(ptr + 2);
-    ptr += 4;
-    memset(bitmap, 0, sizeof(bitmap));
-    if (maxNonZero >= PIZ_BITMAP_SIZE) return EXR_ERROR_CORRUPT;
-    if (minNonZero <= maxNonZero) {
-        size_t blen = (size_t)(maxNonZero - minNonZero + 1);
-        if ((size_t)(ptr_end - ptr) < blen) return EXR_ERROR_CORRUPT;
-        if ((size_t)minNonZero + blen > PIZ_BITMAP_SIZE) return EXR_ERROR_CORRUPT;
-        memcpy(bitmap + minNonZero, ptr, blen);
-        ptr += blen;
-    } else if (!(minNonZero == (PIZ_BITMAP_SIZE - 1) && maxNonZero == 0)) {
-        return EXR_ERROR_CORRUPT;
+__unsafe static exr_result piz_layout(const exr_codec_ctx *ctx,
+    PizChan *__counted_by(count) layout, size_t count, size_t total) {
+    const exr_channel *channels;
+    int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
+    int64_t ymax = (int64_t)ctx->y + ctx->num_lines - 1;
+    size_t offset = 0;
+    __unsafe {
+        channels = __unsafe_forge_bidi_indexable(const exr_channel *, ctx->channels,
+                                                   count * sizeof(exr_channel));
     }
+    for (size_t c = 0; c < count; ++c) {
+        const exr_channel *src = channels + c;
+        PizChan *ch = layout + c;
+        if (src->x_sampling <= 0 || src->y_sampling <= 0) return EXR_ERROR_CORRUPT;
+        ch->width = (size_t)exr_num_samples(ctx->x, xmax, src->x_sampling);
+        ch->height = (size_t)exr_num_samples(ctx->y, ymax, src->y_sampling);
+        ch->lanes = src->pixel_type == EXR_PIXEL_HALF ? 1 : 2;
+        ch->sampling = src->y_sampling;
+        ch->offset = offset;
+        ch->emitted = 0;
+        if (exr_mul_ovf(ch->width, ch->lanes, &ch->row_samples) ||
+            exr_mul_ovf(ch->row_samples, ch->height, &ch->samples) ||
+            exr_add_ovf(offset, ch->samples, &offset))
+            return EXR_ERROR_CORRUPT;
+    }
+    return offset == total ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
+}
 
-    /* Reader workers share the public context, so only the serial path may
-     * reuse its PIZ scratch. Threaded decodes use a private workspace. */
-    slot = exr_get_num_threads() <= 1 ? exr_context_piz_slot(ctx->context) : NULL;
-    if (slot) {
-        a = exr_context_allocator(ctx->context);
-        if (!*slot) {
-            *slot = exr_calloc(a, 1, sizeof(*scratch));
-            if (!*slot) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+/* Move between canonical little-endian scanlines and native uint16 planes.
+ * The layout has already been validated against the canonical byte count. */
+static exr_result piz_reorder(const exr_codec_ctx *ctx,
+    PizChan *__counted_by(count) layout, size_t count,
+    uint16_t *__counted_by(total) samples, size_t total,
+    const uint8_t *__counted_by_or_null(bytes) input,
+    uint8_t *__counted_by_or_null(bytes) output, size_t bytes) {
+    (void)total;
+    size_t pos = 0;
+    for (int line = 0; line < ctx->num_lines; ++line) {
+        int64_t y = (int64_t)ctx->y + line;
+        for (size_t c = 0; c < count; ++c) {
+            PizChan *ch = layout + c;
+            if (y % ch->sampling != 0 || ch->row_samples == 0) continue;
+            if (ch->emitted >= ch->height) return EXR_ERROR_CORRUPT;
+            size_t row_bytes = ch->row_samples * 2;
+            if (bytes - pos < row_bytes) return EXR_ERROR_CORRUPT;
+            uint16_t *row = samples + ch->offset + ch->emitted++ * ch->row_samples;
+            if (input) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                memcpy(row, input + pos, row_bytes);
+#else
+                for (size_t x = 0; x < ch->row_samples; ++x)
+                    row[x] = exr_safec_rd_u16(input + pos + x * 2);
+#endif
+            } else if (output) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                memcpy(output + pos, row, row_bytes);
+#else
+                for (size_t x = 0; x < ch->row_samples; ++x)
+                    exr_safec_wr_u16(output + pos + x * 2, row[x]);
+#endif
+            }
+            pos += row_bytes;
         }
-        scratch = (PizHufWorkspace *)*slot;
     }
-    if (!scratch->rev_lut)
-        scratch->rev_lut = (uint16_t *)exr_malloc(
-            a, sizeof(uint16_t) * PIZ_USHORT_RANGE);
-    if (!scratch->rev_lut) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-    if (!scratch->bitmap)
-        scratch->bitmap = (uint8_t *)exr_malloc(a, PIZ_BITMAP_SIZE);
-    if (!scratch->bitmap) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-    rev_lut = scratch->rev_lut;
-    if (scratch->bitmap_valid &&
-        memcmp(scratch->bitmap, bitmap, PIZ_BITMAP_SIZE) == 0) {
-        maxValue = scratch->bitmap_max;
+    return pos == bytes ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
+}
+
+static exr_result piz_decompress_with_workspace(const exr_codec_ctx *ctx,
+    const exr_allocator *a, PizHufWorkspace *scratch,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
+    uint8_t bitmap[PIZ_BITMAP_SIZE] = {0};
+    uint16_t max_value;
+    exr_result rc;
+
+    if (ctx->num_channels <= 0 || ctx->num_channels > 1024 ||
+        src_size < 4 || !dst_size || (dst_size & 1))
+        return EXR_ERROR_CORRUPT;
+    size_t count = (size_t)ctx->num_channels, total = dst_size / 2;
+
+    uint16_t min_nonzero = exr_safec_rd_u16(src);
+    uint16_t max_nonzero = exr_safec_rd_u16(src + 2);
+    size_t pos = 4;
+    if (max_nonzero >= PIZ_BITMAP_SIZE) return EXR_ERROR_CORRUPT;
+    if (min_nonzero <= max_nonzero) {
+        size_t length = (size_t)(max_nonzero - min_nonzero + 1);
+        if (src_size - pos < length) return EXR_ERROR_CORRUPT;
+        memcpy(bitmap + min_nonzero, src + pos, length);
+        pos += length;
+    } else if (min_nonzero != PIZ_BITMAP_SIZE - 1 || max_nonzero != 0) {
+        return EXR_ERROR_CORRUPT;
+    }
+
+    if (src_size - pos < 4) return EXR_ERROR_CORRUPT;
+    size_t huf_length = exr_safec_rd_u32(src + pos);
+    pos += 4;
+    if (src_size - pos < huf_length) return EXR_ERROR_CORRUPT;
+
+    rc = EXR_ERROR_OUT_OF_MEMORY;
+    if (count > scratch->channels_capacity) {
+        PizChan *_Owned _Nullable channels = piz_alloc_chan(a, count, 0);
+        if (!channels) goto done;
+        exr_safec_free(a, _Take(scratch->channels));
+        scratch->channels = channels;
+        scratch->channels_capacity = count;
+    }
+    PizChan *layout = scratch->channels;
+    if (!layout) goto done;
+    rc = piz_layout(ctx, layout, count, total);
+    if (!EXR_OK(rc)) goto done;
+
+    rc = EXR_ERROR_OUT_OF_MEMORY;
+    if (total > scratch->tmp_capacity) {
+        uint16_t *_Owned _Nullable samples = piz_alloc_u16(a, total, 0);
+        if (!samples) goto done;
+        exr_safec_free(a, _Take(scratch->tmp));
+        scratch->tmp = samples;
+        scratch->tmp_capacity = total;
+    }
+    if (!scratch->rev_lut) scratch->rev_lut = piz_alloc_u16(a, PIZ_USHORT_RANGE, 0);
+    if (!scratch->bitmap) scratch->bitmap = exr_safec_malloc_u8(a, PIZ_BITMAP_SIZE);
+    uint16_t *tmp = scratch->tmp;
+    uint16_t *rev_lut = scratch->rev_lut;
+    if (!tmp || !rev_lut || !scratch->bitmap) goto done;
+    if (scratch->bitmap_valid && memcmp(scratch->bitmap, bitmap, PIZ_BITMAP_SIZE) == 0) {
+        max_value = scratch->bitmap_max;
     } else {
-        maxValue = reverse_lut_from_bitmap(bitmap, rev_lut);
+        max_value = reverse_lut_from_bitmap(bitmap, rev_lut);
         memcpy(scratch->bitmap, bitmap, PIZ_BITMAP_SIZE);
-        scratch->bitmap_max = maxValue;
+        scratch->bitmap_max = max_value;
         scratch->bitmap_valid = 1;
     }
 
-    /* total uint16 samples across channels (FLOAT/UINT = 2 lanes, HALF = 1) */
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int xs = ctx->channels[c].x_sampling, ys = ctx->channels[c].y_sampling;
-        int nx, ny, lanes;
-        size_t s;
-        if (xs <= 0 || ys <= 0) { rc = EXR_ERROR_CORRUPT; goto done; }
-        nx = exr_num_samples(xmin, xmax, xs);
-        ny = exr_num_samples(ctx->y, (int64_t)ctx->y + ctx->num_lines - 1, ys);
-        if (nx < 0) nx = 0;
-        if (ny < 0) ny = 0;
-        lanes = (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) ? 1 : 2;
-        if (exr_mul_ovf((size_t)nx * (size_t)ny, (size_t)lanes, &s)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        s = (size_t)nx * (size_t)ny * (size_t)lanes;
-        if (exr_add_ovf(total, s, &total)) { rc = EXR_ERROR_CORRUPT; goto done; }
-    }
-    if (total == 0 || total > SIZE_MAX / sizeof(uint16_t)) {
-        rc = EXR_ERROR_CORRUPT;
+    int decoded = huf_uncompress(a, &scratch->huffman, src + pos, huf_length, tmp, total);
+    if (decoded <= 0) {
+        rc = decoded < 0 ? EXR_ERROR_OUT_OF_MEMORY : EXR_ERROR_CORRUPT;
         goto done;
     }
-
-    if (total > scratch->tmp_capacity) {
-        size_t bytes;
-        uint16_t *p;
-        if (exr_mul_ovf(total, sizeof(uint16_t), &bytes)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        p = (uint16_t *)exr_malloc(a, bytes);
-        if (!p) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        exr_free(a, scratch->tmp);
-        scratch->tmp = p;
-        scratch->tmp_capacity = total;
-    }
-    tmp = scratch->tmp;
-
-    if ((size_t)ctx->num_channels > scratch->channels_capacity) {
-        size_t bytes;
-        PizChan *p;
-        if (exr_mul_ovf((size_t)ctx->num_channels, sizeof(PizChan), &bytes)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        p = (PizChan *)exr_malloc(a, bytes);
-        if (!p) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        exr_free(a, scratch->channels);
-        scratch->channels = p;
-        scratch->channels_capacity = (size_t)ctx->num_channels;
-    }
-    cd = scratch->channels;
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int xs = ctx->channels[c].x_sampling, ys = ctx->channels[c].y_sampling;
-        int nx = exr_num_samples(xmin, xmax, xs);
-        int ny = exr_num_samples(ctx->y, (int64_t)ctx->y + ctx->num_lines - 1, ys);
-        if (nx < 0) nx = 0;
-        if (ny < 0) ny = 0;
-        cd[c].start = NULL;
-        cd[c].nx = nx;
-        cd[c].ny = ny;
-        cd[c].size = (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) ? 1 : 2;
-    }
-
-    if ((size_t)ctx->num_channels > scratch->emitted_capacity) {
-        size_t bytes;
-        int *p;
-        if (exr_mul_ovf((size_t)ctx->num_channels, sizeof(int), &bytes)) {
-            rc = EXR_ERROR_CORRUPT;
-            goto done;
-        }
-        p = (int *)exr_malloc(a, bytes);
-        if (!p) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        exr_free(a, scratch->emitted);
-        scratch->emitted = p;
-        scratch->emitted_capacity = (size_t)ctx->num_channels;
-    }
-    emitted = scratch->emitted;
-    memset(emitted, 0, (size_t)ctx->num_channels * sizeof(*emitted));
-
-    if ((size_t)(ptr_end - ptr) < 4) { rc = EXR_ERROR_CORRUPT; goto done; }
-    huf_length = exr_rd_u32(ptr);
-    ptr += 4;
-    if ((size_t)(ptr_end - ptr) < (size_t)huf_length) {
-        rc = EXR_ERROR_CORRUPT;
-        goto done;
-    }
-    {
-        int decoded = huf_uncompress(a, ctx->context, ptr, huf_length, tmp, total);
-        if (decoded <= 0) {
-            rc = decoded < 0 ? EXR_ERROR_OUT_OF_MEMORY : EXR_ERROR_CORRUPT;
-            goto done;
-        }
-    }
-
-    chan_ptr = tmp;
-    for (c = 0; c < ctx->num_channels; ++c) {
-        cd[c].start = chan_ptr;
-        chan_ptr += (size_t)cd[c].nx * cd[c].ny * cd[c].size;
-    }
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int lane;
-        for (lane = 0; lane < cd[c].size; ++lane)
-            wav2_decode(cd[c].start + lane, cd[c].nx, cd[c].size, cd[c].ny,
-                        cd[c].nx * cd[c].size, maxValue);
+    for (size_t c = 0; c < count; ++c) {
+        const PizChan *ch = layout + c;
+        if (!ch->samples) continue;
+        for (size_t lane = 0; lane < ch->lanes; ++lane)
+            wav2_decode(tmp + ch->offset + lane, ch->samples - lane, ch->width,
+                        ch->lanes, ch->height, ch->row_samples, max_value);
     }
     apply_lut(rev_lut, tmp, total);
-
-    /* emit canonical block layout (per line, per sampled channel, dense) */
-    out = dst;
-    for (line = 0; line < ctx->num_lines; ++line) {
-        int yy = ctx->y + line;
-        for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = ctx->channels[c].y_sampling;
-            int row, line_samples;
-            const uint16_t *ld;
-            if ((yy % ys) != 0) continue;
-            row = emitted[c]++;
-            if (row >= cd[c].ny) { rc = EXR_ERROR_CORRUPT; goto done; }
-            line_samples = cd[c].nx * cd[c].size;
-            ld = cd[c].start + (size_t)row * line_samples;
-            if (out + (size_t)line_samples * 2 > dst + dst_size) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            /* The decoded samples are native uint16_t values.  EXR's byte
-             * layout is little-endian, so copy a complete row on the common
-             * host instead of repacking every sample one byte at a time. */
-            memcpy(out, ld, (size_t)line_samples * 2);
-            out += (size_t)line_samples * 2;
-#else
-            for (int x = 0; x < line_samples; ++x) {
-                out[0] = (uint8_t)(ld[x] & 0xff);
-                out[1] = (uint8_t)(ld[x] >> 8);
-                out += 2;
-            }
-#endif
-        }
-    }
-    if ((size_t)(out - dst) != dst_size) rc = EXR_ERROR_CORRUPT;
+    rc = piz_reorder(ctx, layout, count, tmp, total, NULL, dst, dst_size);
 
 done:
-    if (scratch == &local) {
-        exr_free(a, scratch->emitted);
-        exr_free(a, scratch->channels);
-        exr_free(a, scratch->tmp);
-        exr_free(a, scratch->rev_lut);
-        exr_free(a, scratch->bitmap);
-    }
+    return rc;
+}
+
+/* The codec context provides geometry only during decode. Its public
+ * context is the single owner of this cached workspace. */
+__unsafe static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_context *context,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
+    PizHufWorkspace *scratch = piz_cached_workspace(context);
+    if (!scratch) return EXR_ERROR_OUT_OF_MEMORY;
+    return piz_decompress_with_workspace(ctx, piz_context_allocator(context), scratch,
+                                          src, src_size, dst, dst_size);
+}
+
+exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
+    exr_context *context = piz_codec_context(ctx);
+    if (context && piz_use_cached_workspace(context))
+        return piz_decode_cached(ctx, context, src, src_size, dst, dst_size);
+    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    PizHufWorkspace scratch = {0};
+    exr_result rc = piz_decompress_with_workspace(ctx, a, &scratch, src, src_size, dst, dst_size);
+    piz_workspace_release(a, &scratch);
     return rc;
 }
 
@@ -1099,20 +1000,19 @@ static void wenc16(uint16_t a, uint16_t b, uint16_t *l, uint16_t *h) {
     *h = (uint16_t)d;
 }
 
-static PIZ_OPT_O3 void wav2_encode(uint16_t *in, int nx, int ox, int ny,
-                                   int oy, uint16_t mx) {
+static PIZ_OPT_O3 void wav2_encode(uint16_t *__counted_by(count) in, size_t count,
+    size_t nx, size_t ox, size_t ny, size_t oy, uint16_t mx) {
+    (void)count;
     int w14 = (mx < (1 << 14));
-    int n = (nx > ny) ? ny : nx;
-    int p = 1, p2 = 2;
+    size_t n = (nx > ny) ? ny : nx;
+    size_t p = 1, p2 = 2;
     uint16_t i00, i01, i10, i11;
     while (p2 <= n) {
-        uint16_t *py = in;
-        uint16_t *ey = in + oy * (ny - p2);
-        int oy1 = oy * p, oy2 = oy * p2, ox1 = ox * p, ox2 = ox * p2;
-        for (; py <= ey; py += oy2) {
-            uint16_t *px = py;
-            uint16_t *ex = py + ox * (nx - p2);
-            for (; px <= ex; px += ox2) {
+        size_t y, x;
+        size_t oy1 = oy * p, ox1 = ox * p;
+        for (y = 0; y <= ny - p2; y += p2) {
+            for (x = 0; x <= nx - p2; x += p2) {
+                uint16_t *px = in + y * oy + x * ox;
                 uint16_t *p01 = px + ox1, *p10 = px + oy1, *p11 = p10 + ox1;
                 if (w14) {
                     wenc14(*px, *p01, &i00, &i01);
@@ -1127,6 +1027,7 @@ static PIZ_OPT_O3 void wav2_encode(uint16_t *in, int nx, int ox, int ny,
                 }
             }
             if (nx & p) {
+                uint16_t *px = in + y * oy + x * ox;
                 uint16_t *p10 = px + oy1;
                 if (w14) wenc14(*px, *p10, &i00, p10);
                 else wenc16(*px, *p10, &i00, p10);
@@ -1134,21 +1035,22 @@ static PIZ_OPT_O3 void wav2_encode(uint16_t *in, int nx, int ox, int ny,
             }
         }
         if (ny & p) {
-            uint16_t *px = py;
-            uint16_t *ex = py + ox * (nx - p2);
-            for (; px <= ex; px += ox2) {
+            for (x = 0; x <= nx - p2; x += p2) {
+                uint16_t *px = in + y * oy + x * ox;
                 uint16_t *p01 = px + ox1;
                 if (w14) wenc14(*px, *p01, &i00, p01);
                 else wenc16(*px, *p01, &i00, p01);
                 *px = i00;
             }
         }
+        if (p2 > n / 2) break;
         p = p2;
         p2 <<= 1;
     }
 }
 
-static void bitmap_from_data(const uint16_t *data, size_t n, uint8_t *bitmap,
+static void bitmap_from_data(const uint16_t *__counted_by(n) data, size_t n,
+    uint8_t *__counted_by(PIZ_BITMAP_SIZE) bitmap,
                              uint16_t *minNZ, uint16_t *maxNZ) {
     size_t i;
     int mn = PIZ_BITMAP_SIZE - 1, mx = 0;
@@ -1164,7 +1066,9 @@ static void bitmap_from_data(const uint16_t *data, size_t n, uint8_t *bitmap,
     *maxNZ = (uint16_t)mx;
 }
 
-static uint16_t forward_lut_from_bitmap(const uint8_t *bitmap, uint16_t *lut) {
+static uint16_t forward_lut_from_bitmap(
+    const uint8_t *__counted_by(PIZ_BITMAP_SIZE) bitmap,
+    uint16_t *__counted_by(PIZ_USHORT_RANGE) lut) {
     int i, k = 0;
     for (i = 0; i < PIZ_USHORT_RANGE; ++i) {
         if (i == 0 || (bitmap[i >> 3] & (1 << (i & 7))))
@@ -1177,19 +1081,31 @@ static uint16_t forward_lut_from_bitmap(const uint8_t *bitmap, uint16_t *lut) {
 
 /* MSB-first bit writer for the PIZ Huffman stream. */
 typedef struct {
-    uint8_t *p;
+    size_t pos;
     uint64_t c;
-    int lc;
+    int lc, full;
 } pizbw;
-static void piz_outbits(pizbw *w, int nbits, uint64_t bits) {
+
+static void piz_put_byte(pizbw *w, uint8_t *__counted_by(size) data, size_t size,
+                         uint8_t byte) {
+    if (w->pos < size) data[w->pos++] = byte;
+    else w->full = 1;
+}
+
+static void piz_outbits(pizbw *w, uint8_t *__counted_by(size) data, size_t size,
+                        int nbits, uint64_t bits) {
     w->c <<= nbits;
     w->lc += nbits;
     w->c |= bits;
-    while (w->lc >= 8) *w->p++ = (uint8_t)(w->c >> (w->lc -= 8));
+    while (w->lc >= 8) {
+        w->lc -= 8;
+        piz_put_byte(w, data, size, (uint8_t)(w->c >> w->lc));
+    }
 }
 
 /* index min-heap keyed on frq[idx] */
-static void heap_sift_down(int *heap, int n, int i, const int64_t *frq) {
+static void heap_sift_down(int *__counted_by(PIZ_HUF_ENCSIZE) heap, int n, int i,
+                           const int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq) {
     for (;;) {
         int l = 2 * i + 1, r = 2 * i + 2, s = i, t;
         if (l < n && frq[heap[l]] < frq[heap[s]]) s = l;
@@ -1199,7 +1115,8 @@ static void heap_sift_down(int *heap, int n, int i, const int64_t *frq) {
         i = s;
     }
 }
-static void heap_sift_up(int *heap, int i, const int64_t *frq) {
+static void heap_sift_up(int *__counted_by(PIZ_HUF_ENCSIZE) heap, int i,
+                         const int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq) {
     while (i > 0) {
         int parent = (i - 1) / 2, t;
         if (frq[heap[parent]] <= frq[heap[i]]) break;
@@ -1208,11 +1125,11 @@ static void heap_sift_up(int *heap, int i, const int64_t *frq) {
     }
 }
 
-static int huf_build_enc_table(const exr_allocator *a, int64_t *frq, int *pim,
-                               int *piM) {
-    int *hlink = (int *)exr_malloc(a, sizeof(int) * PIZ_HUF_ENCSIZE);
-    int *heap = (int *)exr_malloc(a, sizeof(int) * PIZ_HUF_ENCSIZE);
-    int64_t *scode = (int64_t *)exr_calloc(a, PIZ_HUF_ENCSIZE, sizeof(int64_t));
+static int huf_build_enc_table(const exr_allocator *a,
+    int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq, int *pim, int *piM) {
+    int *_Owned _Nullable hlink = piz_alloc_int(a, PIZ_HUF_ENCSIZE, 0);
+    int *_Owned _Nullable heap = piz_alloc_int(a, PIZ_HUF_ENCSIZE, 0);
+    int64_t *_Owned _Nullable scode = piz_alloc_i64(a, PIZ_HUF_ENCSIZE, 1);
     int im = 0, iM = 0, nf = 0, i, k;
     int ret = 0;
     if (!hlink || !heap || !scode) goto done;
@@ -1260,22 +1177,19 @@ static int huf_build_enc_table(const exr_allocator *a, int64_t *frq, int *pim,
     *piM = iM;
     ret = 1;
 done:
-    exr_free(a, hlink);
-    exr_free(a, heap);
-    exr_free(a, scode);
+    exr_safec_free(a, hlink);
+    exr_safec_free(a, heap);
+    exr_safec_free(a, scode);
     return ret;
 }
 
 static int64_t huf_length(int64_t code) { return code & 63; }
 static int64_t huf_code(int64_t code) { return code >> 6; }
 
-static void huf_pack_enc_table(const int64_t *hcode, int im, int iM,
-                               uint8_t **pcode) {
-    pizbw w;
-    w.p = *pcode;
-    w.c = 0;
-    w.lc = 0;
-    for (; im <= iM; ++im) {
+static size_t huf_pack_enc_table(const int64_t *__counted_by(iM + 1) hcode,
+    int im, int iM, uint8_t *__counted_by(size) out, size_t size) {
+    pizbw w = {0};
+    for (; im <= iM && !w.full; ++im) {
         int l = (int)huf_length(hcode[im]);
         if (l == 0) {
             int zerun = 1;
@@ -1286,208 +1200,160 @@ static void huf_pack_enc_table(const int64_t *hcode, int im, int iM,
             }
             if (zerun >= 2) {
                 if (zerun >= SHORTEST_LONG_RUN) {
-                    piz_outbits(&w, 6, LONG_ZEROCODE_RUN);
-                    piz_outbits(&w, 8, (uint64_t)(zerun - SHORTEST_LONG_RUN));
+                    piz_outbits(&w, out, size, 6, LONG_ZEROCODE_RUN);
+                    piz_outbits(&w, out, size, 8, (uint64_t)(zerun - SHORTEST_LONG_RUN));
                 } else {
-                    piz_outbits(&w, 6, (uint64_t)(SHORT_ZEROCODE_RUN + zerun - 2));
+                    piz_outbits(&w, out, size, 6, (uint64_t)(SHORT_ZEROCODE_RUN + zerun - 2));
                 }
                 continue;
             }
         }
-        piz_outbits(&w, 6, (uint64_t)l);
+        piz_outbits(&w, out, size, 6, (uint64_t)l);
     }
-    if (w.lc > 0) *w.p++ = (uint8_t)(w.c << (8 - w.lc));
-    *pcode = w.p;
+    if (w.lc > 0) piz_put_byte(&w, out, size, (uint8_t)(w.c << (8 - w.lc)));
+    return w.full ? SIZE_MAX : w.pos;
 }
 
-static void huf_output_code(pizbw *w, int64_t code) {
-    piz_outbits(w, (int)huf_length(code), (uint64_t)huf_code(code));
+static void huf_output_code(pizbw *w, uint8_t *__counted_by(size) out, size_t size, int64_t code) {
+    piz_outbits(w, out, size, (int)huf_length(code), (uint64_t)huf_code(code));
 }
-static void huf_send_code(pizbw *w, int64_t sCode, int runCount, int64_t rCode) {
+static void huf_send_code(pizbw *w, uint8_t *__counted_by(size) out, size_t size,
+                          int64_t sCode, int runCount, int64_t rCode) {
     if (huf_length(sCode) + huf_length(rCode) + 8 < huf_length(sCode) * runCount) {
-        huf_output_code(w, sCode);
-        huf_output_code(w, rCode);
-        piz_outbits(w, 8, (uint64_t)runCount);
+        huf_output_code(w, out, size, sCode);
+        huf_output_code(w, out, size, rCode);
+        piz_outbits(w, out, size, 8, (uint64_t)runCount);
     } else {
-        while (runCount-- >= 0) huf_output_code(w, sCode);
+        while (runCount-- >= 0) huf_output_code(w, out, size, sCode);
     }
 }
 
-static PIZ_OPT_O3 int huf_encode(const int64_t *hcode, const uint16_t *in,
-                                 int ni, int rlc, uint8_t *out) {
-    pizbw w;
-    int s = in[0], cs = 0, i;
-    w.p = out;
-    w.c = 0;
-    w.lc = 0;
-    for (i = 1; i < ni; ++i) {
+static PIZ_OPT_O3 int huf_encode(const int64_t *__counted_by(rlc + 1) hcode,
+    const uint16_t *__counted_by(ni) in, size_t ni, int rlc,
+    uint8_t *__counted_by(size) out, size_t size) {
+    if (ni == 0) return 0;
+    pizbw w = {0};
+    int s = in[0], cs = 0;
+    for (size_t i = 1; i < ni && !w.full; ++i) {
         if (s == in[i] && cs < 255) {
             cs++;
         } else {
-            huf_send_code(&w, hcode[s], cs, hcode[rlc]);
+            huf_send_code(&w, out, size, hcode[s], cs, hcode[rlc]);
             cs = 0;
         }
         s = in[i];
     }
-    huf_send_code(&w, hcode[s], cs, hcode[rlc]);
-    if (w.lc) *w.p = (uint8_t)((w.c << (8 - w.lc)) & 0xff);
-    return (int)((w.p - out) * 8 + w.lc);
+    huf_send_code(&w, out, size, hcode[s], cs, hcode[rlc]);
+    if (w.pos > (size_t)(INT_MAX - w.lc) / 8) return -1;
+    int nbits = (int)(w.pos * 8) + w.lc;
+    if (w.lc) piz_put_byte(&w, out, size, (uint8_t)(w.c << (8 - w.lc)));
+    return w.full ? -1 : nbits;
 }
 
-/* Compress nRaw uint16 values; returns total bytes written to `out`. */
-static PIZ_OPT_O3 int huf_compress(const exr_allocator *a,
-                                   const uint16_t *raw, int nRaw,
-                                   uint8_t *out, int *err) {
-    int64_t *freq;
-    int im = 0, iM = 0;
-    uint8_t *tableStart, *tableEnd, *dataStart;
-    int tableLength, nBits, data_length, i;
-
+/* A zero return means the packet was empty or the output did not fit. */
+static PIZ_OPT_O3 size_t huf_compress(const exr_allocator *a,
+    const uint16_t *__counted_by(nraw) raw, size_t nraw,
+    uint8_t *__counted_by(size) out, size_t size, int *err) {
     *err = 0;
-    if (nRaw == 0) return 0;
-    freq = (int64_t *)exr_calloc(a, PIZ_HUF_ENCSIZE, sizeof(int64_t));
+    if (nraw == 0 || size < 20) return 0;
+    int64_t *_Owned _Nullable freq = piz_alloc_i64(a, PIZ_HUF_ENCSIZE, 1);
     if (!freq) { *err = 1; return 0; }
-    for (i = 0; i < nRaw; ++i) freq[raw[i]]++;
+    for (size_t i = 0; i < nraw; ++i) freq[raw[i]]++;
 
+    int im = 0, iM = 0;
     if (!huf_build_enc_table(a, freq, &im, &iM)) {
-        exr_free(a, freq);
+        exr_safec_free(a, freq);
         *err = 1;
         return 0;
     }
 
-    tableStart = out + 20;
-    tableEnd = tableStart;
-    huf_pack_enc_table(freq, im, iM, &tableEnd);
-    tableLength = (int)(tableEnd - tableStart);
+    size_t table_bytes = huf_pack_enc_table(freq, im, iM, out + 20, size - 20);
+    int nbits = -1;
+    if (table_bytes != SIZE_MAX) {
+        size_t pos = 20 + table_bytes;
+        nbits = huf_encode(freq, raw, nraw, iM, out + pos, size - pos);
+    }
+    exr_safec_free(a, freq);
+    if (nbits < 0) return 0;
 
-    dataStart = tableEnd;
-    nBits = huf_encode(freq, raw, nRaw, iM, dataStart);
-    data_length = (nBits + 7) / 8;
-
-    exr_wr_u32(out, (uint32_t)im);
-    exr_wr_u32(out + 4, (uint32_t)iM);
-    exr_wr_u32(out + 8, (uint32_t)tableLength);
-    exr_wr_u32(out + 12, (uint32_t)nBits);
-    exr_wr_u32(out + 16, 0);
-
-    exr_free(a, freq);
-    return (int)(dataStart + data_length - out);
+    exr_safec_wr_u32(out, (uint32_t)im);
+    exr_safec_wr_u32(out + 4, (uint32_t)iM);
+    exr_safec_wr_u32(out + 8, (uint32_t)table_bytes);
+    exr_safec_wr_u32(out + 12, (uint32_t)nbits);
+    exr_safec_wr_u32(out + 16, 0);
+    return 20 + table_bytes + ((size_t)nbits + 7) / 8;
 }
 
-exr_result exr_piz_compress(const exr_codec_ctx *ctx, const uint8_t *block,
-                            size_t n, uint8_t **out_data, size_t *out_size) {
-    const exr_allocator *a = ctx->alloc;
-    int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
-    size_t total = n / 2;
-    uint16_t *tmp = NULL, *lut = NULL;
-    uint8_t bitmap[PIZ_BITMAP_SIZE];
-    uint16_t minNZ, maxNZ, maxValue;
-    PizChan *cd = NULL;
-    uint16_t *chan_ptr;
-    int *emitted = NULL;
-    uint8_t *out = NULL;
-    size_t cap, pos;
-    int c, line, herr = 0, hlen;
-    exr_result rc = EXR_SUCCESS;
-
-    *out_data = NULL;
-    *out_size = 0;
+exr_result exr_piz_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out) {
+    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    out->size = 0;
     if (ctx->num_channels <= 0 || ctx->num_channels > 1024 || (n & 1))
-        return EXR_ERROR_INVALID_ARGUMENT;
+        return out->status = EXR_ERROR_INVALID_ARGUMENT;
 
-    tmp = (uint16_t *)exr_calloc(a, total ? total : 1, sizeof(uint16_t));
-    lut = (uint16_t *)exr_malloc(a, sizeof(uint16_t) * PIZ_USHORT_RANGE);
-    cd = (PizChan *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(PizChan));
-    emitted = (int *)exr_calloc(a, (size_t)ctx->num_channels, sizeof(int));
-    if (!tmp || !lut || !cd || !emitted) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    size_t count = (size_t)ctx->num_channels, total = n / 2;
+    size_t capacity = n ? n : 1, pos = 0;
+    PizChan *_Owned _Nullable layout = piz_alloc_chan(a, count, 0);
+    uint16_t *_Owned _Nullable tmp = NULL, *_Owned _Nullable lut = NULL;
+    uint8_t *_Owned _Nullable data = NULL;
+    uint8_t bitmap[PIZ_BITMAP_SIZE];
+    uint16_t min_nonzero, max_nonzero, max_value;
+    exr_result rc = EXR_ERROR_OUT_OF_MEMORY;
+    if (!layout) goto done;
+    rc = piz_layout(ctx, layout, count, total);
+    if (!EXR_OK(rc)) goto done;
 
-    /* per-channel planar layout */
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int xs = ctx->channels[c].x_sampling, ys = ctx->channels[c].y_sampling;
-        int nx = exr_num_samples(xmin, xmax, xs);
-        int ny = exr_num_samples(ctx->y, (int64_t)ctx->y + ctx->num_lines - 1, ys);
-        if (nx < 0) nx = 0;
-        if (ny < 0) ny = 0;
-        cd[c].nx = nx;
-        cd[c].ny = ny;
-        cd[c].size = (ctx->channels[c].pixel_type == EXR_PIXEL_HALF) ? 1 : 2;
-    }
-    chan_ptr = tmp;
-    for (c = 0; c < ctx->num_channels; ++c) {
-        cd[c].start = chan_ptr;
-        chan_ptr += (size_t)cd[c].nx * cd[c].ny * cd[c].size;
-    }
+    data = exr_safec_malloc_u8(a, capacity);
+    if (!data) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    if (n <= 28) goto raw; /* Even an empty Huffman header would not shrink it. */
 
-    /* reorganize the canonical block (dense per line/channel) into planar tmp */
-    {
-        const uint8_t *bp = block;
-        const uint8_t *bend = block + n;
-        for (line = 0; line < ctx->num_lines; ++line) {
-            int yy = ctx->y + line;
-            for (c = 0; c < ctx->num_channels; ++c) {
-                int ys = ctx->channels[c].y_sampling;
-                int row, ls = cd[c].nx * cd[c].size, x;
-                uint16_t *dstp;
-                if ((yy % ys) != 0) continue;
-                row = emitted[c]++;
-                if (row >= cd[c].ny) { rc = EXR_ERROR_CORRUPT; goto done; }
-                if (bp + (size_t)ls * 2 > bend) { rc = EXR_ERROR_CORRUPT; goto done; }
-                dstp = cd[c].start + (size_t)row * ls;
-                for (x = 0; x < ls; ++x) {
-                    dstp[x] = exr_rd_u16(bp);
-                    bp += 2;
-                }
-            }
-        }
-    }
+    tmp = piz_alloc_u16(a, total, 0);
+    lut = piz_alloc_u16(a, PIZ_USHORT_RANGE, 0);
+    if (!tmp || !lut) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    rc = piz_reorder(ctx, layout, count, tmp, total, block, NULL, n);
+    if (!EXR_OK(rc)) goto done;
 
-    bitmap_from_data(tmp, total, bitmap, &minNZ, &maxNZ);
-    maxValue = forward_lut_from_bitmap(bitmap, lut);
+    bitmap_from_data(tmp, total, bitmap, &min_nonzero, &max_nonzero);
+    size_t bitmap_bytes = min_nonzero <= max_nonzero
+        ? (size_t)(max_nonzero - min_nonzero + 1) : 0;
+    if (bitmap_bytes >= n - 28) goto raw;
+
+    max_value = forward_lut_from_bitmap(bitmap, lut);
     apply_lut(lut, tmp, total);
-
-    for (c = 0; c < ctx->num_channels; ++c) {
-        int lane;
-        for (lane = 0; lane < cd[c].size; ++lane)
-            wav2_encode(cd[c].start + lane, cd[c].nx, cd[c].size, cd[c].ny,
-                        cd[c].nx * cd[c].size, maxValue);
+    for (size_t c = 0; c < count; ++c) {
+        const PizChan *ch = layout + c;
+        if (!ch->samples) continue;
+        for (size_t lane = 0; lane < ch->lanes; ++lane)
+            wav2_encode(tmp + ch->offset + lane, ch->samples - lane, ch->width,
+                        ch->lanes, ch->height, ch->row_samples, max_value);
     }
 
-    /* output: minNZ(2) maxNZ(2) bitmap[min..max] hufLength(4) hufdata */
-    cap = 4 + PIZ_BITMAP_SIZE + 4 + total * 2 + PIZ_HUF_ENCSIZE * 2 + 256;
-    out = (uint8_t *)exr_malloc(a, cap);
-    if (!out) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-    exr_wr_u16(out, minNZ);
-    exr_wr_u16(out + 2, maxNZ);
-    pos = 4;
-    if (minNZ <= maxNZ) {
-        size_t blen = (size_t)(maxNZ - minNZ + 1);
-        memcpy(out + pos, bitmap + minNZ, blen);
-        pos += blen;
-    }
-    hlen = huf_compress(a, tmp, (int)total, out + pos + 4, &herr);
-    if (herr) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-    exr_wr_u32(out + pos, (uint32_t)hlen);
-    pos += 4 + (size_t)hlen;
+    /* The packet can only use the space that would save bytes over raw data. */
+    int err;
+    size_t header_bytes = 8 + bitmap_bytes;
+    size_t huf_bytes = huf_compress(a, tmp, total, data + header_bytes,
+                                    n - header_bytes - 1, &err);
+    if (err) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+    if (huf_bytes == 0) goto raw;
+    exr_safec_wr_u16(data, min_nonzero);
+    exr_safec_wr_u16(data + 2, max_nonzero);
+    if (bitmap_bytes) memcpy(data + 4, bitmap + min_nonzero, bitmap_bytes);
+    exr_safec_wr_u32(data + 4 + bitmap_bytes, (uint32_t)huf_bytes);
+    pos = header_bytes + huf_bytes;
+    goto publish;
 
-    if (pos >= n) { /* PIZ did not help: store the canonical block raw */
-        exr_free(a, out);
-        out = (uint8_t *)exr_malloc(a, n ? n : 1);
-        if (!out) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
-        memcpy(out, block, n);
-        *out_data = out;
-        *out_size = n;
-        out = NULL;
-        goto done;
-    }
-    *out_data = out;
-    *out_size = pos;
-    out = NULL;
+raw:
+    if (n) memcpy(data, block, n);
+    pos = n;
+publish:
+    (void)_Take(out->data);
+    out->data = _Take(data);
+    out->size = pos;
 
 done:
-    exr_free(a, tmp);
-    exr_free(a, lut);
-    exr_free(a, cd);
-    exr_free(a, emitted);
-    exr_free(a, out);
-    return rc;
+    exr_safec_free(a, tmp);
+    exr_safec_free(a, lut);
+    exr_safec_free(a, layout);
+    exr_safec_free(a, data);
+    return out->status = rc;
 }

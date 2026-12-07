@@ -62,7 +62,13 @@ static int check_pxr24_stream(exr_codec_ctx *ctx, const uint8_t *raw,
     size_t packed_size = 0, got = 0;
     int failed = 1;
     if (!inflated || !decoded) goto done;
-    if (!EXR_OK(exr_pxr24_compress(ctx, raw, raw_size, &packed, &packed_size))) goto done;
+    {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_pxr24_compress(ctx, raw, raw_size, &compressed);
+        packed = compressed.data;
+        packed_size = compressed.size;
+        if (!EXR_OK(rc)) goto done;
+    }
     if (packed_size == raw_size) {
         if (memcmp(packed, raw, raw_size)) goto done;
     } else {
@@ -74,7 +80,13 @@ static int check_pxr24_stream(exr_codec_ctx *ctx, const uint8_t *raw,
     /* Also exercise compressed decode when the encoder chose raw fallback. */
     exr_free(ctx->alloc, packed);
     packed = NULL;
-    if (!EXR_OK(exr_zlib_deflate(ctx->alloc, planes, plane_size, &packed, &packed_size))) goto done;
+    {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_zlib_deflate(ctx->alloc, planes, plane_size, &compressed);
+        packed = compressed.data;
+        packed_size = compressed.size;
+        if (!EXR_OK(rc)) goto done;
+    }
     if (packed_size != plane_size &&
         (!EXR_OK(exr_pxr24_decompress(ctx, packed, packed_size, decoded, raw_size)) ||
          memcmp(decoded, expected, raw_size))) goto done;
@@ -152,7 +164,13 @@ static int run_zip(const uint8_t *rec, uint32_t count) {
     if (!tmp || !dst) goto done;
     for (uint32_t i = 0; i < count; ++i)
         if (rd_u32(rec + 6 + (size_t)i * 4) != raw[i]) goto done;
-    if (!EXR_OK(exr_zip_compress(a, raw, count, &packed, &packed_size))) goto done;
+    {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_zip_compress(a, raw, count, &compressed);
+        packed = compressed.data;
+        packed_size = compressed.size;
+        if (!EXR_OK(rc)) goto done;
+    }
     if (packed_size == count) {
         if (memcmp(packed, raw, count)) goto done;
     } else {
@@ -163,7 +181,13 @@ static int run_zip(const uint8_t *rec, uint32_t count) {
             memcmp(dst, raw, count)) goto done;
     }
     exr_free(a, packed); packed = NULL;
-    if (!EXR_OK(exr_zlib_deflate(a, enc, count, &packed, &packed_size))) goto done;
+    {
+        exr_out_buf compressed = {0};
+        exr_result rc = exr_zlib_deflate(a, enc, count, &compressed);
+        packed = compressed.data;
+        packed_size = compressed.size;
+        if (!EXR_OK(rc)) goto done;
+    }
     if (packed_size < 6 || memcmp(packed + packed_size - 4, enc + count, 4)) goto done;
     if (!EXR_OK(exr_zip_decompress(a, packed, packed_size, dst, count)) || memcmp(dst, raw, count)) goto done;
     /* Check header, trailer, truncation, and inflated-size rejection. */
@@ -192,6 +216,14 @@ done:
 #undef exr_piz_compress
 #undef exr_piz_decompress
 
+static int test_huf_uncompress(const exr_allocator *a, const uint8_t *in,
+                               size_t in_len, uint16_t *out, size_t out_len) {
+    PizHuffman scratch = {0};
+    int rc = huf_uncompress(a, &scratch, in, in_len, out, out_len);
+    piz_huffman_release(a, &scratch);
+    return rc;
+}
+
 static int run_piz(const uint8_t *rec, int kind, uint32_t count) {
     size_t off = 6 + (size_t)count * 4;
     uint32_t enc_len = rd_u32(rec + off);
@@ -209,10 +241,10 @@ static int run_piz(const uint8_t *rec, int kind, uint32_t count) {
         if (kind == 8) wenc14(x[0], x[1], &l, &h);
         else wenc16(x[0], x[1], &l, &h);
         if (l != exr_rd_u16(enc + 8) || h != exr_rd_u16(enc + 10)) return 1;
-        wav2_encode(x, 2, 1, 2, 2, kind == 8 ? 16383 : 65535);
+        wav2_encode(x, 4, 2, 1, 2, 2, kind == 8 ? 16383 : 65535);
         for (unsigned i = 0; i < 4; ++i)
             if (x[i] != exr_rd_u16(enc + i * 2)) return 1;
-        wav2_decode(x, 2, 1, 2, 2, kind == 8 ? 16383 : 65535);
+        wav2_decode(x, 4, 2, 1, 2, 2, kind == 8 ? 16383 : 65535);
         for (unsigned i = 0; i < 4; ++i)
             if (x[i] != exr_rd_u16(dec + i * 2)) return 1;
         if (kind == 8) wdec14(l, h, &x[0], &x[1]);
@@ -270,7 +302,7 @@ lut_done:
             if ((uint64_t)codes[i] != ((uint64_t)rd_u32(enc + (size_t)i * 8) |
                 ((uint64_t)rd_u32(enc + (size_t)i * 8 + 4) << 32))) failed = 1;
         memset(codes, 0, (size_t)count * sizeof(*codes));
-        canonical_code_table(lengths, codes, symbols, ns);
+        canonical_code_table(lengths, codes, count, symbols, ns);
         for (uint32_t i = 0; i < count; ++i)
             if ((uint64_t)codes[i] != ((uint64_t)rd_u32(enc + (size_t)i * 8) |
                 ((uint64_t)rd_u32(enc + (size_t)i * 8 + 4) << 32))) failed = 1;
@@ -282,8 +314,7 @@ codes_done:
         int64_t *codes = NULL, *decoded_codes = NULL;
         uint8_t *packed = NULL, *lengths = NULL;
         uint32_t *symbols = NULL;
-        uint8_t *end;
-        const uint8_t *input;
+        size_t consumed;
         size_t ns = 0, capacity;
         int failed = 1;
         if (!count || count > PIZ_HUF_ENCSIZE || dec_len != count ||
@@ -299,14 +330,11 @@ codes_done:
             if (v > 58 || v != dec[i]) goto lengths_done;
             codes[i] = v;
         }
-        end = packed;
-        huf_pack_enc_table(codes, 0, (int)count - 1, &end);
-        if ((size_t)(end - packed) != enc_len || memcmp(packed, enc, enc_len)) goto lengths_done;
-        input = enc;
-        /* This private reader receives table plus entropy payload in the real
-         * decoder. Supply one following byte for its read-ahead boundary. */
-        if (enc_len >= INT_MAX || !unpack_enc_table(&input, (int)enc_len + 1, 0, (int)count - 1,
-            lengths, decoded_codes, symbols, count, &ns) || memcmp(lengths, dec, count)) goto lengths_done;
+        size_t packed_size = huf_pack_enc_table(codes, 0, (int)count - 1, packed, capacity);
+        if (packed_size != enc_len || memcmp(packed, enc, enc_len)) goto lengths_done;
+        if (!unpack_enc_table(enc, enc_len, &consumed, 0, (int)count - 1,
+            lengths, decoded_codes, symbols, count, &ns) ||
+            consumed != enc_len || memcmp(lengths, dec, count)) goto lengths_done;
         failed = 0;
 lengths_done:
         free(codes); free(decoded_codes); free(packed); free(lengths); free(symbols);
@@ -335,10 +363,10 @@ lengths_done:
         }
         for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) codes[i] = 5;
         canonical_code_table64(codes, 0, 16);
-        table_end = buffer + 20;
-        huf_pack_enc_table(codes, 0, 16, &table_end);
-        table_size = (size_t)(table_end - buffer - 20);
-        nbits = huf_encode(codes, raw, (int)count, 16, table_end);
+        table_size = huf_pack_enc_table(codes, 0, 16, buffer + 20, capacity - 20);
+        if (table_size == SIZE_MAX) goto payload_done;
+        table_end = buffer + 20 + table_size;
+        nbits = huf_encode(codes, raw, count, 16, table_end, capacity - 20 - table_size);
         if (nbits < 0 || (uint32_t)nbits != expected_bits ||
             memcmp(table_end, enc + 4, payload_size)) goto payload_done;
         /* Feed the Lean payload to the C decoder, with its real table/header. */
@@ -346,7 +374,7 @@ lengths_done:
         exr_wr_u32(buffer, 0); exr_wr_u32(buffer + 4, 16);
         exr_wr_u32(buffer + 8, (uint32_t)table_size);
         exr_wr_u32(buffer + 12, expected_bits); exr_wr_u32(buffer + 16, 0);
-        if (huf_uncompress(exr_default_allocator(), NULL, buffer, 20 + table_size + payload_size,
+        if (test_huf_uncompress(exr_default_allocator(), buffer, 20 + table_size + payload_size,
                            decoded, count) != 1 || memcmp(decoded, raw, (size_t)count * 2)) goto payload_done;
         failed = 0;
 payload_done:
@@ -380,13 +408,13 @@ static int run_piz_traversal(const uint8_t *rec, int kind, uint32_t count) {
         data[i] = (uint16_t)v;
     }
     for (uint32_t lane = 0; lane < lanes; ++lane)
-        wav2_encode(data + base + lane, (int)w, (int)lanes, (int)h,
-                    (int)(w*lanes), kind == 15 ? 16383 : 65535);
+        wav2_encode(data + base + lane, n - base - lane, w, lanes, h,
+                    w * lanes, kind == 15 ? 16383 : 65535);
     for (size_t i = 0; i < n; ++i)
         if (data[i] != exr_rd_u16(enc + i * 2)) goto done;
     for (uint32_t lane = 0; lane < lanes; ++lane)
-        wav2_decode(data + base + lane, (int)w, (int)lanes, (int)h,
-                    (int)(w*lanes), kind == 15 ? 16383 : 65535);
+        wav2_decode(data + base + lane, n - base - lane, w, lanes, h,
+                    w * lanes, kind == 15 ? 16383 : 65535);
     for (size_t i = 0; i < n; ++i)
         if (data[i] != exr_rd_u16(dec + i * 2) ||
             data[i] != rd_u32(rec + 22 + i * 4)) goto done;
@@ -441,8 +469,8 @@ static int run_piz_block(const uint8_t *rec, uint32_t count) {
     const uint8_t *dec = enc + enc_len + 4;
     exr_channel channels[1024];
     exr_codec_ctx ctx;
-    uint8_t *decoded, *reencoded = NULL;
-    size_t reencoded_size = 0;
+    uint8_t *decoded;
+    exr_out_buf reencoded = {0};
     uint32_t nc, metadata, words, accepted, dispatched;
     exr_result decoded_rc;
     int failed = 1;
@@ -484,15 +512,15 @@ static int run_piz_block(const uint8_t *rec, uint32_t count) {
     decoded_rc = exr_decompress_block(&ctx, enc, enc_len, decoded, dec_len);
     if ((EXR_OK(decoded_rc) ? 1u : 0u) != dispatched ||
         (dispatched && memcmp(decoded, enc_len == dec_len ? enc : dec, dec_len))) goto done;
-    if (!EXR_OK(exr_piz_compress(&ctx, dec, dec_len, &reencoded, &reencoded_size))) goto done;
+    if (!EXR_OK(exr_piz_compress(&ctx, dec, dec_len, &reencoded))) goto done;
     if (enc_len < dec_len) {
-        if (reencoded_size != enc_len || memcmp(reencoded, enc, enc_len)) goto done;
-    } else if (reencoded_size != dec_len || memcmp(reencoded, dec, dec_len)) goto done;
-    if (!EXR_OK(exr_decompress_block(&ctx, reencoded, reencoded_size, decoded, dec_len)) ||
+        if (reencoded.size != enc_len || memcmp(reencoded.data, enc, enc_len)) goto done;
+    } else if (reencoded.size != dec_len || memcmp(reencoded.data, dec, dec_len)) goto done;
+    if (!EXR_OK(exr_decompress_block(&ctx, reencoded.data, reencoded.size, decoded, dec_len)) ||
         memcmp(decoded, dec, dec_len)) goto done;
     failed = 0;
 done:
-    exr_free(ctx.alloc, reencoded);
+    exr_free(ctx.alloc, reencoded.data);
     free(decoded);
     return failed;
 }
@@ -507,7 +535,7 @@ static int run_piz_packet(const uint8_t *rec, uint32_t count) {
     uint16_t *raw = NULL, *decoded = NULL;
     uint8_t *encoded = NULL;
     size_t cap;
-    int err = 0, encoded_size, failed = 1;
+    int err = 0, failed = 1;
     if (count > INT_MAX / 64u || dec_len != (size_t)count * 2 ||
         exr_mul_ovf((size_t)count, 8u, &cap) ||
         exr_add_ovf(cap, PIZ_HUF_ENCSIZE * 2u + 276u, &cap)) return 2;
@@ -520,9 +548,9 @@ static int run_piz_packet(const uint8_t *rec, uint32_t count) {
         if (v > 65535 || v != exr_rd_u16(dec + (size_t)i * 2)) goto done;
         raw[i] = (uint16_t)v;
     }
-    encoded_size = huf_compress(exr_default_allocator(), raw, (int)count, encoded, &err);
-    if (err || encoded_size < 0 || (size_t)encoded_size != enc_len || memcmp(encoded, enc, enc_len)) goto done;
-    if (huf_uncompress(exr_default_allocator(), NULL, enc, enc_len, decoded, count) != 1 ||
+    size_t encoded_size = huf_compress(exr_default_allocator(), raw, count, encoded, cap, &err);
+    if (err || encoded_size != enc_len || memcmp(encoded, enc, enc_len)) goto done;
+    if (test_huf_uncompress(exr_default_allocator(), enc, enc_len, decoded, count) != 1 ||
         memcmp(decoded, raw, (size_t)count * 2)) goto done;
     failed = 0;
 done:
@@ -541,7 +569,7 @@ static int run_piz_packet_parse(const uint8_t *rec, uint32_t count) {
     if (!count || count > INT_MAX / 64u || (dec_len && dec_len != (size_t)count * 2)) return 2;
     decoded = (uint16_t *)malloc((size_t)count * 2);
     if (!decoded) return 2;
-    rc = huf_uncompress(exr_default_allocator(), NULL, enc, enc_len, decoded, count);
+    rc = test_huf_uncompress(exr_default_allocator(), enc, enc_len, decoded, count);
     if (rc < 0) { free(decoded); return 2; }
     if (dec_len == 0) failed = rc != 0;
     else if (!rc) failed = 1;
@@ -681,23 +709,22 @@ static int run_b44(const uint8_t *rec, size_t len, int kind) {
             blk[i * 2 + 1] = (uint8_t)((v >> 8) & 0xff);
         }
     }
-    uint8_t *out = NULL;
-    size_t outsz = 0;
-    rc = exr_b44_compress(&ctx, blk, sizeof(blk), &out, &outsz, flatfields);
+    exr_out_buf out = {0};
+    rc = exr_b44_compress(&ctx, blk, sizeof(blk), &out, flatfields);
     if (!EXR_OK(rc)) {
         fprintf(stderr, "b44 encode failed rc=%d kind=%d\n", (int)rc, kind);
         return 1;
     }
     int mismatch = 0;
-    if (outsz != enc_len) {
+    if (out.size != enc_len) {
         fprintf(stderr, "B44 encode size mismatch kind=%d c=%zu lean=%u\n",
-                kind, outsz, enc_len);
+                kind, out.size, enc_len);
         mismatch = 1;
-    } else if (memcmp(out, enc, enc_len) != 0) {
+    } else if (memcmp(out.data, enc, enc_len) != 0) {
         fprintf(stderr, "B44 encode mismatch kind=%d\n", kind);
         mismatch = 1;
     }
-    free(out);
+    free(out.data);
     return mismatch ? 1 : 0;
 }
 
@@ -765,7 +792,12 @@ static int run_rle(const uint8_t *rec, size_t len, uint32_t count) {
     /* 2) encode: C(compress)(raw bytes) == Lean compressed bytes */
     uint8_t *out = NULL;
     size_t outsz = 0;
-    rc = exr_rle_compress(a, raw, count, &out, &outsz);
+    {
+        exr_out_buf ob = {0, 0, EXR_SUCCESS};
+        rc = exr_rle_compress(a, raw, count, &ob);
+        out = ob.data;
+        outsz = ob.size;
+    }
     if (!EXR_OK(rc)) {
         fprintf(stderr, "rle encode failed rc=%d count=%u\n", (int)rc, count);
         free(raw);

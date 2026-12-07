@@ -19,7 +19,8 @@
 #include "exr_internal.h"
 
 /* Process-global worker count (always present; >1 only matters with threads). */
-static int g_num_threads = 1;
+/* Safe C rejects mutable globals; _Atomic makes the setter/getter race-free. */
+static _Atomic int g_num_threads = 1;
 
 void exr_set_num_threads(int n) { g_num_threads = (n < 1) ? 1 : n; }
 int exr_get_num_threads(void) { return g_num_threads; }
@@ -104,30 +105,30 @@ typedef pthread_t exr_thread_t;
 typedef pthread_mutex_t exr_mutex_t;
 typedef void *exr_thread_ret;
 #define EXR_THREAD_RET_OK NULL
-static int exr_mutex_init(exr_mutex_t *m) { return pthread_mutex_init(m, NULL) == 0; }
-static void exr_mutex_lock(exr_mutex_t *m) { (void)pthread_mutex_lock(m); }
-static void exr_mutex_unlock(exr_mutex_t *m) { (void)pthread_mutex_unlock(m); }
-static void exr_mutex_destroy(exr_mutex_t *m) { (void)pthread_mutex_destroy(m); }
-static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
+__unsafe static int exr_mutex_init(exr_mutex_t *m) { return pthread_mutex_init(m, NULL) == 0; }
+static void exr_mutex_lock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_lock(m); } }
+static void exr_mutex_unlock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_unlock(m); } }
+__unsafe static void exr_mutex_destroy(exr_mutex_t *m) { (void)pthread_mutex_destroy(m); }
+__unsafe static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
                              void *arg) {
     return pthread_create(t, NULL, fn, arg) == 0;
 }
-static void exr_thread_join(exr_thread_t t) { (void)pthread_join(t, NULL); }
+__unsafe static void exr_thread_join(exr_thread_t t) { (void)pthread_join(t, NULL); }
 #else
 #include <threads.h>
 typedef thrd_t exr_thread_t;
 typedef mtx_t exr_mutex_t;
 typedef int exr_thread_ret;
 #define EXR_THREAD_RET_OK 0
-static int exr_mutex_init(exr_mutex_t *m) { return mtx_init(m, mtx_plain) == thrd_success; }
-static void exr_mutex_lock(exr_mutex_t *m) { (void)mtx_lock(m); }
-static void exr_mutex_unlock(exr_mutex_t *m) { (void)mtx_unlock(m); }
-static void exr_mutex_destroy(exr_mutex_t *m) { mtx_destroy(m); }
-static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
+__unsafe static int exr_mutex_init(exr_mutex_t *m) { return mtx_init(m, mtx_plain) == thrd_success; }
+__unsafe static void exr_mutex_lock(exr_mutex_t *m) { (void)mtx_lock(m); }
+__unsafe static void exr_mutex_unlock(exr_mutex_t *m) { (void)mtx_unlock(m); }
+__unsafe static void exr_mutex_destroy(exr_mutex_t *m) { mtx_destroy(m); }
+__unsafe static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
                              void *arg) {
-    return thrd_create(t, fn, arg) == thrd_success;
+    return thrd_create(t, (thrd_start_t)fn, arg) == thrd_success;
 }
-static void exr_thread_join(exr_thread_t t) { (void)thrd_join(t, NULL); }
+__unsafe static void exr_thread_join(exr_thread_t t) { (void)thrd_join(t, NULL); }
 #endif
 
 /* Upper bound on workers, so the thread handle array can live on the stack and
@@ -136,23 +137,30 @@ static void exr_thread_join(exr_thread_t t) { (void)thrd_join(t, NULL); }
 
 typedef struct {
     exr_par_fn fn;
-    void *ctx;
+    void *_Unchecked ctx; /* borrowed until parallel_for_impl joins the workers */
     int njobs;
     int next; /* next unclaimed job index, guarded by lock */
     exr_mutex_t lock;
 } par_state;
 
-static exr_thread_ret par_worker(void *arg) {
-    par_state *st = (par_state *)arg;
+static void par_work(par_state *st) {
     for (;;) {
         int job;
         exr_mutex_lock(&st->lock);
         job = (st->next < st->njobs) ? st->next++ : -1;
         exr_mutex_unlock(&st->lock);
         if (job < 0) break;
-        st->fn(st->ctx, job);
+        __unsafe { st->fn(st->ctx, job); }
     }
+}
+
+__unsafe static exr_thread_ret par_worker(void *arg) {
+    par_work((par_state *)arg);
     return EXR_THREAD_RET_OK;
+}
+
+__unsafe static int par_spawn(exr_thread_t *thread, par_state *st) {
+    return exr_thread_create(thread, par_worker, st);
 }
 
 static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
@@ -184,12 +192,12 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
      * If a spawn fails we simply have fewer workers - correctness is unaffected
      * because every worker drains the same shared job counter. */
     for (i = 0; i < nthreads - 1; ++i) {
-        if (exr_thread_create(&threads[spawned], par_worker, &st))
+        if (par_spawn(&threads[spawned], &st))
             ++spawned;
     }
 
     if (caller) caller(ctx);
-    else par_worker(&st); /* calling thread participates */
+    else par_work(&st); /* calling thread participates */
 
     for (i = 0; i < spawned; ++i) exr_thread_join(threads[i]);
     exr_mutex_destroy(&st.lock);
@@ -230,7 +238,7 @@ void exr_thread_yield(void) {}
 #if defined(EXR_USE_THREADS) && (defined(__APPLE__) || defined(EXR_THREADS_PTHREAD))
 #include <pthread.h>
 struct exr_wait_queue { pthread_mutex_t mutex; pthread_cond_t changed; };
-exr_wait_queue *exr_wait_queue_create(const exr_allocator *a) {
+__unsafe exr_wait_queue *_Nullable exr_wait_queue_create(const exr_allocator *a) {
     exr_wait_queue *q = (exr_wait_queue *)exr_malloc(a, sizeof(*q));
     if (!q) return NULL;
     if (pthread_mutex_init(&q->mutex, NULL)) { exr_free(a, q); return NULL; }
@@ -239,17 +247,17 @@ exr_wait_queue *exr_wait_queue_create(const exr_allocator *a) {
     }
     return q;
 }
-void exr_wait_queue_free(const exr_allocator *a, exr_wait_queue *q) {
+__unsafe void exr_wait_queue_free(const exr_allocator *a, exr_wait_queue *q) {
     if (!q) return;
     pthread_cond_destroy(&q->changed); pthread_mutex_destroy(&q->mutex); exr_free(a, q);
 }
-void exr_wait_queue_lock(exr_wait_queue *q) { if (q) (void)pthread_mutex_lock(&q->mutex); }
-void exr_wait_queue_unlock(exr_wait_queue *q) { if (q) (void)pthread_mutex_unlock(&q->mutex); }
-void exr_wait_queue_wait(exr_wait_queue *q) { if (q) (void)pthread_cond_wait(&q->changed, &q->mutex); }
-void exr_wait_queue_notify(exr_wait_queue *q) { if (q) (void)pthread_cond_broadcast(&q->changed); }
+void exr_wait_queue_lock(exr_wait_queue *q) { if (q) { __unsafe { (void)pthread_mutex_lock(&q->mutex); } } }
+void exr_wait_queue_unlock(exr_wait_queue *q) { if (q) { __unsafe { (void)pthread_mutex_unlock(&q->mutex); } } }
+__unsafe void exr_wait_queue_wait(exr_wait_queue *q) { if (q) (void)pthread_cond_wait(&q->changed, &q->mutex); }
+__unsafe void exr_wait_queue_notify(exr_wait_queue *q) { if (q) (void)pthread_cond_broadcast(&q->changed); }
 #elif defined(EXR_USE_THREADS)
 struct exr_wait_queue { mtx_t mutex; cnd_t changed; };
-exr_wait_queue *exr_wait_queue_create(const exr_allocator *a) {
+__unsafe exr_wait_queue *_Nullable exr_wait_queue_create(const exr_allocator *a) {
     exr_wait_queue *q = (exr_wait_queue *)exr_malloc(a, sizeof(*q));
     if (!q) return NULL;
     if (mtx_init(&q->mutex, mtx_plain) != thrd_success) { exr_free(a, q); return NULL; }
@@ -258,16 +266,16 @@ exr_wait_queue *exr_wait_queue_create(const exr_allocator *a) {
     }
     return q;
 }
-void exr_wait_queue_free(const exr_allocator *a, exr_wait_queue *q) {
+__unsafe void exr_wait_queue_free(const exr_allocator *a, exr_wait_queue *q) {
     if (!q) return;
     cnd_destroy(&q->changed); mtx_destroy(&q->mutex); exr_free(a, q);
 }
-void exr_wait_queue_lock(exr_wait_queue *q) { if (q) (void)mtx_lock(&q->mutex); }
-void exr_wait_queue_unlock(exr_wait_queue *q) { if (q) (void)mtx_unlock(&q->mutex); }
-void exr_wait_queue_wait(exr_wait_queue *q) { if (q) (void)cnd_wait(&q->changed, &q->mutex); }
-void exr_wait_queue_notify(exr_wait_queue *q) { if (q) (void)cnd_broadcast(&q->changed); }
+__unsafe void exr_wait_queue_lock(exr_wait_queue *q) { if (q) (void)mtx_lock(&q->mutex); }
+__unsafe void exr_wait_queue_unlock(exr_wait_queue *q) { if (q) (void)mtx_unlock(&q->mutex); }
+__unsafe void exr_wait_queue_wait(exr_wait_queue *q) { if (q) (void)cnd_wait(&q->changed, &q->mutex); }
+__unsafe void exr_wait_queue_notify(exr_wait_queue *q) { if (q) (void)cnd_broadcast(&q->changed); }
 #else
-exr_wait_queue *exr_wait_queue_create(const exr_allocator *a) { (void)a; return NULL; }
+exr_wait_queue *_Nullable exr_wait_queue_create(const exr_allocator *a) { (void)a; return NULL; }
 void exr_wait_queue_free(const exr_allocator *a, exr_wait_queue *q) { (void)a; (void)q; }
 void exr_wait_queue_lock(exr_wait_queue *q) { (void)q; }
 void exr_wait_queue_unlock(exr_wait_queue *q) { (void)q; }

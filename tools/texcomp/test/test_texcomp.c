@@ -655,6 +655,16 @@ static int test_bc_decoders(void) {
               TC_ERROR_INVALID_ARGUMENT, "bc3 decompress rejects short stride");
     CHECK(tc_bc5_decompress_rgba8(NULL, W, H, 0, W * 4u, dec, sizeof(dec)) ==
               TC_ERROR_INVALID_ARGUMENT, "bc5 decompress rejects null input");
+    CHECK(tc_bc1_compress_rgba8(src, W, H, SIZE_MAX, &o1, bc1, sizeof(bc1)) ==
+              TC_ERROR_INVALID_ARGUMENT, "bc1 compress rejects overflowing stride");
+    CHECK(tc_bc3_decompress_rgba8(bc3, W, H, SIZE_MAX, dec, sizeof(dec)) ==
+              TC_ERROR_INVALID_ARGUMENT, "bc3 decompress rejects overflowing stride");
+    {
+        enum { STRIDE = W * 4 + 3 };
+        uint8_t padded[(H - 1) * STRIDE + W * 4];
+        CHECK(tc_bc1_decompress_rgba8(bc1, W, H, STRIDE, padded, sizeof(padded)) ==
+                  TC_SUCCESS, "bc1 decompress accepts an unpadded final row");
+    }
     return 0;
 }
 

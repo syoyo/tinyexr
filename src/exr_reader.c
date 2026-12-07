@@ -296,9 +296,11 @@ static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     at = exr_attr_find(h->attrs, "channels");
     if (!at || strcmp(at->type_name, "chlist") != 0) return EXR_ERROR_CORRUPT;
     {
-        exr_result rc = exr_parse_chlist(a, at->data, at->size, &h->channels,
-                                         &h->num_channels);
+        exr_channel_list list = {0};
+        exr_result rc = exr_parse_chlist(a, at->data, at->size, &list);
         if (rc != EXR_SUCCESS) return rc;
+        h->channels = list.channels;
+        h->num_channels = list.count;
     }
 
     at = exr_attr_find(h->attrs, "compression");

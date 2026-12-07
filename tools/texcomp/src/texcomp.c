@@ -158,7 +158,8 @@ void tc_astc_options_init(tc_astc_options *opt) {
 }
 
 int tc_mul_ovf_size(size_t a, size_t b, size_t *out) {
-#if defined(__GNUC__) || defined(__clang__)
+    /* Safe C rejects __builtin_*_overflow writing through `out`. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__SAFE_C__)
     return __builtin_mul_overflow(a, b, out);
 #else
     if (a != 0 && b > SIZE_MAX / a) return 1;

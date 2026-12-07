@@ -13,6 +13,9 @@
 
 #include "exr.h"
 #include "exr_internal.h" /* exr_fpnge_deflate / exr_inflate_zlib (internal) */
+#include "exr_jph_block.h"
+#include "exr_jph_entropy_reader.h"
+#include "exr_jph_writer.h"
 
 #include <math.h> /* libm reference for the B44 table-correctness test */
 #include <stdio.h>
@@ -140,7 +143,7 @@ static void hardening_api_tests(void) {
 
     file = read_test_file("test/unit/regression/2by2.exr", &size);
     memset(&img, 0, sizeof(img));
-    CHECK(EXR_OK(exr_context_create(NULL, &ctx)), "create context for limits");
+    CHECK((ctx = exr_context_create(NULL, NULL)) != NULL, "create context for limits");
     CHECK(EXR_OK(exr_context_set_max_image_bytes(ctx, 1)),
           "set image byte limit");
     first = file ? exr_load_from_memory_ctx(ctx, file, size, NULL, &img)
@@ -163,9 +166,8 @@ static void hardening_api_tests(void) {
     CHECK(EXR_OK(exr_context_set_max_file_bytes(ctx, 1)),
           "set owned file byte limit");
     r = NULL;
-    CHECK(exr_reader_open_file_ctx(ctx, "test/unit/regression/2by2.exr",
-                                   NULL, &r) == EXR_ERROR_LIMIT_EXCEEDED &&
-              r == NULL,
+    r = exr_reader_open_file_ctx(ctx, "test/unit/regression/2by2.exr", NULL, &first);
+    CHECK(first == EXR_ERROR_LIMIT_EXCEEDED && r == NULL,
           "owned file byte limit rejects before buffering");
     exr_context_destroy(ctx);
 
@@ -700,6 +702,54 @@ static void jph_encode_mixed_precision_roundtrip(void) {
     free(buf);
 }
 
+/* Each pattern produces a wavelet coefficient whose magnitude exceeds 33
+ * bits. Test the codec directly so the raw-chunk fallback cannot mask it. */
+static void jph_encode_wide_coefficients(void) {
+    static const struct {
+        int width, height, channels;
+        unsigned pattern_size;
+        uint8_t pattern[16];
+    } cases[] = {
+        {4, 4, 2, 10, {0x76, 0x77, 0xed, 0xe9, 0xed, 0x78, 0x78, 0x78, 0x78, 0xff}},
+        {4, 4, 1, 5, {0, 0, 0xff, 0xff, 0xff}},
+        {17, 11, 2, 16, {0x76, 0x77, 0xed, 0xe9, 0xed, 0xe5, 0x03, 0x78,
+                         0xff, 0xff, 0x78, 0x78, 0x78, 0x78, 0x78, 0xff}},
+    };
+    const exr_channel mixed[] = {
+        {"A", EXR_PIXEL_HALF, 1, 1, 0}, {"Z", EXR_PIXEL_FLOAT, 1, 1, 0}
+    };
+    const exr_channel uint_channel = {"id", EXR_PIXEL_UINT, 1, 1, 0};
+    uint8_t input[17 * 11 * 6], decoded[sizeof(input)];
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const exr_codec_ctx ctx = {
+            .compression = EXR_COMPRESSION_HTJ2K256,
+            .channels = cases[i].channels == 2 ? mixed : &uint_channel,
+            .num_channels = cases[i].channels,
+            .width = cases[i].width, .num_lines = cases[i].height,
+        };
+        size_t size = (size_t)ctx.width * (size_t)ctx.num_lines *
+                      (ctx.num_channels == 2 ? 6u : 4u);
+        for (size_t j = 0; j < size; ++j)
+            input[j] = cases[i].pattern[j % cases[i].pattern_size];
+        exr_out_buf encoded = {0};
+        exr_result rc = exr_jph_compress(&ctx, input, size, &encoded);
+        CHECK(rc == EXR_SUCCESS && encoded.size > 0 &&
+              exr_jph_decompress(&ctx, encoded.data, encoded.size, decoded, size) == EXR_SUCCESS &&
+              memcmp(input, decoded, size) == 0,
+              "HTJ2K round-trip with a 34-bit wavelet coefficient");
+        free(encoded.data);
+    }
+
+    const int64_t too_wide = INT64_C(1) << 33;
+    uint8_t block[512];
+    uint32_t missing, lengths[2];
+    size_t size = 0;
+    CHECK(jph_encode_block(&too_wide, NULL, 1, 1, 0, 0, 1, 1, 33,
+                          &missing, lengths, block, sizeof(block), &size) == EXR_ERROR_CORRUPT,
+          "HTJ2K block encoder rejects a magnitude that overlaps the sign bit");
+}
+
 static unsigned rd_u32le(const unsigned char *p) {
     return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) |
            ((unsigned)p[3] << 24);
@@ -760,7 +810,10 @@ static void piz_huffman_budget_test(void) {
         exr_result rc;
         for (size_t i = 0; i < 512; ++i) source[i] = fast ? (uint16_t)(i % 16) : 0;
         ctx.width = 512;
-        rc = exr_piz_compress(&ctx, (const uint8_t *)source, sizeof(source), &packed, &size);
+        exr_out_buf result = {0};
+        rc = exr_piz_compress(&ctx, (const uint8_t *)source, sizeof(source), &result);
+        packed = result.data;
+        size = result.size;
         CHECK(EXR_OK(rc) && size < sizeof(source), "PIZ budget regression creates compressed block");
         if (!EXR_OK(rc) || size >= sizeof(source)) { exr_free(ctx.alloc, packed); continue; }
         rc = exr_piz_decompress(&ctx, packed, size, (uint8_t *)decoded, sizeof(source));
@@ -855,7 +908,7 @@ static void context_roundtrip_tests(void) {
 
     memset(&src, 0, sizeof(src));
     memset(&back, 0, sizeof(back));
-    rc = exr_context_create(NULL, &ctx);
+    ctx = exr_context_create(NULL, &rc);
     CHECK(EXR_OK(rc) && ctx != NULL, "create reusable EXR context");
     if (!EXR_OK(rc) || !ctx) return;
     rc = exr_load_from_file_ctx(ctx, "asakusa.exr", NULL, &src);
@@ -1360,6 +1413,21 @@ static void jph_transforms_roundtrip(void) {
               exr_jph_apply_nlt_type3_i32(nlt32, 6, 32) == EXR_SUCCESS &&
               memcmp(nlt32, nlt32_orig, sizeof(nlt32)) == 0,
           "JPH NLT type 3 32-bit involution");
+    {
+        const int64_t low = INT64_MIN, high = 4;
+        int64_t decoded[2];
+        CHECK(jph_inverse_53_i64(&low, 1, &high, 1, decoded, 2) == EXR_ERROR_CORRUPT,
+              "JPH 64-bit inverse lifting rejects coefficient overflow");
+    }
+    {
+        int32_t pixel = 7;
+        CHECK(exr_jph_inverse_53_2d_i32(NULL, &pixel, SIZE_MAX / 2 + 1, 2, 1) ==
+                  EXR_ERROR_CORRUPT && pixel == 7,
+              "JPH inverse wavelet rejects overflowing plane size before accessing data");
+        CHECK(exr_jph_forward_53_2d_i32(NULL, &pixel, SIZE_MAX / 2 + 1, 2, 1) ==
+                  EXR_ERROR_CORRUPT && pixel == 7,
+              "JPH forward wavelet rejects overflowing plane size before accessing data");
+    }
     printf("  ok: HTJ2K/JPH reversible transforms round-trip\n");
 }
 
@@ -1369,7 +1437,7 @@ static void jph_packet_helpers(void) {
     exr_jph_ht_forward_reader fr;
     exr_jph_ht_reverse_reader rr;
     exr_jph_mel_reader mr;
-    exr_jph_tag_tree tree;
+    exr_jph_tag_tree tree = {0};
     uint32_t v = 0;
     int has_one = 0;
     const uint8_t bits_a5[] = {0xa5};
@@ -1398,49 +1466,105 @@ static void jph_packet_helpers(void) {
     const uint8_t len_bad_cleanup[] = {0x10};
     uint32_t raw = 0, active = 0, groups = 0, lengths[2] = {0, 0};
 
-    exr_jph_bitreader_init(&br, bits_a5, sizeof(bits_a5));
+    {
+        const uint8_t data[] = {0xff, 0, 1};
+        uint64_t words[3] = {UINT64_MAX, UINT64_MAX, UINT64_MAX};
+        JphMagSgn packed = jph_forward_bits_make(words, 3, data, sizeof(data), 0);
+        JphFrwd64 lazy = jph_frwd64_make(data, sizeof(data), 0);
+        CHECK(packed.real_bits == 23 && jph_magsgn_fetch64(&packed) == 0x80ffu &&
+                  jph_frwd64_fetch64(&lazy, 0) == 0x80ffu,
+              "JPH forward readers agree on stuffing and zero-filled lookahead");
+        packed = jph_forward_bits_make(words, 3, data, sizeof(data), 0xff);
+        jph_magsgn_advance(&packed, 23);
+        CHECK(jph_magsgn_fetch64(&packed) == UINT64_MAX,
+              "JPH MagSgn lookahead fills with ones after the segment");
+    }
+
+    {
+        const uint8_t data[] = {0x70, 0};
+        JphVlcRev reverse = jph_vlc_rev_make(data, sizeof(data), sizeof(data), 0);
+        CHECK(jph_vlc_rev_fetch(&reverse) == 7u && reverse.pos == 0 &&
+                  jph_vlc_rev_advance(&reverse, 3) == 0,
+              "JPH reverse reader handles a trailer-only cleanup span");
+    }
+
+#ifdef EXR_X86
+    if (exr_cpu_caps() & EXR_SIMD_AVX2) {
+        const uint8_t data[] = {
+            0x12, 0x7f, 0x90, 0x34, 0x7f, 0xb0, 0x56, 0x78,
+            0x7f, 0xd0, 0x9a, 0x7f, 0xf0, 0xbc, 0x7f, 0xe0
+        };
+        int same = 1;
+        for (size_t size = 13; size <= sizeof(data); ++size) {
+            JphVlcRev scalar = jph_mrp_rev_make(data, size, 0);
+            JphVlcRev avx2 = jph_mrp_rev_make(data, size, 1);
+            for (unsigned i = 0; i < 15; ++i) {
+                uint32_t expected = jph_mrp_rev_fetch(&scalar);
+                same &= jph_mrp_rev_fetch(&avx2) == expected;
+                jph_vlc_rev_advance(&scalar, 11);
+                jph_vlc_rev_advance(&avx2, 11);
+            }
+        }
+        CHECK(same, "JPH reverse reader AVX2 matches scalar at all alignments");
+    }
+#endif
+
+    {
+        uint8_t bytes[2] = {0, 0xa5};
+        JphWriter writer = jph_writer_make(bytes, 1);
+        JphPacketBits bits = {0};
+        exr_result rc = EXR_SUCCESS;
+        for (int i = 0; i < 8 && rc == EXR_SUCCESS; ++i)
+            rc = jph_packet_put_bit(&writer, &bits, 1);
+        CHECK(rc == EXR_SUCCESS && bytes[0] == 0xff &&
+                  jph_packet_writer_finish(&writer, &bits) == EXR_ERROR_CORRUPT &&
+                  writer.pos == 1 && bytes[1] == 0xa5,
+              "JPH packet writer checks space for trailing stuffing");
+    }
+
+    br = exr_jph_bitreader_make(bits_a5, sizeof(bits_a5));
     CHECK(exr_jph_bitreader_read(&br, 4, &v) == EXR_SUCCESS && v == 0xau,
           "JPH packet bitreader high nibble");
     CHECK(exr_jph_bitreader_read(&br, 4, &v) == EXR_SUCCESS && v == 0x5u,
           "JPH packet bitreader low nibble");
 
-    exr_jph_bitreader_init(&br, stuffed, sizeof(stuffed));
+    br = exr_jph_bitreader_make(stuffed, sizeof(stuffed));
     CHECK(exr_jph_bitreader_read(&br, 15, &v) == EXR_SUCCESS && v == 0x7f80u,
           "JPH packet bitreader byte stuffing");
-    exr_jph_bitreader_init(&br, marker, sizeof(marker));
+    br = exr_jph_bitreader_make(marker, sizeof(marker));
     CHECK(exr_jph_bitreader_read(&br, 9, &v) == EXR_ERROR_CORRUPT,
           "JPH packet bitreader marker guard");
 
-    exr_jph_ht_forward_init(&fr, ht_forward, sizeof(ht_forward), 0xff);
+    fr = exr_jph_ht_forward_make(ht_forward, sizeof(ht_forward), 0xff);
     CHECK(exr_jph_ht_forward_read(&fr, 4, &v) == EXR_SUCCESS && v == 0xdu,
           "JPH HT forward reader low nibble first");
     CHECK(exr_jph_ht_forward_read(&fr, 4, &v) == EXR_SUCCESS && v == 0,
           "JPH HT forward reader high nibble second");
     CHECK(exr_jph_ht_forward_read(&fr, 15, &v) == EXR_SUCCESS && v == 0x7fffu,
           "JPH HT forward reader byte unstuffing");
-    exr_jph_ht_forward_init(&fr, ht_forward_bad, sizeof(ht_forward_bad), 0);
+    fr = exr_jph_ht_forward_make(ht_forward_bad, sizeof(ht_forward_bad), 0);
     CHECK(exr_jph_ht_forward_read(&fr, 9, &v) == EXR_ERROR_CORRUPT,
           "JPH HT forward reader rejects stuffed high bit");
 
-    exr_jph_ht_reverse_init(&rr, ht_reverse, sizeof(ht_reverse), 0, 0);
+    rr = exr_jph_ht_reverse_make(ht_reverse, sizeof(ht_reverse), 0, 0);
     CHECK(exr_jph_ht_reverse_read(&rr, 8, &v) == EXR_SUCCESS && v == 0x34u,
           "JPH HT reverse reader starts at end");
     CHECK(exr_jph_ht_reverse_read(&rr, 8, &v) == EXR_SUCCESS && v == 0x12u,
           "JPH HT reverse reader moves backward");
-    exr_jph_ht_reverse_init(&rr, ht_reverse_stuffed,
+    rr = exr_jph_ht_reverse_make(ht_reverse_stuffed,
                             sizeof(ht_reverse_stuffed), 0, 0);
     CHECK(exr_jph_ht_reverse_read(&rr, 15, &v) == EXR_SUCCESS &&
               v == 0x7f90u,
           "JPH HT reverse reader byte unstuffing");
-    exr_jph_ht_reverse_init(&rr, ht_reverse_bad, sizeof(ht_reverse_bad), 0, 0);
+    rr = exr_jph_ht_reverse_make(ht_reverse_bad, sizeof(ht_reverse_bad), 0, 0);
     CHECK(exr_jph_ht_reverse_read(&rr, 15, &v) == EXR_ERROR_CORRUPT,
           "JPH HT reverse reader rejects stuffed high bit");
 
-    exr_jph_mel_init(&mr, mel_term, sizeof(mel_term));
+    mr = exr_jph_mel_make(mel_term, sizeof(mel_term));
     CHECK(exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               v == 0 && has_one == 1,
           "JPH MEL terminating zero run");
-    exr_jph_mel_init(&mr, mel_progress, sizeof(mel_progress));
+    mr = exr_jph_mel_make(mel_progress, sizeof(mel_progress));
     CHECK(exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               v == 0 && has_one == 0 &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
@@ -1450,7 +1574,7 @@ static void jph_packet_helpers(void) {
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               v == 1 && has_one == 1,
           "JPH MEL state progression");
-    exr_jph_mel_init(&mr, mel_stuffed, sizeof(mel_stuffed));
+    mr = exr_jph_mel_make(mel_stuffed, sizeof(mel_stuffed));
     CHECK(exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
@@ -1461,7 +1585,7 @@ static void jph_packet_helpers(void) {
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS,
           "JPH MEL accepts 0x8f stuffed byte");
-    exr_jph_mel_init(&mr, mel_bad, sizeof(mel_bad));
+    mr = exr_jph_mel_make(mel_bad, sizeof(mel_bad));
     CHECK(exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
               exr_jph_mel_get_run(&mr, &v, &has_one) == EXR_SUCCESS &&
@@ -1475,7 +1599,7 @@ static void jph_packet_helpers(void) {
 
     CHECK(exr_jph_tag_tree_init(a, &tree, 1, 1) == EXR_SUCCESS,
           "JPH tag tree init 1x1");
-    exr_jph_bitreader_init(&br, tag_known_zero, sizeof(tag_known_zero));
+    br = exr_jph_bitreader_make(tag_known_zero, sizeof(tag_known_zero));
     CHECK(exr_jph_tag_tree_decode(&tree, &br, 0, 0, 1, &v) == EXR_SUCCESS &&
               v == 0,
           "JPH tag tree value zero");
@@ -1483,63 +1607,161 @@ static void jph_packet_helpers(void) {
 
     CHECK(exr_jph_tag_tree_init(a, &tree, 1, 1) == EXR_SUCCESS,
           "JPH tag tree init 1x1 second");
-    exr_jph_bitreader_init(&br, tag_value_one, sizeof(tag_value_one));
+    br = exr_jph_bitreader_make(tag_value_one, sizeof(tag_value_one));
     CHECK(exr_jph_tag_tree_decode(&tree, &br, 0, 0, 2, &v) == EXR_SUCCESS &&
               v == 1,
           "JPH tag tree value one");
     exr_jph_tag_tree_free(a, &tree);
 
-    exr_jph_bitreader_init(&br, pass_one, sizeof(pass_one));
+    br = exr_jph_bitreader_make(pass_one, sizeof(pass_one));
     CHECK(exr_jph_packet_read_pass_count(&br, &raw, &active, &groups) ==
               EXR_SUCCESS &&
               raw == 1 && active == 1 && groups == 0,
           "JPH packet one pass");
-    exr_jph_bitreader_init(&br, pass_two, sizeof(pass_two));
+    br = exr_jph_bitreader_make(pass_two, sizeof(pass_two));
     CHECK(exr_jph_packet_read_pass_count(&br, &raw, &active, &groups) ==
               EXR_SUCCESS &&
               raw == 2 && active == 2 && groups == 0,
           "JPH packet two passes");
-    exr_jph_bitreader_init(&br, pass_three, sizeof(pass_three));
+    br = exr_jph_bitreader_make(pass_three, sizeof(pass_three));
     CHECK(exr_jph_packet_read_pass_count(&br, &raw, &active, &groups) ==
               EXR_SUCCESS &&
               raw == 3 && active == 3 && groups == 0,
           "JPH packet three passes");
-    exr_jph_bitreader_init(&br, pass_four, sizeof(pass_four));
+    br = exr_jph_bitreader_make(pass_four, sizeof(pass_four));
     CHECK(exr_jph_packet_read_pass_count(&br, &raw, &active, &groups) ==
               EXR_SUCCESS &&
               raw == 4 && active == 1 && groups == 1,
           "JPH packet placeholder pass group");
 
-    exr_jph_bitreader_init(&br, len_one, sizeof(len_one));
+    br = exr_jph_bitreader_make(len_one, sizeof(len_one));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 1, 0, lengths) ==
               EXR_SUCCESS &&
               lengths[0] == 5 && lengths[1] == 0,
           "JPH packet one pass length");
-    exr_jph_bitreader_init(&br, len_two, sizeof(len_two));
+    br = exr_jph_bitreader_make(len_two, sizeof(len_two));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 2, 0, lengths) ==
               EXR_SUCCESS &&
               lengths[0] == 6 && lengths[1] == 4,
           "JPH packet two pass lengths");
-    exr_jph_bitreader_init(&br, len_three, sizeof(len_three));
+    br = exr_jph_bitreader_make(len_three, sizeof(len_three));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 3, 0, lengths) ==
               EXR_SUCCESS &&
               lengths[0] == 7 && lengths[1] == 9,
           "JPH packet three pass lengths");
-    exr_jph_bitreader_init(&br, len_extended, sizeof(len_extended));
+    br = exr_jph_bitreader_make(len_extended, sizeof(len_extended));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 1, 0, lengths) ==
               EXR_SUCCESS &&
               lengths[0] == 20 && lengths[1] == 0,
           "JPH packet extended Lblock length");
-    exr_jph_bitreader_init(&br, len_placeholder, sizeof(len_placeholder));
+    br = exr_jph_bitreader_make(len_placeholder, sizeof(len_placeholder));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 1, 1, lengths) ==
               EXR_SUCCESS &&
               lengths[0] == 5 && lengths[1] == 0,
           "JPH packet placeholder length bits");
-    exr_jph_bitreader_init(&br, len_bad_cleanup, sizeof(len_bad_cleanup));
+    br = exr_jph_bitreader_make(len_bad_cleanup, sizeof(len_bad_cleanup));
     CHECK(exr_jph_packet_read_pass_lengths(&br, 1, 0, lengths) ==
               EXR_ERROR_CORRUPT,
           "JPH packet rejects short cleanup segment");
     printf("  ok: HTJ2K/JPH packet bitreader and tag tree\n");
+}
+
+static void jph_decode_block64_bounds(void) {
+    enum { width = 5, height = 3, stride = 8 };
+    const int32_t coefficients[width * height] = {
+        0, -1, 2, 3, -4,
+        16, -32, 0, 128, -256,
+        9, 0, -7, 0, 512
+    };
+    const exr_jph_enc_record record = {.width = width, .height = height, .kmax = 15};
+    JphCodeblockSeg segment = {.width = width, .height = height, .active_passes = 1};
+    uint8_t coded[512];
+    size_t coded_size = 0;
+    exr_result rc = exr_jph_encode_one_block_i32(&record, coefficients, width * height, coded, sizeof(coded),
+        &segment.missing_msbs, &segment.length0, &coded_size);
+    CHECK(rc == EXR_SUCCESS && coded_size > 0, "JPH encode an odd-sized cleanup block");
+    if (rc != EXR_SUCCESS || coded_size == 0) return;
+
+    const exr_allocator *a = exr_default_allocator();
+    const JphHtTables *tables = jph_ht_tables();
+    int64_t out[(height - 1) * stride + width];
+    const size_t count = sizeof(out) / sizeof(out[0]);
+    for (size_t i = 0; i < count; ++i) out[i] = 123456;
+    rc = jph_decode_block64_cleanup(&segment, coded, coded_size, tables,
+        out, count - 1, stride, record.kmax, a, NULL);
+    CHECK(rc == EXR_ERROR_CORRUPT && out[0] == 123456 && out[count - 1] == 123456,
+          "JPH 64-bit block rejects a short destination before writing");
+
+    rc = jph_decode_block64_cleanup(&segment, coded, coded_size, tables,
+        out, count, stride, record.kmax, a, NULL);
+    int same = rc == EXR_SUCCESS;
+    for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x)
+            same &= out[y * stride + x] == coefficients[y * width + x];
+        if (y + 1 < height) {
+            for (size_t x = width; x < stride; ++x) same &= out[y * stride + x] == 123456;
+        }
+    }
+    CHECK(same, "JPH 64-bit block decodes into an exact strided destination");
+
+    uint16_t sigma[48] = {0};
+    for (size_t row = 0; row < 2; ++row) {
+        for (size_t x = 0; x < 8; x += 2) sigma[row * 16 + x] = 0xf0;
+        sigma[row * 16 + 8] = 0x30;
+    }
+    uint16_t scalar_sigma[48];
+    memcpy(scalar_sigma, sigma, sizeof(sigma));
+    rc = jph_build_sigma_map(scalar_sigma, 48, 16, 8, 9, 3, 0);
+    CHECK(rc == EXR_SUCCESS && scalar_sigma[0] == UINT16_MAX &&
+              scalar_sigma[1] == UINT16_MAX && scalar_sigma[2] == 0xf &&
+              scalar_sigma[3] == 0 && scalar_sigma[8] == 0,
+          "JPH significance map handles odd-width and trailing rows");
+#ifdef EXR_X86
+    if (exr_cpu_caps() & EXR_SIMD_AVX2) {
+        rc = jph_build_sigma_map(sigma, 48, 16, 8, 9, 3, 1);
+        CHECK(rc == EXR_SUCCESS && memcmp(scalar_sigma, sigma, 4 * sizeof(uint16_t)) == 0,
+              "JPH significance map AVX2 matches the scalar odd-width tail");
+    }
+#endif
+}
+
+static void jph_decode_block32_refinement(void) {
+    enum { width = 5, height = 5, count = width * height };
+    int32_t coefficients[count];
+    for (size_t i = 0; i < count; ++i)
+        coefficients[i] = (i % 3 == 0) ? -(int32_t)(i + 1) : 0;
+
+    const exr_allocator *a = exr_default_allocator();
+    const JphHtTables *tables = jph_ht_tables();
+    for (uint32_t kmax = 12; kmax <= 19; kmax += 7) {
+        exr_jph_enc_record record = {.width = width, .height = height, .kmax = kmax};
+        JphCodeblockSeg segment = {.width = width, .height = height, .active_passes = 3};
+        uint8_t code[512];
+        size_t coded_size = 0;
+        exr_result rc = exr_jph_encode_one_block_i32(&record, coefficients, count, code,
+            sizeof(code) - 1u, &segment.missing_msbs, &segment.length0, &coded_size);
+        CHECK(rc == EXR_SUCCESS && coded_size > 0, "JPH encodes the cleanup for a partial refinement row");
+        if (rc != EXR_SUCCESS || !coded_size) continue;
+
+        /* Refinement contributes only bits below the integer coefficient's
+         * normalization shift in this synthetic cleanup stream. */
+        code[coded_size++] = 0x55;
+        segment.length1 = 1;
+        int32_t scalar[count];
+        rc = jph_decode_block_coefficients(&segment, code, coded_size, tables,
+            NULL, scalar, count, width, kmax, a, NULL, 0);
+        CHECK(rc == EXR_SUCCESS && memcmp(scalar, coefficients, sizeof(scalar)) == 0,
+              "JPH 32-bit refinement preserves the integer coefficients");
+#ifdef EXR_X86
+        if (exr_cpu_caps() & EXR_SIMD_AVX2) {
+            int32_t vector[count];
+            rc = jph_decode_block_coefficients(&segment, code, coded_size, tables,
+                NULL, vector, count, width, kmax, a, NULL, 1);
+            CHECK(rc == EXR_SUCCESS && memcmp(vector, scalar, sizeof(vector)) == 0,
+                  "JPH AVX2 refinement matches scalar on the partial row");
+        }
+#endif
+    }
 }
 
 /* fpnge PSHUFB literal encoder: SIMD output must equal scalar, and both must
@@ -4598,6 +4820,8 @@ int main(void) {
     jph_frontend_rejects_malformed();
     jph_transforms_roundtrip();
     jph_packet_helpers();
+    jph_decode_block64_bounds();
+    jph_decode_block32_refinement();
 
     printf("== HTJ2K / JPH real-file decode ==\n");
     jph_decode_matches("openexr-images/TestImages/AllHalfValues.exr",
@@ -4681,6 +4905,7 @@ int main(void) {
     jph_encode_uint_roundtrip();
     jph_encode_rct_roundtrip();
     jph_encode_mixed_precision_roundtrip();
+    jph_encode_wide_coefficients();
 
     printf("== JPH SIMD kernels ==\n");
     jph_simd_check();

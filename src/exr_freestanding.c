@@ -18,64 +18,69 @@
  * Weak so a real libc (if one is linked anyway, e.g. when running the
  * freestanding-compiled objects under a hosted test harness) takes precedence
  * and we avoid duplicate-definition errors. In a true no-libc link these are
- * the only definitions and are used as-is.
+ * the only definitions and are used as-is. Safe C requires strong definitions.
  */
-#if defined(__GNUC__) || defined(__clang__)
+#if !defined(__SAFE_C__) && (defined(__GNUC__) || defined(__clang__))
 #define EXR_FS_WEAK __attribute__((weak))
 #else
 #define EXR_FS_WEAK
 #endif
 
-EXR_FS_WEAK void *memcpy(void *dst, const void *src, size_t n) {
+/* The return value preserves the address even for a zero-byte span. */
+__unsafe EXR_FS_WEAK void *memcpy(void *__sized_by(n) dst,
+                                     const void *__sized_by(n) src, size_t n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    while (n--) *d++ = *s++;
-    return dst;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-EXR_FS_WEAK void *memmove(void *dst, const void *src, size_t n) {
+__unsafe EXR_FS_WEAK void *memmove(void *__sized_by(n) dst,
+                                      const void *__sized_by(n) src, size_t n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    if (d == s || n == 0) return dst;
-    if (d < s) {
-        while (n--) *d++ = *s++;
-    } else {
-        d += n;
-        s += n;
-        while (n--) *--d = *--s;
+    if (d == s || n == 0) {
+        __unsafe { return __unsafe_forge_single(void *, dst); }
     }
-    return dst;
+    if ((uintptr_t)d < (uintptr_t)s) {
+        for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    } else {
+        for (size_t i = n; i != 0; --i) d[i - 1] = s[i - 1];
+    }
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-EXR_FS_WEAK void *memset(void *dst, int c, size_t n) {
+__unsafe EXR_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
     unsigned char *d = (unsigned char *)dst;
-    while (n--) *d++ = (unsigned char)c;
-    return dst;
+    for (size_t i = 0; i < n; ++i) d[i] = (unsigned char)c;
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-EXR_FS_WEAK int memcmp(const void *a, const void *b, size_t n) {
+__unsafe EXR_FS_WEAK int memcmp(const void *__sized_by(n) a,
+                                   const void *__sized_by(n) b, size_t n) {
     const unsigned char *x = (const unsigned char *)a;
     const unsigned char *y = (const unsigned char *)b;
-    while (n--) {
-        if (*x != *y) return (int)*x - (int)*y;
-        ++x;
-        ++y;
+    for (size_t i = 0; i < n; ++i) {
+        if (x[i] != y[i]) return (int)x[i] - (int)y[i];
     }
     return 0;
 }
 
 EXR_FS_WEAK size_t strlen(const char *s) {
-    const char *p = s;
-    while (*p) ++p;
-    return (size_t)(p - s);
+    size_t n = 0;
+    const char *__unsafe_indexable bytes = (const char *__unsafe_indexable)s;
+    __unsafe { while (bytes[n]) ++n; }
+    return n;
 }
 
 EXR_FS_WEAK int strcmp(const char *a, const char *b) {
-    while (*a && *a == *b) {
-        ++a;
-        ++b;
+    const char *__unsafe_indexable x = (const char *__unsafe_indexable)a;
+    const char *__unsafe_indexable y = (const char *__unsafe_indexable)b;
+    size_t i = 0;
+    __unsafe {
+        while (x[i] && x[i] == y[i]) ++i;
+        return (int)(unsigned char)x[i] - (int)(unsigned char)y[i];
     }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
 #else

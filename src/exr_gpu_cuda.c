@@ -147,6 +147,7 @@ exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_allocator 
 
 #else /* EXR_USE_CUDA ======================================================= */
 
+#include "exr_jph_block.h"
 #include "exr_internal.h"
 #include "cuew.h"
 
@@ -441,8 +442,11 @@ exr_result exr_gpu_jph_decode_plan(exr_gpu_context *c,
     n = plan->num_records;
     if (n == 0) return EXR_SUCCESS;
 
-    rc = exr_jph_ht_tables(&vlc0, &vlc1, &uvlc0, &uvlc1);
-    if (!EXR_OK(rc)) return rc;
+    const JphHtTables *tables = jph_ht_tables();
+    vlc0 = tables->vlc_tbl0;
+    vlc1 = tables->vlc_tbl1;
+    uvlc0 = tables->uvlc_tbl0;
+    uvlc1 = tables->uvlc_tbl1;
 
     hrecs = (JphGpuRecH *)exr_malloc(&c->alloc, n * sizeof(*hrecs));
     if (!hrecs) return EXR_ERROR_OUT_OF_MEMORY;
@@ -562,8 +566,11 @@ exr_result exr_gpu_jph_encode_plan(exr_gpu_context *c,
     n = plan->num_records;
     if (n == 0) return EXR_SUCCESS;
 
-    rc = exr_jph_ht_enc_tables(&venc0, &venc1, &uenc);
-    if (!EXR_OK(rc)) return rc;
+    _Static_assert(sizeof(JphUvlcEnc) == 6, "GPU UVLC entry is six bytes");
+    const JphEncodeTables *tables = jph_encoder_tables();
+    venc0 = tables->vlc0;
+    venc1 = tables->vlc1;
+    uenc = (const uint8_t *)tables->uvlc;
 
     hrecs = (JphGpuEncRecH *)exr_malloc(&c->alloc, n * sizeof(*hrecs));
     houts = (JphGpuEncOutH *)exr_malloc(&c->alloc, n * sizeof(*houts));

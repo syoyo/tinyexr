@@ -5,8 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "safec.h"
 #include "texcomp.h"
-#include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -125,17 +126,19 @@ static void tc_encode_bc5_block(const uint8_t block[16][2], uint8_t out[16]) {
 
 tc_result tc_bc5_compress_rg8(const uint8_t *rg, uint32_t width,
                               uint32_t height, size_t stride,
-                              const tc_bc5_options *opt, uint8_t *out_bc5,
+                              const tc_bc5_options *opt, uint8_t *__counted_by_or_null(out_size) out_bc5,
                               size_t out_size) {
-    uint32_t bx, by, x, y, xx, yy;
+    size_t bx, by, x, y, xx, yy;
     uint8_t block[16][2];
     size_t need, off = 0;
     int snorm = opt ? opt->snorm : 0;
 
     if (!rg || !out_bc5 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 2u) return TC_ERROR_INVALID_ARGUMENT;
+    size_t image_size = tc_image_span(width, height, stride, 2u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc5_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    const uint8_t *pixels = tc_input_span(rg, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -146,7 +149,7 @@ tc_result tc_bc5_compress_rg8(const uint8_t *rg, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rg + (size_t)y * stride + (size_t)x * 2u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 2u;
                     block[yy * 4u + xx][0] = src[0];
                     block[yy * 4u + xx][1] = src[1];
                 }
@@ -162,17 +165,19 @@ tc_result tc_bc5_compress_rg8(const uint8_t *rg, uint32_t width,
 
 tc_result tc_bc5_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride,
-                                const tc_bc5_options *opt, uint8_t *out_bc5,
+                                const tc_bc5_options *opt, uint8_t *__counted_by_or_null(out_size) out_bc5,
                                 size_t out_size) {
-    uint32_t bx, by, x, y, xx, yy;
+    size_t bx, by, x, y, xx, yy;
     uint8_t block[16][2];
     size_t need, off = 0;
     int snorm = opt ? opt->snorm : 0;
 
     if (!rgba || !out_bc5 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc5_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    const uint8_t *pixels = tc_input_span(rgba, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -183,7 +188,7 @@ tc_result tc_bc5_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rgba + (size_t)y * stride + (size_t)x * 4u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 4u;
                     block[yy * 4u + xx][0] = src[0];
                     block[yy * 4u + xx][1] = src[1];
                 }
@@ -248,13 +253,15 @@ void tc_decode_bc4_block_snorm(const uint8_t in[8], int8_t v[16]) {
 
 tc_result tc_bc5_decompress_rgba8(const uint8_t *bc5, uint32_t width,
                                   uint32_t height, int snorm, size_t stride,
-                                  uint8_t *out_rgba, size_t out_size) {
-    uint32_t bxc, bx, by, xx, yy;
+                                  uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
+    size_t bxc, bx, by, xx, yy;
     if (!bc5 || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
-    if (out_size < (size_t)(height - 1u) * stride + (size_t)width * 4u)
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    size_t compressed_size = tc_bc5_compressed_size(width, height);
+    if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    bxc = (width + 3u) / 4u;
+    const uint8_t *blocks = tc_input_span(bc5, compressed_size);
+    bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint8_t r[16], g[16];
@@ -262,8 +269,8 @@ tc_result tc_bc5_decompress_rgba8(const uint8_t *bc5, uint32_t width,
             if (snorm) {
                 int8_t sr[16], sg[16];
                 uint32_t t;
-                tc_decode_bc4_block_snorm(bc5 + bi, sr);
-                tc_decode_bc4_block_snorm(bc5 + bi + 8u, sg);
+                tc_decode_bc4_block_snorm(blocks + bi, sr);
+                tc_decode_bc4_block_snorm(blocks + bi + 8u, sg);
                 /* Re-expressed as UNORM8 on the way out, so the public decoder
                  * hands back the same convention the encoder took in. */
                 for (t = 0; t < 16u; ++t) {
@@ -271,8 +278,8 @@ tc_result tc_bc5_decompress_rgba8(const uint8_t *bc5, uint32_t width,
                     g[t] = tc_snorm8_to_unorm8(sg[t]);
                 }
             } else {
-                tc_decode_bc4_block(bc5 + bi, r);
-                tc_decode_bc4_block(bc5 + bi + 8u, g);
+                tc_decode_bc4_block(blocks + bi, r);
+                tc_decode_bc4_block(blocks + bi + 8u, g);
             }
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {

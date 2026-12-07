@@ -16,7 +16,7 @@ static int failed, passed;
 #define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failed; return; } } while (0)
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failed; } else ++passed; } while (0)
 
-typedef struct stats { size_t live, peak, calls, fail_at, wrong; volatile long lock; } stats;
+typedef struct stats { size_t live, peak, calls, fail_at, wrong; exr_atomic_long lock; } stats;
 static void stats_lock(stats *s) { exr_input_lock(&s->lock); }
 static void stats_unlock(stats *s) { exr_input_unlock(&s->lock); }
 typedef union allocation { max_align_t align; struct { stats *owner; size_t size; } v; } allocation;
@@ -343,7 +343,7 @@ static void allocator_and_geometry(void) {
     int round, c;
     REQUIRE(fixture(&img, 1, 16, 35, 0, 0, 0) == EXR_SUCCESS);
     REQUIRE(exr_save_to_memory(&data, &size, NULL, &img, EXR_COMPRESSION_PIZ) == EXR_SUCCESS);
-    REQUIRE(exr_context_create(&ac, &ctx) == EXR_SUCCESS);
+    REQUIRE((ctx = exr_context_create(&ac, NULL)) != NULL);
     exr_set_num_threads(1);
     for (round = 0; round < 2; ++round) {
         REQUIRE(exr_load_from_memory_ctx(ctx, data, size, &ao, &back) == EXR_SUCCESS);
@@ -448,7 +448,7 @@ static void large_offsets_and_bounds(void) {
     src.total = src.tail + size - src.chunk_offset; src.blocking = 1;
     exr_wr_u64(data + table, src.tail);
     ds.user = &src; ds.read = source_read; ds.total_size = src.total;
-    REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+    REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
     REQUIRE(exr_context_set_max_file_bytes(ctx, 0) == EXR_SUCCESS);
     REQUIRE(exr_reader_open_source_ctx(ctx, &ds, &a, &r) == EXR_SUCCESS);
     CHECK(st.peak < 32768);
@@ -638,7 +638,7 @@ static void writer_limits_and_names(void) {
     memcpy(img.parts[1].header.name, "part0", 6);
     CHECK(exr_save_to_memory(&data, &size, NULL, &img, EXR_COMPRESSION_NONE) == EXR_ERROR_INVALID_ARGUMENT && !data && !size);
     img.parts[1].header.name[0] = 0;
-    REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+    REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
     REQUIRE(exr_save_to_memory_ctx(ctx, &data, &good_size, NULL, &img, EXR_COMPRESSION_NONE) == EXR_SUCCESS);
     free(data); data = NULL;
     REQUIRE(exr_context_set_max_file_bytes(ctx, good_size - 1) == EXR_SUCCESS);
@@ -687,7 +687,7 @@ static void metadata_and_large_chunk(void) {
     metadata = r->metadata_end; exr_reader_close(r); r = NULL;
     src.bytes = (const uint8_t *)data; src.size = size; src.total = size; src.blocking = 1;
     ds.user = &src; ds.read = source_read; ds.total_size = size;
-    REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+    REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
     REQUIRE(exr_context_set_max_header_bytes(ctx, metadata) == EXR_SUCCESS);
     REQUIRE(exr_reader_open_source_ctx(ctx, &ds, NULL, &r) == EXR_SUCCESS);
     REQUIRE(drive_header(r, &src, 4093) == EXR_SUCCESS);
@@ -734,7 +734,7 @@ static void context_failure_reuse(void) {
         exr_image back = {0};
         exr_result rc;
         cs.fail_at = fail_at;
-        rc = exr_context_create(&ca, &ctx);
+        ctx = exr_context_create(&ca, &rc);
         if (rc == EXR_SUCCESS) {
             rc = exr_load_from_memory_ctx(ctx, data, size, &oa, &back);
             exr_image_free(&back);
@@ -759,7 +759,7 @@ static void encode_limit_matrix(void) {
         REQUIRE(fixture(&img, 1, 7, 35, shape != 0 && shape != 4,
                          shape >= 4, shape == 2 ? EXR_TILE_MIPMAP_LEVELS :
                                      shape == 3 ? EXR_TILE_RIPMAP_LEVELS : EXR_TILE_ONE_LEVEL) == EXR_SUCCESS);
-        REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+        REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
         REQUIRE(exr_save_to_memory_ctx(ctx, &data, &good_size, NULL, &img, comp) == EXR_SUCCESS);
         free(data); data = NULL;
         REQUIRE(exr_context_set_max_file_bytes(ctx, good_size - 1) == EXR_SUCCESS);
@@ -778,7 +778,7 @@ static void encode_limit_matrix(void) {
         exr_const_buffer planes[3];
         int c, y;
         REQUIRE(fixture(&img, 1, 2, 2, 0, 0, 0) == EXR_SUCCESS);
-        REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+        REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
         REQUIRE(exr_writer_create_ctx(ctx, NULL, &w) == EXR_SUCCESS);
         REQUIRE(exr_writer_add_part(w, &img.parts[0].header, NULL) == EXR_SUCCESS);
         REQUIRE(exr_writer_begin_stream(w, &sink, EXR_COMPRESSION_NONE) == EXR_SUCCESS);
@@ -913,7 +913,7 @@ static void sparse_source_shapes(void) {
         for (k = 0; k < n; ++k)
             exr_wr_u64(data + table + (size_t)k * 8, memory->parts[0].offsets[k] + (UINT64_C(5) << 30));
         ds.user = &src; ds.read = source_read; ds.total_size = src.total;
-        REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+        REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
         REQUIRE(exr_context_set_max_file_bytes(ctx, 0) == EXR_SUCCESS);
         REQUIRE(exr_reader_open_source_ctx(ctx, &ds, NULL, &r) == EXR_SUCCESS);
         REQUIRE(drive_header(r, &src, 17) == EXR_SUCCESS);
@@ -1172,7 +1172,7 @@ static void image_budget_regression(void) {
     memset(&out, 0, sizeof(out));
     REQUIRE(fixture(&img, 1, 4, 4, 0, 0, 0) == EXR_SUCCESS);
     REQUIRE(exr_save_to_memory(&data, &size, NULL, &img, EXR_COMPRESSION_NONE) == EXR_SUCCESS);
-    REQUIRE(exr_context_create(NULL, &ctx) == EXR_SUCCESS);
+    REQUIRE((ctx = exr_context_create(NULL, NULL)) != NULL);
     REQUIRE(exr_context_set_max_image_bytes(ctx, 1) == EXR_SUCCESS);
     REQUIRE(exr_reader_open_memory_ctx(ctx, data, size, NULL, &r) == EXR_SUCCESS);
     CHECK(exr_reader_read_part(r, 0, &out) == EXR_ERROR_LIMIT_EXCEEDED);
