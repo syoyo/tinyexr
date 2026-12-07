@@ -185,7 +185,7 @@ static void tc_bc7_ref_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
     uint64_t lo, hi;
     int mode, partition = 0, numPart = 1, numEp, rotation = 0, idxSelBit = 0;
     int ib, ib2, i, j, k;
-    int ep[6][4];
+    int ep[6][4] = {{0}};
     signed char cidx[4][4];
     const int *w, *w2;
 

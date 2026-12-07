@@ -231,7 +231,7 @@ build/exr_jph_block.o build/test-exr_jph_block.o: src/exr_jph_block.h src/exr_jp
 build/exr_jph_decode32.o build/test-exr_jph_decode32.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_readers.h src/exr_jph_entropy_reader.h src/exr_safec_helpers.h
 build/exr_jph_encode.o build/test-exr_jph_encode.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_entropy_writer.h
 build/exr_jph_packet_encode.o build/test-exr_jph_packet_encode.o: src/exr_jph_packet_encode.h src/exr_jph_block.h src/exr_jph_writer.h src/exr_safec_helpers.h
-build/exr_jph_decode32.o build/exr_jph_encode.o: private V3_ARCH += $(JPH_HOST_OPT)
+build/exr_jph_decode32.o build/exr_jph_encode.o: V3_ARCH += $(JPH_HOST_OPT)
 build/exr_jph_workspace.o build/test-exr_jph_workspace.o: src/exr_jph_workspace.h src/exr_jph_plan.h src/exr_safec_helpers.h
 build/exr_jph_wavelet.o build/test-exr_jph_wavelet.o: src/exr_jph_workspace.h src/exr_jph_profile.h src/exr_jph_scalar.h src/exr_safec_helpers.h
 build/exr_jph_pixels.o build/test-exr_jph_pixels.o: src/exr_jph_workspace.h src/exr_jph_scalar.h src/exr_safec_helpers.h
@@ -1410,7 +1410,7 @@ build/texcomp/test-texcomp_math.o: tools/texcomp/src/texcomp_math.c $(TEXCOMP_HD
 build/texcomp/safec: | build/texcomp
 	@mkdir -p $@
 
-build/texcomp/safec/texcomp_math.o: private TEXCOMP_SAFEC_FP = -ffp-contract=off
+build/texcomp/safec/texcomp_math.o: TEXCOMP_SAFEC_FP = -ffp-contract=off
 build/texcomp/safec/%.o: tools/texcomp/src/%.c $(TEXCOMP_HDRS) FORCE | build/texcomp/safec
 	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(TEXCOMP_INC) $(SAFE_CFLAGS) $(TEXCOMP_SAFEC_FP) \
 	  $(TEXCOMP_OPT) -g -c $< -o $@
@@ -2048,7 +2048,7 @@ $(FS_DIR)/.flags: FORCE | $(FS_DIR)
 	   'SAFE_C=$(if $(filter 1,$(FS_SAFEC)),$(FS_SAFECC) $(SAFE_C_FILES_V3))'; } > $@.tmp
 	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@
 
-$(FS_DIR)/exr_math.o: private FS_FLAGS += -ffp-contract=off
+$(FS_DIR)/exr_math.o: FS_FLAGS += -ffp-contract=off
 $(FS_DIR)/exr_math.o: deps/math/exr_math.h deps/math/exr_math_impl.h
 
 $(FS_DIR)/%.o: src/%.c $(FS_HEADERS) $(FS_DIR)/.flags | $(FS_DIR)
@@ -2096,7 +2096,7 @@ safe-c-freestanding-gate:
 
 # Compile the NEON path with strict Safe C and run both HTJ2K round-trips
 # under QEMU. The rest of the library is plain C on this cross build.
-safe-c-jph-arm-smoke: private FS_SAFEC = 1
+safe-c-jph-arm-smoke: FS_SAFEC = 1
 safe-c-jph-arm-smoke:
 	$(MAKE) freestanding-lib CC="$(ARM_CC)" SAFECC="$(ARM_SAFECC)" FS_SAFEC=1 \
 	  SAFE_C_FILES_V3="$(SAFE_C_FILES_JPH)" \
