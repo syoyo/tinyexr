@@ -10,7 +10,7 @@ that runs independently of Lean.
 | --- | --- | --- |
 | [`spec/001-maxsamplesperpixel-deep-required.md`](spec/001-maxsamplesperpixel-deep-required.md) | format specification | `maxSamplesPerPixel` is documented as *required* for deep parts, but OpenEXR never reads it and its own 12 deep sample images omit it (source comment says it is "not actually used anywhere"). |
 | [`openexr/001-exrmultipart-convert-part-types.md`](openexr/001-exrmultipart-convert-part-types.md) | OpenEXR (`exrmultipart`) | `exrmultipart -convert` hard-codes scanline `InputPart`/`OutputPart`, so it cannot convert valid tiled or deep single-part files; it fails with `"Can't build a OutputFile from a type-mismatched part."` |
-| [`openexr/002-htj2k-uint-nlt-type0.md`](openexr/002-htj2k-uint-nlt-type0.md) | OpenEXR (HTJ2K decode) | An explicit NLT type 0 marker turns all 256 samples of a lossless UINT channel into zeros. |
+| [`openexr/002-htj2k-uint-nlt-type0.md`](openexr/002-htj2k-uint-nlt-type0.md) | OpenEXR (HTJ2K decode) | An explicit NLT type 0 marker turns all 256 samples of a lossless UINT channel into zeros; fixed in OpenJPH #421 (unreleased), so OpenEXR needs an OpenJPH bump. |
 
 ## How each was found
 
