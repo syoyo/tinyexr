@@ -133,6 +133,11 @@ Two tiers (mirror the `c11-gate` naming):
   src/exr_thread.c src/exr_tonemap.c src/exr_half.c src/exr_rle.c src/exr_zip.c
   src/exr_zstd.c src/exr_pxr24.c src/exr_source.c src/exr_attr.c
   src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c
+  src/exr_gpu_cuda.c src/exr_vk_vulkan.c src/exr_util_simd_x86.c
+  src/exr_resize.c src/exr_spectral.c src/exr_fpnge.c src/exr_convert.c
+  src/exr_cpu.c src/exr_mip.c src/exr_color.c src/exr_simd_x86.c
+  src/exr_core.c src/exr_source_part.c src/exr_deep.c src/exr_deflate.c
+  src/exr_reader.c src/exr_writer.c
   src/exr_jph_profile.c src/exr_jph_readers.c src/exr_jph_scalar.c
   src/exr_jph_workspace.c src/exr_jph_wavelet.c src/exr_jph_pixels.c
   src/exr_jph_writer.c src/exr_jph_block.c src/exr_jph_decode32.c
@@ -140,7 +145,23 @@ Two tiers (mirror the `c11-gate` naming):
   src/exr_jph.c`
   (v3), `toc_strbuf.c`
   (tocio), and the texcomp math, UNI, BC1/3/5, ETC2, EAC and ETC2 decoder files;
-  grow as files reach level 2/3; `safe-c-report` prints per-file counts).
+  grow as files reach level 2/3; `safe-c-report` prints per-file counts.
+  The counts are a lower bound: Safe C runs its checks in passes, and later
+  passes (`T **` parameters, calls into legacy APIs without an ownership
+  contract) only report once earlier errors are fixed).
+  `-fsafe-c` rejects every `T **` parameter. Where a public API still takes
+  one, keep that function in a small plain-C file outside the ratchet (e.g.
+  `src/exr_gpu_api.c`, `src/exr_vk_api.c` hold the GPU stubs' three `T **`
+  wrappers; `src/exr_resize_api.c`, `src/exr_convert_api.c` and
+  `src/exr_color_api.c` (and `src/exr_deep_api.c` for the two deep
+  encoders' `uint8_t **` outputs, over `exr_deep_encode_*_ob`) forward `exr_resizer_create`,
+  `exr_part_to_rgba_float` / `exr_part_yc_to_rgba_float` and
+  `exr_lut3d_parse_cube` to owning `*_new` cores declared in
+  `exr_internal.h`). Global tables written before threads start live in
+  plain-C files (`src/exr_simd_table.c` defines `exr_simd`). SIMD files keep
+  `target` attributes in legacy-pragma declaration headers
+  (`src/exr_simd_x86_targets.h`, `src/exr_util_x86_targets.h`) and do vector
+  loads/stores through constant-size `memcpy` helpers on counted spans.
   `make safe-c-jph-arm-smoke` cross-builds the strict HTJ2K path and runs it
   under QEMU.
   `texcomp-safe-c-lib` builds a mixed archive with the current texcomp ratchet
@@ -149,7 +170,8 @@ Two tiers (mirror the `c11-gate` naming):
   `SAFE_C_OWNERSHIP=0` -> `-mllvm -safe-c-ownership=false`.
   Vendored deps are `-isystem`; **not-ready headers** use `#pragma clang
   safe_c legacy` (guard `#ifdef __SAFE_C__`; applied to not-yet-ported
-  `include/exr.h`, `src/exr_internal.h`); hard
+  `include/exr.h`, `include/exr_gpu.h`, `include/exr_vk.h`,
+  `src/exr_internal.h`); hard
   spots use `__unsafe { }`. NOTE: `__unsafe` lifts Safe C's ownership/null
   rules but NOT Apple `-fbounds-safety` span checks; pointer arithmetic needs
   `__counted_by`/`__unsafe_indexable`/`__unsafe_forge_*`, and
@@ -173,6 +195,25 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   audited `exr_safec_malloc_u8` (`__unsafe` + `__unsafe_forge_bidi_indexable`,
   `__counted_by(n)`) and `exr_safec_free` (`_Owned`), plus
   `#pragma clang assume_nonnull` for stock-clang nullability.
+- **Legacy struct views:** `src/exr_safec_part.h` holds the audited
+  `exr_sc_*` accessors (channel arrays, part planes, checked arithmetic,
+  default allocator) for ratchet files that read `exr_header` / `exr_part`.
+  `src/exr_core.c` is the trust base for the `void *` allocator and the
+  pointer-array image structs: its allocation/lifetime functions are
+  `__unsafe` with forged spans sized by the allocation they own (it defines
+  `EXR_SC_CORE_TU` before including `exr_safec_part.h`).
+- **All v3 `src/*.c` are in the ratchet** except the plain-C forwarders
+  (`*_api.c`) and `exr_simd_table.c`. `exr_reader.c`'s `T **` open functions
+  and `exr_reader_block_raw` live in `src/exr_reader_api.c` (over
+  `exr_reader_block_raw_range`); `exr_writer.c`'s `exr_save_to_memory(_ctx)`,
+  `exr_writer_create(_ctx)` and `exr_writer_finalize_to_memory` live in
+  `src/exr_writer_api.c` (over `exr_save_to_memory_ob`, `exr_writer_new`,
+  `exr_writer_finalize_ob`). The writer keeps per-part encode state in one
+  `wr_part_state` array (`_Unchecked` fields, sizes alongside) read through
+  `WR_SPAN` views in `__unsafe` helpers; compressed payloads are `wr_blob`s
+  taken from `exr_out_buf`. `exr_deflate.c`'s inflater uses an index-based
+  bit reader: input/output spans are passed to each call and positions are
+  `size_t` indices, never stored borrowed cursors.
 - **`safec.h` vendored** at `src/safec.h` (Safe C annotations; no-op without
   Safe C; see NOTICE, Apache-2.0+LLVM-exception). `#include "safec.h"`.
 - Still green: `c11-gate`, `test-c`, `fuzz-corpus`, `freestanding-gate`,

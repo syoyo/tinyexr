@@ -101,7 +101,56 @@ Both GCC archives and both mixed archives passed the complete-link and smoke
 gates. A static x86-64 binary linked without libc also passed a spectral
 Zstandard round-trip.
 
-## Latest continuation
+## v3 ratchet complete (current state)
+
+Every first-party `src/*.c` that can be strict Safe C is now in
+`SAFE_C_FILES_V3` at 0 findings, including `exr_deflate.c`, `exr_reader.c`
+and `exr_writer.c`. `make safe-c-report` totals 45, all in intentional
+plain-C files kept outside the ratchet: the `T **` forwarders
+(`exr_reader_api.c` 5, `exr_writer_api.c` 4, `exr_deep_api.c` 4,
+`exr_convert_api.c` 4, `exr_resize_api.c` 2, `exr_color_api.c` 2,
+`exr_vk_api.c` 1, `exr_gpu_api.c` 1) and the pre-thread global table
+`exr_simd_table.c` (22).
+
+- **Deflate:** the inflater uses an index-based bit reader. Each call gets the
+  input and output spans, and positions are `size_t` indices, never stored
+  cursors. The encoder writes through `(dst, cap)` spans.
+- **Reader:** the open functions and `exr_reader_block_raw` moved to
+  `exr_reader_api.c` over `exr_reader_block_raw_range`. Pixel scatters use
+  `exr_flat_plane_bytes` (exr_core.c) to size the plane views.
+- **Writer:** the public `exr_save_to_memory(_ctx)`, `exr_writer_create(_ctx)`
+  and `exr_writer_finalize_to_memory` live in `exr_writer_api.c`. They forward
+  to `exr_save_to_memory_ob`, `exr_writer_new` and `exr_writer_finalize_ob`.
+  Per-part state is one `wr_part_state` array. Payloads are `wr_blob`s taken
+  from `exr_out_buf`. Image plane tables are passed as `const wr_planes *`.
+- New rules learned:
+  - Parameters, returns **and `_Unchecked` pointers** are nonnull by default
+    at run time. Loading a NULL `_Unchecked` field panics, so write
+    `T *_Unchecked _Nullable`. Helpers that may see NULL need `_Nullable` and
+    `__counted_by_or_null`.
+  - `_Unchecked` does not apply to a pointer-to-pointer field. Store the
+    pointer as `const void *_Unchecked` and forge it back to the pointer type
+    where it is used.
+  - Safe C treats a struct holding an `_Unchecked` pointer as owning, so pass
+    it by pointer, not by value.
+  - Inside `__unsafe` helpers,
+    `__unsafe_forge_bidi_indexable(T *, p, n * sizeof(T))` (the writer's
+    `WR_SPAN` / `WR_ALLOC`) gives local views of allocations whose size the
+    caller tracks.
+
+Gates passed on the final tree: `safe-c-check`, `c11-gate`, `lib`, `test-c`
+(339/0, 9144/0), `freestanding-gate`, `safe-c-freestanding-gate`,
+`safe-c-clang-gate`, `libm-free-gate`, `fuzz-corpus`, `codec-diff`,
+`lean-diff` (126 files, 0 disagreements), and the Safe C runtime build of
+both unit suites (339/0, 9144/0).
+
+Remaining optional work:
+- A v3 `safe-c-lib` archive (§5f).
+- Grow the tocio and texcomp ratchets.
+- A `make bench` comparison of the index-based inflater against the old one,
+  which has not been run.
+
+## Earlier continuation
 
 The strict ratchet now checks the configured v3 feature flags. Enabled libdeflate,
 ZIP, Zstandard, PXR24, input sources, and channel-list parsing are at zero in

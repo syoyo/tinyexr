@@ -24,44 +24,85 @@
 #define EXR_TARGET(x)
 #endif
 
-EXR_TARGET("sse4.1")
-void exr_u8_to_f32_sse41(float *dst, const uint8_t *src, size_t n, float scale) {
+#include "exr_util_x86_targets.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#define UTIL_VECTOR_COPY __builtin_memcpy
+#else
+#define UTIL_VECTOR_COPY memcpy
+#endif
+
+/* Unaligned vector loads/stores as constant-size byte copies (lowered to
+ * movups/movq) so each access keeps its source/destination span. */
+static inline __m128 util_load_f32x4(const float *__counted_by(4) p) {
+    __m128 v;
+    UTIL_VECTOR_COPY(&v, p, 16);
+    return v;
+}
+static inline void util_store_f32x4(float *__counted_by(4) p, __m128 v) {
+    UTIL_VECTOR_COPY(p, &v, 16);
+}
+static inline __m256 util_load_f32x8(const float *__counted_by(8) p) {
+    __m256 v;
+    UTIL_VECTOR_COPY(&v, p, 32);
+    return v;
+}
+static inline void util_store_f32x8(float *__counted_by(8) p, __m256 v) {
+    UTIL_VECTOR_COPY(p, &v, 32);
+}
+static inline __m128i util_load_u16x4(const uint16_t *__counted_by(4) p) {
+    __m128i v = _mm_setzero_si128();
+    UTIL_VECTOR_COPY(&v, p, 8);
+    return v;
+}
+static inline void util_store_u16x4(uint16_t *__counted_by(4) p, __m128i v) {
+    UTIL_VECTOR_COPY(p, &v, 8);
+}
+
+void exr_u8_to_f32_sse41(float *__counted_by(n) dst,
+                         const uint8_t *__counted_by(n) src, size_t n,
+                         float scale) {
     __m128 s = _mm_set1_ps(scale);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        __m128i b = _mm_cvtsi32_si128((int)(*(const uint32_t *)(src + i)));
+        uint32_t word;
+        __m128i b;
+        UTIL_VECTOR_COPY(&word, src + i, 4);
+        b = _mm_cvtsi32_si128((int)word);
         __m128i w = _mm_cvtepu8_epi32(b);
-        _mm_storeu_ps(dst + i, _mm_mul_ps(_mm_cvtepi32_ps(w), s));
+        util_store_f32x4(dst + i, _mm_mul_ps(_mm_cvtepi32_ps(w), s));
     }
     for (; i < n; ++i) dst[i] = (float)src[i] * scale;
 }
 
-EXR_TARGET("sse4.1")
-void exr_u16_to_f32_sse41(float *dst, const uint16_t *src, size_t n,
+void exr_u16_to_f32_sse41(float *__counted_by(n) dst,
+                          const uint16_t *__counted_by(n) src, size_t n,
                           float scale) {
     __m128 s = _mm_set1_ps(scale);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        __m128i h = _mm_loadl_epi64((const __m128i *)(src + i));
+        __m128i h = util_load_u16x4(src + i);
         __m128i w = _mm_cvtepu16_epi32(h);
-        _mm_storeu_ps(dst + i, _mm_mul_ps(_mm_cvtepi32_ps(w), s));
+        util_store_f32x4(dst + i, _mm_mul_ps(_mm_cvtepi32_ps(w), s));
     }
     for (; i < n; ++i) dst[i] = (float)src[i] * scale;
 }
 
-EXR_TARGET("sse4.1")
-void exr_f32_to_u8_sse41(uint8_t *dst, const float *src, size_t n, float scale) {
+void exr_f32_to_u8_sse41(uint8_t *__counted_by(n) dst,
+                         const float *__counted_by(n) src, size_t n,
+                         float scale) {
     __m128 s = _mm_set1_ps(scale);
     __m128 lo = _mm_setzero_ps(), hi = _mm_set1_ps(255.0f);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        __m128 v = _mm_mul_ps(_mm_loadu_ps(src + i), s);
+        __m128 v = _mm_mul_ps(util_load_f32x4(src + i), s);
         v = _mm_min_ps(_mm_max_ps(v, lo), hi); /* max(NaN,0)->0 */
         {
             __m128i u = _mm_cvtps_epi32(v);          /* round to even */
             u = _mm_packus_epi32(u, u);              /* i32 -> u16 */
             u = _mm_packus_epi16(u, u);              /* u16 -> u8 */
-            *(uint32_t *)(dst + i) = (uint32_t)_mm_cvtsi128_si32(u);
+            uint32_t word = (uint32_t)_mm_cvtsi128_si32(u);
+            UTIL_VECTOR_COPY(dst + i, &word, 4);
         }
     }
     for (; i < n; ++i) {
@@ -73,19 +114,19 @@ void exr_f32_to_u8_sse41(uint8_t *dst, const float *src, size_t n, float scale) 
     }
 }
 
-EXR_TARGET("sse4.1")
-void exr_f32_to_u16_sse41(uint16_t *dst, const float *src, size_t n,
+void exr_f32_to_u16_sse41(uint16_t *__counted_by(n) dst,
+                          const float *__counted_by(n) src, size_t n,
                           float scale) {
     __m128 s = _mm_set1_ps(scale);
     __m128 lo = _mm_setzero_ps(), hi = _mm_set1_ps(65535.0f);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        __m128 v = _mm_mul_ps(_mm_loadu_ps(src + i), s);
+        __m128 v = _mm_mul_ps(util_load_f32x4(src + i), s);
         v = _mm_min_ps(_mm_max_ps(v, lo), hi);
         {
             __m128i u = _mm_cvtps_epi32(v);
             u = _mm_packus_epi32(u, u); /* i32 -> u16 (unsigned saturate) */
-            _mm_storel_epi64((__m128i *)(dst + i), u);
+            util_store_u16x4(dst + i, u);
         }
     }
     for (; i < n; ++i) {
@@ -98,14 +139,14 @@ void exr_f32_to_u16_sse41(uint16_t *dst, const float *src, size_t n,
 }
 
 /* acc += w * x  (8-wide; mul+add, no FMA, to track the scalar reference). */
-EXR_TARGET("avx2")
-void exr_axpy_avx2(float *acc, const float *x, float w, size_t n) {
+void exr_axpy_avx2(float *__counted_by(n) acc, const float *__counted_by(n) x,
+                   float w, size_t n) {
     __m256 wv = _mm256_set1_ps(w);
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
-        __m256 a = _mm256_loadu_ps(acc + i);
-        __m256 p = _mm256_mul_ps(_mm256_loadu_ps(x + i), wv);
-        _mm256_storeu_ps(acc + i, _mm256_add_ps(a, p));
+        __m256 a = util_load_f32x8(acc + i);
+        __m256 p = _mm256_mul_ps(util_load_f32x8(x + i), wv);
+        util_store_f32x8(acc + i, _mm256_add_ps(a, p));
     }
     for (; i < n; ++i) acc[i] += x[i] * w;
 }
@@ -113,12 +154,12 @@ void exr_axpy_avx2(float *acc, const float *x, float w, size_t n) {
 /* Interleaved 3x3 apply: out.rgb = M * in.rgb; 4th channel (alpha) passes
  * through. Processes one pixel per iteration but keeps the channel math in
  * vector lanes; the dominant win is for ch==3/4 over large images. */
-EXR_TARGET("avx2")
-void exr_mat3_avx2(float *dst, const float *src, size_t px, int ch,
-                   const float *m) {
+void exr_mat3_avx2(float *__counted_by(px * (size_t)ch) dst,
+                   const float *__counted_by(px * (size_t)ch) src, size_t px,
+                   int ch, const float *__counted_by(9) m) {
     size_t i;
-    if (ch < 3) { /* nothing cross-channel to do */
-        exr_mat3_scalar(dst, src, px, ch, m);
+    if (ch < 3) { /* nothing cross-channel to do: same as exr_mat3_scalar */
+        if (dst != src) memmove(dst, src, px * (size_t)ch * sizeof(float));
         return;
     }
     for (i = 0; i < px; ++i) {

@@ -18,12 +18,20 @@
  */
 
 #include "exr_gpu.h"
+#include "safec.h"
 
 #ifndef EXR_USE_CUDA
 /* ===========================================================================
  * Stub backend: compiled when CUDA support is OFF. No external dependencies,
  * strict C11, links nothing extra. Every entry reports "unsupported".
  * ========================================================================= */
+
+/* exr_gpu_context_create, exr_gpu_save_to_memory and exr_gpu_part_to_rgba_float
+ * take T ** out-parameters, which strict Safe C rejects; their stubs live
+ * in src/exr_gpu_api.c (plain C11). */
+/* Audited: the __unsafe stubs below only forward their arguments to the
+ * matching exr.h CPU function, which is not yet ported (no ownership
+ * contract). They free nothing and keep no pointer. */
 
 int exr_gpu_available(void) { return 0; }
 int exr_gpu_device_count(void) { return 0; }
@@ -32,37 +40,23 @@ exr_result exr_gpu_device_name(int device, char *buf, size_t buf_size) {
     if (buf && buf_size) buf[0] = '\0';
     return EXR_ERROR_UNSUPPORTED;
 }
-exr_result exr_gpu_context_create(const exr_allocator *alloc,
-                                  const exr_gpu_options *opts,
-                                  exr_gpu_context **out) {
-    (void)alloc;
-    (void)opts;
-    if (out) *out = NULL;
-    return EXR_ERROR_UNSUPPORTED;
-}
 void exr_gpu_context_destroy(exr_gpu_context *ctx) { (void)ctx; }
 
-exr_result exr_gpu_load_from_file(exr_gpu_context *ctx, const char *path,
+__unsafe exr_result exr_gpu_load_from_file(exr_gpu_context *ctx, const char *path,
                                   const exr_allocator *alloc, exr_image *out) {
     (void)ctx;
     return exr_load_from_file(path, alloc, out);
 }
-exr_result exr_gpu_load_from_memory(exr_gpu_context *ctx, const void *data,
+__unsafe exr_result exr_gpu_load_from_memory(exr_gpu_context *ctx, const void *data,
                                     size_t size, const exr_allocator *alloc,
                                     exr_image *out) {
     (void)ctx;
     return exr_load_from_memory(data, size, alloc, out);
 }
-exr_result exr_gpu_save_to_file(exr_gpu_context *ctx, const char *path,
+__unsafe exr_result exr_gpu_save_to_file(exr_gpu_context *ctx, const char *path,
                                 const exr_image *img, exr_compression comp) {
     (void)ctx;
     return exr_save_to_file(path, img, comp);
-}
-exr_result exr_gpu_save_to_memory(exr_gpu_context *ctx, void **out_data,
-                                  size_t *out_size, const exr_allocator *alloc,
-                                  const exr_image *img, exr_compression comp) {
-    (void)ctx;
-    return exr_save_to_memory(out_data, out_size, alloc, img, comp);
 }
 
 exr_result exr_gpu_jph_decode_plan(exr_gpu_context *ctx,
@@ -89,56 +83,50 @@ exr_result exr_gpu_jph_encode_plan(exr_gpu_context *ctx,
     return EXR_ERROR_UNSUPPORTED;
 }
 
-exr_result exr_gpu_resize_float(exr_gpu_context *ctx, const float *src, int sw,
+__unsafe exr_result exr_gpu_resize_float(exr_gpu_context *ctx, const float *src, int sw,
                                 int sh, size_t ss, float *dst, int dw, int dh,
                                 size_t ds, int ch, exr_resize_filter f,
                                 exr_edge_mode e, int ac) {
     (void)ctx;
     return exr_resize_float(NULL, src, sw, sh, ss, dst, dw, dh, ds, ch, f, e, ac);
 }
-exr_result exr_gpu_convert_pixels(exr_gpu_context *ctx, void *dst,
+__unsafe exr_result exr_gpu_convert_pixels(exr_gpu_context *ctx, void *dst,
                                   exr_pixel_type dt, const void *src,
                                   exr_pixel_type st, size_t n,
                                   exr_convert_mode m) {
     (void)ctx;
     return exr_convert_pixels(dst, dt, src, st, n, m);
 }
-exr_result exr_gpu_color_apply_matrix(exr_gpu_context *ctx, float *dst,
+__unsafe exr_result exr_gpu_color_apply_matrix(exr_gpu_context *ctx, float *dst,
                                       const float *src, size_t n, int ch,
                                       const float m[9]) {
     (void)ctx;
     return exr_color_apply_matrix(dst, src, n, ch, m);
 }
-exr_result exr_gpu_tonemap_float(exr_gpu_context *ctx, float *dst,
+__unsafe exr_result exr_gpu_tonemap_float(exr_gpu_context *ctx, float *dst,
                                  const float *src, size_t n, int ch,
                                  exr_tonemap_op op,
                                  const exr_tonemap_params *p) {
     (void)ctx;
     return exr_tonemap_float(dst, src, n, ch, op, p);
 }
-exr_result exr_gpu_encode_transfer(exr_gpu_context *ctx, float *dst,
+__unsafe exr_result exr_gpu_encode_transfer(exr_gpu_context *ctx, float *dst,
                                    const float *src, size_t n, exr_transfer tf) {
     (void)ctx;
     return exr_encode_transfer(dst, src, n, tf);
 }
-exr_result exr_gpu_decode_transfer(exr_gpu_context *ctx, float *dst,
+__unsafe exr_result exr_gpu_decode_transfer(exr_gpu_context *ctx, float *dst,
                                    const float *src, size_t n, exr_transfer tf) {
     (void)ctx;
     return exr_decode_transfer(dst, src, n, tf);
 }
-exr_result exr_gpu_lut3d_apply(exr_gpu_context *ctx, float *dst, const float *src,
+__unsafe exr_result exr_gpu_lut3d_apply(exr_gpu_context *ctx, float *dst, const float *src,
                                size_t n, int ch, const exr_lut3d *lut,
                                exr_lut_interp interp) {
     (void)ctx;
     return exr_lut3d_apply(dst, src, n, ch, lut, interp);
 }
-exr_result exr_gpu_part_to_rgba_float(exr_gpu_context *ctx, const exr_allocator *a,
-                                      const exr_part *part, float **out, int *ow,
-                                      int *oh, int *oc) {
-    (void)ctx;
-    return exr_part_to_rgba_float(a, part, out, ow, oh, oc);
-}
-exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_allocator *a,
+__unsafe exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_allocator *a,
                                       const float *rgba, int w, int h, int ch,
                                       exr_pixel_type dt, exr_part *out) {
     (void)ctx;

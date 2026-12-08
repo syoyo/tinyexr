@@ -898,7 +898,11 @@ exr_result exr_resizer_push_row(exr_resizer *r, int src_y, const void *src_row);
  * index. Returns EXR_WOULD_BLOCK if more source rows must be pushed first, or
  * EXR_SUCCESS with *out_dst_y == dst_h once finished. */
 exr_result exr_resizer_pull_row(exr_resizer *r, int *out_dst_y, void *dst_row);
+#ifdef __SAFE_C__
+void exr_resizer_destroy(exr_resizer *_Owned _Nullable r);
+#else
 void exr_resizer_destroy(exr_resizer *r);
+#endif
 
 /* ---- Tonemapping (linear-light float RGB -> display-referred) ------------- */
 

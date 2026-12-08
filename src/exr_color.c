@@ -11,7 +11,10 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "safec.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 /* ============================================================================
  * Hand-rolled transcendentals live in src/exr_math.c now (frozen fast tier,
@@ -24,8 +27,9 @@ static float util_expf(float x) { return exr_util_exp2f(x * 1.4426950408889634f)
 /* ============================================================================
  * 3x3 matrix apply (scalar reference for the dispatched mat3 kernel)
  * ========================================================================== */
-void exr_mat3_scalar(float *dst, const float *src, size_t px, int ch,
-                     const float *m) {
+void exr_mat3_scalar(float *__counted_by(px * (size_t)ch) dst,
+                     const float *__counted_by(px * (size_t)ch) src, size_t px,
+                     int ch, const float *__counted_by(9) m) {
     size_t i;
     if (ch < 3) {
         if (dst != src) memmove(dst, src, px * (size_t)ch * sizeof(float));
@@ -42,13 +46,23 @@ void exr_mat3_scalar(float *dst, const float *src, size_t px, int ch,
     }
 }
 
-exr_result exr_color_apply_matrix(float *dst, const float *src,
+/* exr_simd is written once by exr_simd_init (exr_once) before any use. */
+__unsafe static void color_mat3(float *__counted_by(px * (size_t)ch) dst,
+                                const float *__counted_by(px * (size_t)ch) src,
+                                size_t px, int ch, const float *__counted_by(9) m) {
+    exr_simd.mat3(dst, src, px, ch, m);
+}
+
+/* __counted_by on the definition (not annotated on the public header): the
+ * caller passes pixel_count*channels floats in src and dst. */
+exr_result exr_color_apply_matrix(float *_Nullable __counted_by_or_null(pixel_count * (size_t)channels) dst,
+                                  const float *_Nullable __counted_by_or_null(pixel_count * (size_t)channels) src,
                                   size_t pixel_count, int channels,
-                                  const float m[9]) {
+                                  const float m[_Nullable 9]) {
     if (!dst || !src || !m || channels < 1 || channels > 4)
         return EXR_ERROR_INVALID_ARGUMENT;
     exr_simd_init();
-    exr_simd.mat3(dst, src, pixel_count, channels, m);
+    color_mat3(dst, src, pixel_count, channels, m);
     return EXR_SUCCESS;
 }
 
@@ -112,7 +126,8 @@ static const float g_bradford_inv[9] = {
     0.4323053f, 0.5183603f, 0.0492912f,
     -0.0085287f, 0.0400428f, 0.9684867f};
 
-static void mat3_mul(const float *a, const float *b, float *out) {
+static void mat3_mul(const float *__counted_by(9) a, const float *__counted_by(9) b,
+                     float *__counted_by(9) out) {
     int r, c, k;
     float tmp[9];
     for (r = 0; r < 3; ++r)
@@ -123,14 +138,16 @@ static void mat3_mul(const float *a, const float *b, float *out) {
         }
     memcpy(out, tmp, sizeof(tmp));
 }
-static void mat3_vec(const float *m, const float *v, float *out) {
+static void mat3_vec(const float *__counted_by(9) m, const float *__counted_by(3) v,
+                     float *__counted_by(3) out) {
     out[0] = m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
     out[1] = m[3] * v[0] + m[4] * v[1] + m[5] * v[2];
     out[2] = m[6] * v[0] + m[7] * v[1] + m[8] * v[2];
 }
 
 /* Bradford adaptation matrix from white wf to white wt (both XYZ). */
-static void adaptation(const float *wf, const float *wt, float *out) {
+static void adaptation(const float *__counted_by(3) wf, const float *__counted_by(3) wt,
+                       float *__counted_by(9) out) {
     float cs[3], cd[3], d[9], tmp[9];
     int i;
     mat3_vec(g_bradford, wf, cs);
@@ -142,7 +159,7 @@ static void adaptation(const float *wf, const float *wt, float *out) {
 }
 
 exr_result exr_color_matrix(exr_colorspace from, exr_colorspace to,
-                            float m[9]) {
+                            float m[_Nullable 9]) {
     float adapt[9], tmp[9];
     if (!m || (int)from < 0 || (int)from > 4 || (int)to < 0 || (int)to > 4)
         return EXR_ERROR_INVALID_ARGUMENT;
@@ -168,8 +185,8 @@ exr_result exr_color_matrix(exr_colorspace from, exr_colorspace to,
 /* Rec.709 / sRGB luminance weights (used when no chromaticities are present). */
 static const float g_yw_rec709[3] = {0.2126f, 0.7152f, 0.0722f};
 
-exr_result exr_luminance_weights(const float chroma[8], int present,
-                                 float yw[3]) {
+exr_result exr_luminance_weights(const float chroma[_Nullable 8], int present,
+                                 float yw[_Nullable 3]) {
     /* Port of OpenEXR ImfChromaticities computeYw(): the Y (luminance) row of
      * the chromaticity-derived RGB->XYZ matrix (with Y(white)=1), normalised so
      * the three weights sum to 1. Falls back to Rec.709 when chromaticities are
@@ -275,8 +292,9 @@ static float eotf_one(float V, exr_transfer tf) {
     }
 }
 
-exr_result exr_encode_transfer(float *dst, const float *src, size_t count,
-                               exr_transfer tf) {
+exr_result exr_encode_transfer(float *_Nullable __counted_by_or_null(count) dst,
+                               const float *_Nullable __counted_by_or_null(count) src,
+                               size_t count, exr_transfer tf) {
     size_t i;
     if (!dst || !src) return EXR_ERROR_INVALID_ARGUMENT;
     if (tf == EXR_TF_LINEAR) {
@@ -287,8 +305,9 @@ exr_result exr_encode_transfer(float *dst, const float *src, size_t count,
     return EXR_SUCCESS;
 }
 
-exr_result exr_decode_transfer(float *dst, const float *src, size_t count,
-                               exr_transfer tf) {
+exr_result exr_decode_transfer(float *_Nullable __counted_by_or_null(count) dst,
+                               const float *_Nullable __counted_by_or_null(count) src,
+                               size_t count, exr_transfer tf) {
     size_t i;
     if (!dst || !src) return EXR_ERROR_INVALID_ARGUMENT;
     if (tf == EXR_TF_LINEAR) {
@@ -304,26 +323,35 @@ exr_result exr_decode_transfer(float *dst, const float *src, size_t count,
  * ========================================================================== */
 static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 
-static void lut_index(const exr_lut3d *lut, int ir, int ig, int ib,
-                      const float **rgb) {
-    size_t idx = (((size_t)ib * lut->size + ig) * lut->size + ir) * 3;
-    *rgb = lut->data + idx;
+/* lut->data holds size^3 RGB triples (documented exr_lut3d contract). */
+__unsafe static const float *__counted_by(n) lut_data(const exr_lut3d *lut, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const float *, lut->data, n * sizeof(float)); }
+}
+__unsafe static int lut_has_data(const exr_lut3d *lut) { return lut->data != NULL; }
+
+/* Offset of the RGB triple at lattice point (ir, ig, ib). */
+static size_t lut_index(int n, int ir, int ig, int ib) {
+    return (((size_t)ib * (size_t)n + (size_t)ig) * (size_t)n + (size_t)ir) * 3;
 }
 
-exr_result exr_lut3d_apply(float *dst, const float *src, size_t pixel_count,
-                           int channels, const exr_lut3d *lut,
-                           exr_lut_interp interp) {
-    size_t i;
+exr_result exr_lut3d_apply(float *_Nullable __counted_by_or_null(pixel_count * (size_t)channels) dst,
+                           const float *_Nullable __counted_by_or_null(pixel_count * (size_t)channels) src,
+                           size_t pixel_count, int channels,
+                           const exr_lut3d *_Nullable lut, exr_lut_interp interp) {
+    size_t i, n3;
     int N;
-    if (!dst || !src || !lut || !lut->data || channels < 3 || channels > 4)
+    if (!dst || !src || !lut || !lut_has_data(lut) || channels < 3 || channels > 4)
         return EXR_ERROR_INVALID_ARGUMENT;
     N = lut->size;
     if (N < 2) return EXR_ERROR_INVALID_ARGUMENT;
+    n3 = (size_t)N * (size_t)N * (size_t)N * 3;
+    const float *data = lut_data(lut, n3);
 
     for (i = 0; i < pixel_count; ++i) {
         const float *s = src + i * (size_t)channels;
         float *d = dst + i * (size_t)channels;
-        float p[3], f[3];
+        float f[3];
         int ic[3], c;
         for (c = 0; c < 3; ++c) {
             float lo = lut->domain_min[c], hi = lut->domain_max[c];
@@ -335,23 +363,19 @@ exr_result exr_lut3d_apply(float *dst, const float *src, size_t pixel_count,
             ic[c] = (int)g;
             if (ic[c] >= N - 1) ic[c] = N - 2;
             f[c] = g - (float)ic[c];
-            p[c] = g;
         }
-        (void)p;
         if (interp == EXR_LUT_TETRAHEDRAL) {
             /* 6-case barycentric over the cube cell. */
-            const float *c000, *c111;
             float fr = f[0], fg = f[1], fb = f[2], out[3];
             int ir = ic[0], ig = ic[1], ib = ic[2], k;
-            const float *p100, *p010, *p001, *p110, *p101, *p011;
-            lut_index(lut, ir, ig, ib, &c000);
-            lut_index(lut, ir + 1, ig + 1, ib + 1, &c111);
-            lut_index(lut, ir + 1, ig, ib, &p100);
-            lut_index(lut, ir, ig + 1, ib, &p010);
-            lut_index(lut, ir, ig, ib + 1, &p001);
-            lut_index(lut, ir + 1, ig + 1, ib, &p110);
-            lut_index(lut, ir + 1, ig, ib + 1, &p101);
-            lut_index(lut, ir, ig + 1, ib + 1, &p011);
+            const float *c000 = data + lut_index(N, ir, ig, ib);
+            const float *c111 = data + lut_index(N, ir + 1, ig + 1, ib + 1);
+            const float *p100 = data + lut_index(N, ir + 1, ig, ib);
+            const float *p010 = data + lut_index(N, ir, ig + 1, ib);
+            const float *p001 = data + lut_index(N, ir, ig, ib + 1);
+            const float *p110 = data + lut_index(N, ir + 1, ig + 1, ib);
+            const float *p101 = data + lut_index(N, ir + 1, ig, ib + 1);
+            const float *p011 = data + lut_index(N, ir, ig + 1, ib + 1);
             for (k = 0; k < 3; ++k) {
                 float v;
                 if (fr >= fg && fg >= fb)
@@ -376,22 +400,22 @@ exr_result exr_lut3d_apply(float *dst, const float *src, size_t pixel_count,
             }
             d[0] = out[0]; d[1] = out[1]; d[2] = out[2];
         } else { /* trilinear */
-            const float *c[8];
+            size_t o[8];
             float c00[3], c01[3], c10[3], c11[3], c0[3], c1[3];
             int k;
-            lut_index(lut, ic[0], ic[1], ic[2], &c[0]);
-            lut_index(lut, ic[0] + 1, ic[1], ic[2], &c[1]);
-            lut_index(lut, ic[0], ic[1] + 1, ic[2], &c[2]);
-            lut_index(lut, ic[0] + 1, ic[1] + 1, ic[2], &c[3]);
-            lut_index(lut, ic[0], ic[1], ic[2] + 1, &c[4]);
-            lut_index(lut, ic[0] + 1, ic[1], ic[2] + 1, &c[5]);
-            lut_index(lut, ic[0], ic[1] + 1, ic[2] + 1, &c[6]);
-            lut_index(lut, ic[0] + 1, ic[1] + 1, ic[2] + 1, &c[7]);
+            o[0] = lut_index(N, ic[0], ic[1], ic[2]);
+            o[1] = lut_index(N, ic[0] + 1, ic[1], ic[2]);
+            o[2] = lut_index(N, ic[0], ic[1] + 1, ic[2]);
+            o[3] = lut_index(N, ic[0] + 1, ic[1] + 1, ic[2]);
+            o[4] = lut_index(N, ic[0], ic[1], ic[2] + 1);
+            o[5] = lut_index(N, ic[0] + 1, ic[1], ic[2] + 1);
+            o[6] = lut_index(N, ic[0], ic[1] + 1, ic[2] + 1);
+            o[7] = lut_index(N, ic[0] + 1, ic[1] + 1, ic[2] + 1);
             for (k = 0; k < 3; ++k) {
-                c00[k] = lerp(c[0][k], c[1][k], f[0]);
-                c01[k] = lerp(c[4][k], c[5][k], f[0]);
-                c10[k] = lerp(c[2][k], c[3][k], f[0]);
-                c11[k] = lerp(c[6][k], c[7][k], f[0]);
+                c00[k] = lerp(data[o[0] + k], data[o[1] + k], f[0]);
+                c01[k] = lerp(data[o[4] + k], data[o[5] + k], f[0]);
+                c10[k] = lerp(data[o[2] + k], data[o[3] + k], f[0]);
+                c11[k] = lerp(data[o[6] + k], data[o[7] + k], f[0]);
                 c0[k] = lerp(c00[k], c10[k], f[1]);
                 c1[k] = lerp(c01[k], c11[k], f[1]);
                 d[k] = lerp(c0[k], c1[k], f[2]);
@@ -403,43 +427,46 @@ exr_result exr_lut3d_apply(float *dst, const float *src, size_t pixel_count,
 }
 
 /* ============================================================================
- * .cube parser (libm-free; no strtod)
+ * .cube parser (libm-free; no strtod). Positions index the text span.
  * ========================================================================== */
-static int parse_float(const char **pp, const char *end, float *out) {
-    const char *p = *pp;
+static int is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+static int is_digit(char c) { return c >= '0' && c <= '9'; }
+
+static int parse_float(const char *__counted_by(len) t, size_t len, size_t *pos,
+                       float *out) {
+    size_t p = *pos;
     int sign = 1, any = 0;
     double v = 0.0, frac = 0.0, scale = 1.0;
     int exp = 0, esign = 1, has_exp = 0;
-    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
-        ++p;
-    if (p < end && (*p == '+' || *p == '-')) {
-        if (*p == '-') sign = -1;
+    while (p < len && is_space(t[p])) ++p;
+    if (p < len && (t[p] == '+' || t[p] == '-')) {
+        if (t[p] == '-') sign = -1;
         ++p;
     }
-    while (p < end && *p >= '0' && *p <= '9') {
-        v = v * 10.0 + (*p - '0');
+    while (p < len && is_digit(t[p])) {
+        v = v * 10.0 + (t[p] - '0');
         ++p;
         any = 1;
     }
-    if (p < end && *p == '.') {
+    if (p < len && t[p] == '.') {
         ++p;
-        while (p < end && *p >= '0' && *p <= '9') {
+        while (p < len && is_digit(t[p])) {
             scale *= 10.0;
-            frac = frac + (*p - '0') / scale;
+            frac = frac + (t[p] - '0') / scale;
             ++p;
             any = 1;
         }
     }
     if (!any) return 0;
-    if (p < end && (*p == 'e' || *p == 'E')) {
+    if (p < len && (t[p] == 'e' || t[p] == 'E')) {
         ++p;
         has_exp = 1;
-        if (p < end && (*p == '+' || *p == '-')) {
-            if (*p == '-') esign = -1;
+        if (p < len && (t[p] == '+' || t[p] == '-')) {
+            if (t[p] == '-') esign = -1;
             ++p;
         }
-        while (p < end && *p >= '0' && *p <= '9') {
-            exp = exp * 10 + (*p - '0');
+        while (p < len && is_digit(t[p])) {
+            exp = exp * 10 + (t[p] - '0');
             ++p;
         }
     }
@@ -451,83 +478,93 @@ static int parse_float(const char **pp, const char *end, float *out) {
         v = esign < 0 ? v / m : v * m;
     }
     *out = (float)v;
-    *pp = p;
+    *pos = p;
     return 1;
 }
 
-/* Match a keyword at line start (case-sensitive), return ptr past it or NULL. */
-static const char *match_kw(const char *p, const char *end, const char *kw) {
-    size_t k = strlen(kw);
-    if ((size_t)(end - p) < k) return NULL;
-    if (memcmp(p, kw, k) != 0) return NULL;
-    return p + k;
+/* Match keyword `kw` (case-sensitive) at position p; on a match store the
+ * position past it in *after and return 1. */
+static int match_kw(const char *__counted_by(len) t, size_t len, size_t p,
+                    const char *kw, size_t *after) {
+    for (; *kw; ++kw, ++p)
+        if (p >= len || t[p] != *kw) return 0;
+    *after = p;
+    return 1;
 }
 
-exr_result exr_lut3d_parse_cube(const exr_allocator *a, const char *text,
-                                size_t len, exr_lut3d *out, float **out_owned) {
-    const char *p, *end;
+/* exr_lut3d_parse_cube (exr_color_api.c) forwards here: its float ** owner
+ * out-parameter is outside strict Safe C. On success returns the owned sample
+ * array; out->data is left for the wrapper to point at it. */
+float *_Owned _Nullable exr_lut3d_parse_cube_new(const exr_allocator *_Nullable alloc,
+                                                 const char *_Nullable __counted_by_or_null(len) text,
+                                                 size_t len, exr_lut3d *_Nullable out,
+                                                 exr_result *status) {
+    size_t p = 0, kw = 0;
     int N = 0;
     size_t want = 0, got = 0;
     float dmin[3] = {0, 0, 0}, dmax[3] = {1, 1, 1};
-    float *data = NULL;
-    if (!a) a = exr_default_allocator();
-    if (!text || !out || !out_owned) return EXR_ERROR_INVALID_ARGUMENT;
-    *out_owned = NULL;
-    p = text;
-    end = text + len;
+    float *_Owned _Nullable data = NULL;
+    const exr_allocator *_Nullable a = alloc ? alloc : exr_sc_default_allocator();
+    *status = EXR_ERROR_INVALID_ARGUMENT;
+    if (!a || !text || !out) return NULL;
 
-    while (p < end) {
-        const char *kw;
+    while (p < len) {
         /* skip leading whitespace */
-        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
-            ++p;
-        if (p >= end) break;
-        if (*p == '#') { /* comment to EOL */
-            while (p < end && *p != '\n') ++p;
+        while (p < len && is_space(text[p])) ++p;
+        if (p >= len) break;
+        if (text[p] == '#') { /* comment to EOL */
+            while (p < len && text[p] != '\n') ++p;
             continue;
         }
-        if (match_kw(p, end, "TITLE")) {
-            while (p < end && *p != '\n') ++p;
+        if (match_kw(text, len, p, "TITLE", &kw)) {
+            while (p < len && text[p] != '\n') ++p;
             continue;
         }
-        if (match_kw(p, end, "LUT_1D_SIZE")) {
-            if (data) exr_free(a, data);
-            return EXR_ERROR_UNSUPPORTED;
+        if (match_kw(text, len, p, "LUT_1D_SIZE", &kw)) {
+            exr_safec_free(a, data);
+            *status = EXR_ERROR_UNSUPPORTED;
+            return NULL;
         }
-        if ((kw = match_kw(p, end, "LUT_3D_SIZE")) != NULL) {
+        if (match_kw(text, len, p, "LUT_3D_SIZE", &kw)) {
             float fn;
             p = kw;
-            if (!parse_float(&p, end, &fn)) return EXR_ERROR_CORRUPT;
+            if (!parse_float(text, len, &p, &fn)) goto corrupt;
             N = (int)fn;
-            if (N < 2 || N > 256) return EXR_ERROR_UNSUPPORTED;
-            if (exr_mul_ovf((size_t)N * N, (size_t)N * 3, &want))
-                return EXR_ERROR_CORRUPT;
-            data = (float *)exr_malloc(a, want * sizeof(float));
-            if (!data) return EXR_ERROR_OUT_OF_MEMORY;
+            if (N < 2 || N > 256) {
+                exr_safec_free(a, data);
+                *status = EXR_ERROR_UNSUPPORTED;
+                return NULL;
+            }
+            if (exr_sc_mul_ovf((size_t)N * N, (size_t)N * 3, &want)) goto corrupt;
+            /* A repeated size line replaces the earlier table. */
+            exr_safec_free(a, _Take(data));
+            data = exr_sc_alloc_f32(a, want);
+            if (!data) { *status = EXR_ERROR_OUT_OF_MEMORY; return NULL; }
+            got = 0;
             continue;
         }
-        if ((kw = match_kw(p, end, "DOMAIN_MIN")) != NULL) {
+        if (match_kw(text, len, p, "DOMAIN_MIN", &kw)) {
             p = kw;
-            if (!parse_float(&p, end, &dmin[0]) ||
-                !parse_float(&p, end, &dmin[1]) ||
-                !parse_float(&p, end, &dmin[2]))
+            if (!parse_float(text, len, &p, &dmin[0]) ||
+                !parse_float(text, len, &p, &dmin[1]) ||
+                !parse_float(text, len, &p, &dmin[2]))
                 goto corrupt;
             continue;
         }
-        if ((kw = match_kw(p, end, "DOMAIN_MAX")) != NULL) {
+        if (match_kw(text, len, p, "DOMAIN_MAX", &kw)) {
             p = kw;
-            if (!parse_float(&p, end, &dmax[0]) ||
-                !parse_float(&p, end, &dmax[1]) ||
-                !parse_float(&p, end, &dmax[2]))
+            if (!parse_float(text, len, &p, &dmax[0]) ||
+                !parse_float(text, len, &p, &dmax[1]) ||
+                !parse_float(text, len, &p, &dmax[2]))
                 goto corrupt;
             continue;
         }
         /* Otherwise a data triple (or stray token). */
-        if (*p == '+' || *p == '-' || *p == '.' || (*p >= '0' && *p <= '9')) {
+        if (text[p] == '+' || text[p] == '-' || text[p] == '.' || is_digit(text[p])) {
             float r, g, b;
             if (!N || !data) goto corrupt;
-            if (!parse_float(&p, end, &r) || !parse_float(&p, end, &g) ||
-                !parse_float(&p, end, &b))
+            if (!parse_float(text, len, &p, &r) || !parse_float(text, len, &p, &g) ||
+                !parse_float(text, len, &p, &b))
                 goto corrupt;
             if (got + 3 > want) goto corrupt;
             data[got++] = r;
@@ -535,19 +572,19 @@ exr_result exr_lut3d_parse_cube(const exr_allocator *a, const char *text,
             data[got++] = b;
         } else {
             /* unknown keyword: skip line */
-            while (p < end && *p != '\n') ++p;
+            while (p < len && text[p] != '\n') ++p;
         }
     }
     if (!data || got != want) goto corrupt;
     out->size = N;
-    out->data = data;
     out->domain_min[0] = dmin[0]; out->domain_min[1] = dmin[1];
     out->domain_min[2] = dmin[2];
     out->domain_max[0] = dmax[0]; out->domain_max[1] = dmax[1];
     out->domain_max[2] = dmax[2];
-    *out_owned = data;
-    return EXR_SUCCESS;
+    *status = EXR_SUCCESS;
+    return data;
 corrupt:
-    if (data) exr_free(a, data);
-    return EXR_ERROR_CORRUPT;
+    exr_safec_free(a, data);
+    *status = EXR_ERROR_CORRUPT;
+    return NULL;
 }

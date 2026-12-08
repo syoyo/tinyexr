@@ -93,7 +93,8 @@ V3_SRC   = $(wildcard src/*.c)
 V3_OBJ   = $(patsubst src/%.c,build/%.o,$(V3_SRC))
 # Core shared by hosted and freestanding builds. File paths and GPU loaders
 # live in optional hosted adapters.
-V3_CORE_SRC = $(filter-out src/exr_stdio.c src/exr_freestanding.c src/exr_gpu_cuda.c src/exr_vk_vulkan.c,$(V3_SRC))
+V3_CORE_SRC = $(filter-out src/exr_stdio.c src/exr_freestanding.c src/exr_gpu_cuda.c src/exr_vk_vulkan.c \
+    src/exr_gpu_api.c src/exr_vk_api.c,$(V3_SRC))
 ZSTD_SRC = deps/zstd/tinyexr_zstd.c
 ZSTD_OBJ = build/tinyexr_zstd.o
 V3_TEST_OBJ = $(patsubst src/%.c,build/test-%.o,$(V3_SRC))
@@ -226,6 +227,10 @@ build/exr_jph_profile.o build/test-exr_jph_profile.o: src/exr_jph_profile.h src/
 build/exr_jph_readers.o build/test-exr_jph_readers.o: src/exr_jph_readers.h src/exr_safec_helpers.h
 build/exr_jph_readers.o build/test-exr_jph_readers.o build/exr_jph_simd.o build/test-exr_jph_simd.o: src/exr_jph_entropy_reader.h
 build/exr_jph_simd.o build/test-exr_jph_simd.o: src/exr_jph_x86_targets.h
+build/exr_util_simd_x86.o build/test-exr_util_simd_x86.o: src/exr_util_x86_targets.h
+build/exr_simd_x86.o build/test-exr_simd_x86.o: src/exr_simd_x86_targets.h
+build/exr_convert.o build/test-exr_convert.o build/exr_spectral.o build/test-exr_spectral.o build/exr_mip.o build/test-exr_mip.o build/exr_color.o build/test-exr_color.o build/exr_core.o build/test-exr_core.o build/exr_source_part.o build/test-exr_source_part.o build/exr_deep.o build/test-exr_deep.o: src/exr_safec_part.h src/exr_safec_helpers.h
+build/exr_resize.o build/test-exr_resize.o build/exr_fpnge.o build/test-exr_fpnge.o: src/exr_safec_helpers.h
 build/exr_jph_scalar.o build/test-exr_jph_scalar.o: src/exr_jph_scalar.h
 build/exr_jph_block.o build/test-exr_jph_block.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_readers.h src/exr_jph_entropy_reader.h src/exr_safec_helpers.h
 build/exr_jph_decode32.o build/test-exr_jph_decode32.o: src/exr_jph_block.h src/exr_jph_workspace.h src/exr_jph_readers.h src/exr_jph_entropy_reader.h src/exr_safec_helpers.h
@@ -332,6 +337,10 @@ SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
     src/exr_thread.c src/exr_tonemap.c src/exr_half.c \
     src/exr_rle.c src/exr_zip.c src/exr_zstd.c src/exr_pxr24.c src/exr_source.c \
     src/exr_attr.c src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c \
+    src/exr_gpu_cuda.c src/exr_vk_vulkan.c src/exr_util_simd_x86.c \
+    src/exr_resize.c src/exr_spectral.c src/exr_fpnge.c src/exr_convert.c \
+    src/exr_cpu.c src/exr_mip.c src/exr_color.c src/exr_simd_x86.c src/exr_core.c \
+    src/exr_source_part.c src/exr_deep.c src/exr_deflate.c src/exr_reader.c src/exr_writer.c \
     $(SAFE_C_FILES_JPH)
 SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c
 SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \

@@ -550,10 +550,51 @@ void exr_axpy_scalar(float *acc, const float *x, float w, size_t n);
 void exr_mat3_scalar(float *dst, const float *src, size_t px, int ch,
                      const float *m);
 
+/* Owning cores of exr_part_to_rgba_float / exr_part_yc_to_rgba_float
+ * (exr_convert.c); the public float ** wrappers live in exr_convert_api.c,
+ * outside strict Safe C. All out-pointers are required. */
+#ifdef __SAFE_C__
+float *_Owned _Nullable
+#else
+float *
+#endif
+exr_part_to_rgba_float_new(const exr_allocator *alloc, const exr_part *part,
+                           int *out_width, int *out_height, int *out_channels,
+                           exr_result *status);
+#ifdef __SAFE_C__
+float *_Owned _Nullable
+#else
+float *
+#endif
+exr_part_yc_to_rgba_float_new(const exr_allocator *alloc, const exr_part *part,
+                              int *out_width, int *out_height,
+                              exr_result *status);
+
+/* Owning core of exr_lut3d_parse_cube (exr_color.c); the public float **
+ * wrapper lives in exr_color_api.c, outside strict Safe C. */
+#ifdef __SAFE_C__
+float *_Owned _Nullable
+#else
+float *
+#endif
+exr_lut3d_parse_cube_new(const exr_allocator *alloc, const char *text, size_t len,
+                         exr_lut3d *out, exr_result *status);
+
 /* Hand-rolled, libm-free transcendentals used by transfer functions (kept out
  * of the freestanding forbidden set: names are not the bare exp/log/pow words).
  * Accurate to ~1e-6 relative over the working range; verified against libm in
  * the test build. */
+/* Owning core of exr_resizer_create (exr_resize.c); the public T ** wrapper
+ * lives in exr_resize_api.c, outside strict Safe C. */
+#ifdef __SAFE_C__
+exr_resizer *_Owned _Nullable
+#else
+exr_resizer *
+#endif
+exr_resizer_new(const exr_allocator *alloc, int sw, int sh, int dw, int dh,
+                int channels, exr_pixel_type io_type, exr_resize_filter filter,
+                exr_edge_mode edge, exr_result *status);
+
 float exr_util_log2f(float x);
 float exr_util_exp2f(float x);
 float exr_util_powf(float x, float y);
@@ -672,6 +713,14 @@ exr_result exr_header_validate(const exr_header *hdr, int enforce_short_names,
 /* The allocator a writer was created with (exr_stdio.c frees finalize buffers
  * with it). exr_writer is opaque outside exr_writer.c. */
 const exr_allocator *exr_writer_allocator(const exr_writer *w);
+/* Owning cores of the writer's T ** entry points (exr_writer.c); the public
+ * wrappers live in exr_writer_api.c, outside strict Safe C. */
+exr_result exr_save_to_memory_ob(exr_context *context, const exr_allocator *alloc,
+                                 const exr_image *img, exr_compression compression,
+                                 exr_out_buf *out);
+exr_writer *exr_writer_new(exr_context *context, const exr_allocator *alloc,
+                           exr_result *status);
+exr_result exr_writer_finalize_ob(exr_writer *w, exr_out_buf *out);
 
 /* ============================================================================
  * Internal per-part state held by the reader
@@ -776,6 +825,9 @@ void exr_source_operation_free(exr_reader *r);
 typedef struct { const uint8_t *data; } exr_input_range;
 exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                   exr_input_range *out);
+exr_result exr_flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,
+                                int32_t y0, int32_t width, int32_t height,
+                                size_t *bytes);
 static inline exr_result exr_reader_fetch(exr_reader *r, uint64_t offset, size_t size,
                                           void *scratch, const uint8_t **out_ptr) {
     exr_input_range range;
@@ -867,6 +919,20 @@ exr_result exr_deep_encode_block(const exr_allocator *a, exr_compression comp,
                                  uint8_t **packed_samp, size_t *packed_samp_size,
                                  uint64_t *unpacked_samp_size);
 
+/* Owning cores of the two deep encoders (exr_deep.c); the uint8_t **
+ * wrappers above live in exr_deep_api.c. On failure neither buffer owns
+ * memory. */
+exr_result exr_deep_encode_block_ob(const exr_allocator *a, exr_compression comp,
+                                    const exr_part *part, const uint64_t *prefix,
+                                    int y0, int nlines, exr_out_buf *off,
+                                    uint64_t *unpacked_off_size, exr_out_buf *samp,
+                                    uint64_t *unpacked_samp_size);
+exr_result exr_deep_encode_tile_ob(const exr_allocator *a, exr_compression comp,
+                                   const exr_part *part, const uint64_t *prefix,
+                                   int x0, int y0, int tile_w, int tile_h,
+                                   exr_out_buf *off, uint64_t *unpacked_off_size,
+                                   exr_out_buf *samp, uint64_t *unpacked_samp_size);
+
 /* ============================================================================
  * Codec layer (exr_codec.c and friends). Each decodes one chunk's raw
  * compressed bytes into the canonical uncompressed scanline/tile block.
@@ -885,6 +951,12 @@ typedef struct exr_codec_ctx {
     int32_t width;
     int32_t num_lines; /* scanlines in this block */
 } exr_codec_ctx;
+
+/* Core of exr_reader_block_raw (exr_reader_api.c). */
+exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint32_t idx,
+                                      exr_block_info *out_bi,
+                                      exr_input_range *out_cdata,
+                                      size_t *out_csize, exr_codec_ctx *out_ctx);
 
 struct exr_piz_workspace;
 struct exr_jph_context_state;
@@ -1144,9 +1216,9 @@ size_t exr_fpnge_pack16_avx2(const uint8_t *nb, const uint8_t *blo,
 #endif
 
 /* Literal-only zlib stream over src[0..n). use_simd selects the PSHUFB lookup
- * when SSE4.1 is available. Allocates *out_data (caller frees). */
+ * when SSE4.1 is available. Fills an empty *out (caller frees out->data). */
 exr_result exr_fpnge_deflate(const exr_allocator *a, const uint8_t *src, size_t n,
-                             uint8_t **out_data, size_t *out_size, int use_simd);
+                             exr_out_buf *out, int use_simd);
 
 /* Codec encoders compress one canonical block into an initially empty result.
  * The caller owns the payload. If compression does not shrink the block,

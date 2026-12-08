@@ -15,7 +15,52 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "safec.h"
+#include "exr_out_buf.h" /* before exr_internal.h (legacy): keep _Owned visible */
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
+
+/* ---- audited Safe C boundary helpers ------------------------------------ */
+/* Owned typed scratch; the allocator promises suitably aligned storage. */
+#define FPNGE_ALLOCATOR(type, name) \
+    __unsafe static type *_Owned _Nullable __counted_by(n) \
+    fpnge_alloc_##name(const exr_allocator *a, size_t n) { \
+        size_t bytes; \
+        if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
+        type *p = (type *)exr_malloc(a, bytes ? bytes : 1); \
+        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, p ? bytes : 0); } \
+    }
+FPNGE_ALLOCATOR(uint64_t, u64)
+FPNGE_ALLOCATOR(uint32_t, u32)
+#undef FPNGE_ALLOCATOR
+
+__unsafe static int fpnge_add_ovf(size_t a, size_t b, size_t *out) { return exr_add_ovf(a, b, out); }
+__unsafe static int fpnge_mul_ovf(size_t a, size_t b, size_t *out) { return exr_mul_ovf(a, b, out); }
+
+__unsafe static uint32_t fpnge_adler32(const uint8_t *__counted_by(n) src, size_t n) {
+    return exr_adler32(src, n, 1);
+}
+
+#if defined(EXR_X86)
+/* exr_simd_x86.c kernels (not yet ported); they write count entries. */
+__unsafe static void fpnge_lookup_simd(int simd, const exr_fpnge_table *t,
+                                       const uint8_t *__counted_by(count) src,
+                                       size_t count, uint8_t *__counted_by(count) nb,
+                                       uint8_t *__counted_by(count) blo,
+                                       uint8_t *__counted_by(count) bhi) {
+    if (simd == 2) exr_fpnge_lookup_avx2(t, src, count, nb, blo, bhi);
+    else exr_fpnge_lookup_sse41(t, src, count, nb, blo, bhi);
+}
+__unsafe static size_t fpnge_pack16_simd(int simd, const uint8_t *__counted_by(count) nb,
+                                         const uint8_t *__counted_by(count) blo,
+                                         const uint8_t *__counted_by(count) bhi,
+                                         size_t count,
+                                         uint32_t *__counted_by(count / 2) combined,
+                                         uint32_t *__counted_by(count / 2) cnb) {
+    if (simd == 2) return exr_fpnge_pack16_avx2(nb, blo, bhi, count, combined, cnb);
+    return exr_fpnge_pack16_sse41(nb, blo, bhi, count, combined, cnb);
+}
+#endif
 
 
 /* Reversed nibble (deflate codes are emitted LSB-first). */
@@ -47,12 +92,13 @@ static const uint64_t kBaselineData[286] = {
     1,   1,  1,  1,  1,  1, 1, 1, 1, 1, 1, 1, 1};
 
 /* Length-limited Huffman code lengths via DP (fpnge ComputeCodeLengths). */
-static int compute_code_lengths(const exr_allocator *alloc, const uint64_t *freqs,
-                                size_t n, uint8_t *min_limit, uint8_t *max_limit,
-                                uint8_t *nbits) {
+static int compute_code_lengths(const exr_allocator *alloc,
+                                const uint64_t *__counted_by(n) freqs, size_t n,
+                                uint8_t *__counted_by(n) min_limit,
+                                uint8_t *__counted_by(n) max_limit,
+                                uint8_t *__counted_by(n) nbits) {
     size_t precision = 0, i, sym, slots, rows, cells, bytes;
     uint64_t freqsum = 0, infty;
-    uint64_t *dynp;
     size_t off;
     for (i = 0; i < n; i++) {
         if (freqsum > UINT64_MAX - freqs[i]) return 0;
@@ -64,9 +110,9 @@ static int compute_code_lengths(const exr_allocator *alloc, const uint64_t *freq
         (precision && freqsum > UINT64_MAX / precision)) return 0;
     infty = freqsum * precision;
     slots = (((size_t)1 << precision) + 1);
-    if (exr_add_ovf(n, 1, &rows) || exr_mul_ovf(slots, rows, &cells) ||
-        exr_mul_ovf(cells, sizeof(uint64_t), &bytes)) return 0;
-    dynp = (uint64_t *)exr_malloc(alloc, bytes);
+    if (fpnge_add_ovf(n, 1, &rows) || fpnge_mul_ovf(slots, rows, &cells) ||
+        fpnge_mul_ovf(cells, sizeof(uint64_t), &bytes)) return 0;
+    uint64_t *_Owned _Nullable dynp = fpnge_alloc_u64(alloc, cells);
     if (!dynp) return 0;
     for (i = 0; i < cells; i++) dynp[i] = infty;
 #define D(s, o) dynp[(s) * slots + (o)]
@@ -97,13 +143,14 @@ static int compute_code_lengths(const exr_allocator *alloc, const uint64_t *freq
         }
     }
 #undef D
-    exr_free(alloc, dynp);
+    exr_safec_free(alloc, dynp);
     return 1;
 }
 
 /* Build nbits[286] with the fpnge structure (mid [16,239] uniform). */
-static int compute_nbits(const exr_allocator *a, const uint64_t *collected,
-                         uint8_t *nbits) {
+static int compute_nbits(const exr_allocator *a,
+                         const uint64_t *__counted_by(286) collected,
+                         uint8_t *__counted_by(286) nbits) {
     uint64_t data[286];
     uint64_t collapsed_data[48] = {0};
     uint8_t collapsed_min[48] = {0}, collapsed_max[48];
@@ -136,7 +183,8 @@ static int compute_nbits(const exr_allocator *a, const uint64_t *collected,
     return 1;
 }
 
-static void compute_canonical(const uint8_t *nbits, uint16_t *bits) {
+static void compute_canonical(const uint8_t *__counted_by(286) nbits,
+                              uint16_t *__counted_by(286) bits) {
     uint8_t cnt[16] = {0};
     uint16_t next[16] = {0}, code = 0;
     size_t i;
@@ -145,7 +193,8 @@ static void compute_canonical(const uint8_t *nbits, uint16_t *bits) {
     for (i = 0; i < 286; i++) bits[i] = bit_reverse(nbits[i], next[nbits[i]]++);
 }
 
-int exr_fpnge_build_table(const exr_allocator *a, const uint64_t *collected,
+int exr_fpnge_build_table(const exr_allocator *a,
+                          const uint64_t *__counted_by(286) collected,
                           exr_fpnge_table *t) {
     uint16_t bits[286];
     size_t i;
@@ -167,7 +216,7 @@ int exr_fpnge_build_table(const exr_allocator *a, const uint64_t *collected,
 
 /* ---- LSB-first bit writer ------------------------------------------------- */
 typedef struct {
-    uint8_t *dst;
+    uint8_t *_Owned _Nullable __bidi_indexable dst; /* cap bytes; moved back out at the end */
     size_t cap, ofs;
     uint64_t buf;
     int bits;
@@ -181,23 +230,27 @@ typedef struct {
 static void fbw_put(fbw *w, uint32_t val, int n) {
     size_t o = w->ofs, nbytes;
     uint64_t b;
+    uint8_t *_Nullable d = w->dst;
+    if (!d) { w->err = 1; return; }
     w->buf |= ((uint64_t)val) << w->bits;
     w->bits += n;
     b = w->buf;
     if (o + 8 > w->cap) { w->err = 1; return; }
-    w->dst[o + 0] = (uint8_t)b;        w->dst[o + 1] = (uint8_t)(b >> 8);
-    w->dst[o + 2] = (uint8_t)(b >> 16); w->dst[o + 3] = (uint8_t)(b >> 24);
-    w->dst[o + 4] = (uint8_t)(b >> 32); w->dst[o + 5] = (uint8_t)(b >> 40);
-    w->dst[o + 6] = (uint8_t)(b >> 48); w->dst[o + 7] = (uint8_t)(b >> 56);
+    d[o + 0] = (uint8_t)b;        d[o + 1] = (uint8_t)(b >> 8);
+    d[o + 2] = (uint8_t)(b >> 16); d[o + 3] = (uint8_t)(b >> 24);
+    d[o + 4] = (uint8_t)(b >> 32); d[o + 5] = (uint8_t)(b >> 40);
+    d[o + 6] = (uint8_t)(b >> 48); d[o + 7] = (uint8_t)(b >> 56);
     nbytes = (size_t)(w->bits >> 3);
     w->ofs = o + nbytes;
     w->bits &= 7;
     w->buf = b >> (nbytes * 8);
 }
 static void fbw_flush(fbw *w) {
+    uint8_t *_Nullable d = w->dst;
+    if (!d) { w->err = 1; return; }
     while (w->bits > 0) {
         if (w->ofs >= w->cap) { w->err = 1; return; }
-        w->dst[w->ofs++] = (uint8_t)w->buf;
+        d[w->ofs++] = (uint8_t)w->buf;
         w->buf >>= 8;
         w->bits -= 8;
     }
@@ -223,9 +276,11 @@ static void write_huffman_header(fbw *w, const exr_fpnge_table *t) {
 
 /* Scalar per-byte (nbits, code) lookup, producing the 16-bit code as a low
  * byte (blo) and high byte (bhi). Mirrors the SSE4.1 PSHUFB kernel exactly. */
-void exr_fpnge_lookup_scalar(const exr_fpnge_table *t, const uint8_t *src,
-                             size_t count, uint8_t *nb, uint8_t *blo,
-                             uint8_t *bhi) {
+void exr_fpnge_lookup_scalar(const exr_fpnge_table *t,
+                             const uint8_t *__counted_by(count) src, size_t count,
+                             uint8_t *__counted_by(count) nb,
+                             uint8_t *__counted_by(count) blo,
+                             uint8_t *__counted_by(count) bhi) {
     size_t i;
     for (i = 0; i < count; ++i) {
         uint8_t b = src[i];
@@ -248,9 +303,11 @@ void exr_fpnge_lookup_scalar(const exr_fpnge_table *t, const uint8_t *src,
 
 /* Public: literal-only zlib stream over src[0..n). Allocates *out. */
 /* Scalar reference for the SIMD pair-combine bit-pack stage. */
-size_t exr_fpnge_pack16_scalar(const uint8_t *nb, const uint8_t *blo,
-                               const uint8_t *bhi, size_t count,
-                               uint32_t *combined, uint32_t *cnb) {
+size_t exr_fpnge_pack16_scalar(const uint8_t *__counted_by(count) nb,
+                               const uint8_t *__counted_by(count) blo,
+                               const uint8_t *__counted_by(count) bhi, size_t count,
+                               uint32_t *__counted_by(count / 2) combined,
+                               uint32_t *__counted_by(count / 2) cnb) {
     size_t k, np = count / 2;
     for (k = 0; k < np; ++k) {
         uint32_t e = (uint32_t)blo[2 * k] | ((uint32_t)bhi[2 * k] << 8);
@@ -261,41 +318,45 @@ size_t exr_fpnge_pack16_scalar(const uint8_t *nb, const uint8_t *blo,
     return np;
 }
 
-exr_result exr_fpnge_deflate(const exr_allocator *a, const uint8_t *src,
-                             size_t n, uint8_t **out_data, size_t *out_size,
-                             int use_simd) {
+/* Restructured (Safe C): no `uint8_t **`; the caller passes an empty
+ * `exr_out_buf` and frees `out->data` with exr_free. */
+exr_result exr_fpnge_deflate(const exr_allocator *a,
+                             const uint8_t *__counted_by(n) src, size_t n,
+                             exr_out_buf *out, int use_simd) {
     enum { CH = 8192 };
     uint64_t collected[286];
     exr_fpnge_table t;
-    uint8_t *out, *nb = NULL, *blo = NULL, *bhi = NULL;
-    uint32_t *combined = NULL, *cnb = NULL;
     size_t cap, i, off;
     fbw w;
     uint32_t adler;
     int simd;
 
-    *out_data = NULL;
-    *out_size = 0;
-    memset(collected, 0, sizeof(collected));
+    out->size = 0;
+    out->status = EXR_SUCCESS;
+    for (i = 0; i < 286; i++) collected[i] = 0;
     for (i = 0; i < n; i++) collected[src[i]]++;
 
-    if (!exr_fpnge_build_table(a, collected, &t)) return EXR_ERROR_OUT_OF_MEMORY;
+    if (!exr_fpnge_build_table(a, collected, &t)) {
+        out->status = EXR_ERROR_OUT_OF_MEMORY;
+        return out->status;
+    }
 
     cap = 2 + 286 + 64 + n * 2 + 16; /* header + worst-case literals + framing */
-    out = (uint8_t *)exr_malloc(a, cap);
-    nb = (uint8_t *)exr_malloc(a, CH);
-    blo = (uint8_t *)exr_malloc(a, CH);
-    bhi = (uint8_t *)exr_malloc(a, CH);
-    combined = (uint32_t *)exr_malloc(a, (CH / 2) * sizeof(uint32_t));
-    cnb = (uint32_t *)exr_malloc(a, (CH / 2) * sizeof(uint32_t));
-    if (!out || !nb || !blo || !bhi || !combined || !cnb) {
-        exr_free(a, out); exr_free(a, nb); exr_free(a, blo); exr_free(a, bhi);
-        exr_free(a, combined); exr_free(a, cnb);
-        return EXR_ERROR_OUT_OF_MEMORY;
+    uint8_t *_Owned _Nullable buf = exr_safec_malloc_u8(a, cap);
+    uint8_t *_Owned _Nullable nb = exr_safec_malloc_u8(a, CH);
+    uint8_t *_Owned _Nullable blo = exr_safec_malloc_u8(a, CH);
+    uint8_t *_Owned _Nullable bhi = exr_safec_malloc_u8(a, CH);
+    uint32_t *_Owned _Nullable combined = fpnge_alloc_u32(a, CH / 2);
+    uint32_t *_Owned _Nullable cnb = fpnge_alloc_u32(a, CH / 2);
+    if (!buf || !nb || !blo || !bhi || !combined || !cnb) {
+        exr_safec_free(a, buf); exr_safec_free(a, nb); exr_safec_free(a, blo);
+        exr_safec_free(a, bhi); exr_safec_free(a, combined); exr_safec_free(a, cnb);
+        out->status = EXR_ERROR_OUT_OF_MEMORY;
+        return out->status;
     }
-    out[0] = 0x78;
-    out[1] = 0x01;
-    w.dst = out;
+    buf[0] = 0x78;
+    buf[1] = 0x01;
+    w.dst = buf;  /* the writer owns the stream until the end */
     w.cap = cap;
     w.ofs = 2;
     w.buf = 0;
@@ -321,15 +382,17 @@ exr_result exr_fpnge_deflate(const exr_allocator *a, const uint8_t *src,
     for (off = 0; off < n; off += CH) {
         size_t c = (n - off < CH) ? (n - off) : CH;
         size_t np, k;
+        const uint8_t *chunk = src + off;
 #if defined(EXR_X86)
-        if (simd == 2) exr_fpnge_lookup_avx2(&t, src + off, c, nb, blo, bhi);
-        else if (simd == 1) exr_fpnge_lookup_sse41(&t, src + off, c, nb, blo, bhi);
-        else exr_fpnge_lookup_scalar(&t, src + off, c, nb, blo, bhi);
-        if (simd == 2) np = exr_fpnge_pack16_avx2(nb, blo, bhi, c, combined, cnb);
-        else if (simd == 1) np = exr_fpnge_pack16_sse41(nb, blo, bhi, c, combined, cnb);
-        else np = exr_fpnge_pack16_scalar(nb, blo, bhi, c, combined, cnb);
+        if (simd) {
+            fpnge_lookup_simd(simd, &t, chunk, c, nb, blo, bhi);
+            np = fpnge_pack16_simd(simd, nb, blo, bhi, c, combined, cnb);
+        } else {
+            exr_fpnge_lookup_scalar(&t, chunk, c, nb, blo, bhi);
+            np = exr_fpnge_pack16_scalar(nb, blo, bhi, c, combined, cnb);
+        }
 #else
-        exr_fpnge_lookup_scalar(&t, src + off, c, nb, blo, bhi);
+        exr_fpnge_lookup_scalar(&t, chunk, c, nb, blo, bhi);
         np = exr_fpnge_pack16_scalar(nb, blo, bhi, c, combined, cnb);
 #endif
         /* each combined group holds two codes (<= 30 bits): safe for fbw_put */
@@ -341,21 +404,26 @@ exr_result exr_fpnge_deflate(const exr_allocator *a, const uint8_t *src,
     fbw_put(&w, t.end_bits, t.nbits[256]); /* end of block */
     fbw_flush(&w);
 
-    exr_free(a, nb);
-    exr_free(a, blo);
-    exr_free(a, bhi);
-    exr_free(a, combined);
-    exr_free(a, cnb);
-    if (w.err) { exr_free(a, out); return EXR_ERROR_CORRUPT; }
+    exr_safec_free(a, nb);
+    exr_safec_free(a, blo);
+    exr_safec_free(a, bhi);
+    exr_safec_free(a, combined);
+    exr_safec_free(a, cnb);
+    buf = _Take(w.dst);
+    if (!buf || w.err || w.ofs + 4 > cap) {
+        exr_safec_free(a, buf);
+        out->status = EXR_ERROR_CORRUPT;
+        return out->status;
+    }
 
-    adler = exr_adler32(src, n, 1);
-    if (w.ofs + 4 > cap) { exr_free(a, out); return EXR_ERROR_CORRUPT; }
-    out[w.ofs++] = (uint8_t)(adler >> 24);
-    out[w.ofs++] = (uint8_t)(adler >> 16);
-    out[w.ofs++] = (uint8_t)(adler >> 8);
-    out[w.ofs++] = (uint8_t)(adler);
+    adler = fpnge_adler32(src, n);
+    buf[w.ofs++] = (uint8_t)(adler >> 24);
+    buf[w.ofs++] = (uint8_t)(adler >> 16);
+    buf[w.ofs++] = (uint8_t)(adler >> 8);
+    buf[w.ofs++] = (uint8_t)(adler);
 
-    *out_data = out;
-    *out_size = w.ofs;
+    (void)_Take(out->data);
+    out->data = buf;
+    out->size = w.ofs;
     return EXR_SUCCESS;
 }

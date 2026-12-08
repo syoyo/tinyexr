@@ -15,7 +15,10 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "safec.h"
 #include "exr_internal.h"
+#include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 /* Upper bound on distinct wavelengths gathered in a single query (real spectral
  * images carry tens to a few hundred). */
@@ -23,42 +26,177 @@
 /* Largest wavelength (nm) accepted from a channel name. */
 #define EXR_SPECTRAL_MAX_NM 1.0e7f
 
+/* ------------------------------------------------ audited Safe C boundary */
+/* The public structs (exr_header, exr_part, exr_image, exr_spectral_image)
+ * and the reader/attribute API live in the not-yet-ported legacy headers.
+ * Each helper below only attaches the documented element count to a struct
+ * pointer, or forwards to one legacy function. None keeps a pointer.
+ * Channel and plane views come from exr_safec_part.h. */
+
+/* Zero the legacy structs (their pointer fields become NULL). */
+__unsafe static void spec_image_clear(exr_spectral_image *img) {
+    *img = (exr_spectral_image){0};
+}
+
+/* img->stokes[s] holds n floats (num_wavelengths * width * height). */
+__unsafe static float *_Nullable __bidi_indexable
+spec_stokes(const exr_spectral_image *img, int32_t s, size_t n) {
+    (void)n; /* bound only under Safe C */
+    float *p = img->stokes[s];
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+}
+/* img->wavelengths holds n floats. */
+__unsafe static float *_Nullable __bidi_indexable
+spec_wavelengths(const exr_spectral_image *img, size_t n) {
+    (void)n; /* bound only under Safe C */
+    float *p = img->wavelengths;
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+}
+/* Owned float scratch of n elements (allocator storage is suitably aligned). */
+__unsafe static float *_Owned _Nullable __counted_by(n)
+spec_alloc_f32(const exr_allocator *a, size_t n) {
+    float *p = (float *)exr_malloc(a, n * sizeof(float));
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+}
+
+/* Caller-supplied output arrays of n floats (documented API contract). */
+__unsafe static float *__bidi_indexable spec_out_floats(float *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
+}
+__unsafe static const float *__bidi_indexable spec_in_floats(const float *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
+}
+
+/* Allocate the spectral image's owned arrays into the legacy struct. */
+__unsafe static exr_result spec_alloc_wavelengths(const exr_allocator *a,
+                                                  exr_spectral_image *img) {
+    img->wavelengths = (float *)exr_malloc(a, EXR_SPECTRAL_MAX_WL * sizeof(float));
+    return img->wavelengths ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+}
+__unsafe static exr_result spec_alloc_stokes(const exr_allocator *a,
+                                             exr_spectral_image *img, int32_t s,
+                                             size_t bytes) {
+    img->stokes[s] = (float *)exr_calloc(a, bytes ? bytes : 1, 1);
+    return img->stokes[s] ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+}
+__unsafe static void spec_image_release(exr_spectral_image *img) {
+    int s;
+    exr_free(&img->alloc, img->wavelengths);
+    for (s = 0; s < 4; ++s) exr_free(&img->alloc, img->stokes[s]);
+}
+
+/* One-part flat image skeleton for spectral_setup; exr_image_free releases
+ * whatever was allocated. */
+__unsafe static exr_result spec_image_alloc(const exr_allocator *a, exr_image *img,
+                                            int32_t nch) {
+    exr_part *part;
+    img->parts = (exr_part *)exr_calloc(a, 1, sizeof(exr_part));
+    if (!img->parts) return EXR_ERROR_OUT_OF_MEMORY;
+    img->num_parts = 1;
+    part = &img->parts[0];
+    part->header.channels =
+        (exr_channel *)exr_calloc(a, (size_t)nch, sizeof(exr_channel));
+    part->header.num_channels = nch;
+    part->images = (void **)exr_calloc(a, (size_t)nch, sizeof(void *));
+    if (!part->header.channels || !part->images) return EXR_ERROR_OUT_OF_MEMORY;
+    return EXR_SUCCESS;
+}
+__unsafe static exr_part *spec_image_part0(exr_image *img) { return &img->parts[0]; }
+__unsafe static float *_Nullable __bidi_indexable
+spec_alloc_plane(const exr_allocator *a, exr_part *part, int32_t c, size_t n) {
+    float *__single plane = (float *)exr_malloc(a, n ? n * sizeof(float) : 1);
+    exr_sc_part_set_image(part, c, plane);
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, plane, plane ? n * sizeof(float) : 0); }
+}
+__unsafe static void spec_image_free(exr_image *img) { exr_image_free(img); }
+
+/* Legacy attribute API (exr_attr.c / exr_header). */
+__unsafe static int spec_has_attribute(const exr_header *h, const char *name) {
+    exr_attribute a;
+    return exr_header_find_attribute(h, name, &a) == EXR_SUCCESS;
+}
+__unsafe static exr_result spec_get_string(const exr_header *h, const char *name,
+                                           char *__counted_by(n) buf, size_t n) {
+    return exr_header_get_string_attribute(h, name, buf, n, NULL);
+}
+__unsafe static exr_result spec_set_string(const exr_allocator *_Nullable a,
+                                           exr_header *h, const char *name,
+                                           const char *value) {
+    return exr_header_set_string_attribute(a, h, name, value);
+}
+
+/* Legacy reader API (exr_reader.c). */
+__unsafe static exr_reader *_Owned _Nullable
+spec_open_memory(const void *_Nullable data, size_t size,
+                 const exr_allocator *_Nullable alloc, exr_result *rc) {
+    exr_reader *__single r = NULL;
+    *rc = exr_reader_open_memory(data, size, alloc, &r);
+    return *rc == EXR_SUCCESS ? r : NULL;
+}
+__unsafe static void spec_close(exr_reader *_Owned r) { exr_reader_close(r); }
+__unsafe static exr_result spec_parse_header(exr_reader *r) { return exr_reader_parse_header(r); }
+__unsafe static int32_t spec_num_parts(const exr_reader *r) { return exr_reader_num_parts(r); }
+__unsafe static const exr_header *spec_part_header(const exr_reader *r, int32_t i) {
+    return exr_reader_part_header(r, i);
+}
+__unsafe static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part *out) {
+    return exr_reader_read_part(r, part, out);
+}
+__unsafe static uint64_t spec_image_limit(const exr_reader *r) { return exr_reader_image_limit(r); }
+static const exr_allocator *spec_reader_alloc(const exr_reader *r) { return &r->alloc; }
+
 /* ---------------------------------------------------------------- low level */
 
+/* Byte i of a bounded name, or NUL past its end. */
+static char name_at(const char *__counted_by(len) s, size_t len, size_t i) {
+    return i < len ? s[i] : '\0';
+}
+
+/* Length of the NUL-terminated name inside a cap-byte buffer. */
+static size_t name_len(const char *__counted_by(cap) s, size_t cap) {
+    size_t n = 0;
+    while (n < cap && s[n]) ++n;
+    return n;
+}
+
 /* Locale-independent decimal parser. Reads an optional sign, integer digits,
- * and (after '.' or ',') fractional digits; stops at the first other byte and
- * reports it via *endp. */
-static float parse_decimal(const char *p, const char **endp, int *digits) {
+ * and (after '.' or ',') fractional digits starting at *pos; stops at the first
+ * other byte and leaves its index in *pos. */
+static float parse_decimal(const char *__counted_by(len) s, size_t len,
+                           size_t *pos, int *digits) {
     float val = 0.0f, sign = 1.0f;
     int nd = 0;
-    if (*p == '-') {
+    size_t i = *pos;
+    if (name_at(s, len, i) == '-') {
         sign = -1.0f;
-        p++;
-    } else if (*p == '+') {
-        p++;
+        i++;
+    } else if (name_at(s, len, i) == '+') {
+        i++;
     }
-    while (*p >= '0' && *p <= '9') {
-        if (val < 1e30f) val = val * 10.0f + (float)(*p - '0');
+    while (name_at(s, len, i) >= '0' && name_at(s, len, i) <= '9') {
+        if (val < 1e30f) val = val * 10.0f + (float)(name_at(s, len, i) - '0');
         nd++;
-        p++;
+        i++;
     }
-    if (*p == '.' || *p == ',') {
+    if (name_at(s, len, i) == '.' || name_at(s, len, i) == ',') {
         float scale = 0.1f;
-        p++;
-        while (*p >= '0' && *p <= '9') {
-            val += (float)(*p - '0') * scale;
+        i++;
+        while (name_at(s, len, i) >= '0' && name_at(s, len, i) <= '9') {
+            val += (float)(name_at(s, len, i) - '0') * scale;
             scale *= 0.1f;
             nd++;
-            p++;
+            i++;
         }
     }
-    if (endp) *endp = p;
-    if (digits) *digits = nd;
+    *pos = i;
+    *digits = nd;
     return val * sign;
 }
 
 /* Append the decimal digits of an unsigned value; returns the count written. */
-static size_t u_to_str(unsigned v, char *out) {
+static size_t u_to_str(unsigned v, char *__counted_by(cap) out, size_t cap) {
     char tmp[12];
     size_t n = 0, i;
     if (v == 0) {
@@ -69,41 +207,68 @@ static size_t u_to_str(unsigned v, char *out) {
         tmp[n++] = (char)('0' + (v % 10));
         v /= 10;
     }
+    (void)cap; /* bound only under Safe C */
     for (i = 0; i < n; ++i) out[i] = tmp[n - 1 - i];
     return n;
 }
 
-float exr_spectral_channel_wavelength(const char *channel_name) {
-    const char *p = channel_name, *end;
+static float name_wavelength(const char *__counted_by(len) s, size_t len) {
+    size_t pos;
     float wl;
     int digits;
-    if (!p) return -1.0f;
-    if (p[0] == 'S' && p[1] >= '0' && p[1] <= '3' && p[2] == '.')
-        p += 3;
-    else if (p[0] == 'T' && p[1] == '.')
-        p += 2;
+    if (name_at(s, len, 0) == 'S' && name_at(s, len, 1) >= '0' &&
+        name_at(s, len, 1) <= '3' && name_at(s, len, 2) == '.')
+        pos = 3;
+    else if (name_at(s, len, 0) == 'T' && name_at(s, len, 1) == '.')
+        pos = 2;
     else
         return -1.0f;
-    wl = parse_decimal(p, &end, &digits);
-    if (end[0] != 'n' || end[1] != 'm') return -1.0f;
+    wl = parse_decimal(s, len, &pos, &digits);
+    if (name_at(s, len, pos) != 'n' || name_at(s, len, pos + 1) != 'm') return -1.0f;
     /* Reject names without digits and implausible magnitudes so hostile
      * names never yield infinities or NaN wavelengths. */
     if (!digits || !(wl >= 0.0f && wl <= EXR_SPECTRAL_MAX_NM)) return -1.0f;
     return wl;
 }
 
-int exr_spectral_channel_stokes(const char *channel_name) {
-    if (channel_name && channel_name[0] == 'S' && channel_name[1] >= '0' &&
-        channel_name[1] <= '3' && channel_name[2] == '.')
-        return channel_name[1] - '0';
+static int name_stokes(const char *__counted_by(len) s, size_t len) {
+    if (name_at(s, len, 0) == 'S' && name_at(s, len, 1) >= '0' &&
+        name_at(s, len, 1) <= '3' && name_at(s, len, 2) == '.')
+        return name_at(s, len, 1) - '0';
     return -1;
 }
 
-int exr_is_spectral_channel(const char *channel_name) {
+static float channel_wavelength(const exr_channel *ch) {
+    return name_wavelength(ch->name, name_len(ch->name, sizeof(ch->name)));
+}
+static int channel_stokes(const exr_channel *ch) {
+    return name_stokes(ch->name, name_len(ch->name, sizeof(ch->name)));
+}
+
+float exr_spectral_channel_wavelength(const char *_Nullable channel_name) {
+    if (!channel_name) return -1.0f;
+    {
+        size_t len = strlen(channel_name);
+        const char *s = __null_terminated_to_indexable(channel_name);
+        return name_wavelength(s, len);
+    }
+}
+
+int exr_spectral_channel_stokes(const char *_Nullable channel_name) {
+    if (!channel_name) return -1;
+    {
+        size_t len = strlen(channel_name);
+        const char *s = __null_terminated_to_indexable(channel_name);
+        return name_stokes(s, len);
+    }
+}
+
+int exr_is_spectral_channel(const char *_Nullable channel_name) {
     return exr_spectral_channel_wavelength(channel_name) >= 0.0f ? 1 : 0;
 }
 
-void exr_spectral_channel_name(char *buf, size_t buf_size, exr_spectrum_type type,
+void exr_spectral_channel_name(char *_Nullable __counted_by(buf_size) buf,
+                               size_t buf_size, exr_spectrum_type type,
                                int stokes, float wavelength_nm) {
     char tmp[64];
     size_t n = 0, fn, pad, i;
@@ -131,9 +296,9 @@ void exr_spectral_channel_name(char *buf, size_t buf_size, exr_spectrum_type typ
     }
     if (frac < 0) frac = 0;
 
-    n += u_to_str((unsigned)whole, tmp + n);
+    n += u_to_str((unsigned)whole, tmp + n, sizeof(tmp) - n);
     tmp[n++] = ',';
-    fn = u_to_str((unsigned)frac, fb);
+    fn = u_to_str((unsigned)frac, fb, sizeof(fb));
     for (pad = fn; pad < 6; ++pad) tmp[n++] = '0';
     for (i = 0; i < fn; ++i) tmp[n++] = fb[i];
     tmp[n++] = 'n';
@@ -147,23 +312,27 @@ void exr_spectral_channel_name(char *buf, size_t buf_size, exr_spectrum_type typ
 
 /* ------------------------------------------------------------- header probes */
 
-int exr_is_spectral(const exr_header *hdr) {
-    exr_attribute a;
-    return exr_header_find_attribute(hdr, "spectralLayoutVersion", &a) ==
-           EXR_SUCCESS;
+int exr_is_spectral(const exr_header *_Nullable hdr) {
+    if (!hdr) return 0;
+    return spec_has_attribute(hdr, "spectralLayoutVersion");
 }
 
-exr_spectrum_type exr_spectrum_type_of(const exr_header *hdr) {
-    int has_reflective = 0, has_emissive = 0, has_stokes = 0, c;
+exr_spectrum_type exr_spectrum_type_of(const exr_header *_Nullable hdr) {
+    int has_reflective = 0, has_emissive = 0, has_stokes = 0;
+    size_t c, nc;
     if (!hdr) return EXR_SPECTRUM_NONE;
-    for (c = 0; c < hdr->num_channels; ++c) {
-        const char *name = hdr->channels[c].name;
-        if (name[0] == 'T' && name[1] == '.') {
-            has_reflective = 1;
-        } else if (name[0] == 'S' && name[1] >= '0' && name[1] <= '3' &&
-                   name[2] == '.') {
-            has_emissive = 1;
-            if (name[1] != '0') has_stokes = 1;
+    nc = exr_sc_num_channels(hdr);
+    {
+        const exr_channel *chans = exr_sc_channels(hdr, nc);
+        for (c = 0; c < nc; ++c) {
+            const char *name = chans[c].name;
+            size_t len = name_len(name, sizeof(chans[c].name));
+            if (name_at(name, len, 0) == 'T' && name_at(name, len, 1) == '.') {
+                has_reflective = 1;
+            } else if (name_stokes(name, len) >= 0) {
+                has_emissive = 1;
+                if (name_at(name, len, 1) != '0') has_stokes = 1;
+            }
         }
     }
     if (has_reflective) return EXR_SPECTRUM_REFLECTIVE;
@@ -174,10 +343,13 @@ exr_spectrum_type exr_spectrum_type_of(const exr_header *hdr) {
 
 /* Gather distinct wavelengths into `sorted` (ascending, deduped within
  * 0.01 nm), bounded by EXR_SPECTRAL_MAX_WL. Returns the unique count. */
-static int32_t gather_wavelengths(const exr_header *hdr, float *sorted) {
-    int32_t k = 0, c, i, j;
-    for (c = 0; c < hdr->num_channels; ++c) {
-        float wl = exr_spectral_channel_wavelength(hdr->channels[c].name);
+static int32_t gather_wavelengths(const exr_header *hdr,
+                                  float *__counted_by(EXR_SPECTRAL_MAX_WL) sorted) {
+    int32_t k = 0, i, j;
+    size_t c, nc = exr_sc_num_channels(hdr);
+    const exr_channel *chans = exr_sc_channels(hdr, nc);
+    for (c = 0; c < nc; ++c) {
+        float wl = channel_wavelength(&chans[c]);
         if (wl < 0.0f) continue;
         /* insertion into the sorted unique list */
         i = 0;
@@ -191,51 +363,54 @@ static int32_t gather_wavelengths(const exr_header *hdr, float *sorted) {
     return k;
 }
 
-int32_t exr_spectral_wavelengths(const exr_header *hdr, float *out, int32_t max) {
+int32_t exr_spectral_wavelengths(const exr_header *_Nullable hdr,
+                                 float *_Nullable out, int32_t max) {
     /* Gather into a private heap scratch so the dedupe/sort is never limited
      * by the caller's `max`, then copy what fits. The scratch is per call, so
      * concurrent queries are safe. Returns 0 if the scratch cannot be had. */
-    const exr_allocator *a = exr_default_allocator();
-    float *scratch;
+    const exr_allocator *_Nullable a = exr_sc_default_allocator();
     int32_t k, i, n;
-    if (!hdr) return 0;
+    if (!hdr || !a) return 0;
     if (out && max < 0) return 0;
-    scratch = (float *)exr_malloc(a, EXR_SPECTRAL_MAX_WL * sizeof(float));
+    float *_Owned _Nullable scratch = spec_alloc_f32(a, EXR_SPECTRAL_MAX_WL);
     if (!scratch) return 0;
-    k = gather_wavelengths(hdr, scratch);
-    if (out) {
-        n = (k < max) ? k : max;
-        for (i = 0; i < n; ++i) out[i] = scratch[i];
+    {
+        k = gather_wavelengths(hdr, scratch);
+        if (out) {
+            float *dst;
+            n = (k < max) ? k : max;
+            dst = spec_out_floats(out, (size_t)n);
+            for (i = 0; i < n; ++i) dst[i] = scratch[i];
+        }
     }
-    exr_free(a, scratch);
+    exr_safec_free(a, scratch);
     return k;
 }
 
-exr_result exr_spectral_units(const exr_header *hdr, char *buf, size_t buf_size) {
-    if (exr_header_get_string_attribute(hdr, "ROOT/units", buf, buf_size, NULL) ==
-        EXR_SUCCESS)
+exr_result exr_spectral_units(const exr_header *hdr,
+                              char *__counted_by(buf_size) buf, size_t buf_size) {
+    if (spec_get_string(hdr, "ROOT/units", buf, buf_size) == EXR_SUCCESS)
         return EXR_SUCCESS;
-    return exr_header_get_string_attribute(hdr, "emissiveUnits", buf, buf_size,
-                                           NULL);
+    return spec_get_string(hdr, "emissiveUnits", buf, buf_size);
 }
 
-exr_result exr_spectral_set_attributes(const exr_allocator *alloc,
-                                       exr_header *hdr, exr_spectrum_type type,
-                                       const char *units) {
+exr_result exr_spectral_set_attributes(const exr_allocator *_Nullable alloc,
+                                       exr_header *_Nullable hdr,
+                                       exr_spectrum_type type,
+                                       const char *_Nullable units) {
     exr_result rc;
     if (!hdr) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_header_set_string_attribute(alloc, hdr, "spectralLayoutVersion",
-                                         EXR_SPECTRAL_LAYOUT_VERSION);
+    rc = spec_set_string(alloc, hdr, "spectralLayoutVersion",
+                         EXR_SPECTRAL_LAYOUT_VERSION);
     if (!EXR_OK(rc)) return rc;
     if (units && units[0]) {
         const char *key = (type == EXR_SPECTRUM_REFLECTIVE) ? "ROOT/units"
                                                             : "emissiveUnits";
-        rc = exr_header_set_string_attribute(alloc, hdr, key, units);
+        rc = spec_set_string(alloc, hdr, key, units);
         if (!EXR_OK(rc)) return rc;
     }
     if (type == EXR_SPECTRUM_POLARISED) {
-        rc = exr_header_set_string_attribute(alloc, hdr,
-                                             "polarisationHandedness", "left");
+        rc = spec_set_string(alloc, hdr, "polarisationHandedness", "left");
         if (!EXR_OK(rc)) return rc;
     }
     return EXR_SUCCESS;
@@ -243,29 +418,34 @@ exr_result exr_spectral_set_attributes(const exr_allocator *alloc,
 
 /* ------------------------------------------------------------- image load */
 
-void exr_spectral_image_free(exr_spectral_image *img) {
-    const exr_allocator *a;
-    int s;
+void exr_spectral_image_free(exr_spectral_image *_Nullable img) {
     if (!img) return;
-    a = &img->alloc;
-    exr_free(a, img->wavelengths);
-    for (s = 0; s < 4; ++s) exr_free(a, img->stokes[s]);
-    memset(img, 0, sizeof(*img));
+    spec_image_release(img);
+    spec_image_clear(img);
 }
 
+static size_t pixel_bytes(exr_pixel_type pt) { return pt == EXR_PIXEL_HALF ? 2u : 4u; }
+
 /* Read one planar sample as float (any pixel type). */
-static float grid_sample(const void *src, exr_pixel_type pt, size_t idx) {
+static float grid_sample(const uint8_t *__counted_by(bytes) src, size_t bytes,
+                         exr_pixel_type pt, size_t idx) {
+    (void)bytes; /* bound only under Safe C */
     switch (pt) {
     case EXR_PIXEL_HALF: {
-        uint16_t hv = ((const uint16_t *)src)[idx];
         float f;
-        exr_half_to_float(&hv, &f, 1);
+        exr_sc_half_to_float(&f, src + 2u * idx, 1);
         return f;
     }
-    case EXR_PIXEL_FLOAT:
-        return ((const float *)src)[idx];
-    case EXR_PIXEL_UINT:
-        return (float)((const uint32_t *)src)[idx];
+    case EXR_PIXEL_FLOAT: {
+        float f;
+        memcpy(&f, src + 4u * idx, 4);
+        return f;
+    }
+    case EXR_PIXEL_UINT: {
+        uint32_t u;
+        memcpy(&u, src + 4u * idx, 4);
+        return (float)u;
+    }
     }
     return 0.0f;
 }
@@ -275,19 +455,22 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
                                 uint64_t limit, exr_spectral_image *out) {
     const exr_header *h;
     exr_spectrum_type type;
-    int32_t nwl, w, hgt, c, nstokes, s;
-    size_t npix, cube_bytes, total;
+    int32_t nwl, w, hgt, nstokes, s;
+    size_t npix, cube_bytes, total, c, nc;
+    exr_result rc;
 
-    if (part->is_deep || !part->images) return EXR_ERROR_UNSUPPORTED;
+    if (part->is_deep || !exr_sc_part_has_images(part)) return EXR_ERROR_UNSUPPORTED;
     h = &part->header;
     if (!exr_is_spectral(h)) return EXR_ERROR_UNSUPPORTED;
     type = exr_spectrum_type_of(h);
     if (type == EXR_SPECTRUM_NONE) return EXR_ERROR_UNSUPPORTED;
 
     /* Sized for the bound so the gather needs no shared scratch. */
-    out->wavelengths = (float *)exr_malloc(a, EXR_SPECTRAL_MAX_WL * sizeof(float));
-    if (!out->wavelengths) return EXR_ERROR_OUT_OF_MEMORY;
-    nwl = gather_wavelengths(h, out->wavelengths);
+    rc = spec_alloc_wavelengths(a, out);
+    if (!EXR_OK(rc)) return rc;
+    float *_Nullable wls = spec_wavelengths(out, EXR_SPECTRAL_MAX_WL);
+    if (!wls) return EXR_ERROR_OUT_OF_MEMORY;
+    nwl = gather_wavelengths(h, wls);
     if (nwl <= 0) return EXR_ERROR_UNSUPPORTED;
 
     /* The spectral cube is expanded to full resolution (subsampled channels
@@ -298,11 +481,11 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
     hgt = part->height;
     nstokes = (type == EXR_SPECTRUM_POLARISED) ? 4 : 1;
     if (w <= 0 || hgt <= 0 ||
-        exr_mul_ovf((size_t)w, (size_t)hgt, &npix) ||
-        exr_mul_ovf(npix, (size_t)nwl, &cube_bytes) ||
-        exr_mul_ovf(cube_bytes, sizeof(float), &cube_bytes) ||
-        exr_mul_ovf(cube_bytes, (size_t)nstokes, &total) ||
-        exr_add_ovf(total, EXR_SPECTRAL_MAX_WL * sizeof(float), &total) ||
+        exr_sc_mul_ovf((size_t)w, (size_t)hgt, &npix) ||
+        exr_sc_mul_ovf(npix, (size_t)nwl, &cube_bytes) ||
+        exr_sc_mul_ovf(cube_bytes, sizeof(float), &cube_bytes) ||
+        exr_sc_mul_ovf(cube_bytes, (size_t)nstokes, &total) ||
+        exr_sc_add_ovf(total, EXR_SPECTRAL_MAX_WL * sizeof(float), &total) ||
         (limit && (uint64_t)total > limit))
         return EXR_ERROR_LIMIT_EXCEEDED;
 
@@ -312,22 +495,22 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
     out->num_wavelengths = nwl;
 
     for (s = 0; s < nstokes; ++s) {
-        out->stokes[s] = (float *)exr_calloc(a, cube_bytes ? cube_bytes : 1, 1);
-        if (!out->stokes[s]) return EXR_ERROR_OUT_OF_MEMORY;
+        rc = spec_alloc_stokes(a, out, s, cube_bytes);
+        if (!EXR_OK(rc)) return rc;
     }
 
-    for (c = 0; c < h->num_channels; ++c) {
-        const char *nm = h->channels[c].name;
-        float wl = exr_spectral_channel_wavelength(nm);
-        const void *src;
-        float *dst;
+    nc = exr_sc_num_channels(h);
+    const exr_channel *chans = exr_sc_channels(h, nc);
+    for (c = 0; c < nc; ++c) {
+        const exr_channel *chn = &chans[c];
+        float wl = channel_wavelength(chn);
         int st, wi = -1, k;
         if (wl < 0.0f) continue;
-        st = exr_spectral_channel_stokes(nm);
+        st = channel_stokes(chn);
         if (st < 0) st = 0;          /* T. (reflective) */
         if (st >= nstokes) continue; /* S1..S3 on a non-polarised file */
         for (k = 0; k < nwl; ++k) {
-            float d = out->wavelengths[k] - wl;
+            float d = wls[k] - wl;
             if (d < 0.0f) d = -d;
             if (d < 0.01f) {
                 wi = k;
@@ -335,25 +518,31 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
             }
         }
         if (wi < 0) continue;
-        src = part->images[c];
-        if (!src) continue;
-        dst = out->stokes[st] + (size_t)wi * npix;
+        float *_Nullable cube = spec_stokes(out, st, cube_bytes / sizeof(float));
+        if (!cube) continue;
+        float *dst = cube + (size_t)wi * npix;
         {
-            int xs = h->channels[c].x_sampling, ys = h->channels[c].y_sampling;
-            exr_pixel_type pt = h->channels[c].pixel_type;
+            int xs = chn->x_sampling, ys = chn->y_sampling;
+            exr_pixel_type pt = chn->pixel_type;
             if (xs <= 1 && ys <= 1) {
                 /* Full resolution: a direct convert/copy. */
+                size_t bytes = npix * pixel_bytes(pt);
+                const uint8_t *_Nullable src = exr_sc_part_plane(part, (int32_t)c, bytes);
+                if (!src) continue;
                 switch (pt) {
                 case EXR_PIXEL_HALF:
-                    exr_half_to_float((const uint16_t *)src, dst, npix);
+                    exr_sc_half_to_float(dst, src, npix);
                     break;
                 case EXR_PIXEL_FLOAT:
                     memcpy(dst, src, npix * sizeof(float));
                     break;
                 case EXR_PIXEL_UINT: {
                     size_t i;
-                    const uint32_t *u = (const uint32_t *)src;
-                    for (i = 0; i < npix; ++i) dst[i] = (float)u[i];
+                    for (i = 0; i < npix; ++i) {
+                        uint32_t u;
+                        memcpy(&u, src + 4u * i, 4);
+                        dst[i] = (float)u;
+                    }
                     break;
                 }
                 }
@@ -364,7 +553,11 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
                 int cw = exr_num_samples(minx, maxx, xs <= 0 ? 1 : xs);
                 int ch_ = exr_num_samples(miny, maxy, ys <= 0 ? 1 : ys);
                 int yy, xx;
+                size_t bytes;
                 if (cw <= 0 || ch_ <= 0) continue;
+                bytes = (size_t)cw * (size_t)ch_ * pixel_bytes(pt);
+                const uint8_t *_Nullable src = exr_sc_part_plane(part, (int32_t)c, bytes);
+                if (!src) continue;
                 for (yy = 0; yy < hgt; ++yy) {
                     int gy = exr_num_samples(miny, miny + yy, ys <= 0 ? 1 : ys) - 1;
                     if (gy < 0) gy = 0;
@@ -374,7 +567,7 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
                         if (gx < 0) gx = 0;
                         if (gx >= cw) gx = cw - 1;
                         dst[(size_t)yy * w + xx] =
-                            grid_sample(src, pt, (size_t)gy * cw + gx);
+                            grid_sample(src, bytes, pt, (size_t)gy * cw + gx);
                     }
                 }
             }
@@ -382,130 +575,156 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
     }
 
     exr_spectral_units(h, out->units, sizeof(out->units));
-    exr_header_get_string_attribute(h, "polarisationHandedness", out->handedness,
-                                    sizeof(out->handedness), NULL);
+    spec_get_string(h, "polarisationHandedness", out->handedness,
+                    sizeof(out->handedness));
     return EXR_SUCCESS;
 }
 
 /* Negative part selects the first supported spectral part. Decode only the
  * selected part so unrelated multipart pixel payloads need not be read. */
-exr_result exr_spectral_read_part(exr_reader *r, int32_t part, exr_spectral_image *out) {
+exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
+                                  exr_spectral_image *_Nullable out) {
     exr_part native = {0};
     exr_result rc;
     if (!out) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out));
+    spec_image_clear(out);
     if (!r) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = spec_parse_header(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part == -1) {
         int32_t i;
-        for (i = 0; i < exr_reader_num_parts(r); ++i) {
-            const exr_header *h = exr_reader_part_header(r, i);
+        for (i = 0; i < spec_num_parts(r); ++i) {
+            const exr_header *h = spec_part_header(r, i);
             if ((h->part_type == EXR_PART_SCANLINE || h->part_type == EXR_PART_TILED) &&
                 exr_is_spectral(h)) { part = i; break; }
         }
         if (part == -1) return EXR_ERROR_UNSUPPORTED;
     }
-    if (part < 0 || part >= exr_reader_num_parts(r)) return EXR_ERROR_INVALID_ARGUMENT;
+    if (part < 0 || part >= spec_num_parts(r)) return EXR_ERROR_INVALID_ARGUMENT;
     {
-        const exr_header *h = exr_reader_part_header(r, part);
+        const exr_header *h = spec_part_header(r, part);
         if ((h->part_type != EXR_PART_SCANLINE && h->part_type != EXR_PART_TILED) ||
             !exr_is_spectral(h)) return EXR_ERROR_UNSUPPORTED;
     }
-    rc = exr_reader_read_part(r, part, &native);
+    rc = spec_read_part(r, part, &native);
+    const exr_allocator *a = spec_reader_alloc(r);
     if (rc == EXR_SUCCESS) {
-        out->alloc = r->alloc;
-        rc = spectral_fill(&r->alloc, &native, exr_reader_image_limit(r), out);
+        out->alloc = *a;
+        rc = spectral_fill(a, &native, spec_image_limit(r), out);
         if (rc != EXR_SUCCESS) exr_spectral_image_free(out);
     }
-    exr_part_free(&r->alloc, &native);
+    exr_sc_part_free(a, &native);
     return rc;
 }
 
-exr_result exr_spectral_load_part_from_memory(const void *data, size_t size,
-                                              int32_t part, const exr_allocator *alloc,
-                                              exr_spectral_image *out) {
-    exr_reader *r = NULL;
+exr_result exr_spectral_load_part_from_memory(const void *_Nullable data, size_t size,
+                                              int32_t part,
+                                              const exr_allocator *_Nullable alloc,
+                                              exr_spectral_image *_Nullable out) {
     exr_result rc;
     if (!out) return EXR_ERROR_INVALID_ARGUMENT;
-    memset(out, 0, sizeof(*out));
-    rc = exr_reader_open_memory(data, size, alloc, &r);
-    if (rc != EXR_SUCCESS) return rc;
+    spec_image_clear(out);
+    exr_reader *_Owned _Nullable r = spec_open_memory(data, size, alloc, &rc);
+    if (!r) return rc;
     rc = exr_spectral_read_part(r, part, out);
-    exr_reader_close(r);
+    spec_close(r);
     return rc;
 }
 
-exr_result exr_spectral_load_from_memory(const void *data, size_t size,
-                                         const exr_allocator *alloc,
-                                         exr_spectral_image *out) {
+exr_result exr_spectral_load_from_memory(const void *_Nullable data, size_t size,
+                                         const exr_allocator *_Nullable alloc,
+                                         exr_spectral_image *_Nullable out) {
     return exr_spectral_load_part_from_memory(data, size, -1, alloc, out);
 }
 
 /* ------------------------------------------------------------- accessors */
 
-float exr_spectral_sample(const exr_spectral_image *img, int32_t s,
+/* Element count of one Stokes cube; 0 if the image claims an impossible size. */
+static size_t cube_count(const exr_spectral_image *img, size_t *npix) {
+    size_t n;
+    if (img->width <= 0 || img->height <= 0 || img->num_wavelengths <= 0 ||
+        exr_sc_mul_ovf((size_t)img->width, (size_t)img->height, npix) ||
+        exr_sc_mul_ovf(*npix, (size_t)img->num_wavelengths, &n))
+        return 0;
+    return n;
+}
+
+float exr_spectral_sample(const exr_spectral_image *_Nullable img, int32_t s,
                           int32_t wavelength_index, int32_t x, int32_t y) {
-    size_t npix;
-    if (!img || s < 0 || s > 3 || !img->stokes[s]) return 0.0f;
+    size_t npix = 0, n;
+    if (!img || s < 0 || s > 3) return 0.0f;
     if (wavelength_index < 0 || wavelength_index >= img->num_wavelengths ||
         x < 0 || x >= img->width || y < 0 || y >= img->height)
         return 0.0f;
-    npix = (size_t)img->width * (size_t)img->height;
-    return img->stokes[s][(size_t)wavelength_index * npix +
-                          (size_t)y * (size_t)img->width + (size_t)x];
+    n = cube_count(img, &npix);
+    float *_Nullable cube = spec_stokes(img, s, n);
+    if (!cube) return 0.0f;
+    return cube[(size_t)wavelength_index * npix +
+                (size_t)y * (size_t)img->width + (size_t)x];
 }
 
-int32_t exr_spectral_pixel(const exr_spectral_image *img, int32_t s, int32_t x,
-                           int32_t y, float *out_spectrum) {
-    size_t npix, base;
+int32_t exr_spectral_pixel(const exr_spectral_image *_Nullable img, int32_t s,
+                           int32_t x, int32_t y, float *_Nullable out_spectrum) {
+    size_t npix = 0, base, n;
     int32_t wi;
-    if (!img || !out_spectrum || s < 0 || s > 3 || !img->stokes[s]) return 0;
+    if (!img || !out_spectrum || s < 0 || s > 3) return 0;
     if (x < 0 || x >= img->width || y < 0 || y >= img->height) return 0;
-    npix = (size_t)img->width * (size_t)img->height;
+    n = cube_count(img, &npix);
+    float *_Nullable cube = spec_stokes(img, s, n);
+    if (!cube) return 0;
+    float *outv = spec_out_floats(out_spectrum, (size_t)img->num_wavelengths);
     base = (size_t)y * (size_t)img->width + (size_t)x;
     for (wi = 0; wi < img->num_wavelengths; ++wi)
-        out_spectrum[wi] = img->stokes[s][(size_t)wi * npix + base];
+        outv[wi] = cube[(size_t)wi * npix + base];
     return img->num_wavelengths;
 }
 
-const float *exr_spectral_wavelength_array(const exr_spectral_image *img,
-                                           int32_t *out_count) {
+const float *_Nullable exr_spectral_wavelength_array(const exr_spectral_image *_Nullable img,
+                                                     int32_t *_Nullable out_count) {
     if (!img) {
         if (out_count) *out_count = 0;
         return NULL;
     }
     if (out_count) *out_count = img->num_wavelengths;
-    return img->wavelengths;
+    return spec_wavelengths(img, img->num_wavelengths > 0 ? (size_t)img->num_wavelengths : 0);
 }
 
 /* ------------------------------------------------------------- image save */
 
-static exr_result spectral_setup(const exr_allocator *a0, exr_spectrum_type type,
-                                 int32_t width, int32_t height,
-                                 int32_t num_wavelengths, const float *wavelengths,
-                                 const float *samples, const char *units,
-                                 exr_image *out_img) {
-    const exr_allocator *a = a0 ? a0 : exr_default_allocator();
-    exr_image img;
+static exr_result spectral_setup(const exr_allocator *_Nullable a0,
+                                 exr_spectrum_type type, int32_t width,
+                                 int32_t height, int32_t num_wavelengths,
+                                 const float *_Nullable wavelengths_in,
+                                 const float *_Nullable samples_in,
+                                 const char *_Nullable units,
+                                 exr_image *_Nullable out_img) {
+    const exr_allocator *_Nullable a = a0 ? a0 : exr_sc_default_allocator();
+    exr_image img = {0};
     exr_part *part;
     exr_header *h;
     int32_t c;
-    size_t npix;
+    size_t npix, total;
     exr_result rc;
 
     if (!out_img || width <= 0 || height <= 0 || num_wavelengths <= 0 ||
-        !wavelengths || !samples)
+        !wavelengths_in || !samples_in)
         return EXR_ERROR_INVALID_ARGUMENT;
     if (!a) return EXR_ERROR_INVALID_ARGUMENT;
+    npix = (size_t)width * (size_t)height;
+    if (exr_sc_mul_ovf(npix, (size_t)num_wavelengths, &total))
+        return EXR_ERROR_INVALID_ARGUMENT;
+    /* Caller contract: num_wavelengths wavelengths, then that many planes. */
+    const float *wavelengths = spec_in_floats(wavelengths_in, (size_t)num_wavelengths);
+    const float *samples = spec_in_floats(samples_in, total);
 
-    memset(&img, 0, sizeof(img));
     img.alloc = *a;
-    img.num_parts = 1;
-    img.parts = (exr_part *)exr_calloc(a, 1, sizeof(exr_part));
-    if (!img.parts) return EXR_ERROR_OUT_OF_MEMORY;
+    rc = spec_image_alloc(a, &img, num_wavelengths);
+    if (!EXR_OK(rc)) {
+        spec_image_free(&img);
+        return rc;
+    }
 
-    part = &img.parts[0];
+    part = spec_image_part0(&img);
     h = &part->header;
     h->part_type = EXR_PART_SCANLINE;
     h->compression = EXR_COMPRESSION_ZIP; /* overridden by save's comp arg */
@@ -517,39 +736,29 @@ static exr_result spectral_setup(const exr_allocator *a0, exr_spectrum_type type
     h->display_window = h->data_window;
     h->pixel_aspect_ratio = 1.0f;
     h->screen_window_width = 1.0f;
-    h->num_channels = num_wavelengths;
-    h->channels =
-        (exr_channel *)exr_calloc(a, (size_t)num_wavelengths, sizeof(exr_channel));
     part->width = width;
     part->height = height;
-    part->images = (void **)exr_calloc(a, (size_t)num_wavelengths, sizeof(void *));
-    if (!h->channels || !part->images) {
-        exr_image_free(&img);
-        return EXR_ERROR_OUT_OF_MEMORY;
-    }
 
-    npix = (size_t)width * (size_t)height;
+    exr_channel *chans = exr_sc_channels_mut(h, (size_t)num_wavelengths);
     for (c = 0; c < num_wavelengths; ++c) {
-        exr_channel *ch = &h->channels[c];
-        float *plane;
+        exr_channel *ch = &chans[c];
         exr_spectral_channel_name(ch->name, sizeof(ch->name), type, 0,
                                   wavelengths[c]);
         ch->pixel_type = EXR_PIXEL_FLOAT;
         ch->x_sampling = 1;
         ch->y_sampling = 1;
         ch->p_linear = 0;
-        plane = (float *)exr_malloc(a, npix ? npix * sizeof(float) : 1);
+        float *_Nullable plane = spec_alloc_plane(a, part, c, npix);
         if (!plane) {
-            exr_image_free(&img);
+            spec_image_free(&img);
             return EXR_ERROR_OUT_OF_MEMORY;
         }
         memcpy(plane, samples + (size_t)c * npix, npix * sizeof(float));
-        part->images[c] = plane;
     }
 
     rc = exr_spectral_set_attributes(a, h, type, units);
     if (!EXR_OK(rc)) {
-        exr_image_free(&img);
+        spec_image_free(&img);
         return rc;
     }
 
@@ -557,21 +766,24 @@ static exr_result spectral_setup(const exr_allocator *a0, exr_spectrum_type type
     return EXR_SUCCESS;
 }
 
-exr_result exr_spectral_setup_emissive(const exr_allocator *alloc, int32_t width,
-                                       int32_t height, int32_t num_wavelengths,
-                                       const float *wavelengths,
-                                       const float *samples, const char *units,
-                                       exr_image *out_img) {
+exr_result exr_spectral_setup_emissive(const exr_allocator *_Nullable alloc,
+                                       int32_t width, int32_t height,
+                                       int32_t num_wavelengths,
+                                       const float *_Nullable wavelengths,
+                                       const float *_Nullable samples,
+                                       const char *_Nullable units,
+                                       exr_image *_Nullable out_img) {
     return spectral_setup(alloc, EXR_SPECTRUM_EMISSIVE, width, height,
                           num_wavelengths, wavelengths, samples, units, out_img);
 }
 
-exr_result exr_spectral_setup_reflective(const exr_allocator *alloc,
+exr_result exr_spectral_setup_reflective(const exr_allocator *_Nullable alloc,
                                          int32_t width, int32_t height,
                                          int32_t num_wavelengths,
-                                         const float *wavelengths,
-                                         const float *samples, const char *units,
-                                         exr_image *out_img) {
+                                         const float *_Nullable wavelengths,
+                                         const float *_Nullable samples,
+                                         const char *_Nullable units,
+                                         exr_image *_Nullable out_img) {
     return spectral_setup(alloc, EXR_SPECTRUM_REFLECTIVE, width, height,
                           num_wavelengths, wavelengths, samples, units, out_img);
 }

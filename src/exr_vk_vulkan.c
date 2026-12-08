@@ -17,11 +17,19 @@
  */
 
 #include "exr_vk.h"
+#include "safec.h"
 
 #ifndef EXR_USE_VULKAN
 /* ===========================================================================
  * Stub backend (Vulkan support OFF): inert, falls back to the CPU API.
  * ========================================================================= */
+
+/* exr_vk_context_create, exr_vk_save_to_memory and exr_vk_part_to_rgba_float
+ * take T ** out-parameters, which strict Safe C rejects; their stubs live
+ * in src/exr_vk_api.c (plain C11). */
+/* Audited: the __unsafe stubs below only forward their arguments to the
+ * matching exr.h CPU function, which is not yet ported (no ownership
+ * contract). They free nothing and keep no pointer. */
 int exr_vk_available(void) { return 0; }
 int exr_vk_device_count(void) { return 0; }
 exr_result exr_vk_device_name(int d, char *b, size_t n) {
@@ -29,82 +37,63 @@ exr_result exr_vk_device_name(int d, char *b, size_t n) {
     if (b && n) b[0] = '\0';
     return EXR_ERROR_UNSUPPORTED;
 }
-exr_result exr_vk_context_create(const exr_allocator *a, const exr_vk_options *o,
-                                 exr_vk_context **out) {
-    (void)a;
-    (void)o;
-    if (out) *out = NULL;
-    return EXR_ERROR_UNSUPPORTED;
-}
 void exr_vk_context_destroy(exr_vk_context *c) { (void)c; }
-exr_result exr_vk_load_from_file(exr_vk_context *c, const char *p,
+__unsafe exr_result exr_vk_load_from_file(exr_vk_context *c, const char *p,
                                  const exr_allocator *a, exr_image *o) {
     (void)c;
     return exr_load_from_file(p, a, o);
 }
-exr_result exr_vk_load_from_memory(exr_vk_context *c, const void *d, size_t s,
+__unsafe exr_result exr_vk_load_from_memory(exr_vk_context *c, const void *d, size_t s,
                                    const exr_allocator *a, exr_image *o) {
     (void)c;
     return exr_load_from_memory(d, s, a, o);
 }
-exr_result exr_vk_save_to_file(exr_vk_context *c, const char *p,
+__unsafe exr_result exr_vk_save_to_file(exr_vk_context *c, const char *p,
                                const exr_image *i, exr_compression k) {
     (void)c;
     return exr_save_to_file(p, i, k);
 }
-exr_result exr_vk_save_to_memory(exr_vk_context *c, void **d, size_t *s,
-                                 const exr_allocator *a, const exr_image *i,
-                                 exr_compression k) {
-    (void)c;
-    return exr_save_to_memory(d, s, a, i, k);
-}
-exr_result exr_vk_resize_float(exr_vk_context *c, const float *src, int sw,
+__unsafe exr_result exr_vk_resize_float(exr_vk_context *c, const float *src, int sw,
                                int sh, size_t ss, float *dst, int dw, int dh,
                                size_t ds, int ch, exr_resize_filter f,
                                exr_edge_mode e, int ac) {
     (void)c;
     return exr_resize_float(NULL, src, sw, sh, ss, dst, dw, dh, ds, ch, f, e, ac);
 }
-exr_result exr_vk_convert_pixels(exr_vk_context *c, void *d, exr_pixel_type dt,
+__unsafe exr_result exr_vk_convert_pixels(exr_vk_context *c, void *d, exr_pixel_type dt,
                                  const void *s, exr_pixel_type st, size_t n,
                                  exr_convert_mode m) {
     (void)c;
     return exr_convert_pixels(d, dt, s, st, n, m);
 }
-exr_result exr_vk_color_apply_matrix(exr_vk_context *c, float *d, const float *s,
+__unsafe exr_result exr_vk_color_apply_matrix(exr_vk_context *c, float *d, const float *s,
                                      size_t n, int ch, const float m[9]) {
     (void)c;
     return exr_color_apply_matrix(d, s, n, ch, m);
 }
-exr_result exr_vk_tonemap_float(exr_vk_context *c, float *d, const float *s,
+__unsafe exr_result exr_vk_tonemap_float(exr_vk_context *c, float *d, const float *s,
                                 size_t n, int ch, exr_tonemap_op op,
                                 const exr_tonemap_params *p) {
     (void)c;
     return exr_tonemap_float(d, s, n, ch, op, p);
 }
-exr_result exr_vk_encode_transfer(exr_vk_context *c, float *d, const float *s,
+__unsafe exr_result exr_vk_encode_transfer(exr_vk_context *c, float *d, const float *s,
                                   size_t n, exr_transfer tf) {
     (void)c;
     return exr_encode_transfer(d, s, n, tf);
 }
-exr_result exr_vk_decode_transfer(exr_vk_context *c, float *d, const float *s,
+__unsafe exr_result exr_vk_decode_transfer(exr_vk_context *c, float *d, const float *s,
                                   size_t n, exr_transfer tf) {
     (void)c;
     return exr_decode_transfer(d, s, n, tf);
 }
-exr_result exr_vk_lut3d_apply(exr_vk_context *c, float *d, const float *s,
+__unsafe exr_result exr_vk_lut3d_apply(exr_vk_context *c, float *d, const float *s,
                               size_t n, int ch, const exr_lut3d *l,
                               exr_lut_interp it) {
     (void)c;
     return exr_lut3d_apply(d, s, n, ch, l, it);
 }
-exr_result exr_vk_part_to_rgba_float(exr_vk_context *c, const exr_allocator *a,
-                                     const exr_part *p, float **o, int *w,
-                                     int *h, int *ch) {
-    (void)c;
-    return exr_part_to_rgba_float(a, p, o, w, h, ch);
-}
-exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_allocator *a,
+__unsafe exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_allocator *a,
                                      const float *rgba, int w, int h, int ch,
                                      exr_pixel_type dt, exr_part *o) {
     (void)c;

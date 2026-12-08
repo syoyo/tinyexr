@@ -5,7 +5,10 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "safec.h"
 #include "exr_internal.h"
+#define EXR_SC_CORE_TU 1 /* this TU defines exr_part_free / exr_default_allocator */
+#include "exr_safec_part.h"
 
 #ifndef EXR_FREESTANDING
 #include <stdlib.h> /* malloc/free for the default allocator only */
@@ -35,11 +38,11 @@ const char *exr_result_string(exr_result r) {
  * ========================================================================== */
 
 #ifndef EXR_FREESTANDING
-static void *default_alloc(void *user, size_t size) {
+__unsafe static void *_Nullable default_alloc(void *user, size_t size) {
     (void)user;
     return malloc(size);
 }
-static void default_free(void *user, void *ptr) {
+__unsafe static void default_free(void *user, void *ptr) {
     (void)user;
     free(ptr);
 }
@@ -50,42 +53,97 @@ const exr_allocator *exr_default_allocator(void) { return &g_default_allocator; 
 #else
 /* Freestanding: no libc allocator. Callers MUST supply an exr_allocator;
  * passing NULL degrades to a clean out-of-memory failure (see exr_malloc). */
-const exr_allocator *exr_default_allocator(void) { return NULL; }
+const exr_allocator *_Nullable exr_default_allocator(void) { return NULL; }
 #endif
 
-int exr_allocator_valid(const exr_allocator *a) {
+__unsafe int exr_allocator_valid(const exr_allocator *a) {
     return a && a->alloc && a->free;
 }
 
-void *exr_malloc(const exr_allocator *a, size_t size) {
+/* Safe C trust base: these primitives implement ownership over the void *
+ * allocator interface and the legacy (pointer-array) image structs, so they
+ * are marked __unsafe and audited by hand; callers see their contracts. */
+/* Audited views: each forge's length is the allocation size the caller
+ * established (attribute size, checked plane size, part/channel count). */
+static uint8_t *__counted_by(n) core_bytes(void *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+}
+static const uint8_t *__counted_by(n) core_cbytes(const void *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+}
+static const uint8_t *__counted_by(n) core_str_bytes(const char *s, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, s, n); }
+}
+__unsafe static exr_attr *__counted_by(n) core_items(const exr_attr_list *l, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_attr *, l->items, n * sizeof(exr_attr)); }
+}
+__unsafe static exr_part *__counted_by(n) core_parts(const exr_image *img, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_part *, img->parts, n * sizeof(exr_part)); }
+}
+/* Pointer-array view of a legacy void ** field (a T ** return is rejected,
+ * so this is a macro over an audited forge). */
+#define core_ptrs(pp, n) \
+    __unsafe_forge_bidi_indexable(void **, (pp), (n) * sizeof(void *))
+/* Attribute name/type fields are NUL-terminated by construction (strdup /
+ * reader parse); a and s are taken as raw pointers and re-typed as strings. */
+__unsafe static const uint8_t *__counted_by(n) core_attr_bytes(const exr_attribute *a, size_t n) {
+    (void)n; /* bound only under Safe C: callers checked a->size >= n */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, a->data, n); }
+}
+__unsafe static uint32_t core_rd_u32(const uint8_t *__counted_by(4) p) { return exr_rd_u32(p); }
+/* The preview view borrows the attribute's bytes (documented: valid while
+ * the header is unchanged). */
+__unsafe static void core_preview_view(exr_preview_image *out, const uint8_t *px) {
+    out->pixels = px;
+}
+__unsafe static int core_attr_is(const exr_attribute *a, const char *type) {
+    return strcmp(a->type_name, type) == 0;
+}
+__unsafe static int core_streq(const void *a, const char *b) {
+    return strcmp(__unsafe_forge_null_terminated(const char *, a), b) == 0;
+}
+__unsafe static size_t core_strlen(const void *s) {
+    return strlen(__unsafe_forge_null_terminated(const char *, s));
+}
+__unsafe static exr_int_part *__counted_by(n) core_rparts(const exr_reader *r, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_int_part *, r->parts, n * sizeof(exr_int_part)); }
+}
+
+__unsafe void *exr_malloc(const exr_allocator *a, size_t size) {
     if (!a || !a->alloc) return NULL;
     if (size == 0) size = 1;
     return a->alloc(a->user, size);
 }
 
-void *exr_calloc(const exr_allocator *a, size_t count, size_t size) {
+__unsafe void *exr_calloc(const exr_allocator *a, size_t count, size_t size) {
     size_t total;
-    void *p;
+    void *__single p;
     if (!a || !a->alloc) return NULL;
-    if (exr_mul_ovf(count, size, &total)) return NULL;
+    if (exr_sc_mul_ovf(count, size, &total)) return NULL;
     if (total == 0) total = 1;
     p = a->alloc(a->user, total);
-    if (p) memset(p, 0, total);
+    if (p) memset(core_bytes(p, total), 0, total);
     return p;
 }
 
-void exr_free(const exr_allocator *a, void *ptr) {
+__unsafe void exr_free(const exr_allocator *a, void *ptr) {
     if (a && a->free && ptr) a->free(a->user, ptr);
 }
 
-char *exr_strdup(const exr_allocator *a, const char *s) {
+__unsafe char *exr_strdup(const exr_allocator *a, const char *s) {
     size_t n;
-    char *p;
+    char *__single p;
     if (!a || !a->alloc) return NULL;
     if (!s) s = "";
     n = strlen(s) + 1;
     p = (char *)a->alloc(a->user, n);
-    if (p) memcpy(p, s, n);
+    if (p) memcpy(core_bytes(p, n), core_str_bytes(s, n), n);
     return p;
 }
 
@@ -112,7 +170,7 @@ int exr_lines_per_block(exr_compression c) {
     return 1;
 }
 
-exr_result exr_block_uncompressed_size(const exr_channel *channels,
+exr_result exr_block_uncompressed_size(const exr_channel *__counted_by(num_channels) channels,
                                        int32_t num_channels, int32_t x,
                                        int32_t y, int32_t width,
                                        int32_t num_lines, size_t *out_size) {
@@ -136,9 +194,9 @@ exr_result exr_block_uncompressed_size(const exr_channel *channels,
             if ((yy % ys) != 0) continue;
             nx = exr_num_samples(x, (int64_t)x + width - 1, xs);
             if (nx < 0) nx = 0;
-            if (exr_mul_ovf((size_t)nx, exr_pixel_size(ch->pixel_type), &row))
+            if (exr_sc_mul_ovf((size_t)nx, exr_pixel_size(ch->pixel_type), &row))
                 return EXR_ERROR_CORRUPT;
-            if (exr_add_ovf(total, row, &total)) return EXR_ERROR_CORRUPT;
+            if (exr_sc_add_ovf(total, row, &total)) return EXR_ERROR_CORRUPT;
         }
     }
     *out_size = total;
@@ -149,28 +207,31 @@ exr_result exr_block_uncompressed_size(const exr_channel *channels,
  * Attribute list / header lifetime
  * ========================================================================== */
 
-const exr_attr *exr_attr_find(const exr_attr_list *list, const char *name) {
+__unsafe const exr_attr *_Nullable exr_attr_find(const exr_attr_list *_Nullable list,
+                                       const char *name) {
     uint32_t i;
     if (!list) return NULL;
+    exr_attr *items = core_items(list, list->count);
     for (i = 0; i < list->count; ++i) {
-        if (strcmp(list->items[i].name, name) == 0) return &list->items[i];
+        if (core_streq(items[i].name, name)) return &items[i];
     }
     return NULL;
 }
 
-void exr_attr_list_free(const exr_allocator *a, exr_attr_list *list) {
+__unsafe void exr_attr_list_free(const exr_allocator *a, exr_attr_list *list) {
     uint32_t i;
     if (!list) return;
+    exr_attr *items = core_items(list, list->count);
     for (i = 0; i < list->count; ++i) {
-        exr_free(a, list->items[i].name);
-        exr_free(a, list->items[i].type_name);
-        exr_free(a, list->items[i].data);
+        exr_free(a, items[i].name);
+        exr_free(a, items[i].type_name);
+        exr_free(a, items[i].data);
     }
     exr_free(a, list->items);
     exr_free(a, list);
 }
 
-static exr_attr_list *attr_list_copy(const exr_allocator *a,
+__unsafe static exr_attr_list *attr_list_copy(const exr_allocator *a,
                                      const exr_attr_list *src) {
     exr_attr_list *dst;
     uint32_t i;
@@ -184,9 +245,11 @@ static exr_attr_list *attr_list_copy(const exr_allocator *a,
         return NULL;
     }
     dst->capacity = src->count;
+    const exr_attr *sitems = core_items(src, src->count);
+    exr_attr *ditems = core_items(dst, src->count);
     for (i = 0; i < src->count; ++i) {
-        const exr_attr *s = &src->items[i];
-        exr_attr *d = &dst->items[i];
+        const exr_attr *s = &sitems[i];
+        exr_attr *d = &ditems[i];
         d->name = exr_strdup(a, s->name);
         d->type_name = exr_strdup(a, s->type_name);
         d->size = s->size;
@@ -196,13 +259,14 @@ static exr_attr_list *attr_list_copy(const exr_allocator *a,
             exr_attr_list_free(a, dst);
             return NULL;
         }
-        if (s->size) memcpy(d->data, s->data, s->size);
+        if (s->size)
+            memcpy(core_bytes(d->data, s->size), core_cbytes(s->data, s->size), s->size);
     }
     dst->count = src->count;
     return dst;
 }
 
-exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
+__unsafe exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
                            const exr_header *src) {
     *dst = *src;
     dst->channels = NULL;
@@ -211,8 +275,8 @@ exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
         dst->channels = (exr_channel *)exr_calloc(a, (size_t)src->num_channels,
                                                   sizeof(exr_channel));
         if (!dst->channels) return EXR_ERROR_OUT_OF_MEMORY;
-        memcpy(dst->channels, src->channels,
-               (size_t)src->num_channels * sizeof(exr_channel));
+        size_t cb = (size_t)src->num_channels * sizeof(exr_channel);
+        memcpy(core_bytes(dst->channels, cb), core_cbytes(src->channels, cb), cb);
     }
     if (src->attrs) {
         dst->attrs = attr_list_copy(a, src->attrs);
@@ -225,7 +289,7 @@ exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
     return EXR_SUCCESS;
 }
 
-void exr_header_free(const exr_allocator *a, exr_header *hdr) {
+__unsafe void exr_header_free(const exr_allocator *a, exr_header *hdr) {
     if (!hdr) return;
     exr_free(a, hdr->channels);
     hdr->channels = NULL;
@@ -235,9 +299,16 @@ void exr_header_free(const exr_allocator *a, exr_header *hdr) {
     }
 }
 
-static size_t exr_bounded_strlen(const char *s, size_t cap) {
+static size_t exr_bounded_strlen(const char *_Nullable s, size_t cap) {
     size_t n = 0;
     if (!s) return cap;
+    while (n < cap && *s) { ++s; ++n; }
+    return n;
+}
+
+/* Length of a fixed EXR_MAX_NAME name field (cap if unterminated). */
+static size_t name_field_len(const char *__counted_by(cap) s, size_t cap) {
+    size_t n = 0;
     while (n < cap && s[n]) ++n;
     return n;
 }
@@ -248,6 +319,25 @@ static int exr_finite_f32(float v) {
     return (u & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000);
 }
 
+/* Attribute-list consistency (pointer fields of the legacy list). */
+__unsafe static exr_result validate_attrs(const exr_header *h, int *requires_long) {
+    uint32_t k;
+    if (!h->attrs) return EXR_SUCCESS;
+    if (!h->attrs->items || h->attrs->count > h->attrs->capacity)
+        return EXR_ERROR_CORRUPT;
+    const exr_attr *items = core_items(h->attrs, h->attrs->count);
+    for (k = 0; k < h->attrs->count; ++k) {
+        const exr_attr *at = &items[k];
+        size_t nn, tn;
+        if (!at->name || !at->type_name || (!at->data && at->size))
+            return EXR_ERROR_CORRUPT;
+        nn = core_strlen(at->name);
+        tn = core_strlen(at->type_name);
+        if (nn > 31 || tn > 31) *requires_long = 1;
+    }
+    return EXR_SUCCESS;
+}
+
 exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
                                int32_t *out_width, int32_t *out_height,
                                int *out_requires_long_names) {
@@ -255,7 +345,7 @@ exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
     int requires_long = 0;
     int32_t i;
     if (!h || h->num_channels <= 0 || h->num_channels > EXR_MAX_CHANNELS ||
-        !h->channels)
+        !exr_sc_has_channels(h))
         return EXR_ERROR_CORRUPT;
     if (h->part_type < EXR_PART_SCANLINE || h->part_type > EXR_PART_DEEP_TILED ||
         h->compression < EXR_COMPRESSION_NONE ||
@@ -292,9 +382,10 @@ exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
          h->rounding_mode < EXR_TILE_ROUND_DOWN ||
          h->rounding_mode > EXR_TILE_ROUND_UP))
         return EXR_ERROR_CORRUPT;
+    const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     for (i = 0; i < h->num_channels; ++i) {
-        const exr_channel *ch = &h->channels[i];
-        size_t n = exr_bounded_strlen(ch->name, EXR_MAX_NAME);
+        const exr_channel *ch = &chs[i];
+        size_t n = name_field_len(ch->name, EXR_MAX_NAME);
         if (n == 0 || n >= EXR_MAX_NAME ||
             ch->pixel_type < EXR_PIXEL_UINT || ch->pixel_type > EXR_PIXEL_FLOAT ||
             ch->x_sampling <= 0 || ch->y_sampling <= 0 || ch->p_linear > 1)
@@ -304,24 +395,11 @@ exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
         if (n > 31) requires_long = 1;
     }
     {
-        size_t n = exr_bounded_strlen(h->name, EXR_MAX_NAME);
+        size_t n = name_field_len(h->name, EXR_MAX_NAME);
         if (n >= EXR_MAX_NAME) return EXR_ERROR_CORRUPT;
         if (n > 31) requires_long = 1;
     }
-    if (h->attrs) {
-        uint32_t k;
-        if (!h->attrs->items || h->attrs->count > h->attrs->capacity)
-            return EXR_ERROR_CORRUPT;
-        for (k = 0; k < h->attrs->count; ++k) {
-            const exr_attr *at = &h->attrs->items[k];
-            size_t nn, tn;
-            if (!at->name || !at->type_name || (!at->data && at->size))
-                return EXR_ERROR_CORRUPT;
-            nn = strlen(at->name);
-            tn = strlen(at->type_name);
-            if (nn > 31 || tn > 31) requires_long = 1;
-        }
-    }
+    if (validate_attrs(h, &requires_long) != EXR_SUCCESS) return EXR_ERROR_CORRUPT;
     if (enforce_short_names && requires_long) return EXR_ERROR_CORRUPT;
     if (out_width) *out_width = (int32_t)w;
     if (out_height) *out_height = (int32_t)height;
@@ -329,7 +407,7 @@ exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
     return EXR_SUCCESS;
 }
 
-exr_result exr_header_crop(const exr_allocator *a, exr_header *h, exr_box2i crop) {
+__unsafe exr_result exr_header_crop(const exr_allocator *a, exr_header *h, exr_box2i crop) {
     uint8_t bytes[16];
     exr_result rc;
     if (h->attrs) {
@@ -346,28 +424,28 @@ exr_result exr_header_crop(const exr_allocator *a, exr_header *h, exr_box2i crop
  * Public custom-attribute access
  * ========================================================================== */
 
-static void attr_view(const exr_attr *a, exr_attribute *out) {
+__unsafe static void attr_view(const exr_attr *a, exr_attribute *out) {
     out->name = a->name;
     out->type_name = a->type_name;
     out->data = a->data;
     out->size = a->size;
 }
 
-int32_t exr_header_num_attributes(const exr_header *hdr) {
+__unsafe int32_t exr_header_num_attributes(const exr_header *hdr) {
     if (!hdr || !hdr->attrs) return 0;
     return (int32_t)hdr->attrs->count;
 }
 
-exr_result exr_header_get_attribute(const exr_header *hdr, int32_t index,
+__unsafe exr_result exr_header_get_attribute(const exr_header *hdr, int32_t index,
                                     exr_attribute *out) {
     if (!hdr || !out || !hdr->attrs) return EXR_ERROR_INVALID_ARGUMENT;
     if (index < 0 || (uint32_t)index >= hdr->attrs->count)
         return EXR_ERROR_INVALID_ARGUMENT;
-    attr_view(&hdr->attrs->items[index], out);
+    attr_view(&core_items(hdr->attrs, hdr->attrs->count)[index], out);
     return EXR_SUCCESS;
 }
 
-exr_result exr_header_find_attribute(const exr_header *hdr, const char *name,
+__unsafe exr_result exr_header_find_attribute(const exr_header *hdr, const char *name,
                                      exr_attribute *out) {
     const exr_attr *a;
     if (!hdr || !name || !out) return EXR_ERROR_INVALID_ARGUMENT;
@@ -377,8 +455,9 @@ exr_result exr_header_find_attribute(const exr_header *hdr, const char *name,
     return EXR_SUCCESS;
 }
 
-exr_result exr_header_get_string_attribute(const exr_header *hdr,
-                                           const char *name, char *buf,
+__unsafe exr_result exr_header_get_string_attribute(const exr_header *hdr,
+                                           const char *name,
+                                           char *_Nullable __counted_by_or_null(buf_size) buf,
                                            size_t buf_size, size_t *out_len) {
     const exr_attr *a;
     if (!hdr || !name) return EXR_ERROR_INVALID_ARGUMENT;
@@ -387,13 +466,13 @@ exr_result exr_header_get_string_attribute(const exr_header *hdr,
     if (out_len) *out_len = a->size;
     if (buf && buf_size > 0) {
         size_t n = (a->size < buf_size - 1) ? a->size : buf_size - 1;
-        if (n) memcpy(buf, a->data, n);
+        if (n) memcpy(buf, core_cbytes(a->data, a->size), n);
         buf[n] = '\0';
     }
     return EXR_SUCCESS;
 }
 
-exr_result exr_header_set_attribute(const exr_allocator *alloc, exr_header *hdr,
+__unsafe exr_result exr_header_set_attribute(const exr_allocator *alloc, exr_header *hdr,
                                     const char *name, const char *type_name,
                                     const void *data, uint32_t size) {
     const exr_allocator *a = alloc ? alloc : exr_default_allocator();
@@ -415,22 +494,23 @@ exr_result exr_header_set_attribute(const exr_allocator *alloc, exr_header *hdr,
     list = hdr->attrs;
 
     /* Replace in place if an attribute of this name already exists. */
+    exr_attr *items = core_items(list, list->count);
     for (i = 0; i < list->count; ++i) {
-        if (strcmp(list->items[i].name, name) == 0) {
-            char *nt = (char *)exr_malloc(a, tn + 1);
-            uint8_t *nd = (uint8_t *)exr_malloc(a, size ? size : 1);
+        if (core_streq(items[i].name, name)) {
+            char *__single nt = (char *)exr_malloc(a, tn + 1);
+            uint8_t *__single nd = (uint8_t *)exr_malloc(a, size ? size : 1);
             if (!nt || !nd) {
                 exr_free(a, nt);
                 exr_free(a, nd);
                 return EXR_ERROR_OUT_OF_MEMORY;
             }
-            memcpy(nt, type_name, tn + 1);
-            if (size) memcpy(nd, data, size);
-            exr_free(a, list->items[i].type_name);
-            exr_free(a, list->items[i].data);
-            list->items[i].type_name = nt;
-            list->items[i].data = nd;
-            list->items[i].size = size;
+            memcpy(core_bytes(nt, tn + 1), core_str_bytes(type_name, tn + 1), tn + 1);
+            if (size) memcpy(core_bytes(nd, size), core_cbytes(data, size), size);
+            exr_free(a, items[i].type_name);
+            exr_free(a, items[i].data);
+            items[i].type_name = nt;
+            items[i].data = nd;
+            items[i].size = size;
             return EXR_SUCCESS;
         }
     }
@@ -445,8 +525,8 @@ exr_result exr_header_set_string_attribute(const exr_allocator *alloc,
     if (!value) return EXR_ERROR_INVALID_ARGUMENT;
     n = strlen(value);
     if (n > UINT32_MAX) return EXR_ERROR_INVALID_ARGUMENT;
-    return exr_header_set_attribute(alloc, hdr, name, "string", value,
-                                    (uint32_t)n);
+    return exr_header_set_attribute(alloc, hdr, name, "string",
+                                    core_str_bytes(value, n), (uint32_t)n);
 }
 
 exr_result exr_header_set_int_attribute(const exr_allocator *alloc,
@@ -470,9 +550,9 @@ exr_result exr_header_get_int_attribute(const exr_header *hdr,
     exr_attribute a;
     if (!hdr || !name || !out) return EXR_ERROR_INVALID_ARGUMENT;
     if (!EXR_OK(exr_header_find_attribute(hdr, name, &a))) return EXR_ERROR_INVALID_ARGUMENT;
-    if (strcmp(a.type_name, "int") != 0 || a.size != sizeof(int32_t))
+    if (!core_attr_is(&a, "int") || a.size != sizeof(int32_t))
         return EXR_ERROR_INVALID_ARGUMENT;
-    memcpy(out, a.data, sizeof(int32_t));
+    memcpy(out, core_attr_bytes(&a, sizeof(int32_t)), sizeof(int32_t));
     return EXR_SUCCESS;
 }
 
@@ -481,17 +561,17 @@ exr_result exr_header_get_float_attribute(const exr_header *hdr,
     exr_attribute a;
     if (!hdr || !name || !out) return EXR_ERROR_INVALID_ARGUMENT;
     if (!EXR_OK(exr_header_find_attribute(hdr, name, &a))) return EXR_ERROR_INVALID_ARGUMENT;
-    if (strcmp(a.type_name, "float") != 0 || a.size != sizeof(float))
+    if (!core_attr_is(&a, "float") || a.size != sizeof(float))
         return EXR_ERROR_INVALID_ARGUMENT;
-    memcpy(out, a.data, sizeof(float));
+    memcpy(out, core_attr_bytes(&a, sizeof(float)), sizeof(float));
     return EXR_SUCCESS;
 }
 
-exr_result exr_header_set_preview_image(const exr_allocator *alloc,
+__unsafe exr_result exr_header_set_preview_image(const exr_allocator *alloc,
                                         exr_header *hdr,
                                         const exr_preview_image *preview) {
     const exr_allocator *a = alloc ? alloc : exr_default_allocator();
-    uint8_t *buf;
+    uint8_t *__single buf;
     size_t wh, total, pixel_bytes;
     if (!hdr || !preview) return EXR_ERROR_INVALID_ARGUMENT;
     if (preview->width == 0 || preview->height == 0 || !preview->pixels)
@@ -505,11 +585,12 @@ exr_result exr_header_set_preview_image(const exr_allocator *alloc,
     buf = (uint8_t *)exr_malloc(a, total);
     if (!buf) return EXR_ERROR_OUT_OF_MEMORY;
     /* XDR: little? OpenEXR writes high-byte-first for integers. */
-    exr_wr_u32(buf, preview->width);
-    exr_wr_u32(buf + 4, preview->height);
-    memcpy(buf + 8, preview->pixels, pixel_bytes);
+    uint8_t *b = core_bytes(buf, total);
+    exr_wr_u32(b, preview->width);
+    exr_wr_u32(b + 4, preview->height);
+    memcpy(b + 8, core_cbytes(preview->pixels, pixel_bytes), pixel_bytes);
     exr_result rc = exr_header_set_attribute(alloc, hdr, "preview", "preview",
-                                            buf, (uint32_t)total);
+                                            b, (uint32_t)total);
     exr_free(a, buf);
     return rc;
 }
@@ -521,18 +602,19 @@ exr_result exr_header_get_preview_image(const exr_header *hdr,
     size_t needed;
     if (!hdr || !out) return EXR_ERROR_INVALID_ARGUMENT;
     if (!EXR_OK(exr_header_find_attribute(hdr, "preview", &a))) return EXR_ERROR_INVALID_ARGUMENT;
-    if (strcmp(a.type_name, "preview") != 0 || a.size < 8u)
+    if (!core_attr_is(&a, "preview") || a.size < 8u)
         return EXR_ERROR_INVALID_ARGUMENT;
-    w = exr_rd_u32(a.data);
-    h = exr_rd_u32((const uint8_t *)a.data + 4);
+    const uint8_t *d = core_attr_bytes(&a, a.size);
+    w = core_rd_u32(d);
+    h = core_rd_u32(d + 4);
     if (w == 0 || h == 0 || (uint64_t)w * h > (1u << 24))
         return EXR_ERROR_CORRUPT;
     needed = 8u + (size_t)w * h * 4u;
     if ((size_t)a.size != needed) return EXR_ERROR_CORRUPT;
-    memset(out, 0, sizeof(*out));
+    { const exr_preview_image z = {0}; *out = z; }
     out->width = w;
     out->height = h;
-    out->pixels = (const uint8_t *)a.data + 8;
+    core_preview_view(out, d + 8);
     return EXR_SUCCESS;
 }
 
@@ -545,19 +627,29 @@ exr_result exr_header_get_preview_image(const exr_header *hdr,
 static exr_result flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,
                                    int32_t y0, int32_t width, int32_t height,
                                    size_t *bytes, size_t *slot) {
-    int nx = exr_num_samples(x0, (int64_t)x0 + width - 1,
-                             h->channels[c].x_sampling);
-    int ny = exr_num_samples(y0, (int64_t)y0 + height - 1,
-                             h->channels[c].y_sampling);
+    const exr_channel *ch = &exr_sc_channels(h, exr_sc_num_channels(h))[c];
+    int nx = exr_num_samples(x0, (int64_t)x0 + width - 1, ch->x_sampling);
+    int ny = exr_num_samples(y0, (int64_t)y0 + height - 1, ch->y_sampling);
     size_t samples, b, s;
     if (nx < 0 || ny < 0 ||
-        exr_mul_ovf((size_t)nx, (size_t)ny, &samples) ||
-        exr_mul_ovf(samples, exr_pixel_size(h->channels[c].pixel_type), &b) ||
-        exr_add_ovf(b ? b : 1u, 7u, &s))
+        exr_sc_mul_ovf((size_t)nx, (size_t)ny, &samples) ||
+        exr_sc_mul_ovf(samples, exr_pixel_size(ch->pixel_type), &b) ||
+        exr_sc_add_ovf(b ? b : 1u, 7u, &s))
         return EXR_ERROR_CORRUPT;
     *bytes = b;
     *slot = s & ~(size_t)7u;
     return EXR_SUCCESS;
+}
+
+/* Byte size of flat plane c for a rect (the exact size exr_flat_planes_alloc
+ * gives images[c]). */
+exr_result exr_flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,
+                                int32_t y0, int32_t width, int32_t height,
+                                size_t *bytes) {
+    size_t slot;
+    if (!h || !bytes || c < 0 || c >= h->num_channels || !exr_sc_has_channels(h))
+        return EXR_ERROR_CORRUPT;
+    return flat_plane_bytes(h, c, x0, y0, width, height, bytes, &slot);
 }
 
 exr_result exr_flat_planes_size(const exr_header *h, int32_t x0, int32_t y0,
@@ -566,14 +658,14 @@ exr_result exr_flat_planes_size(const exr_header *h, int32_t x0, int32_t y0,
     int32_t c;
     exr_result rc;
     if (!h || !out || width <= 0 || height <= 0 || h->num_channels <= 0 ||
-        !h->channels)
+        !exr_sc_has_channels(h))
         return EXR_ERROR_CORRUPT;
-    if (exr_mul_ovf((size_t)h->num_channels, sizeof(void *), &total))
+    if (exr_sc_mul_ovf((size_t)h->num_channels, sizeof(void *), &total))
         return EXR_ERROR_CORRUPT;
     for (c = 0; c < h->num_channels; ++c) {
         rc = flat_plane_bytes(h, c, x0, y0, width, height, &bytes, &slot);
         if (rc != EXR_SUCCESS) return rc;
-        if (exr_add_ovf(total, slot, &total)) return EXR_ERROR_CORRUPT;
+        if (exr_sc_add_ovf(total, slot, &total)) return EXR_ERROR_CORRUPT;
     }
     *out = total;
     return EXR_SUCCESS;
@@ -587,7 +679,7 @@ exr_result exr_flat_planes_size(const exr_header *h, int32_t x0, int32_t y0,
  * Images above EXR_FLAT_PLANES_BLOCK_MAX keep per-channel planes so a load
  * never forces a single huge mapping. Every size is recomputed with checked
  * arithmetic, and block slots are bounds-checked against the block. */
-exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
+__unsafe exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
                                  int32_t x0, int32_t y0, int32_t width,
                                  int32_t height, exr_part *out) {
     size_t total, planes, off = 0, bytes, slot;
@@ -600,26 +692,29 @@ exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
     planes = total - (size_t)h->num_channels * sizeof(void *);
     out->images = (void **)exr_calloc(a, (size_t)h->num_channels, sizeof(void *));
     if (!out->images) return EXR_ERROR_OUT_OF_MEMORY;
+    void **imgs = core_ptrs(out->images, (size_t)h->num_channels);
+    uint8_t *blk = NULL;
     if (planes <= EXR_FLAT_PLANES_BLOCK_MAX) {
         out->images_block = exr_calloc(a, planes, 1);
         if (!out->images_block) return EXR_ERROR_OUT_OF_MEMORY;
+        blk = core_bytes(out->images_block, planes);
     }
     for (c = 0; c < h->num_channels; ++c) {
         rc = flat_plane_bytes(h, c, x0, y0, width, height, &bytes, &slot);
         if (rc != EXR_SUCCESS) return rc;
-        if (out->images_block) {
+        if (blk) {
             if (slot > planes - off) return EXR_ERROR_CORRUPT;
-            out->images[c] = (uint8_t *)out->images_block + off;
+            imgs[c] = blk + off;
             off += slot;
         } else {
-            out->images[c] = exr_calloc(a, bytes ? bytes : 1, 1);
-            if (!out->images[c]) return EXR_ERROR_OUT_OF_MEMORY;
+            imgs[c] = exr_calloc(a, bytes ? bytes : 1, 1);
+            if (!imgs[c]) return EXR_ERROR_OUT_OF_MEMORY;
         }
     }
     return EXR_SUCCESS;
 }
 
-void exr_part_free(const exr_allocator *a, exr_part *p) {
+__unsafe void exr_part_free(const exr_allocator *a, exr_part *p) {
     int32_t c, nch;
     if (!p) return;
     if (!a) a = exr_default_allocator();
@@ -628,12 +723,14 @@ void exr_part_free(const exr_allocator *a, exr_part *p) {
         if (p->images_block) {
             exr_free(a, p->images_block);
         } else {
-            for (c = 0; c < nch; ++c) exr_free(a, p->images[c]);
+            void **imgs = core_ptrs(p->images, nch > 0 ? (size_t)nch : 0);
+            for (c = 0; c < nch; ++c) exr_free(a, imgs[c]);
         }
         exr_free(a, p->images);
     }
     if (p->deep_images) {
-        for (c = 0; c < nch; ++c) exr_free(a, p->deep_images[c]);
+        void **dimgs = core_ptrs(p->deep_images, nch > 0 ? (size_t)nch : 0);
+        for (c = 0; c < nch; ++c) exr_free(a, dimgs[c]);
         exr_free(a, p->deep_images);
     }
     exr_free(a, p->deep_sample_counts);
@@ -641,7 +738,7 @@ void exr_part_free(const exr_allocator *a, exr_part *p) {
     memset(p, 0, sizeof(*p));
 }
 
-void exr_image_free(exr_image *img) {
+__unsafe void exr_image_free(exr_image *img) {
     int32_t i;
     const exr_allocator *a;
     if (!img || !img->parts) {
@@ -649,7 +746,8 @@ void exr_image_free(exr_image *img) {
         return;
     }
     a = &img->alloc;
-    for (i = 0; i < img->num_parts; ++i) exr_part_free(a, &img->parts[i]);
+    exr_part *parts = core_parts(img, img->num_parts > 0 ? (size_t)img->num_parts : 0);
+    for (i = 0; i < img->num_parts; ++i) exr_part_free(a, &parts[i]);
     exr_free(a, img->parts);
     memset(img, 0, sizeof(*img));
 }
@@ -660,10 +758,10 @@ void exr_image_free(exr_image *img) {
 
 int exr_is_exr_memory(const void *data, size_t size) {
     if (!data || size < 4) return 0;
-    return exr_rd_u32((const uint8_t *)data) == EXR_MAGIC;
+    return core_rd_u32(core_cbytes(data, 4)) == EXR_MAGIC;
 }
 
-exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
+__unsafe exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
                                  exr_image *out) {
     int32_t np, i;
     exr_result rc;
@@ -677,10 +775,10 @@ exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
     np = exr_reader_num_parts(r);
     limit = exr_context_max_image_bytes(r->context);
     for (i = 0; i < np; ++i) {
-        const exr_int_part *p = &r->parts[i];
+        const exr_int_part *p = &core_rparts(r, (size_t)np)[i];
         const exr_header *h = &p->header;
         size_t add = 0, ptr_bytes;
-        if (exr_mul_ovf((size_t)h->num_channels, sizeof(void *), &ptr_bytes))
+        if (exr_sc_mul_ovf((size_t)h->num_channels, sizeof(void *), &ptr_bytes))
             return EXR_ERROR_CORRUPT;
         add = ptr_bytes;
         if (h->part_type == EXR_PART_SCANLINE || h->part_type == EXR_PART_TILED) {
@@ -690,12 +788,12 @@ exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
             if (rc != EXR_SUCCESS) return rc;
         } else {
             size_t npix, count_bytes;
-            if (exr_mul_ovf((size_t)p->width, (size_t)p->height, &npix) ||
-                exr_mul_ovf(npix, sizeof(int32_t), &count_bytes) ||
-                exr_add_ovf(add, count_bytes, &add))
+            if (exr_sc_mul_ovf((size_t)p->width, (size_t)p->height, &npix) ||
+                exr_sc_mul_ovf(npix, sizeof(int32_t), &count_bytes) ||
+                exr_sc_add_ovf(add, count_bytes, &add))
                 return EXR_ERROR_CORRUPT;
         }
-        if (exr_add_ovf(materialized, add, &materialized))
+        if (exr_sc_add_ovf(materialized, add, &materialized))
             return EXR_ERROR_CORRUPT;
         if (limit && (uint64_t)materialized > limit)
             return EXR_ERROR_LIMIT_EXCEEDED;
@@ -704,6 +802,7 @@ exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
     out->alloc = *a;
     out->parts = (exr_part *)exr_calloc(a, np ? (size_t)np : 1, sizeof(exr_part));
     if (!out->parts) return EXR_ERROR_OUT_OF_MEMORY;
+    exr_part *parts = core_parts(out, np ? (size_t)np : 1);
 
     materialized = 0;
     for (i = 0; i < np; ++i) {
@@ -714,37 +813,37 @@ exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
             r->has_image_limit_override = 1;
             r->image_limit_override = limit - (uint64_t)materialized;
         }
-        rc = exr_reader_read_part(r, i, &out->parts[i]);
+        rc = exr_reader_read_part(r, i, &parts[i]);
         r->has_image_limit_override = 0;
         if (!EXR_OK(rc)) return rc;
         if (rc == EXR_WOULD_BLOCK) return EXR_ERROR_UNSUPPORTED;
-        if (exr_mul_ovf((size_t)out->parts[i].header.num_channels,
+        if (exr_sc_mul_ovf((size_t)parts[i].header.num_channels,
                         sizeof(void *), &ptr_bytes))
             return EXR_ERROR_CORRUPT;
         owned = ptr_bytes;
-        if (out->parts[i].is_deep) {
+        if (parts[i].is_deep) {
             size_t npix, bytes;
-            if (exr_mul_ovf((size_t)out->parts[i].width,
-                            (size_t)out->parts[i].height, &npix) ||
-                exr_mul_ovf(npix, sizeof(int32_t), &bytes) ||
-                exr_add_ovf(owned, bytes, &owned))
+            if (exr_sc_mul_ovf((size_t)parts[i].width,
+                            (size_t)parts[i].height, &npix) ||
+                exr_sc_mul_ovf(npix, sizeof(int32_t), &bytes) ||
+                exr_sc_add_ovf(owned, bytes, &owned))
                 return EXR_ERROR_CORRUPT;
-            for (c = 0; c < out->parts[i].header.num_channels; ++c) {
-                if (out->parts[i].deep_total_samples > (uint64_t)SIZE_MAX ||
-                    exr_mul_ovf((size_t)out->parts[i].deep_total_samples,
-                                exr_pixel_size(out->parts[i].header.channels[c].pixel_type),
-                                &bytes) || exr_add_ovf(owned, bytes, &owned))
+            for (c = 0; c < parts[i].header.num_channels; ++c) {
+                if (parts[i].deep_total_samples > (uint64_t)SIZE_MAX ||
+                    exr_sc_mul_ovf((size_t)parts[i].deep_total_samples,
+                                exr_pixel_size(exr_sc_channels(&parts[i].header, exr_sc_num_channels(&parts[i].header))[c].pixel_type),
+                                &bytes) || exr_sc_add_ovf(owned, bytes, &owned))
                     return EXR_ERROR_CORRUPT;
             }
         } else {
-            const exr_header *oh = &out->parts[i].header;
+            const exr_header *oh = &parts[i].header;
             rc = exr_flat_planes_size(oh, oh->data_window.min_x,
                                       oh->data_window.min_y,
-                                      out->parts[i].width,
-                                      out->parts[i].height, &owned);
+                                      parts[i].width,
+                                      parts[i].height, &owned);
             if (rc != EXR_SUCCESS) return rc;
         }
-        if (exr_add_ovf(materialized, owned, &materialized))
+        if (exr_sc_add_ovf(materialized, owned, &materialized))
             return EXR_ERROR_CORRUPT;
         if (limit && (uint64_t)materialized > limit)
             return EXR_ERROR_LIMIT_EXCEEDED;
@@ -752,10 +851,10 @@ exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
     return EXR_SUCCESS;
 }
 
-exr_result exr_load_from_memory_ctx(exr_context *context, const void *data,
+__unsafe exr_result exr_load_from_memory_ctx(exr_context *context, const void *data,
                                     size_t size, const exr_allocator *alloc,
                                     exr_image *out) {
-    exr_reader *r = NULL;
+    exr_reader *__single r = NULL;
     exr_result rc;
     if (!data || !out) return EXR_ERROR_INVALID_ARGUMENT;
     if (!alloc) alloc = exr_default_allocator();

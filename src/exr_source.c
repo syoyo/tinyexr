@@ -186,6 +186,13 @@ __unsafe exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
     if (offset > r->file_size || (uint64_t)size > r->file_size - offset)
         return EXR_ERROR_CORRUPT;
+    /* A zero-length range is never read. Point it at the buffer start: an
+     * offset at end of input is one past the end, which a single pointer
+     * cannot hold. */
+    if (size == 0 && (r->kind == EXR_SRC_CHUNK || r->kind == EXR_SRC_MEMORY)) {
+        out->data = input_memory(r, r->mem_size);
+        return EXR_SUCCESS;
+    }
     if (r->kind == EXR_SRC_CHUNK) {
         if (offset < r->source_base || offset - r->source_base > r->mem_size ||
             size > r->mem_size - (size_t)(offset - r->source_base))

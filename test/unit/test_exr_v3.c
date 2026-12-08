@@ -1780,8 +1780,12 @@ static void fpnge_check(void) {
             rng = rng * 1664525u + 1013904223u;
             src[i] = (uint8_t)((i % 40 < 6) ? (rng >> 9) : (i / 11));
         }
-        if (EXR_OK(exr_fpnge_deflate(a, src, n, &c0, &l0, 0)) &&
-            EXR_OK(exr_fpnge_deflate(a, src, n, &c1, &l1, 1))) {
+        exr_out_buf o0 = {0}, o1 = {0};
+        int ok0 = EXR_OK(exr_fpnge_deflate(a, src, n, &o0, 0));
+        int ok1 = EXR_OK(exr_fpnge_deflate(a, src, n, &o1, 1));
+        c0 = o0.data; l0 = o0.size;
+        c1 = o1.data; l1 = o1.size;
+        if (ok0 && ok1) {
             CHECK(l0 == l1 && (l0 == 0 || memcmp(c0, c1, l0) == 0),
                   "fpnge simd==scalar");
             dec = (uint8_t *)malloc(n ? n : 1);

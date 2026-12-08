@@ -4,14 +4,20 @@
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  */
+#include "safec.h"
+#include "exr_out_buf.h"
 #include "exr_internal.h"
+#include "exr_safec_part.h"
 
 #define SOURCE_BATCH_CAP 64
 
+/* Pointer fields are _Unchecked: the operation owns them manually across
+ * resumable calls and worker threads (released by exr_source_operation_free),
+ * and the audited op_* / job_* accessors below forge sized views. */
 typedef struct source_job {
-    uint8_t *data;
+    uint8_t *_Unchecked _Nullable data;
     size_t size;
-    uint8_t *scratch;
+    uint8_t *_Unchecked _Nullable scratch;
     size_t scratch_size;
     uint32_t index;
     exr_block_info bi;
@@ -26,16 +32,17 @@ typedef struct source_operation {
     int batch_width, batch_count;
     uint32_t next, end;
     size_t owned;
-    uint64_t total, *prefix;
+    uint64_t total;
+    uint64_t *_Unchecked _Nullable prefix;
     source_job jobs[SOURCE_BATCH_CAP];
-    exr_reader *reader;
-    exr_context *codec_context;
-    exr_wait_queue *queue;
+    exr_reader *_Unchecked reader;
+    exr_context *_Unchecked _Nullable codec_context;
+    exr_wait_queue *_Unchecked _Nullable queue;
     int queue_open, queue_next, queue_left, stop, warmed;
     exr_result result;
 } source_operation;
 
-void exr_source_operation_free(exr_reader *r) {
+__unsafe void exr_source_operation_free(exr_reader *r) {
     source_operation *op = (source_operation *)r->read_operation;
     int i;
     if (!op) return;
@@ -50,18 +57,94 @@ void exr_source_operation_free(exr_reader *r) {
     exr_free(&r->alloc, op); r->read_operation = NULL;
 }
 
+
+/* ---- audited views (lengths are the sizes the operation allocated) ---- */
+__unsafe static int32_t *__counted_by(n) op_counts(const source_operation *op, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, op->output.deep_sample_counts, n * sizeof(int32_t)); }
+}
+static uint64_t *__counted_by(n) op_prefix(const source_operation *op, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, op->prefix, n * sizeof(uint64_t)); }
+}
+__unsafe static uint8_t *__counted_by(n) op_flat_plane(const source_operation *op, int c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe {
+        void **imgs = __unsafe_forge_bidi_indexable(void **, op->output.images,
+            (size_t)op->output.header.num_channels * sizeof(void *));
+        return __unsafe_forge_bidi_indexable(uint8_t *, imgs[c], n);
+    }
+}
+__unsafe static uint8_t *__counted_by(n) op_deep_plane(const source_operation *op, int c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe {
+        void **imgs = __unsafe_forge_bidi_indexable(void **, op->output.deep_images,
+            (size_t)op->output.header.num_channels * sizeof(void *));
+        return __unsafe_forge_bidi_indexable(uint8_t *, imgs[c], n);
+    }
+}
+__unsafe static exr_result op_alloc_deep_plane(source_operation *op, int c, size_t bytes) {
+    void **imgs = __unsafe_forge_bidi_indexable(void **, op->output.deep_images,
+        (size_t)op->output.header.num_channels * sizeof(void *));
+    imgs[c] = exr_calloc(&op->reader->alloc, bytes ? bytes : 1, 1);
+    return imgs[c] ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+}
+__unsafe static exr_result op_alloc_prefix(source_operation *op, size_t bytes) {
+    op->prefix = (uint64_t *)exr_malloc(&op->reader->alloc, bytes);
+    return op->prefix ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+}
+__unsafe static const uint8_t *__counted_by(n) buf_bytes(const exr_buffer *b, size_t n) {
+    (void)n; /* bound only under Safe C: n <= b->size */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, b->data, n); }
+}
+__unsafe static uint64_t op_image_limit(const source_operation *op) {
+    return exr_reader_image_limit(op->reader);
+}
+/* The job takes the chunk bytes; job_recycle / the operation free return them. */
+__unsafe static void job_take_chunk(source_job *j, exr_out_buf *_Empties chunk) {
+    j->data = chunk->data;
+    j->size = chunk->size;
+    chunk->data = NULL;
+    chunk->size = 0;
+}
+/* Return any chunk bytes a failed fetch left behind to the reader. */
+__unsafe static void chunk_drop(source_operation *op, exr_out_buf *_Empties chunk) {
+    if (chunk->data) exr_source_recycle(op->reader, chunk->data, chunk->size);
+    chunk->data = NULL;
+    chunk->size = 0;
+}
+__unsafe static void job_recycle(source_operation *op, int i) {
+    source_job *j = &op->jobs[i];
+    exr_source_recycle(op->reader, j->data, j->size);
+    j->data = NULL;
+    j->size = 0;
+}
+/* The wait queue lives for the operation; the reader frees nothing here. */
+__unsafe static void op_lock(source_operation *op) { exr_wait_queue_lock(op->queue); }
+__unsafe static void op_unlock(source_operation *op) { exr_wait_queue_unlock(op->queue); }
+__unsafe static void op_notify(source_operation *op) { exr_wait_queue_notify(op->queue); }
+__unsafe static void op_wait(source_operation *op) { exr_wait_queue_wait(op->queue); }
+__unsafe static exr_result op_block_info(source_operation *op, uint32_t index, exr_block_info *bi) {
+    return exr_reader_block_info(op->reader, op->part, index, bi);
+}
+__unsafe static exr_result op_chunk(source_operation *op, uint32_t index, int counts_only,
+                                    exr_out_buf *chunk) {
+    return exr_source_chunk(op->reader, op->part, index, counts_only, chunk);
+}
+
 static exr_result source_owned(source_operation *op, size_t bytes) {
     size_t next;
-    uint64_t limit = exr_reader_image_limit(op->reader);
-    if (exr_add_ovf(op->owned, bytes, &next) || (limit && (uint64_t)next > limit))
+    uint64_t limit = op_image_limit(op);
+    if (exr_sc_add_ovf(op->owned, bytes, &next) || (limit && (uint64_t)next > limit))
         return EXR_ERROR_LIMIT_EXCEEDED;
     op->owned = next; return EXR_SUCCESS;
 }
 
-static exr_result source_init(exr_reader *r, int32_t part, int kind,
+__unsafe static exr_result source_init(exr_reader *r, int32_t part, int kind,
                               int32_t x, int32_t y, int32_t lx, int32_t ly) {
     source_operation *op;
-    exr_int_part *p = &r->parts[part];
+    exr_int_part *p = &__unsafe_forge_bidi_indexable(exr_int_part *, r->parts,
+        (size_t)r->num_parts * sizeof(exr_int_part))[part];
     exr_header *h = &p->header;
     exr_result rc;
     size_t npix, ptrbytes;
@@ -115,14 +198,14 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
     if (rc != EXR_SUCCESS) return rc;
     op->output.width = op->width; op->output.height = op->height;
     op->output.is_deep = (uint8_t)deep;
-    if (exr_mul_ovf((size_t)op->width, (size_t)op->height, &npix) ||
-        exr_mul_ovf((size_t)h->num_channels, sizeof(void *), &ptrbytes))
+    if (exr_sc_mul_ovf((size_t)op->width, (size_t)op->height, &npix) ||
+        exr_sc_mul_ovf((size_t)h->num_channels, sizeof(void *), &ptrbytes))
         return EXR_ERROR_LIMIT_EXCEEDED;
     rc = source_owned(op, ptrbytes);
     if (rc != EXR_SUCCESS) return rc;
     if (deep) {
         size_t bytes;
-        if (exr_mul_ovf(npix, sizeof(int32_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
+        if (exr_sc_mul_ovf(npix, sizeof(int32_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
         rc = source_owned(op, bytes);
         if (rc != EXR_SUCCESS) return rc;
         op->output.deep_sample_counts = (int32_t *)exr_calloc(&r->alloc, npix, sizeof(int32_t));
@@ -146,20 +229,23 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
 }
 
 static exr_result scatter_flat(source_operation *op, const source_job *j,
-                                const uint8_t *data) {
+                                const uint8_t *__counted_by(data_size) data,
+                                size_t data_size) {
     const exr_header *h = &op->output.header;
     const exr_block_info *bi = &j->bi;
     size_t off = 0;
     int line, c;
+    const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
+    if (bi->uncompressed_size > data_size) return EXR_ERROR_CORRUPT;
     for (line = 0; line < bi->height; ++line) {
         int yy = bi->y0 + line;
         for (c = 0; c < h->num_channels; ++c) {
-            const exr_channel *v = &h->channels[c];
+            const exr_channel *v = &chs[c];
             int nx, cw, row, col;
             size_t bytes;
             if (yy % v->y_sampling) continue;
             nx = exr_num_samples(bi->x0, (int64_t)bi->x0 + bi->width - 1, v->x_sampling);
-            if (exr_mul_ovf((size_t)nx, exr_pixel_size(v->pixel_type), &bytes) ||
+            if (exr_sc_mul_ovf((size_t)nx, exr_pixel_size(v->pixel_type), &bytes) ||
                 off > bi->uncompressed_size || bytes > bi->uncompressed_size - off)
                 return EXR_ERROR_CORRUPT;
             if (bytes && yy >= h->data_window.min_y && yy <= h->data_window.max_y) {
@@ -167,8 +253,16 @@ static exr_result scatter_flat(source_operation *op, const source_job *j,
                 row = exr_num_samples(h->data_window.min_y, yy, v->y_sampling) - 1;
                 col = exr_num_samples(h->data_window.min_x, (int64_t)bi->x0 - 1, v->x_sampling);
                 if (row < 0 || col < 0 || col > cw || nx > cw - col) return EXR_ERROR_CORRUPT;
-                memcpy((uint8_t *)op->output.images[c] + ((size_t)row * cw + col) * exr_pixel_size(v->pixel_type),
-                       data + off, bytes);
+                {
+                    size_t ps = exr_pixel_size(v->pixel_type);
+                    int rows = exr_num_samples(h->data_window.min_y, h->data_window.max_y,
+                                               v->y_sampling);
+                    size_t plane;
+                    if (rows < 0 || exr_sc_mul_ovf((size_t)rows * (size_t)cw, ps, &plane))
+                        return EXR_ERROR_CORRUPT;
+                    uint8_t *dst = op_flat_plane(op, c, plane);
+                    memcpy(dst + ((size_t)row * cw + col) * ps, data + off, bytes);
+                }
             }
             off += bytes;
         }
@@ -176,8 +270,7 @@ static exr_result scatter_flat(source_operation *op, const source_job *j,
     return off == bi->uncompressed_size ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
 }
 
-static void source_job_run(void *user, int index) {
-    source_operation *op = (source_operation *)user;
+__unsafe static void source_job_run(source_operation *op, int index) {
     source_job *j = &op->jobs[index];
     exr_reader shadow = *op->reader;
     const exr_header *h = &op->output.header;
@@ -187,7 +280,12 @@ static void source_job_run(void *user, int index) {
     shadow.kind = EXR_SRC_CHUNK;
     if (op->codec_context) shadow.context = op->codec_context;
     shadow.mem = j->data; shadow.mem_size = j->size;
-    shadow.source_base = shadow.parts[op->part].offsets[j->index];
+    {
+        exr_int_part *sp = &__unsafe_forge_bidi_indexable(exr_int_part *, shadow.parts,
+            (size_t)shadow.num_parts * sizeof(exr_int_part))[op->part];
+        shadow.source_base = __unsafe_forge_bidi_indexable(uint64_t *, sp->offsets,
+            (size_t)sp->num_chunks * sizeof(uint64_t))[j->index];
+    }
     shadow.have_pending = 0; shadow.pending_buffer = NULL;
     if (!op->output.is_deep) {
         if (!j->scratch || j->scratch_size < j->bi.uncompressed_size) {
@@ -197,14 +295,21 @@ static void source_job_run(void *user, int index) {
             if (!j->scratch) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         }
         j->rc = exr_reader_decode_block(&shadow, op->part, j->index, j->scratch, j->bi.uncompressed_size);
-        if (j->rc == EXR_SUCCESS) j->rc = scatter_flat(op, j, j->scratch);
+        if (j->rc == EXR_SUCCESS)
+            j->rc = scatter_flat(op, j,
+                __unsafe_forge_bidi_indexable(const uint8_t *, j->scratch, j->scratch_size),
+                j->scratch_size);
         return;
     }
-    if (exr_mul_ovf((size_t)j->bi.width, (size_t)j->bi.height, &npix)) {
+    if (exr_sc_mul_ovf((size_t)j->bi.width, (size_t)j->bi.height, &npix)) {
         j->rc = EXR_ERROR_LIMIT_EXCEEDED; return;
     }
+    size_t opix = (size_t)op->width * (size_t)op->height; /* checked in source_init */
+    int32_t *ocounts = op_counts(op, opix);
+    const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     if (op->pass == 0) {
-        int32_t *counts = (int32_t *)exr_calloc(a, npix, sizeof(int32_t));
+        int32_t *counts = __unsafe_forge_bidi_indexable(int32_t *,
+            exr_calloc(a, npix, sizeof(int32_t)), npix * sizeof(int32_t));
         if (!counts) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         j->rc = exr_reader_decode_deep_counts(&shadow, op->part, j->index, counts, npix, &j->total);
         if (j->rc == EXR_SUCCESS) {
@@ -212,23 +317,25 @@ static void source_job_run(void *user, int index) {
                 for (xx = 0; xx < j->bi.width; ++xx) {
                     size_t pixel = (size_t)(j->bi.y0 - h->data_window.min_y + yy) * op->width +
                                    (j->bi.x0 - h->data_window.min_x + xx);
-                    op->output.deep_sample_counts[pixel] = counts[k++];
+                    ocounts[pixel] = counts[k++];
                 }
         }
         exr_free(a, counts);
     } else {
-        exr_buffer *planes = (exr_buffer *)exr_calloc(a, h->num_channels, sizeof(exr_buffer));
+        size_t nplanes = exr_sc_num_channels(h);
+        exr_buffer *planes = __unsafe_forge_bidi_indexable(exr_buffer *,
+            exr_calloc(a, nplanes, sizeof(exr_buffer)), nplanes * sizeof(exr_buffer));
         uint64_t total = 0, local = 0;
         if (!planes) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         for (yy = 0; yy < j->bi.height; ++yy)
             for (xx = 0; xx < j->bi.width; ++xx) {
                 size_t pixel = (size_t)(j->bi.y0 - h->data_window.min_y + yy) * op->width +
                                (j->bi.x0 - h->data_window.min_x + xx);
-                total += (uint32_t)op->output.deep_sample_counts[pixel];
+                total += (uint32_t)ocounts[pixel];
             }
         j->rc = EXR_SUCCESS;
         for (c = 0; c < h->num_channels; ++c) {
-            if (total > SIZE_MAX || exr_mul_ovf((size_t)total, exr_pixel_size(h->channels[c].pixel_type), &planes[c].size)) {
+            if (total > SIZE_MAX || exr_sc_mul_ovf((size_t)total, exr_pixel_size(chs[c].pixel_type), &planes[c].size)) {
                 j->rc = EXR_ERROR_LIMIT_EXCEEDED; break;
             }
             planes[c].data = exr_malloc(a, planes[c].size ? planes[c].size : 1);
@@ -241,11 +348,14 @@ static void source_job_run(void *user, int index) {
                 for (xx = 0; xx < j->bi.width; ++xx) {
                     size_t pixel = (size_t)(j->bi.y0 - h->data_window.min_y + yy) * op->width +
                                    (j->bi.x0 - h->data_window.min_x + xx);
-                    size_t count = (size_t)op->output.deep_sample_counts[pixel];
+                    size_t count = (size_t)ocounts[pixel];
                     for (c = 0; c < h->num_channels; ++c) {
-                        size_t ps = exr_pixel_size(h->channels[c].pixel_type);
-                        if (count) memcpy((uint8_t *)op->output.deep_images[c] + (size_t)op->prefix[pixel] * ps,
-                                          (uint8_t *)planes[c].data + (size_t)local * ps, count * ps);
+                        size_t ps = exr_pixel_size(chs[c].pixel_type);
+                        size_t dbytes = (size_t)op->total * ps; /* checked in samples_init */
+                        if (count)
+                            memcpy(op_deep_plane(op, c, dbytes) + (size_t)op_prefix(op, opix)[pixel] * ps,
+                                   buf_bytes(&planes[c], planes[c].size) + (size_t)local * ps,
+                                   count * ps);
                     }
                     local += count;
                 }
@@ -258,58 +368,61 @@ static void source_job_run(void *user, int index) {
 /* Claims and completion counters also publish the ordinary job/output fields. */
 static int source_work_one(source_operation *op) {
     int index = -1;
-    exr_wait_queue_lock(op->queue);
+    op_lock(op);
     if (op->queue_open && op->queue_next < op->batch_count)
         index = op->queue_next++;
-    exr_wait_queue_unlock(op->queue);
+    op_unlock(op);
     if (index < 0) return 0;
     source_job_run(op, index);
-    exr_wait_queue_lock(op->queue);
+    op_lock(op);
     --op->queue_left;
-    exr_wait_queue_notify(op->queue);
-    exr_wait_queue_unlock(op->queue);
+    op_notify(op);
+    op_unlock(op);
     return 1;
 }
 
-static void source_background(void *user, int unused) {
+__unsafe static void source_background(void *user, int unused) {
     source_operation *op = (source_operation *)user;
     (void)unused;
     for (;;) {
         int stop;
-        exr_wait_queue_lock(op->queue);
+        op_lock(op);
         while (!op->stop && (!op->queue_open || op->queue_next >= op->batch_count))
-            exr_wait_queue_wait(op->queue);
+            op_wait(op);
         stop = op->stop;
-        exr_wait_queue_unlock(op->queue);
+        op_unlock(op);
         if (stop) return;
         (void)source_work_one(op);
     }
 }
 
 static exr_result source_samples_init(source_operation *op) {
-    exr_reader *r = op->reader;
-    const exr_header *h = &op->output.header;
     size_t n, bytes, i;
     int c;
     exr_result rc;
-    if (op->total > SIZE_MAX || exr_mul_ovf((size_t)op->width, (size_t)op->height, &n) ||
-        exr_mul_ovf(n, sizeof(uint64_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
-    op->prefix = (uint64_t *)exr_malloc(&r->alloc, bytes);
-    if (!op->prefix) return EXR_ERROR_OUT_OF_MEMORY;
+    if (op->total > SIZE_MAX || exr_sc_mul_ovf((size_t)op->width, (size_t)op->height, &n) ||
+        exr_sc_mul_ovf(n, sizeof(uint64_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
+    rc = op_alloc_prefix(op, bytes);
+    if (rc != EXR_SUCCESS) return rc;
     {
         uint64_t acc = 0;
+        uint64_t *prefix = op_prefix(op, n);
+        const int32_t *counts = op_counts(op, n);
         for (i = 0; i < n; ++i) {
-            op->prefix[i] = acc; acc += (uint32_t)op->output.deep_sample_counts[i];
+            prefix[i] = acc; acc += (uint32_t)counts[i];
         }
         if (acc != op->total) return EXR_ERROR_CORRUPT;
     }
-    for (c = 0; c < h->num_channels; ++c) {
-        if (exr_mul_ovf((size_t)op->total, exr_pixel_size(h->channels[c].pixel_type), &bytes))
+    for (c = 0; c < op->output.header.num_channels; ++c) {
+        if (exr_sc_mul_ovf((size_t)op->total,
+                           exr_pixel_size(exr_sc_channels(&op->output.header,
+                               exr_sc_num_channels(&op->output.header))[c].pixel_type),
+                           &bytes))
             return EXR_ERROR_LIMIT_EXCEEDED;
         rc = source_owned(op, bytes);
         if (rc != EXR_SUCCESS) return rc;
-        op->output.deep_images[c] = exr_calloc(&r->alloc, bytes ? bytes : 1, 1);
-        if (!op->output.deep_images[c]) return EXR_ERROR_OUT_OF_MEMORY;
+        rc = op_alloc_deep_plane(op, c, bytes);
+        if (rc != EXR_SUCCESS) return rc;
     }
     op->output.deep_total_samples = op->total;
     op->next = 0; op->pass = 1;
@@ -320,17 +433,20 @@ static exr_result source_prefetch(source_operation *op) {
     exr_result rc;
     while (op->next < op->end && op->batch_count < op->batch_width) {
         source_job *j = &op->jobs[op->batch_count];
-        rc = exr_reader_block_info(op->reader, op->part, op->next, &j->bi);
+        exr_block_info bi;
+        rc = op_block_info(op, op->next, &bi);
+        j = &op->jobs[op->batch_count];
+        j->bi = bi;
         if (rc != EXR_SUCCESS) return rc;
         if (op->kind == 0 && (j->bi.level_x || j->bi.level_y)) { ++op->next; continue; }
         j->index = op->next;
         exr_out_buf chunk = {0};
-        rc = exr_source_chunk(op->reader, op->part, j->index,
-                              op->output.is_deep && op->pass == 0, &chunk);
-        if (rc == EXR_WOULD_BLOCK) return rc;
-        if (rc != EXR_SUCCESS) return rc;
-        j->data = chunk.data;
-        j->size = chunk.size;
+        rc = op_chunk(op, j->index, op->output.is_deep && op->pass == 0, &chunk);
+        if (rc != EXR_SUCCESS) { /* WOULD_BLOCK or error: nothing to keep */
+            chunk_drop(op, &chunk);
+            return rc;
+        }
+        job_take_chunk(&op->jobs[op->batch_count], &chunk);
         ++op->batch_count; ++op->next;
     }
     return EXR_SUCCESS;
@@ -350,23 +466,23 @@ static exr_result source_drive(source_operation *op) {
                     source_job_run(op, 0); op->warmed = 1; first = 1;
                     if (op->jobs[0].rc != EXR_SUCCESS) return op->jobs[0].rc;
                 }
-                exr_wait_queue_lock(op->queue);
+                op_lock(op);
                 op->queue_next = first; op->queue_left = op->batch_count - first;
                 op->queue_open = 1;
-                exr_wait_queue_notify(op->queue);
-                exr_wait_queue_unlock(op->queue);
+                op_notify(op);
+                op_unlock(op);
                 for (;;) {
                     int left;
-                    exr_wait_queue_lock(op->queue); left = op->queue_left; exr_wait_queue_unlock(op->queue);
+                    op_lock(op); left = op->queue_left; op_unlock(op);
                     if (!left) break;
                     if (!source_work_one(op)) {
-                        exr_wait_queue_lock(op->queue);
+                        op_lock(op);
                         while (op->queue_left && op->queue_next >= op->batch_count)
-                            exr_wait_queue_wait(op->queue);
-                        exr_wait_queue_unlock(op->queue);
+                            op_wait(op);
+                        op_unlock(op);
                     }
                 }
-                exr_wait_queue_lock(op->queue); op->queue_open = 0; exr_wait_queue_unlock(op->queue);
+                op_lock(op); op->queue_open = 0; op_unlock(op);
             }
             for (i = 0; i < op->batch_count; ++i) {
                 source_job *j = &op->jobs[i];
@@ -375,8 +491,9 @@ static exr_result source_drive(source_operation *op) {
                     if (j->total > UINT64_MAX - op->total) { rc = EXR_ERROR_CORRUPT; goto fail; }
                     op->total += j->total;
                 }
-                exr_source_recycle(op->reader, j->data, j->size);
-                j->data = NULL; j->size = 0; j->rc = EXR_SUCCESS; j->total = 0;
+                job_recycle(op, i);
+                j = &op->jobs[i];
+                j->rc = EXR_SUCCESS; j->total = 0;
             }
             op->batch_count = 0;
         }
@@ -392,13 +509,13 @@ fail:
     return rc;
 }
 
-static void source_producer(void *user) {
+__unsafe static void source_producer(void *user) {
     source_operation *op = (source_operation *)user;
     op->result = source_drive(op);
-    exr_wait_queue_lock(op->queue); op->stop = 1; exr_wait_queue_notify(op->queue); exr_wait_queue_unlock(op->queue);
+    op_lock(op); op->stop = 1; op_notify(op); op_unlock(op);
 }
 
-exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
+__unsafe exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
                                 exr_part *out) {
     source_operation *op = (source_operation *)r->read_operation;

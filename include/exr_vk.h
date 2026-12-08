@@ -23,6 +23,11 @@
 #define TINYEXR_EXR_VK_H_
 
 #include "exr.h"
+#ifdef __SAFE_C__
+/* not yet ported to strict Safe C: trust declarations, do not check code.
+ * Its T ** out-parameters mirror exr.h's legacy API. */
+#pragma clang safe_c legacy
+#endif
 
 #ifdef __cplusplus
 extern "C" {
