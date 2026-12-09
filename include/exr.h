@@ -34,7 +34,7 @@ extern "C" {
  * ========================================================================== */
 
 #define EXR_VERSION_MAJOR 3
-#define EXR_VERSION_MINOR 1
+#define EXR_VERSION_MINOR 5
 #define EXR_VERSION_PATCH 0
 
 /* ============================================================================
