@@ -6,7 +6,7 @@ multi-threaded.
 
 > **Setup & method**
 > - **CPU:** AMD Ryzen 9 3950X (16C/32T, Zen2), `avx2+f16c`. Machine idle.
-> - **Image:** `asakusa.exr`, 660×440, 4× HALF. (Small — see the caveat in
+> - **Image:** `data/asakusa.exr`, 660×440, 4× HALF. (Small — see the caveat in
 >   [Multi-threading](#multi-threading) about chunk-count-limited scaling.)
 > - **I/O:** fully in memory (`StdOSStream`/`StdISStream` on the OpenEXR side);
 >   each library loads the same source independently. OpenEXR 4.0-dev, `gcc -O3`.
@@ -127,7 +127,7 @@ doc/perf-libdeflate-htj2k-decode.png` to refresh its PNG.)*
 short-code table, canonical base/offset lookup for long codes, and a reusable
 symbol-ID table. It retains the original bounded reader as a correctness
 fallback. On the Ryzen 9 3950X snapshot this brings PIZ decode to **33.8 MP/s
-vs OpenEXR 35.6 MP/s** on `asakusa.exr`, while preserving identical 742 KB
+vs OpenEXR 35.6 MP/s** on `data/asakusa.exr`, while preserving identical 742 KB
 output and passing the streaming/regression corpus.
 
 ![PIZ decode before/after the in-tree optimization](perf-piz-decode.svg)
@@ -199,7 +199,7 @@ regardless of thread count (unit-tested, ThreadSanitizer-clean).
 ![TinyEXR decode scaling by thread count](perf-mt-scaling.svg)
 
 TinyEXR decode scales **~5× (ZIP, 28 blocks)** to **~8.8× (ZIPS, 440 blocks)** at
-16 threads. Scaling is bounded by the number of chunks: `asakusa.exr` is small,
+16 threads. Scaling is bounded by the number of chunks: `data/asakusa.exr` is small,
 so ZIP (16 lines/block ⇒ 28 blocks) saturates earlier than ZIPS (1 line/block ⇒
 440 blocks). Larger images would scale further. (`none` decode does *not* benefit
 — it is memory-bound with no per-block work, so thread overhead dominates.)
@@ -315,7 +315,7 @@ EXR_BENCH_IMG=path/to/img.exr make bench-gpu-jph     # any image
 ## ARM64 / NEON (Apple Silicon)
 
 The same comparison on **Apple M1** (4 P-core + 4 E-core, macOS 26, Apple
-clang 21), `asakusa.exr`. TinyEXR's codec auto-dispatches to **NEON**; threading
+clang 21), `data/asakusa.exr`. TinyEXR's codec auto-dispatches to **NEON**; threading
 uses **Grand Central Dispatch** (Apple ships no `<threads.h>`). OpenEXR 4.0-dev
 built from source for arm64 (vendored libdeflate, external OpenJPH 0.27 for
 HTJ2K). The NEON micro-kernel speedups (de-interleave 7.6×, half↔float 5.8×, JPH
@@ -377,7 +377,7 @@ TinyEXR decode scales **~4×** to 8 threads (rle 163→684, zip 42→174, b44
 libdeflate inflate scales harder, so it leads **zip / pxr24 / piz** decode at 8
 threads in-tree. With **`LIBDEFLATE=1` at 8 threads** TinyEXR leads **zips
 (272 vs 124)** and reaches parity on **zip (298 vs 321)** and **pxr24 (329 vs
-324)** decode. (HTJ2K256 decode stays flat — at 256 lines/block `asakusa.exr` has
+324)** decode. (HTJ2K256 decode stays flat — at 256 lines/block `data/asakusa.exr` has
 too few chunks to parallelize; HTJ2K32 scales to ~75 MP/s. The entropy reader is
 scalar on ARM, while the wavelet, NLT, sign-magnitude, and cleanup staging paths
 use NEON.)

@@ -2,7 +2,7 @@
  * TinyEXR v3 - standalone decode/encode + SIMD-kernel benchmark.
  *
  * Usage:
- *   make bench            # builds + runs on asakusa.exr
+ *   make bench            # builds + runs on data/asakusa.exr
  *   ./build/bench [file.exr ...]
  *
  * Reports, per codec, decode and encode throughput (megapixels/s), and per
@@ -493,11 +493,11 @@ int main(int argc, char **argv) {
         int i;
         for (i = 1; i < argc; ++i) bench_codecs(argv[i]);
     } else {
-        bench_codecs("asakusa.exr");
+        bench_codecs("data/asakusa.exr");
     }
     bench_kernels();
     bench_jph_kernels();
-    bench_deflate(argc > 1 ? argv[1] : "asakusa.exr");
+    bench_deflate(argc > 1 ? argv[1] : "data/asakusa.exr");
 
     printf("\nNote: 'fpnge PSHUFB-huff' is a literal-only DEFLATE encoder using\n"
            "the fpnge constrained Huffman table with a PSHUFB per-byte code\n"

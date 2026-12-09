@@ -113,7 +113,7 @@ keep threshold on a real corpus:
 | Carrots     | +0.009 | +0.032 | +0.036 |
 | MtTamWest   | +0.003 | +0.034 | +0.027 |
 | Tree        | +0.002 | +0.014 | +0.014 |
-| asakusa.png | +0.030 | +0.080 | +0.043 |
+| data/asakusa.png | +0.030 | +0.080 | +0.043 |
 
 Corpus average ~0.02 dB (best real EXR ~0.034 dB at 6x6); smooth synthetic
 gradients gain ~0.000. Not worth ~90 lines of subtle endpoint bit-packing

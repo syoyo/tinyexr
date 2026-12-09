@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1520" height="800" viewBox="0 0 1520 800" font-family="-apple-system,Segoe UI,Roboto,sans-serif">
 <rect width="1520" height="800" fill="#fff"/>
 <text x="120" y="52" font-size="34" font-weight="700" fill="#111">Decode throughput - libdeflate on/off vs OpenEXR (single thread)</text>
-<text x="120" y="88" font-size="24" fill="#666">AMD Ryzen 9 3950X (Zen2), asakusa.exr 660x440, in-memory. Higher is better.</text>
+<text x="120" y="88" font-size="24" fill="#666">AMD Ryzen 9 3950X (Zen2), data/asakusa.exr 660x440, in-memory. Higher is better.</text>
 <line x1="120" y1="656.0" x2="1460" y2="656.0" stroke="#eee"/>
 <text x="104" y="664.0" font-size="22" fill="#888" text-anchor="end">0</text>
 <line x1="120" y1="550.4" x2="1460" y2="550.4" stroke="#eee"/>

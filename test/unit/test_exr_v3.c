@@ -911,7 +911,7 @@ static void context_roundtrip_tests(void) {
     ctx = exr_context_create(NULL, &rc);
     CHECK(EXR_OK(rc) && ctx != NULL, "create reusable EXR context");
     if (!EXR_OK(rc) || !ctx) return;
-    rc = exr_load_from_file_ctx(ctx, "asakusa.exr", NULL, &src);
+    rc = exr_load_from_file_ctx(ctx, "data/asakusa.exr", NULL, &src);
     CHECK(EXR_OK(rc), "context load");
     if (EXR_OK(rc)) {
         for (i = 0; i < 2; ++i) {
@@ -4783,7 +4783,7 @@ int main(void) {
     metadata_attribute_tests();
 
     printf("== valid corpus ==\n");
-    expect_load("asakusa.exr", 1, 660, 440, 4);
+    expect_load("data/asakusa.exr", 1, 660, 440, 4);
     expect_load("test/unit/regression/2by2.exr", 1, 2, 2, 4);
     expect_load("test/unit/regression/flaga.exr", 1, 128, 64, 8);
     expect_load("test/unit/regression/000-issue194.exr", 1, 1024, 1024, 3);
@@ -4802,25 +4802,25 @@ int main(void) {
     scanline_line_order_tests();
 
     printf("== writer round-trip (load -> save -> reload) ==\n");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_NONE, "NONE");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_RLE, "RLE");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_ZIPS, "ZIPS");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_ZIP, "ZIP");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_NONE, "NONE");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_RLE, "RLE");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_ZIPS, "ZIPS");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_ZIP, "ZIP");
     roundtrip("test/unit/regression/flaga.exr", EXR_COMPRESSION_ZIP, "ZIP-8ch");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_PIZ, "PIZ");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_PIZ, "PIZ");
     roundtrip("test/unit/regression/000-issue194.exr", EXR_COMPRESSION_PIZ, "PIZ-3ch");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_ZSTD, "ZSTD");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_ZSTD, "ZSTD");
     roundtrip("test/unit/regression/flaga.exr", EXR_COMPRESSION_ZSTD, "ZSTD-8ch");
     /* HTJ2K encode->decode on a real multi-channel HALF image. The htj2k32
      * geometry (16-line res5 codeblocks) exposed a packet-header bit-stuffing
      * bug: a header ending in 0xFF needs a trailing 0x00 stuffing byte, else the
      * codeblock data desyncs by one byte (regression guard). */
-    roundtrip("asakusa.exr", EXR_COMPRESSION_HTJ2K256, "HTJ2K256");
-    roundtrip("asakusa.exr", EXR_COMPRESSION_HTJ2K32, "HTJ2K32");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_HTJ2K256, "HTJ2K256");
+    roundtrip("data/asakusa.exr", EXR_COMPRESSION_HTJ2K32, "HTJ2K32");
     context_roundtrip_tests();
-    tiled_roundtrip("asakusa.exr", EXR_COMPRESSION_ZIP, "ZIP");
-    tiled_roundtrip("asakusa.exr", EXR_COMPRESSION_ZSTD, "ZSTD");
-    zstd_corruption_rejects("asakusa.exr");
+    tiled_roundtrip("data/asakusa.exr", EXR_COMPRESSION_ZIP, "ZIP");
+    tiled_roundtrip("data/asakusa.exr", EXR_COMPRESSION_ZSTD, "ZSTD");
+    zstd_corruption_rejects("data/asakusa.exr");
     jph_frontend_rejects_malformed();
     jph_transforms_roundtrip();
     jph_packet_helpers();
@@ -4921,37 +4921,37 @@ int main(void) {
     b44_table_check();
 
     printf("== streaming block decode (parity vs full read) ==\n");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_NONE, 0,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_NONE, 0,
                         EXR_TILE_ONE_LEVEL, "decode scanline NONE");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 0,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 0,
                         EXR_TILE_ONE_LEVEL, "decode scanline ZIP");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_PIZ, 0,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_PIZ, 0,
                         EXR_TILE_ONE_LEVEL, "decode scanline PIZ");
     stream_decode_check("test/unit/regression/flaga.exr", EXR_COMPRESSION_ZIP, 0,
                         EXR_TILE_ONE_LEVEL, "decode scanline ZIP 8ch");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 1,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 1,
                         EXR_TILE_ONE_LEVEL, "decode tiled ONE_LEVEL ZIP");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 1,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 1,
                         EXR_TILE_MIPMAP_LEVELS, "decode tiled MIPMAP ZIP (L0)");
-    stream_decode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 1,
+    stream_decode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 1,
                         EXR_TILE_RIPMAP_LEVELS, "decode tiled RIPMAP ZIP (L0)");
 
     printf("== streaming block encode (round-trip) ==\n");
-    stream_encode_check("asakusa.exr", EXR_COMPRESSION_NONE, 0,
+    stream_encode_check("data/asakusa.exr", EXR_COMPRESSION_NONE, 0,
                         "encode scanline NONE");
-    stream_encode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 0,
+    stream_encode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 0,
                         "encode scanline ZIP");
-    stream_encode_check("asakusa.exr", EXR_COMPRESSION_PIZ, 0,
+    stream_encode_check("data/asakusa.exr", EXR_COMPRESSION_PIZ, 0,
                         "encode scanline PIZ");
     stream_encode_check("test/unit/regression/flaga.exr", EXR_COMPRESSION_ZIP, 0,
                         "encode scanline ZIP 8ch");
-    stream_encode_check("asakusa.exr", EXR_COMPRESSION_ZIP, 1,
+    stream_encode_check("data/asakusa.exr", EXR_COMPRESSION_ZIP, 1,
                         "encode tiled ONE_LEVEL ZIP");
-    stream_tiled_levels_check("asakusa.exr", EXR_TILE_ONE_LEVEL,
+    stream_tiled_levels_check("data/asakusa.exr", EXR_TILE_ONE_LEVEL,
                               "encode tiled ONE_LEVEL (all tiles)");
-    stream_tiled_levels_check("asakusa.exr", EXR_TILE_MIPMAP_LEVELS,
+    stream_tiled_levels_check("data/asakusa.exr", EXR_TILE_MIPMAP_LEVELS,
                               "encode tiled MIPMAP (all levels)");
-    stream_tiled_levels_check("asakusa.exr", EXR_TILE_RIPMAP_LEVELS,
+    stream_tiled_levels_check("data/asakusa.exr", EXR_TILE_RIPMAP_LEVELS,
                               "encode tiled RIPMAP (all levels)");
 
     printf("== streaming deep + suspend/resume + memory bound ==\n");
@@ -5012,18 +5012,18 @@ int main(void) {
             CHECK(0, "deep-tiled sample loads (data/deep_tiled_sample.exr)");
         }
     }
-    stream_would_block_check("asakusa.exr", EXR_COMPRESSION_NONE,
+    stream_would_block_check("data/asakusa.exr", EXR_COMPRESSION_NONE,
                              "asakusa NONE");
-    stream_would_block_check("asakusa.exr", EXR_COMPRESSION_ZIP,
+    stream_would_block_check("data/asakusa.exr", EXR_COMPRESSION_ZIP,
                              "asakusa ZIP");
-    stream_would_block_check("asakusa.exr", EXR_COMPRESSION_PIZ,
+    stream_would_block_check("data/asakusa.exr", EXR_COMPRESSION_PIZ,
                              "asakusa PIZ");
-    stream_memory_bound_check("asakusa.exr", EXR_COMPRESSION_ZIP,
+    stream_memory_bound_check("data/asakusa.exr", EXR_COMPRESSION_ZIP,
                               "asakusa ZIP");
 
 #if defined(EXR_USE_THREADS)
     printf("== multithreading (serial vs parallel) ==\n");
-    thread_tests("asakusa.exr");
+    thread_tests("data/asakusa.exr");
 #endif
 
     printf("== spectral (JCGT layout) ==\n");

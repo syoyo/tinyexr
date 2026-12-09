@@ -12,7 +12,7 @@
 - Never push without explicit permission. Before pushing, run both `gitleaks`
   and `trufflehog` over `origin/release..HEAD`.
 - Do not implement DWAA/DWAB. Do not refactor HTJ2K/JPH internals without the
-  owner's coordination. Do not modify legacy `tinyexr.h`.
+  owner's coordination.
 - C remains pure C11; hostile-input arithmetic uses `exr_mul_ovf`/`exr_add_ovf`;
   SIMD must be bit-identical to scalar and scalar is the source of truth.
 - Lean additions must be `sorry`-free, carry the BSD-3-Clause header, and pass

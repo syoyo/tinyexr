@@ -3,7 +3,7 @@
 Standalone micro/throughput benchmark for the pure-C11 EXR codec.
 
 ```sh
-make bench                 # build + run on asakusa.exr
+make bench                 # build + run on data/asakusa.exr
 ./build/bench foo.exr bar.exr   # run on your own files
 ```
 
@@ -32,7 +32,7 @@ It reports:
 ## OpenEXR comparison
 
 ```sh
-make bench-compare                          # asakusa.exr, vs a built OpenEXR
+make bench-compare                          # data/asakusa.exr, vs a built OpenEXR
 make bench-compare ARGS="a.exr b.exr"       # your own files
 ```
 
@@ -90,7 +90,7 @@ an opt-in/benchmark encoder — the default ZIP codec keeps the fpng LZ77 path.
 ## Measured results
 
 Machine: **AMD Ryzen 9 3950X (Zen2)**, idle. SIMD reported as `avx2+f16c`
-(caps `0x7` = SSE2 | SSE4.1 | AVX2). Source: `asakusa.exr` (660×440, 4 ch).
+(caps `0x7` = SSE2 | SSE4.1 | AVX2). Source: `data/asakusa.exr` (660×440, 4 ch).
 Numbers vary run-to-run by a few percent.
 
 > The full **tinyexr vs OpenEXR** comparison (single-thread + multi-thread,
@@ -135,7 +135,7 @@ HTJ2K256 decode by ~2.3× over scalar on this machine.
 ### ARM64 / NEON results (`make bench`)
 
 Machine: **Apple M1** (4 P-core + 4 E-core), macOS 26, Apple clang 21. SIMD
-reported as `neon` (caps `0x8`). Source: `asakusa.exr` (660×440, 4 ch). The codec
+reported as `neon` (caps `0x8`). Source: `data/asakusa.exr` (660×440, 4 ch). The codec
 auto-dispatches to NEON; `make bench` runs natively.
 
 Codec throughput (single thread, in-tree codec):
@@ -197,7 +197,7 @@ make bench-compare THREADS=1               # build with C11-threads support
 EXR_THREADS=16 ./build/bench_compare       # 16 threads, both libraries
 ```
 
-Headlines (asakusa.exr, single thread): tinyexr decodes uncompressed ~3.4× and
+Headlines (data/asakusa.exr, single thread): tinyexr decodes uncompressed ~3.4× and
 RLE ~2.5× faster than OpenEXR; OpenEXR leads the deflate family / PIZ / HTJ2K
 (its libdeflate / tuned PIZ / OpenJPH backends). With `LIBDEFLATE=1` tinyexr
 matches or beats OpenEXR on the deflate family (ZIP decode ~1.4×). With

@@ -237,13 +237,13 @@ def main():
     )
 
     # README headline chart. Values are a pinned Ryzen 9 3950X run of
-    # benchmark/bench_compare on asakusa.exr with V3_OPT=-O3. The in-tree
+    # benchmark/bench_compare on data/asakusa.exr with V3_OPT=-O3. The in-tree
     # series uses DEFLATE=intree; the green series uses the hosted default
     # DEFLATE=auto/libdeflate. HTJ2K has no deflate backend.
     wide_chart(
         os.path.join(here, "perf-libdeflate-htj2k-decode.svg"),
         "Decode throughput - libdeflate on/off vs OpenEXR (single thread)",
-        "AMD Ryzen 9 3950X (Zen2), asakusa.exr 660x440, in-memory. Higher is better.",
+        "AMD Ryzen 9 3950X (Zen2), data/asakusa.exr 660x440, in-memory. Higher is better.",
         ["zip", "zips", "pxr24", "htj2k256", "htj2k32"],
         [("tinyexr (in-tree)", CY["intree"], [32.2, 17.0, 29.9, 23.2, 23.5]),
          ("tinyexr (libdeflate)", CY["libdeflate"], [42.4, 31.8, 43.7, 24.1, 23.5]),
@@ -253,11 +253,11 @@ def main():
 
     # Apple M1 decode comparison. The tuned series uses the opt-in
     # EXR_JPH_HOST_NEON=1 build; the portable series is the default arm64
-    # build. Values are the latest repeated in-memory asakusa.exr run.
+    # build. Values are the latest repeated in-memory data/asakusa.exr run.
     arm_chart(
         os.path.join(here, "perf-arm-decode.svg"),
         "Decode throughput - Apple M1 (higher is better)",
-        "Apple M1, asakusa.exr 660x440, in-memory, single thread; NEON auto-dispatch.",
+        "Apple M1, data/asakusa.exr 660x440, in-memory, single thread; NEON auto-dispatch.",
         ["rle", "zips", "zip", "piz", "pxr24", "b44", "htj2k256", "htj2k32"],
         [("tinyexr (portable)", CY["intree"], [159, 56, 71, 68, 82, 310, 35.7, 35.7]),
          ("tinyexr (M1 tuned)", "#7c3aed", [159, 56, 71, 68, 82, 310, 37.6, 37.7]),

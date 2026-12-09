@@ -8,15 +8,15 @@ import { dirname, join } from 'node:path';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const M = await createModule();
 
-// ---- decode asakusa.exr ----
-const bytes = new Uint8Array(readFileSync(join(root, 'asakusa.exr')));
+// ---- decode data/asakusa.exr ----
+const bytes = new Uint8Array(readFileSync(join(root, 'data/asakusa.exr')));
 const inPtr = M._malloc(bytes.length);
 M.HEAPU8.set(bytes, inPtr);
 const wPtr = M._malloc(4), hPtr = M._malloc(4);
 const rgbaPtr = M._exrw_decode_rgba(inPtr, bytes.length, wPtr, hPtr);
 if (!rgbaPtr) { console.error('FAIL: decode returned null'); process.exit(1); }
 const w = M.HEAP32[wPtr >> 2], h = M.HEAP32[hPtr >> 2];
-console.log(`decoded asakusa.exr: ${w}x${h}`);
+console.log(`decoded data/asakusa.exr: ${w}x${h}`);
 if (w !== 660 || h !== 440) { console.error('FAIL: unexpected dims'); process.exit(1); }
 
 // ---- re-encode (ZIP=3) and check round-trip dims ----

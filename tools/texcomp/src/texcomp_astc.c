@@ -14,6 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Threaded band encoding (the helpers below are guarded by this). */
+#if !defined(__STDC_NO_THREADS__) && !defined(TC_NO_THREADS) && \
+    !defined(_WIN32)
+#include <threads.h>
+#define TC_ASTC_HAVE_THREADS 1
+#endif
+
 /* Small audited bridges to legacy (unannotated) internal functions. */
 __unsafe static uint32_t w_luma_u8(const uint8_t *p) { return tc_luma_u8(p); }
 __unsafe static void w_options_init(tc_astc_options *o) {
@@ -242,6 +249,7 @@ static uint8_t tc_bitrev8(uint8_t v) {
     return v;
 }
 
+#if defined(TC_X86)
 /* Byte view of a texel block (the parameter is 144 texels of four bytes). */
 static const uint8_t *__counted_by(144 * 4u)
 astc_bytes(const uint8_t (*p)[4]) {
@@ -249,7 +257,9 @@ astc_bytes(const uint8_t (*p)[4]) {
         return __unsafe_forge_bidi_indexable(const uint8_t *, p, 144u * 4u);
     }
 }
+#endif
 
+#if defined(TC_ASTC_HAVE_THREADS)
 /* Bounded view of a caller buffer whose capacity the caller has checked. */
 static uint8_t *__counted_by(n) astc_out_span(uint8_t *p, size_t n) {
     (void)n;
@@ -257,6 +267,7 @@ static uint8_t *__counted_by(n) astc_out_span(uint8_t *p, size_t n) {
         return __unsafe_forge_bidi_indexable(uint8_t *, p, n);
     }
 }
+#endif
 
 static int tc_astc_block_is_solid(const uint8_t block[144][4], uint32_t count) {
     uint32_t i, c;
@@ -617,10 +628,12 @@ static tc_astc_encode_context *_Owned _Nullable astc_ctx_alloc(void) {
     return (tc_astc_encode_context *)malloc(sizeof(tc_astc_encode_context));
 }
 
+#if defined(TC_ASTC_HAVE_THREADS)
 static tc_astc_encode_context *_Owned _Nullable __counted_by(n)
 astc_ctx_alloc_n(size_t n) {
     return (tc_astc_encode_context *)malloc(n * sizeof(tc_astc_encode_context));
 }
+#endif
 
 static void tc_astc_build_color_pquant_lut(tc_astc_encode_context *ctx);
 static void tc_astc_get_candidates(tc_astc_encode_context *ctx,
@@ -6647,10 +6660,7 @@ static tc_result tc_astc_compress_band(
     return TC_SUCCESS;
 }
 
-#if !defined(__STDC_NO_THREADS__) && !defined(TC_NO_THREADS) && \
-    !defined(_WIN32)
-#include <threads.h>
-#define TC_ASTC_HAVE_THREADS 1
+#if defined(TC_ASTC_HAVE_THREADS)
 
 typedef struct tc_astc_thread_job {
     tc_astc_encode_context *_Unchecked ctx; /* shared; strictly read-only here */

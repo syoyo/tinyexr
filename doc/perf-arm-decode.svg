@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="400" viewBox="0 0 760 400" font-family="-apple-system,Segoe UI,Roboto,sans-serif">
 <rect width="760" height="400" fill="#fff"/>
 <text x="60" y="26" font-size="17" font-weight="700" fill="#111">Decode throughput - Apple M1 (higher is better)</text>
-<text x="60" y="44" font-size="12" fill="#666">Apple M1, asakusa.exr 660x440, in-memory, single thread; NEON auto-dispatch.</text>
+<text x="60" y="44" font-size="12" fill="#666">Apple M1, data/asakusa.exr 660x440, in-memory, single thread; NEON auto-dispatch.</text>
 <line x1="60" y1="328.0" x2="742" y2="328.0" stroke="#eee"/>
 <text x="52" y="332.0" font-size="11" fill="#888" text-anchor="end">0</text>
 <line x1="60" y1="275.2" x2="742" y2="275.2" stroke="#eee"/>

@@ -2,8 +2,7 @@
 
 A self-contained browser viewer built on the **pure-C11 v3** TinyEXR API
 (`include/exr.h`). It decodes EXR files entirely in WebAssembly and renders them
-with WebGL2, with live HDR tone-mapping. This is a fresh example and does not use
-the legacy v1 embind sample in `experimental/js/`.
+with WebGL2, with live HDR tone-mapping.
 
 ## Features
 
@@ -102,7 +101,7 @@ python3 -m http.server
 Then drag an `.exr` onto the window, or click **Open .exr**.
 
 The **Sample** button fetches `sample.exr` from this folder; the **Asakusa**
-button fetches the repo's `asakusa.exr` over HTTP from
+button fetches the repo's `data/asakusa.exr` over HTTP from
 `raw.githubusercontent.com` (a demo of loading from a remote URL, with download
 progress). The committed `sample.exr` is a small HDR test pattern produced by
 `gen_sample.c`:
@@ -116,7 +115,7 @@ c++ -x c++ -DTINYEXR_USE_MINIZ=0 -DTINYEXR_USE_STB_ZLIB=0 -include zlib.h \
 To use the repo's full-size test image instead:
 
 ```sh
-cp ../../asakusa.exr sample.exr
+cp ../../data/asakusa.exr sample.exr
 ```
 
 ## Files

@@ -1,13 +1,13 @@
 /* HTJ2K GPU vs CPU throughput benchmark (CUDA backend).
  *
- * Encodes asakusa.exr to HTJ2K256/HTJ2K32 in memory, then times whole-image
+ * Encodes data/asakusa.exr to HTJ2K256/HTJ2K32 in memory, then times whole-image
  * decode and encode on the CPU path (exr_load/exr_save) vs the GPU path
  * (exr_gpu_load/exr_gpu_save). The GPU path is warmed up first so the one-time
  * NVRTC compile and lazy device-buffer inits are excluded from the timing.
  *
  * Throughput is megapixels/second (higher is better). Exit 77 = skip (no GPU).
  *
- *   make bench-gpu-jph      # builds + runs against ./asakusa.exr
+ *   make bench-gpu-jph      # builds + runs against ./data/asakusa.exr
  */
 #define _POSIX_C_SOURCE 199309L
 #include <stdio.h>
@@ -144,7 +144,7 @@ static int make_synth(int w, int h, exr_image *out) {
 }
 
 int main(int argc, char **argv) {
-    const char *path = argc > 1 ? argv[1] : "asakusa.exr";
+    const char *path = argc > 1 ? argv[1] : "data/asakusa.exr";
 
     if (!exr_gpu_available()) { puts("SKIP: no CUDA device"); return 77; }
 

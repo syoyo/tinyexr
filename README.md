@@ -7,9 +7,12 @@ contribution of US$5,000 or more are eligible to submit pull requests.
 
 **Release history**
 
+- **v3.5.0** — Safe C compile support: a strict per-file Safe C ratchet for the
+  v3 core, tocio and texcomp, a mixed Safe C archive with both v3 unit suites
+  passing, and libc-free string helpers in the freestanding cores.
 - **v3.4.0** — [Lean formalization and validation](lean/VERIFICATION.md).
 
-![Example](https://github.com/syoyo/tinyexr/blob/release/asakusa.png?raw=true)
+![Example](https://github.com/syoyo/tinyexr/blob/release/data/asakusa.png?raw=true)
 
 ### 🚀 Live demos — all run entirely in your browser
 
@@ -75,7 +78,7 @@ use it. Both codecs link under `auto`, so you can switch at runtime with
 ## Performance vs OpenEXR
 
 Benchmarked against the reference **OpenEXR** library (4.0-dev) on an idle AMD
-Ryzen 9 3950X (Zen2), `asakusa.exr` 660×440, fully in-memory, both pinned to the
+Ryzen 9 3950X (Zen2), `data/asakusa.exr` 660×440, fully in-memory, both pinned to the
 same thread count. Throughput in megapixels/s. Full writeup + charts:
 [`doc/performance-vs-openexr.md`](doc/performance-vs-openexr.md).
 

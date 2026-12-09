@@ -4,7 +4,7 @@
  * Build + run via the Makefile (it links a built OpenEXR and the tinyexr v3
  * C objects):
  *
- *   make bench-compare                       # runs on asakusa.exr
+ *   make bench-compare                       # runs on data/asakusa.exr
  *   make bench-compare ARGS="a.exr b.exr"    # (or run build/bench_compare ...)
  *
  * Each library independently loads the SAME source .exr into its own native
@@ -277,7 +277,7 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         for (int i = 1; i < argc; ++i) compare(argv[i]);
     } else {
-        compare("asakusa.exr");
+        compare("data/asakusa.exr");
     }
     return 0;
 }

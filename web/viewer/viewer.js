@@ -392,7 +392,7 @@ function readFileWithProgress(file) {
 }
 
 // Fetch a URL into a Uint8Array, streaming download progress when the server
-// reports a Content-Length (e.g. the remote asakusa.exr).
+// reports a Content-Length (e.g. the remote data/asakusa.exr).
 async function fetchUrlWithProgress(url, what) {
   const resp = await fetch(url);
   if (!resp.ok) throw new Error(resp.status + " " + resp.statusText);
@@ -722,13 +722,13 @@ function setupInput() {
 
   // asakusa — fetched over HTTP from the tinyexr repo (release branch)
   const ASAKUSA_URL =
-    "https://raw.githubusercontent.com/syoyo/tinyexr/release/asakusa.exr";
+    "https://raw.githubusercontent.com/syoyo/tinyexr/release/data/asakusa.exr";
   document.getElementById("btnAsakusa").addEventListener("click", async () => {
     try {
-      loadBytes(await fetchUrlWithProgress(ASAKUSA_URL, "asakusa.exr"), "asakusa.exr");
+      loadBytes(await fetchUrlWithProgress(ASAKUSA_URL, "data/asakusa.exr"), "data/asakusa.exr");
     } catch (err) {
       setProgress(-1);
-      showError("Could not fetch asakusa.exr (" + err.message + ").");
+      showError("Could not fetch data/asakusa.exr (" + err.message + ").");
     }
   });
 

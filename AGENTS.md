@@ -1,9 +1,9 @@
 # AGENTS.md — TinyEXR v3 (pure-C11 rewrite)
 
 Guidance for AI agents working on the pure-C11 EXR loader/writer under
-`include/exr.h` + `src/*.c` (private decls in `src/exr_internal.h`). The legacy
-v1 `tinyexr.h` at the repo root is a dependency of older tests — leave it
-untouched.
+`include/exr.h` + `src/*.c` (private decls in `src/exr_internal.h`). The repo
+contains the v3 C API only; the legacy v1 single-header surface has been
+removed (it lives in git history).
 
 ## Scope / non-goals
 
@@ -29,8 +29,7 @@ untouched.
 - `make fuzz`       — clang/libFuzzer coverage-guided target (`build/fuzz_v3`).
 - `make bench`      — codec + SIMD-kernel throughput.
 
-Validation method: cross-check against the legacy v1 loader
-(`LoadEXRImageFromFile` / `LoadDeepEXR`) and OpenEXR CLI tools
+Validation method: cross-check against OpenEXR CLI tools
 (`exrheader`, `exrmaketiled`, `exrmultipart`). `oiiotool` is broken here
 (missing libboost). For lossy codecs the bar is "OpenEXR reads my output and my
 own decode matches"; for lossless it is byte-identical.

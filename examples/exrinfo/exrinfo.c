@@ -6,7 +6,7 @@
  * free to use stdio; the core library itself is freestanding.
  *
  *     cc -Iinclude exrinfo.c build/libtinyexr3.a -o exrinfo
- *     ./exrinfo asakusa.exr [out.exr]
+ *     ./exrinfo data/asakusa.exr [out.exr]
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
