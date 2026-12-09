@@ -11,6 +11,9 @@
 #ifndef TOCIO_INTERNAL_H_
 #define TOCIO_INTERNAL_H_
 
+/* Non-legacy declarations must be included before the legacy pragma. */
+#include "toc_string.h"
+
 #ifdef __SAFE_C__
 #pragma clang safe_c legacy
 #endif
@@ -22,16 +25,15 @@
 
 /*
  * Freestanding builds (TOC_FREESTANDING) must not pull hosted <string.h>. We
- * declare the handful of mem/str symbols we use (and that the compiler may
- * emit) and define them in toc_freestanding.c. Hosted builds use libc.
+ * declare the handful of mem* symbols the compiler may emit and define them in
+ * toc_freestanding.c. String operations use our own toc_str* helpers
+ * (toc_string.h), so no libc str* symbol is needed in either build.
  */
 #ifdef TOC_FREESTANDING
 void *memcpy(void *dst, const void *src, size_t n);
 void *memmove(void *dst, const void *src, size_t n);
 void *memset(void *dst, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
-size_t strlen(const char *s);
-int strcmp(const char *a, const char *b);
 #else
 #include <string.h>
 #endif

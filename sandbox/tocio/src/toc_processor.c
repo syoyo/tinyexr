@@ -16,7 +16,7 @@
 static int scalar_to_float(const char *s, float *out) {
     const char *p = s, *end;
     if (!s) return 0;
-    end = s + strlen(s);
+    end = s + toc_strlen(s);
     return toc_parse_float(&p, end, out);
 }
 
@@ -233,7 +233,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
     (void)cfg;
     if (!tag) return TOC_SUCCESS;
 
-    if (strcmp(tag, "MatrixTransform") == 0) {
+    if (toc_strcmp(tag, "MatrixTransform") == 0) {
         float rm[16], off[4] = {0, 0, 0, 0};
         int i;
         float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -258,7 +258,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         return TOC_SUCCESS;
     }
 
-    if (strcmp(tag, "ExponentTransform") == 0) {
+    if (toc_strcmp(tag, "ExponentTransform") == 0) {
         float e[4] = {1, 1, 1, 1};
         int i;
         read_vec(node, "value", e, 4);
@@ -270,15 +270,15 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         return TOC_SUCCESS;
     }
 
-    if (strcmp(tag, "ExponentWithLinearTransform") == 0) {
+    if (toc_strcmp(tag, "ExponentWithLinearTransform") == 0) {
         float gamma[4] = {1, 1, 1, 1}, offset[4] = {0, 0, 0, 0};
         read_vec(node, "gamma", gamma, 4);
         read_vec(node, "offset", offset, 4);
         return toc_push_exp_linear(list, gamma, offset, invert, 0);
     }
 
-    if (strcmp(tag, "LogTransform") == 0 ||
-        strcmp(tag, "LogAffineTransform") == 0) {
+    if (toc_strcmp(tag, "LogTransform") == 0 ||
+        toc_strcmp(tag, "LogAffineTransform") == 0) {
         float base = 2.0f;
         float ls[3] = {1, 1, 1}, lo[3] = {0, 0, 0};
         float ns[3] = {1, 1, 1}, no[3] = {0, 0, 0};
@@ -302,7 +302,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         return TOC_SUCCESS;
     }
 
-    if (strcmp(tag, "LogCameraTransform") == 0) {
+    if (toc_strcmp(tag, "LogCameraTransform") == 0) {
         float base = 2.0f;
         float ls[3] = {1, 1, 1}, lo[3] = {0, 0, 0};
         float ns[3] = {1, 1, 1}, no[3] = {0, 0, 0};
@@ -320,7 +320,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
                                has_lslope ? lslope : NULL, invert);
     }
 
-    if (strcmp(tag, "CDLTransform") == 0) {
+    if (toc_strcmp(tag, "CDLTransform") == 0) {
         float sl[3] = {1, 1, 1}, of[3] = {0, 0, 0}, pw[3] = {1, 1, 1};
         float sat = 1.0f;
         const toc_node *style;
@@ -332,19 +332,19 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         style = toc_node_map_get(node, "style");
         if (style) {
             const char *s = toc_node_scalar(style);
-            if (s && strcmp(s, "noclamp") == 0) clamp_val = 0;
+            if (s && toc_strcmp(s, "noclamp") == 0) clamp_val = 0;
         }
         return toc_push_cdl(list, sl, of, pw, sat, clamp_val, invert);
     }
 
-    if (strcmp(tag, "RangeTransform") == 0) {
+    if (toc_strcmp(tag, "RangeTransform") == 0) {
         float minIn = 0, maxIn = 0, minOut = 0, maxOut = 0;
         int hasIn = read_scalar(node, "minInValue", &minIn);
         int hasInH = read_scalar(node, "maxInValue", &maxIn);
         int hasOut = read_scalar(node, "minOutValue", &minOut);
         int hasOutH = read_scalar(node, "maxOutValue", &maxOut);
         const char *st = toc_node_scalar(toc_node_map_get(node, "style"));
-        int noclamp = st && strcmp(st, "noClamp") == 0;
+        int noclamp = st && toc_strcmp(st, "noClamp") == 0;
         toc_result rc;
         if (hasIn != hasOut || hasInH != hasOutH) return TOC_ERROR_PARSE;
         rc = toc_push_range(list, hasIn, minIn, minOut, hasInH, maxIn, maxOut,
@@ -665,11 +665,11 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
     dir = toc_node_map_get(node, "direction");
     if (dir) {
         const char *ds = toc_node_scalar(dir);
-        if (ds && strcmp(ds, "inverse") == 0) dir_inv = !dir_inv;
+        if (ds && toc_strcmp(ds, "inverse") == 0) dir_inv = !dir_inv;
     }
     if (!tag) return TOC_SUCCESS;
 
-    if (strcmp(tag, "GroupTransform") == 0) {
+    if (toc_strcmp(tag, "GroupTransform") == 0) {
         const toc_node *ch = toc_node_map_get(node, "children");
         size_t i;
         if (!ch || ch->kind != TOC_NODE_SEQ) return TOC_SUCCESS;
@@ -686,7 +686,7 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         }
         return TOC_SUCCESS;
     }
-    if (strcmp(tag, "ColorSpaceTransform") == 0) {
+    if (toc_strcmp(tag, "ColorSpaceTransform") == 0) {
         const char *src = toc_node_scalar(toc_node_map_get(node, "src"));
         const char *dst = toc_node_scalar(toc_node_map_get(node, "dst"));
         if (!src || !dst) return TOC_ERROR_PARSE;
@@ -695,7 +695,7 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         if (!TOC_OK(rc)) return rc;
         return emit_from_ref(cfg, list, dst, 0);
     }
-    if (strcmp(tag, "FileTransform") == 0) {
+    if (toc_strcmp(tag, "FileTransform") == 0) {
         const char *src = toc_node_scalar(toc_node_map_get(node, "src"));
         char *data = NULL;
         size_t len = 0;
@@ -711,9 +711,9 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
             toc_free(&cfg->alloc, data);
             /* FileTransform interpolation overrides the file's default, as in
              * OCIO: nearest | linear | tetrahedral | best (3D tetrahedral). */
-            if (TOC_OK(rc) && in && strcmp(in, "default") != 0) {
-                int nearest = strcmp(in, "nearest") == 0;
-                int tetra = strcmp(in, "tetrahedral") == 0 || strcmp(in, "best") == 0;
+            if (TOC_OK(rc) && in && toc_strcmp(in, "default") != 0) {
+                int nearest = toc_strcmp(in, "nearest") == 0;
+                int tetra = toc_strcmp(in, "tetrahedral") == 0 || toc_strcmp(in, "best") == 0;
                 for (k = first; k < list->count; ++k) {
                     toc_op *o = &list->ops[k];
                     if (o->kind == TOC_OP_LUT1D)
@@ -727,12 +727,12 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         }
         return rc;
     }
-    if (strcmp(tag, "BuiltinTransform") == 0) {
+    if (toc_strcmp(tag, "BuiltinTransform") == 0) {
         const char *style = toc_node_scalar(toc_node_map_get(node, "style"));
         if (!style) return TOC_ERROR_PARSE;
         return toc_builtin_expand(list, style, dir_inv);
     }
-    if (strcmp(tag, "FixedFunctionTransform") == 0) {
+    if (toc_strcmp(tag, "FixedFunctionTransform") == 0) {
         return toc_lower_fixedfunc(list, node, dir_inv);
     }
     return toc_lower_transform(cfg, list, node, dir_inv);
@@ -871,14 +871,14 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
             size_t j;
             for (j = 0; j < it->n_items; ++j) {
                 const char *nm = toc_node_scalar(it->items[j]);
-                if (nm && strcmp(nm, view) == 0) {
+                if (nm && toc_strcmp(nm, view) == 0) {
                     const toc_node *sv = toc_node_map_get(cfg->root, "shared_views");
                     size_t k;
                     if (sv && sv->kind == TOC_NODE_SEQ)
                         for (k = 0; k < sv->n_items; ++k) {
                             const char *svn = toc_node_scalar(
                                 toc_node_map_get(sv->items[k], "name"));
-                            if (svn && strcmp(svn, view) == 0) {
+                            if (svn && toc_strcmp(svn, view) == 0) {
                                 vnode = sv->items[k];
                                 break;
                             }
@@ -888,7 +888,7 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
             }
         } else {
             const char *vn = toc_node_scalar(toc_node_map_get(it, "name"));
-            if (vn && strcmp(vn, view) == 0) vnode = it;
+            if (vn && toc_strcmp(vn, view) == 0) vnode = it;
         }
     }
     if (!vnode) return TOC_ERROR_NOT_FOUND;
@@ -972,7 +972,7 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
      * The token <USE_DISPLAY_NAME> means "the display's own colorspace". */
     view_dc = view_cs ? view_cs
                       : toc_node_scalar(toc_node_map_get(vnode, "display_colorspace"));
-    if (view_dc && strcmp(view_dc, "<USE_DISPLAY_NAME>") == 0) view_dc = display;
+    if (view_dc && toc_strcmp(view_dc, "<USE_DISPLAY_NAME>") == 0) view_dc = display;
     if (view_dc) {
         rc = emit_from_ref(cfg, list, view_dc, 0);
         if (!TOC_OK(rc)) goto fail;

@@ -65,11 +65,11 @@ __unsafe static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, 
 }
 /* Attribute name/type strings are NUL-terminated by construction. */
 __unsafe static int rd_streq(const char *a, const char *b) {
-    return strcmp(__unsafe_forge_null_terminated(const char *, a),
+    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
                   __unsafe_forge_null_terminated(const char *, b)) == 0;
 }
 __unsafe static int rd_strcmp(const char *a, const char *b) {
-    return strcmp(__unsafe_forge_null_terminated(const char *, a),
+    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
                   __unsafe_forge_null_terminated(const char *, b));
 }
 /* EXR_MAX_NAME-sized, NUL-terminated part name fields. */

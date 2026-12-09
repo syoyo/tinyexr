@@ -68,16 +68,16 @@ static int name_matches(const toc_node *cs, const char *name) {
     const toc_node *al;
     size_t i;
     const char *s = nm ? toc_node_scalar(nm) : NULL;
-    if (s && strcmp(s, name) == 0) return 1;
+    if (s && toc_strcmp(s, name) == 0) return 1;
     al = toc_node_map_get(cs, "aliases");
     if (al && al->kind == TOC_NODE_SEQ) {
         for (i = 0; i < al->n_items; ++i) {
             const char *as = toc_node_scalar(al->items[i]);
-            if (as && strcmp(as, name) == 0) return 1;
+            if (as && toc_strcmp(as, name) == 0) return 1;
         }
     } else if (al && al->kind == TOC_NODE_SCALAR) {
         const char *as = toc_node_scalar(al);
-        if (as && strcmp(as, name) == 0) return 1;
+        if (as && toc_strcmp(as, name) == 0) return 1;
     }
     return 0;
 }
@@ -147,7 +147,7 @@ const char *toc_cfg_resolve_role(const toc_config *cfg, const char *name) {
 int toc_cfg_is_data(const toc_node *cs) {
     const toc_node *d = toc_node_map_get(cs, "isdata");
     const char *s = d ? toc_node_scalar(d) : NULL;
-    return s && (strcmp(s, "true") == 0 || strcmp(s, "1") == 0);
+    return s && (toc_strcmp(s, "true") == 0 || toc_strcmp(s, "1") == 0);
 }
 
 const toc_node *toc_cfg_cs_transform(const toc_node *cs, int want_to_ref,

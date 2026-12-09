@@ -102,17 +102,39 @@ __unsafe static void core_preview_view(exr_preview_image *out, const uint8_t *px
     out->pixels = px;
 }
 __unsafe static int core_attr_is(const exr_attribute *a, const char *type) {
-    return strcmp(a->type_name, type) == 0;
+    return exr_strcmp(a->type_name, type) == 0;
 }
 __unsafe static int core_streq(const void *a, const char *b) {
-    return strcmp(__unsafe_forge_null_terminated(const char *, a), b) == 0;
+    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a), b) == 0;
 }
 __unsafe static size_t core_strlen(const void *s) {
-    return strlen(__unsafe_forge_null_terminated(const char *, s));
+    return exr_strlen(__unsafe_forge_null_terminated(const char *, s));
 }
 __unsafe static exr_int_part *__counted_by(n) core_rparts(const exr_reader *r, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(exr_int_part *, r->parts, n * sizeof(exr_int_part)); }
+}
+
+size_t exr_strlen(const char *__null_terminated s) {
+    size_t n = 0;
+    const char *__unsafe_indexable p = (const char *__unsafe_indexable)s;
+    if (!s) return 0;
+    __unsafe {
+        while (p[n]) ++n;
+    }
+    return n;
+}
+
+int exr_strcmp(const char *__null_terminated a, const char *__null_terminated b) {
+    const char *__unsafe_indexable x = (const char *__unsafe_indexable)a;
+    const char *__unsafe_indexable y = (const char *__unsafe_indexable)b;
+    size_t i = 0;
+    if (!a) return b ? -1 : 0;
+    if (!b) return 1;
+    __unsafe {
+        while (x[i] && x[i] == y[i]) ++i;
+        return (int)(unsigned char)x[i] - (int)(unsigned char)y[i];
+    }
 }
 
 __unsafe void *exr_malloc(const exr_allocator *a, size_t size) {
@@ -141,7 +163,7 @@ __unsafe char *exr_strdup(const exr_allocator *a, const char *s) {
     char *__single p;
     if (!a || !a->alloc) return NULL;
     if (!s) s = "";
-    n = strlen(s) + 1;
+    n = exr_strlen(s) + 1;
     p = (char *)a->alloc(a->user, n);
     if (p) memcpy(core_bytes(p, n), core_str_bytes(s, n), n);
     return p;
@@ -523,7 +545,7 @@ exr_result exr_header_set_string_attribute(const exr_allocator *alloc,
                                            const char *value) {
     size_t n;
     if (!value) return EXR_ERROR_INVALID_ARGUMENT;
-    n = strlen(value);
+    n = exr_strlen(value);
     if (n > UINT32_MAX) return EXR_ERROR_INVALID_ARGUMENT;
     return exr_header_set_attribute(alloc, hdr, name, "string",
                                     core_str_bytes(value, n), (uint32_t)n);

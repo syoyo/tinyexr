@@ -7,6 +7,7 @@
 
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -77,9 +78,15 @@ static const uint8_t tc_bc7_alpha_part_lut[8][12] = {
     {26, 29, 44, 47, 48, 49, 50, 51}
 };
 
+__unsafe static uint8_t *_Owned _Nullable __counted_by(n) bc7_alloc(size_t n) {
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(uint8_t *, (uint8_t *)malloc(n), n);
+    }
+}
+
 void tc_bc7_options_init(tc_bc7_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_bc7_options){0};
     opt->quality = TC_BC7_QUALITY_MEDIUM;
     opt->perceptual = 1;
     opt->quick = 2;
@@ -87,12 +94,21 @@ void tc_bc7_options_init(tc_bc7_options *opt) {
     opt->mode_mask = 0xffu;
 }
 
+__unsafe static int bc7_mul_ovf(size_t a, size_t b, size_t *out) {
+    return tc_mul_ovf_size(a, b, out);
+}
+
+__unsafe static void bc7_set_bits(uint8_t *dst, uint32_t *bitpos,
+                                  uint32_t val, uint32_t nbits) {
+    tc_set_bits(dst, bitpos, val, nbits);
+}
+
 size_t tc_bc7_compressed_size(uint32_t width, uint32_t height) {
     size_t bx, by, blocks;
     if (!width || !height) return 0;
     bx = width / 4u + (width % 4u != 0);
     by = height / 4u + (height % 4u != 0);
-    if (tc_mul_ovf_size(bx, by, &blocks)) return 0;
+    if (bc7_mul_ovf(bx, by, &blocks)) return 0;
     if (blocks > SIZE_MAX / 16u) return 0;
     return blocks * 16u;
 }
@@ -109,12 +125,16 @@ static uint32_t tc_quant(uint32_t v, uint32_t bits) {
     return (v * maxv + 127u) / 255u;
 }
 
+__unsafe static uint32_t bc7_luma(const uint8_t *p) {
+    return tc_luma_u8(p);
+}
+
 static uint32_t tc_block_quick_mask(const uint8_t pix[16][4], uint32_t user_mask) {
     uint32_t i;
     uint32_t lmin = UINT_MAX, lmax = 0, amin = UINT_MAX, amax = 0;
     uint32_t has_alpha = 0, lstate, astate, mask = 0;
     for (i = 0; i < 16u; ++i) {
-        uint32_t y = tc_luma_u8(pix[i]) >> 7;
+        uint32_t y = bc7_luma(pix[i]) >> 7;
         uint32_t a = pix[i][3];
         if (y < lmin) lmin = y;
         if (y > lmax) lmax = y;
@@ -146,9 +166,9 @@ static uint32_t tc_block_quick_mask(const uint8_t pix[16][4], uint32_t user_mask
  * sum of squares, so uniform weights change nothing. Set once by
  * tc_bc7_compress_rgba8 before any worker threads run (read-only thereafter);
  * not safe against concurrent compress calls using different weights. */
-static uint32_t tc_bc7_cw[4] = {1u, 1u, 1u, 1u};
+__unsafe static uint32_t tc_bc7_cw[4] = {1u, 1u, 1u, 1u};
 
-static uint32_t tc_err4(const uint8_t *a, uint8_t r, uint8_t g, uint8_t b,
+static uint32_t tc_err4(const uint8_t a[4], uint8_t r, uint8_t g, uint8_t b,
                         uint8_t al, int has_alpha) {
     int dr = (int)a[0] - (int)r;
     int dg = (int)a[1] - (int)g;
@@ -158,7 +178,7 @@ static uint32_t tc_err4(const uint8_t *a, uint8_t r, uint8_t g, uint8_t b,
            tc_bc7_cw[2] * (uint32_t)(db * db) + tc_bc7_cw[3] * (uint32_t)(da * da);
 }
 
-static uint32_t tc_err3(const uint8_t *a, uint8_t r, uint8_t g, uint8_t b) {
+static uint32_t tc_err3(const uint8_t a[3], uint8_t r, uint8_t g, uint8_t b) {
     int dr = (int)a[0] - (int)r;
     int dg = (int)a[1] - (int)g;
     int db = (int)a[2] - (int)b;
@@ -183,11 +203,15 @@ typedef struct tc_bc7_candidate {
     uint8_t alpha_selectors[16];
 } tc_bc7_candidate;
 
-static const uint8_t *tc_partition_for(uint32_t mode, uint32_t partition) {
-    if (tc_bc7_num_subsets[mode] == 1u) return tc_bc7_partition1;
-    if (tc_bc7_num_subsets[mode] == 2u)
-        return &tc_bc7_partition2[(partition & 63u) * 16u];
-    return tc_bc7_partition3_0;
+static void tc_partition_for(uint32_t mode, uint32_t partition,
+                             uint8_t out[16]) {
+    if (tc_bc7_num_subsets[mode] == 1u) {
+        memcpy(out, tc_bc7_partition1, 16u);
+    } else if (tc_bc7_num_subsets[mode] == 2u) {
+        memcpy(out, &tc_bc7_partition2[(partition & 63u) * 16u], 16u);
+    } else {
+        memcpy(out, tc_bc7_partition3_0, 16u);
+    }
 }
 
 static uint8_t tc_anchor_for_subset(uint32_t mode, uint32_t partition,
@@ -197,10 +221,10 @@ static uint8_t tc_anchor_for_subset(uint32_t mode, uint32_t partition,
     return tc_bc7_anchor2[partition & 63u];
 }
 
-static const uint32_t *tc_weights_for_bits(uint32_t bits) {
-    if (bits == 2u) return tc_bc7_weights2;
-    if (bits == 3u) return tc_bc7_weights3;
-    return tc_bc7_weights4;
+static uint32_t tc_weight_for_bits(uint32_t bits, uint32_t idx) {
+    if (bits == 2u) return tc_bc7_weights2[idx & 3u];
+    if (bits == 3u) return tc_bc7_weights3[idx & 7u];
+    return tc_bc7_weights4[idx & 15u];
 }
 
 static uint8_t tc_decode_endpoint(uint8_t q, uint8_t p, uint32_t precision,
@@ -234,10 +258,8 @@ static void tc_recon_color(const tc_bc7_candidate *cand, uint32_t mode,
     uint32_t c;
     uint32_t cbits = tc_bc7_color_index_bits[mode] + cand->index_selector;
     uint32_t abits = tc_bc7_alpha_index_bits[mode] - cand->index_selector;
-    const uint32_t *cw = tc_weights_for_bits(cbits);
-    const uint32_t *aw = tc_weights_for_bits(abits ? abits : cbits);
-    uint32_t w = cw[sel];
-    uint32_t awv = aw[asel];
+    uint32_t w = tc_weight_for_bits(cbits, sel);
+    uint32_t awv = tc_weight_for_bits(abits ? abits : cbits, asel);
 
     for (c = 0; c < 3u; ++c) {
         uint32_t a = tc_decode_endpoint(cand->lo[subset][c], cand->pbits[subset][0],
@@ -279,7 +301,8 @@ static void tc_fill_palette(const tc_bc7_candidate *cand, uint32_t mode,
 
 static void tc_pack_candidate(const tc_bc7_candidate *src, uint8_t out[16]) {
     tc_bc7_candidate cand = *src;
-    const uint8_t *part = tc_partition_for(cand.mode, cand.partition);
+    uint8_t part[16];
+    tc_partition_for(cand.mode, cand.partition, part);
     uint32_t subsets = tc_bc7_num_subsets[cand.mode];
     uint32_t bitpos = 0, subset, comp, i;
     uint8_t anchor[3] = {0, 0, 0};
@@ -319,31 +342,31 @@ static void tc_pack_candidate(const tc_bc7_candidate *src, uint8_t out[16]) {
     }
 
     memset(out, 0, 16);
-    tc_set_bits(out, &bitpos, 1u << cand.mode, cand.mode + 1u);
-    if (cand.mode == 4u || cand.mode == 5u) tc_set_bits(out, &bitpos, cand.rotation, 2);
-    if (cand.mode == 4u) tc_set_bits(out, &bitpos, cand.index_selector, 1);
+    bc7_set_bits(out, &bitpos, 1u << cand.mode, cand.mode + 1u);
+    if (cand.mode == 4u || cand.mode == 5u) bc7_set_bits(out, &bitpos, cand.rotation, 2);
+    if (cand.mode == 4u) bc7_set_bits(out, &bitpos, cand.index_selector, 1);
     if (tc_bc7_partition_bits[cand.mode])
-        tc_set_bits(out, &bitpos, cand.partition, tc_bc7_partition_bits[cand.mode]);
+        bc7_set_bits(out, &bitpos, cand.partition, tc_bc7_partition_bits[cand.mode]);
 
     for (comp = 0; comp < (cand.mode >= 4u ? 4u : 3u); ++comp) {
         uint32_t prec = comp == 3u ? tc_bc7_alpha_precision[cand.mode]
                                    : tc_bc7_color_precision[cand.mode];
         for (subset = 0; subset < subsets; ++subset) {
-            tc_set_bits(out, &bitpos, cand.lo[subset][comp], prec);
-            tc_set_bits(out, &bitpos, cand.hi[subset][comp], prec);
+            bc7_set_bits(out, &bitpos, cand.lo[subset][comp], prec);
+            bc7_set_bits(out, &bitpos, cand.hi[subset][comp], prec);
         }
     }
     if (tc_bc7_has_pbits[cand.mode]) {
         for (subset = 0; subset < subsets; ++subset) {
-            tc_set_bits(out, &bitpos, cand.pbits[subset][0], 1);
-            if (!tc_bc7_shared_pbits[cand.mode]) tc_set_bits(out, &bitpos, cand.pbits[subset][1], 1);
+            bc7_set_bits(out, &bitpos, cand.pbits[subset][0], 1);
+            if (!tc_bc7_shared_pbits[cand.mode]) bc7_set_bits(out, &bitpos, cand.pbits[subset][1], 1);
         }
     }
     for (i = 0; i < 16u; ++i) {
         uint32_t n = cand.index_selector ? (tc_bc7_alpha_index_bits[cand.mode] - cand.index_selector)
                                          : (tc_bc7_color_index_bits[cand.mode] + cand.index_selector);
         if (i == anchor[0] || i == anchor[1] || i == anchor[2]) n--;
-        tc_set_bits(out, &bitpos,
+        bc7_set_bits(out, &bitpos,
                     cand.index_selector ? cand.alpha_selectors[i] : cand.selectors[i], n);
     }
     if (tc_bc7_sep_alpha[cand.mode]) {
@@ -351,7 +374,7 @@ static void tc_pack_candidate(const tc_bc7_candidate *src, uint8_t out[16]) {
             uint32_t n = cand.index_selector ? (tc_bc7_color_index_bits[cand.mode] + cand.index_selector)
                                              : (tc_bc7_alpha_index_bits[cand.mode] - cand.index_selector);
             if (i == anchor[0] || i == anchor[1] || i == anchor[2]) n--;
-            tc_set_bits(out, &bitpos,
+            bc7_set_bits(out, &bitpos,
                         cand.index_selector ? cand.selectors[i] : cand.alpha_selectors[i], n);
         }
     }
@@ -365,7 +388,7 @@ static void tc_pack_candidate(const tc_bc7_candidate *src, uint8_t out[16]) {
  * weights. include_alpha folds A into the axis for the modes whose alpha shares
  * the color index (6, 7); modes with separate alpha fit it independently, so
  * their axis stays RGB. Falls back gracefully (degenerate blocks -> min==max). */
-static void tc_bc7_pca_extremes(const uint8_t pix[16][4], const uint8_t *part,
+static void tc_bc7_pca_extremes(const uint8_t pix[16][4], const uint8_t part[16],
                                 uint32_t subset, int include_alpha,
                                 uint32_t *out_min, uint32_t *out_max) {
     int nch = include_alpha ? 4 : 3;
@@ -422,13 +445,13 @@ static void tc_bc7_pca_extremes(const uint8_t pix[16][4], const uint8_t *part,
  * luma axis). Neither dominates -- PCA can be distracted by variance in a
  * low-error-weight channel -- so tc_build_candidate tries both and keeps the
  * lower-error block (never regresses). */
-static void tc_bc7_luma_extremes(const uint8_t pix[16][4], const uint8_t *part,
+static void tc_bc7_luma_extremes(const uint8_t pix[16][4], const uint8_t part[16],
                                  uint32_t subset, uint32_t *out_min,
                                  uint32_t *out_max) {
     uint32_t min_l = UINT_MAX, max_l = 0, min_i = 0, max_i = 0, i;
     for (i = 0; i < 16u; ++i)
         if (part[i] == subset) {
-            uint32_t y = tc_luma_u8(pix[i]);
+            uint32_t y = bc7_luma(pix[i]);
             if (y < min_l) { min_l = y; min_i = i; }
             if (y >= max_l) { max_l = y; max_i = i; }
         }
@@ -440,7 +463,8 @@ static uint64_t tc_build_candidate_seed(uint32_t mode, uint32_t partition,
                                         const uint8_t pix[16][4],
                                         tc_bc7_candidate *cand, int use_pca,
                                         int fast_select) {
-    const uint8_t *part = tc_partition_for(mode, partition);
+    uint8_t part[16];
+    tc_partition_for(mode, partition, part);
     uint32_t subsets = tc_bc7_num_subsets[mode];
     uint32_t subset, i, c;
     uint64_t total_err = 0;
@@ -537,7 +561,7 @@ static uint64_t tc_build_candidate_seed(uint32_t mode, uint32_t partition,
             uint32_t best_alpha_err = 0;
             if (fast_select && mode == 6u) {
                 int32_t num;
-                uint32_t t;
+                uint32_t t = 0;
                 if (fast_select >= 2 && fast_ncomp == 3u) {
                     best_s = (uint32_t)pix[i][fast_scalar_channel] >> 4u;
                     best = 0;
@@ -745,7 +769,7 @@ static uint8_t tc_lookup_index_from_mask(uint32_t mask) {
     }
 }
 
-static uint8_t tc_dominant_rgb_channel(const uint8_t *p) {
+static uint8_t tc_dominant_rgb_channel(const uint8_t p[3]) {
     if (p[0] > p[1]) return p[0] > p[2] ? 0u : 2u;
     return p[1] > p[2] ? 1u : 2u;
 }
@@ -917,8 +941,8 @@ static uint32_t tc_bc7_dec_rb(uint64_t *lo, uint64_t *hi, int n) {
     *hi >>= n;
     return bits;
 }
-static int tc_bc7_dec_interp(int a, int b, const int *w, int idx) {
-    return (a * (64 - w[idx]) + b * w[idx] + 32) >> 6;
+static int tc_bc7_dec_interp(int a, int b, int w) {
+    return (a * (64 - w) + b * w + 32) >> 6;
 }
 static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
     static const unsigned char tc_bc7_dec_parts[2][64][4][4] = {
@@ -1073,7 +1097,6 @@ static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
      * anyway, so this only fixes the UB, not the decoded output. */
     int ep[6][4] = {{0}};
     signed char cidx[4][4];
-    const int *w, *w2;
     memcpy(&lo, blk, 8);
     memcpy(&hi, blk + 8, 8);
     for (mode = 0; mode < 8 && tc_bc7_dec_rb(&lo, &hi, 1) == 0; ++mode)
@@ -1127,8 +1150,6 @@ static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
         for (j = 0; j < numEp; ++j) ep[j][3] = 0xFF;
     ib = (mode == 0 || mode == 1) ? 3 : ((mode == 6) ? 4 : 2);
     ib2 = (mode == 4) ? 3 : ((mode == 5) ? 2 : 0);
-    w = (ib == 2) ? aWeight2 : ((ib == 3) ? aWeight3 : aWeight4);
-    w2 = (ib2 == 2) ? aWeight2 : aWeight3;
     for (i = 0; i < 4; ++i)
         for (j = 0; j < 4; ++j) {
             int ps = (numPart == 1) ? ((i | j) ? 0 : 128)
@@ -1142,18 +1163,21 @@ static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
                                      : tc_bc7_dec_parts[numPart - 2][partition][i][j]) & 0x03;
             int idx = cidx[i][j], idx2 = 0;
             int r, g, b, a, s0 = ps * 2, s1 = ps * 2 + 1;
+            int wv, wv2;
             if (ib2) idx2 = (int)tc_bc7_dec_rb(&lo, &hi, (i | j) ? ib2 : (ib2 - 1));
+            wv = (ib == 2) ? aWeight2[idx] : ((ib == 3) ? aWeight3[idx] : aWeight4[idx]);
+            wv2 = (ib2 == 2) ? aWeight2[idx2] : aWeight3[idx2];
             if (!ib2 || !idxSelBit) {
-                r = tc_bc7_dec_interp(ep[s0][0], ep[s1][0], w, idx);
-                g = tc_bc7_dec_interp(ep[s0][1], ep[s1][1], w, idx);
-                b = tc_bc7_dec_interp(ep[s0][2], ep[s1][2], w, idx);
-                a = ib2 ? tc_bc7_dec_interp(ep[s0][3], ep[s1][3], w2, idx2)
-                        : tc_bc7_dec_interp(ep[s0][3], ep[s1][3], w, idx);
+                r = tc_bc7_dec_interp(ep[s0][0], ep[s1][0], wv);
+                g = tc_bc7_dec_interp(ep[s0][1], ep[s1][1], wv);
+                b = tc_bc7_dec_interp(ep[s0][2], ep[s1][2], wv);
+                a = ib2 ? tc_bc7_dec_interp(ep[s0][3], ep[s1][3], wv2)
+                        : tc_bc7_dec_interp(ep[s0][3], ep[s1][3], wv);
             } else {
-                r = tc_bc7_dec_interp(ep[s0][0], ep[s1][0], w2, idx2);
-                g = tc_bc7_dec_interp(ep[s0][1], ep[s1][1], w2, idx2);
-                b = tc_bc7_dec_interp(ep[s0][2], ep[s1][2], w2, idx2);
-                a = tc_bc7_dec_interp(ep[s0][3], ep[s1][3], w, idx);
+                r = tc_bc7_dec_interp(ep[s0][0], ep[s1][0], wv2);
+                g = tc_bc7_dec_interp(ep[s0][1], ep[s1][1], wv2);
+                b = tc_bc7_dec_interp(ep[s0][2], ep[s1][2], wv2);
+                a = tc_bc7_dec_interp(ep[s0][3], ep[s1][3], wv);
             }
             if (rotation == 1) { int t = a; a = r; r = t; }
             else if (rotation == 2) { int t = a; a = g; g = t; }
@@ -1167,18 +1191,24 @@ static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
 
 tc_result tc_bc7_decompress_rgba8(const uint8_t *bc7, uint32_t width,
                                   uint32_t height, size_t stride,
-                                  uint8_t *out_rgba, size_t out_size) {
+                                  uint8_t *__counted_by(out_size) out_rgba,
+                                  size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
+    size_t compressed;
+    const uint8_t *blocks;
     if (!bc7 || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
     if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride + (size_t)width * 4u)
         return TC_ERROR_INVALID_ARGUMENT;
+    compressed = tc_bc7_compressed_size(width, height);
+    if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
+    blocks = tc_input_span(bc7, compressed);
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint8_t dec[16][4];
             size_t bi = ((size_t)(by / 4u) * bxc + bx / 4u) * 16u;
-            tc_bc7_decode_block(bc7 + bi, dec);
+            tc_bc7_decode_block(blocks + bi, dec);
             for (yy = 0; yy < 4u; ++yy) {
                 uint32_t y = by + yy;
                 if (y >= height) continue;
@@ -1195,9 +1225,11 @@ tc_result tc_bc7_decompress_rgba8(const uint8_t *bc7, uint32_t width,
 
 tc_result tc_bc7_decompress_rgbaf(const uint8_t *bc7, uint32_t width,
                                   uint32_t height, size_t stride_bytes,
-                                  float *out_rgba, size_t out_size) {
+                                  float *__counted_by(out_size) out_rgba,
+                                  size_t out_size) {
     uint32_t x, y;
-    uint8_t *u8;
+    uint8_t *_Owned _Nullable u8;
+    uint8_t *__unsafe_indexable ob;
     size_t need, row_bytes;
     tc_result ret;
 
@@ -1210,18 +1242,22 @@ tc_result tc_bc7_decompress_rgbaf(const uint8_t *bc7, uint32_t width,
         if (px > (unsigned long long)SIZE_MAX / 4u) return TC_ERROR_INVALID_ARGUMENT;
         need = (size_t)(px * 4u);
     }
-    u8 = (uint8_t *)malloc(need ? need : 1);
+    u8 = bc7_alloc(need ? need : 1);
     if (!u8) return TC_ERROR_OUT_OF_MEMORY;
     row_bytes = (size_t)width * 4u;
     ret = tc_bc7_decompress_rgba8(bc7, width, height, row_bytes, u8, need);
     if (ret != TC_SUCCESS) { free(u8); return ret; }
+    ob = (uint8_t *__unsafe_indexable)out_rgba;
     for (y = 0; y < height; ++y) {
         const uint8_t *src = u8 + (size_t)y * row_bytes;
-        float *dst = (float *)((uint8_t *)out_rgba + (size_t)y * stride_bytes);
+        uint8_t *__unsafe_indexable dst = ob + (size_t)y * stride_bytes;
         for (x = 0; x < width; ++x) {
             uint32_t c;
+            float texel[4];
             for (c = 0; c < 4u; ++c)
-                dst[x * 4u + c] = (float)src[x * 4u + c] / 255.0f;
+                texel[c] = (float)src[x * 4u + c] / 255.0f;
+            tc_store_bytes(dst + (size_t)x * 4u * sizeof(float), texel,
+                           sizeof(texel));
         }
     }
     free(u8);
@@ -1233,13 +1269,17 @@ static void tc_bc7_gather_block(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride, uint32_t bx,
                                 uint32_t by, uint8_t out[16][4]) {
     uint32_t xx, yy, x, y;
+    size_t image_size = tc_image_span(width, height, stride, 4u);
+    const uint8_t *pixels;
+    if (!image_size) return;
+    pixels = tc_input_span(rgba, image_size);
     for (yy = 0; yy < 4u; ++yy) {
         y = by + yy;
         if (y >= height) y = height - 1u;
         for (xx = 0; xx < 4u; ++xx) {
             x = bx + xx;
             if (x >= width) x = width - 1u;
-            memcpy(out[yy * 4u + xx], rgba + (size_t)y * stride + (size_t)x * 4u,
+            memcpy(out[yy * 4u + xx], pixels + (size_t)y * stride + (size_t)x * 4u,
                    4u);
         }
     }
@@ -1259,19 +1299,21 @@ static int64_t tc_bc7_block_sse(const uint8_t a[16][4], const uint8_t b[16][4]) 
     int64_t sse = 0;
     uint32_t t;
     for (t = 0; t < 64u; ++t) {
-        int d = (int)((const uint8_t *)a)[t] - (int)((const uint8_t *)b)[t];
+        int d = (int)a[t / 4u][t % 4u] - (int)b[t / 4u][t % 4u];
         sse += (int64_t)d * d;
     }
     return sse;
 }
 static void tc_bc7_rdo_pass(const uint8_t *rgba, uint32_t width,
                             uint32_t height, size_t stride, int rdo,
-                            uint8_t *blocks) {
+                            uint8_t *__counted_by(block_bytes) blocks,
+                            size_t block_bytes) {
     uint32_t bxc = (width + 3u) / 4u, byc = (height + 3u) / 4u;
     uint32_t nblocks = bxc * byc, i, ring_count = 0;
     int64_t thresh = (int64_t)rdo * rdo * 16 * 4; /* budget: RMS increase <= rdo */
     uint8_t ring[TC_BC7_RDO_WINDOW][16][4]; /* decoded pixels of recent blocks */
     uint32_t ring_idx[TC_BC7_RDO_WINDOW];   /* block index whose bytes they are */
+    (void)block_bytes;
     for (i = 0; i < nblocks; ++i) {
         uint8_t cur[16][4], own[16][4], final_dec[16][4];
         int64_t own_err, best = 0;
@@ -1306,30 +1348,31 @@ static void tc_bc7_rdo_pass(const uint8_t *rgba, uint32_t width,
 
 tc_result tc_bc7_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride,
-                                const tc_bc7_options *opt, uint8_t *out_bc7,
+                                const tc_bc7_options *opt,
+                                uint8_t *__counted_by(out_size) out_bc7,
                                 size_t out_size) {
     uint32_t bx, by, x, y, xx, yy;
     uint8_t block[16][4];
-    size_t need, off = 0;
-    tc_bc7_options defopt;
+    size_t need, off = 0, image_size;
+    const uint8_t *pixels;
+    tc_bc7_options o;
 
     if (!rgba || !out_bc7 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride < (size_t)width * 4u) return TC_ERROR_INVALID_ARGUMENT;
+    image_size = tc_image_span(width, height, stride, 4u);
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc7_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    if (!opt) {
-        tc_bc7_options_init(&defopt);
-        opt = &defopt;
-    }
+    pixels = tc_input_span(rgba, image_size);
+    if (opt) o = *opt; else tc_bc7_options_init(&o);
 
     /* Resolve per-channel error weights: all-zero -> uniform (byte-identical to
      * the unweighted path). */
     {
         int c, any = 0;
         for (c = 0; c < 4; ++c)
-            if (opt->channel_weights[c]) any = 1;
+            if (o.channel_weights[c]) any = 1;
         for (c = 0; c < 4; ++c)
-            tc_bc7_cw[c] = any ? (uint32_t)opt->channel_weights[c] : 1u;
+            tc_bc7_cw[c] = any ? (uint32_t)o.channel_weights[c] : 1u;
     }
 
     for (by = 0; by < height; by += 4) {
@@ -1341,30 +1384,32 @@ tc_result tc_bc7_compress_rgba8(const uint8_t *rgba, uint32_t width,
                     const uint8_t *src;
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = rgba + (size_t)y * stride + (size_t)x * 4u;
+                    src = pixels + (size_t)y * stride + (size_t)x * 4u;
                     memcpy(block[yy * 4u + xx], src, 4);
                 }
             }
-            tc_encode_bc7_all_modes_block(block, opt, out_bc7 + off);
+            tc_encode_bc7_all_modes_block(block, &o, out_bc7 + off);
             off += 16u;
         }
     }
 
-    if (opt->quality != TC_BC7_QUALITY_FAST &&
-        opt->quality != TC_BC7_QUALITY_SPEED &&
-        opt->quality != TC_BC7_QUALITY_FASTEST && opt->rdo > 0)
-        tc_bc7_rdo_pass(rgba, width, height, stride, opt->rdo, out_bc7);
+    if (o.quality != TC_BC7_QUALITY_FAST &&
+        o.quality != TC_BC7_QUALITY_SPEED &&
+        o.quality != TC_BC7_QUALITY_FASTEST && o.rdo > 0)
+        tc_bc7_rdo_pass(rgba, width, height, stride, o.rdo, out_bc7, need);
 
     return TC_SUCCESS;
 }
 
 tc_result tc_bc7_compress_rgbaf(const float *rgba, uint32_t width,
                                 uint32_t height, size_t stride_bytes,
-                                const tc_bc7_options *opt, uint8_t *out_bc7,
+                                const tc_bc7_options *opt,
+                                uint8_t *__counted_by(out_size) out_bc7,
                                 size_t out_size) {
     uint32_t x, y;
-    uint8_t *u8;
-    size_t need, row_bytes;
+    uint8_t *_Owned _Nullable u8;
+    size_t need, row_bytes, image_size;
+    const uint8_t *ib;
     tc_result ret;
 
     if (!rgba || !out_bc7 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
@@ -1372,23 +1417,26 @@ tc_result tc_bc7_compress_rgbaf(const float *rgba, uint32_t width,
         unsigned long long px = (unsigned long long)width * (unsigned long long)height;
         if (px > (unsigned long long)SIZE_MAX / (4u * sizeof(float)))
             return TC_ERROR_INVALID_ARGUMENT;
-        if (stride_bytes < (size_t)width * 4u * sizeof(float))
-            return TC_ERROR_INVALID_ARGUMENT;
         if (px > (unsigned long long)SIZE_MAX / 4u) return TC_ERROR_INVALID_ARGUMENT;
         need = (size_t)(px * 4u);
     }
-    u8 = (uint8_t *)malloc(need ? need : 1);
+    image_size = tc_image_span(width, height, stride_bytes, 4u * sizeof(float));
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
+    ib = tc_input_span((const uint8_t *)rgba, image_size);
+    u8 = bc7_alloc(need ? need : 1);
     if (!u8) return TC_ERROR_OUT_OF_MEMORY;
 
     row_bytes = (size_t)width * 4u;
     for (y = 0; y < height; ++y) {
-        const float *src = (const float *)((const uint8_t *)rgba +
-                                           (size_t)y * stride_bytes);
         uint8_t *dst = u8 + (size_t)y * row_bytes;
         for (x = 0; x < width; ++x) {
             uint32_t c;
+            float src[4];
+            tc_load_bytes(src, ib + (size_t)y * stride_bytes +
+                                   (size_t)x * 4u * sizeof(float),
+                          sizeof(src));
             for (c = 0; c < 4u; ++c) {
-                float v = src[x * 4u + c];
+                float v = src[c];
                 if (v < 0.0f) v = 0.0f;
                 if (v > 1.0f) v = 1.0f;
                 dst[x * 4u + c] = (uint8_t)(v * 255.0f + 0.5f);

@@ -71,6 +71,9 @@ Keep first-party code out of the allowlist.
 - SIMD kernels use `__attribute__((target(...)))` + a runtime CPUID vtable so
   everything compiles at baseline; scalar fallback is always present and is the
   source of truth (SIMD must be bit-identical).
+- The freestanding cores use their own string helpers (`exr_str*` in
+  `src/exr_string.h`, `toc_str*` in `sandbox/tocio/src/toc_string.h`); do not
+  add libc `str*` calls or definitions to core sources.
 
 ## lean/ — Lean 4 formalization of the OpenEXR format
 
@@ -144,7 +147,7 @@ Two tiers (mirror the `c11-gate` naming):
   src/exr_jph_encode.c src/exr_jph_packet_encode.c src/exr_jph_simd.c
   src/exr_jph.c`
   (v3), `toc_strbuf.c`
-  (tocio), and the texcomp math, UNI, BC1/3/5, ETC2, EAC and ETC2 decoder files;
+  (tocio), and every texcomp library source (the CLI is not in the ratchet);
   grow as files reach level 2/3; `safe-c-report` prints per-file counts.
   The counts are a lower bound: Safe C runs its checks in passes, and later
   passes (`T **` parameters, calls into legacy APIs without an ownership
@@ -166,7 +169,10 @@ Two tiers (mirror the `c11-gate` naming):
   under QEMU.
   `texcomp-safe-c-lib` builds a mixed archive with the current texcomp ratchet
   plus the remaining plain C11 files. `texcomp-safe-c-test` runs its unit suite.
-  Vendored v3 zstd/libdeflate stay plain C. Knob
+  `safe-c-lib` builds the v3 mixed archive (`build/libtinyexr3-safec.a`: the
+  ratchet with `safecc`, the rest of `src/` plus vendored deps with the Safe C
+  toolchain's plain clang); `safe-c-lib-test` links and runs both v3 unit suites
+  against it. Vendored v3 zstd/libdeflate stay plain C. Knob
   `SAFE_C_OWNERSHIP=0` -> `-mllvm -safe-c-ownership=false`.
   Vendored deps are `-isystem`; **not-ready headers** use `#pragma clang
   safe_c legacy` (guard `#ifdef __SAFE_C__`; applied to not-yet-ported

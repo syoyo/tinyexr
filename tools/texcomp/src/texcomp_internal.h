@@ -124,7 +124,7 @@ uint64_t tc_encode_astc_hdr_cem11_2subset_block(const int lns[16][3],
  * per texel). bx,by are the block footprint (both <= 12). Returns 1 on success,
  * 0 on an invalid or unsupported encoding (HDR, 3D, reserved modes). */
 int tc_astc_decode_block_rgba8(const uint8_t block[16], uint32_t bx,
-                               uint32_t by, uint8_t out_rgba[16*4]);
+                               uint32_t by, uint8_t *out_rgba);
 /* Decode a full ASTC image; out_rgba must hold width*height*4 bytes. Returns 1
  * on success, 0 on any decode error in any block. */
 int tc_astc_decode_image_rgba8(const uint8_t *blocks, uint32_t width,

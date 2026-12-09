@@ -74,7 +74,7 @@ int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
     buf[sb->len] = 0;
     return 1;
 }
-int toc_sb_puts(toc_sb *sb, const char *s) { return toc_sb_putn(sb, __null_terminated_to_indexable(s), strlen(s)); }
+int toc_sb_puts(toc_sb *sb, const char *s) { return toc_sb_putn(sb, __null_terminated_to_indexable(s), toc_strlen(s)); }
 
 int toc_sb_int(toc_sb *sb, long v) {
     char tmp[24];

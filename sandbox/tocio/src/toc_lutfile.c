@@ -61,7 +61,7 @@ static int read_int(cur *c, long *out) {
     return toc_parse_int(&c->p, c->end, out);
 }
 
-static int kweq(const char *w, const char *kw) { return strcmp(w, kw) == 0; }
+static int kweq(const char *w, const char *kw) { return toc_strcmp(w, kw) == 0; }
 
 /* ---- Iridas .cube -------------------------------------------------------- */
 static toc_result load_cube(toc_op_list *list, cur *c) {
@@ -251,9 +251,9 @@ static toc_result load_spi3d(toc_op_list *list, cur *c) {
 
 /* ---- dispatch ------------------------------------------------------------ */
 static int ends_with(const char *s, const char *suf) {
-    size_t ls = strlen(s), lf = strlen(suf);
+    size_t ls = toc_strlen(s), lf = toc_strlen(suf);
     if (lf > ls) return 0;
-    return strcmp(s + (ls - lf), suf) == 0;
+    return toc_strcmp(s + (ls - lf), suf) == 0;
 }
 
 toc_result toc_load_lutfile(toc_op_list *list, const char *name,

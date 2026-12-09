@@ -1,0 +1,20 @@
+/*
+ * TinyEXR - libc-free string helpers.
+ *
+ * Kept in a non-legacy header so checked translation units see the ownership
+ * contracts (exr_internal.h is marked `safe_c legacy`).
+ *
+ * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+#ifndef TINYEXR_EXR_STRING_H_
+#define TINYEXR_EXR_STRING_H_
+
+#include <stddef.h>
+
+#include "safec.h"
+
+size_t exr_strlen(const char *__null_terminated s);
+int exr_strcmp(const char *__null_terminated a, const char *__null_terminated b);
+
+#endif /* TINYEXR_EXR_STRING_H_ */

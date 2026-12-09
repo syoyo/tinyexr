@@ -7,6 +7,10 @@
 
 #ifndef TINYEXR_INTERNAL_H_
 #define TINYEXR_INTERNAL_H_
+
+/* Non-legacy declarations must be included before the legacy pragma. */
+#include "exr_string.h"
+
 #ifdef __SAFE_C__
 /* not yet ported to strict Safe C: trust declarations, do not check code */
 #pragma clang safe_c legacy
@@ -34,9 +38,9 @@
 
 /*
  * Freestanding builds (EXR_FREESTANDING) must not pull hosted <string.h>. We
- * declare the handful of mem/str symbols we use (and that the compiler may
- * emit) and define them in src/exr_freestanding.c. Hosted builds use the libc
- * versions as before; no call sites change either way.
+ * declare the handful of mem* symbols the compiler may emit and define them in
+ * src/exr_freestanding.c. String operations use our own exr_str* helpers
+ * (exr_string.h), so no libc str* symbol is needed in either build.
  */
 #ifdef EXR_FREESTANDING
 #include "freestanding/string.h"

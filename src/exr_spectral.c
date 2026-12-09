@@ -248,7 +248,7 @@ static int channel_stokes(const exr_channel *ch) {
 float exr_spectral_channel_wavelength(const char *_Nullable channel_name) {
     if (!channel_name) return -1.0f;
     {
-        size_t len = strlen(channel_name);
+        size_t len = exr_strlen(channel_name);
         const char *s = __null_terminated_to_indexable(channel_name);
         return name_wavelength(s, len);
     }
@@ -257,7 +257,7 @@ float exr_spectral_channel_wavelength(const char *_Nullable channel_name) {
 int exr_spectral_channel_stokes(const char *_Nullable channel_name) {
     if (!channel_name) return -1;
     {
-        size_t len = strlen(channel_name);
+        size_t len = exr_strlen(channel_name);
         const char *s = __null_terminated_to_indexable(channel_name);
         return name_stokes(s, len);
     }

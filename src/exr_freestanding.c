@@ -66,23 +66,6 @@ __unsafe EXR_FS_WEAK int memcmp(const void *__sized_by(n) a,
     return 0;
 }
 
-EXR_FS_WEAK size_t strlen(const char *s) {
-    size_t n = 0;
-    const char *__unsafe_indexable bytes = (const char *__unsafe_indexable)s;
-    __unsafe { while (bytes[n]) ++n; }
-    return n;
-}
-
-EXR_FS_WEAK int strcmp(const char *a, const char *b) {
-    const char *__unsafe_indexable x = (const char *__unsafe_indexable)a;
-    const char *__unsafe_indexable y = (const char *__unsafe_indexable)b;
-    size_t i = 0;
-    __unsafe {
-        while (x[i] && x[i] == y[i]) ++i;
-        return (int)(unsigned char)x[i] - (int)(unsigned char)y[i];
-    }
-}
-
 #else
 /* Keep the translation unit non-empty for hosted builds (if ever compiled). */
 typedef int exr_freestanding_tu_not_empty;

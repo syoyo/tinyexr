@@ -54,6 +54,21 @@ char *toc_strndup(const toc_allocator *a, const char *s, size_t n) {
     return p;
 }
 
+size_t toc_strlen(const char *__null_terminated s) {
+    size_t n = 0;
+    if (!s) return 0;
+    while (s[n]) ++n;
+    return n;
+}
+
+int toc_strcmp(const char *__null_terminated a, const char *__null_terminated b) {
+    size_t i = 0;
+    if (!a) return b ? -1 : 0;
+    if (!b) return 1;
+    while (a[i] && a[i] == b[i]) ++i;
+    return (int)(unsigned char)a[i] - (int)(unsigned char)b[i];
+}
+
 const char *toc_result_string(toc_result r) {
     switch (r) {
         case TOC_SUCCESS: return "success";

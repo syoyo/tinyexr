@@ -5,39 +5,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "safec.h"
 #include "texcomp.h"
 #include "texcomp_internal.h"
 
 #include <limits.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
-#define TC_X86 1
-#if defined(_MSC_VER)
-#include <intrin.h>
-#else
-#include <cpuid.h>
-#include <immintrin.h>
-#endif
-#endif
+/* Option initialisers defined in other translation units are declared through
+ * the legacy internal header, so their calls have no ownership contract. */
+__unsafe static void bc7_opts_init(tc_bc7_options *o) {
+    tc_bc7_options_init(o);
+}
+__unsafe static void bc6h_opts_init(tc_bc6h_options *o) {
+    tc_bc6h_options_init(o);
+}
+__unsafe static void etc2_opts_init(tc_etc2_options *o) {
+    tc_etc2_options_init(o);
+}
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#include <arm_neon.h>
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#define TC_TARGET(x) __attribute__((target(x)))
-#else
-#define TC_TARGET(x)
-#endif
-
-#define TC_CPU_SSE2 1u
-#define TC_CPU_SSE41 2u
-#define TC_CPU_AVX2 4u
-#define TC_CPU_NEON 8u
-#define TC_CPU_SVE 16u
-
+/* Bounded view of a borrowed buffer whose size the caller has checked. */
+static const uint8_t *__counted_by(n) tc_span(const uint8_t *p, size_t n) {
+    (void)n;
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(const uint8_t *, p, n);
+    }
+}
 
 const char *tc_result_string(tc_result r) {
     switch (r) {
@@ -58,9 +53,11 @@ static void tc_cpuidex(int out[4], int leaf, int subleaf) {
 }
 static unsigned long long tc_xgetbv0(void) { return _xgetbv(0); }
 #else
-static void tc_cpuidex(int out[4], int leaf, int subleaf) {
+__unsafe static void tc_cpuidex(int out[4], int leaf, int subleaf) {
     unsigned int a, b, c, d;
-    if (!__get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b, &c, &d)) {
+    int ok = __get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b,
+                               &c, &d);
+    if (!ok) {
         out[0] = out[1] = out[2] = out[3] = 0;
         return;
     }
@@ -69,7 +66,7 @@ static void tc_cpuidex(int out[4], int leaf, int subleaf) {
     out[2] = (int)c;
     out[3] = (int)d;
 }
-static unsigned long long tc_xgetbv0(void) {
+__unsafe static unsigned long long tc_xgetbv0(void) {
     unsigned int eax, edx;
     __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
     return ((unsigned long long)edx << 32) | eax;
@@ -107,11 +104,11 @@ static uint32_t tc_detect_cpu_caps(void) {
 }
 #endif
 
-static uint32_t tc_backend_force = TC_BACKEND_ALL;
+__unsafe static uint32_t tc_backend_force = TC_BACKEND_ALL;
 
 uint32_t tc_backend_available_mask(void) {
-    static int ready = 0;
-    static uint32_t caps = 0;
+    static _Atomic int ready = 0;
+    static _Atomic uint32_t caps = 0;
     if (!ready) {
         caps = tc_detect_cpu_caps();
         ready = 1;
@@ -135,22 +132,22 @@ const char *tc_backend_name(void) {
 
 void tc_bc1_options_init(tc_bc1_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_bc1_options){0};
 }
 
 void tc_bc3_options_init(tc_bc3_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_bc3_options){0};
 }
 
 void tc_bc5_options_init(tc_bc5_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_bc5_options){0};
 }
 
 void tc_astc_options_init(tc_astc_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_astc_options){0};
     opt->block_x = 6;
     opt->block_y = 6;
     opt->quality = 2;
@@ -201,29 +198,26 @@ int tc_astc_valid_block(uint32_t bx, uint32_t by) {
 
 size_t tc_astc_compressed_size(uint32_t width, uint32_t height,
                                const tc_astc_options *opt) {
-    tc_astc_options defopt;
+    tc_astc_options o;
     size_t bx, by, blocks;
     if (!width || !height) return 0;
-    if (!opt) {
-        tc_astc_options_init(&defopt);
-        opt = &defopt;
-    }
-    if (!tc_astc_valid_block(opt->block_x, opt->block_y)) return 0;
-    bx = ((size_t)width + opt->block_x - 1u) / opt->block_x;
-    by = ((size_t)height + opt->block_y - 1u) / opt->block_y;
+    if (opt) o = *opt; else tc_astc_options_init(&o);
+    if (!tc_astc_valid_block(o.block_x, o.block_y)) return 0;
+    bx = ((size_t)width + o.block_x - 1u) / o.block_x;
+    by = ((size_t)height + o.block_y - 1u) / o.block_y;
     if (tc_mul_ovf_size(bx, by, &blocks)) return 0;
     if (blocks > SIZE_MAX / 16u) return 0;
     return blocks * 16u;
 }
 
-static void tc_wr_u32(uint8_t *p, uint32_t v) {
+static void tc_wr_u32(uint8_t p[4], uint32_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
     p[2] = (uint8_t)(v >> 16);
     p[3] = (uint8_t)(v >> 24);
 }
 
-void tc_wr_u64(uint8_t *p, uint64_t v) {
+void tc_wr_u64(uint8_t *__counted_by(8) p, uint64_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
     p[2] = (uint8_t)(v >> 16);
@@ -234,7 +228,7 @@ void tc_wr_u64(uint8_t *p, uint64_t v) {
     p[7] = (uint8_t)(v >> 56);
 }
 
-void tc_wr_u24(uint8_t *p, uint32_t v) {
+void tc_wr_u24(uint8_t *__counted_by(3) p, uint32_t v) {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
     p[2] = (uint8_t)(v >> 16);
@@ -266,20 +260,23 @@ uint8_t tc_clamp_u8_i32(int32_t v) {
     return (uint8_t)tc_clamp_i32(v, 0, 255);
 }
 
-void tc_set_bits(uint8_t *dst, uint32_t *bitpos, uint32_t val,
-                        uint32_t nbits) {
+void tc_set_bits(uint8_t *__unsafe_indexable dst, uint32_t *bitpos,
+                 uint32_t val, uint32_t nbits) {
     uint32_t n;
     while (nbits) {
         n = 8u - (*bitpos & 7u);
         if (n > nbits) n = nbits;
-        dst[*bitpos >> 3] |= (uint8_t)((val & ((1u << n) - 1u)) << (*bitpos & 7u));
+        __unsafe {
+            dst[*bitpos >> 3] |=
+                (uint8_t)((val & ((1u << n) - 1u)) << (*bitpos & 7u));
+        }
         val >>= n;
         *bitpos += n;
         nbits -= n;
     }
 }
 
-uint32_t tc_luma_u8(const uint8_t *p) {
+uint32_t tc_luma_u8(const uint8_t *__counted_by(3) p) {
     return (uint32_t)p[0] * 38u + (uint32_t)p[1] * 76u + (uint32_t)p[2] * 14u;
 }
 
@@ -315,7 +312,8 @@ size_t tc_dds_bc6h_size(uint32_t width, uint32_t height) {
 
 static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
                                         uint32_t height, uint32_t dxgi_format,
-                                        uint32_t block_bytes, uint8_t *out_dds,
+                                        uint32_t block_bytes,
+                                        uint8_t *__counted_by(out_size) out_dds,
                                         size_t out_size) {
     size_t bc_size, need, pitch;
     uint64_t bx, by;
@@ -332,6 +330,7 @@ static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
     pitch = (size_t)bx * block_bytes;
     if (pitch > UINT32_MAX) return TC_ERROR_INVALID_ARGUMENT;
 
+    const uint8_t *blocks = tc_span(bc, bc_size);
     memset(out_dds, 0, 148);
     memcpy(out_dds, "DDS ", 4);
     tc_wr_u32(out_dds + 4, 124);
@@ -347,81 +346,63 @@ static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
     tc_wr_u32(out_dds + 112, dxgi_format);
     tc_wr_u32(out_dds + 116, 3u);
     tc_wr_u32(out_dds + 124, 1u);
-    memcpy(out_dds + 148, bc, bc_size);
+    memcpy(out_dds + 148, blocks, bc_size);
     return TC_SUCCESS;
 }
 
 tc_result tc_dds_write_bc7_memory(const uint8_t *bc7, uint32_t width,
                                   uint32_t height, const tc_bc7_options *opt,
-                                  uint8_t *out_dds, size_t out_size) {
-    tc_bc7_options defopt;
-    if (!opt) {
-        tc_bc7_options_init(&defopt);
-        opt = &defopt;
-    }
-    return tc_dds_write_bc_memory(bc7, width, height, 98u + (opt->srgb ? 1u : 0u),
+                                  uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
+    tc_bc7_options o;
+    if (opt) o = *opt; else bc7_opts_init(&o);
+    return tc_dds_write_bc_memory(bc7, width, height, 98u + (o.srgb ? 1u : 0u),
                                   16u, out_dds, out_size);
 }
 
 tc_result tc_dds_write_bc1_memory(const uint8_t *bc1, uint32_t width,
                                   uint32_t height, const tc_bc1_options *opt,
-                                  uint8_t *out_dds, size_t out_size) {
-    tc_bc1_options defopt;
-    if (!opt) {
-        tc_bc1_options_init(&defopt);
-        opt = &defopt;
-    }
-    return tc_dds_write_bc_memory(bc1, width, height, 71u + (opt->srgb ? 1u : 0u),
+                                  uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
+    tc_bc1_options o;
+    if (opt) o = *opt; else tc_bc1_options_init(&o);
+    return tc_dds_write_bc_memory(bc1, width, height, 71u + (o.srgb ? 1u : 0u),
                                   8u, out_dds, out_size);
 }
 
 tc_result tc_dds_write_bc3_memory(const uint8_t *bc3, uint32_t width,
                                   uint32_t height, const tc_bc3_options *opt,
-                                  uint8_t *out_dds, size_t out_size) {
-    tc_bc3_options defopt;
-    if (!opt) {
-        tc_bc3_options_init(&defopt);
-        opt = &defopt;
-    }
-    return tc_dds_write_bc_memory(bc3, width, height, 77u + (opt->srgb ? 1u : 0u),
+                                  uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
+    tc_bc3_options o;
+    if (opt) o = *opt; else tc_bc3_options_init(&o);
+    return tc_dds_write_bc_memory(bc3, width, height, 77u + (o.srgb ? 1u : 0u),
                                   16u, out_dds, out_size);
 }
 
 tc_result tc_dds_write_bc5_memory(const uint8_t *bc5, uint32_t width,
                                   uint32_t height, const tc_bc5_options *opt,
-                                  uint8_t *out_dds, size_t out_size) {
-    tc_bc5_options defopt;
-    if (!opt) {
-        tc_bc5_options_init(&defopt);
-        opt = &defopt;
-    }
-    return tc_dds_write_bc_memory(bc5, width, height, opt->snorm ? 84u : 83u,
+                                  uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
+    tc_bc5_options o;
+    if (opt) o = *opt; else tc_bc5_options_init(&o);
+    return tc_dds_write_bc_memory(bc5, width, height, o.snorm ? 84u : 83u,
                                   16u, out_dds, out_size);
 }
 
 tc_result tc_dds_write_bc6h_memory(const uint8_t *bc6h, uint32_t width,
                                    uint32_t height,
                                    const tc_bc6h_options *opt,
-                                   uint8_t *out_dds, size_t out_size) {
-    tc_bc6h_options defopt;
-    if (!opt) {
-        tc_bc6h_options_init(&defopt);
-        opt = &defopt;
-    }
-    return tc_dds_write_bc_memory(bc6h, width, height, opt->signed_float ? 96u : 95u,
+                                   uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
+    tc_bc6h_options o;
+    if (opt) o = *opt; else bc6h_opts_init(&o);
+    return tc_dds_write_bc_memory(bc6h, width, height, o.signed_float ? 96u : 95u,
                                   16u, out_dds, out_size);
 }
 
 size_t tc_ktx_etc2_size(uint32_t width, uint32_t height,
                         const tc_etc2_options *opt) {
-    tc_etc2_options defopt;
+    tc_etc2_options o;
     size_t payload;
-    if (!opt) {
-        tc_etc2_options_init(&defopt);
-        opt = &defopt;
-    }
-    payload = opt->alpha ? tc_etc2_rgba_compressed_size(width, height)
-                         : tc_etc2_rgb_compressed_size(width, height);
+    if (opt) o = *opt; else etc2_opts_init(&o);
+    payload = o.alpha ? tc_etc2_rgba_compressed_size(width, height)
+                      : tc_etc2_rgb_compressed_size(width, height);
     if (!payload || payload > SIZE_MAX - 68u) return 0;
     return 68u + payload;
 }
@@ -431,7 +412,7 @@ static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
                                                 uint32_t internal_format,
                                                 uint32_t base_format,
                                                 size_t payload,
-                                                uint8_t *out_ktx,
+                                                uint8_t *__counted_by(out_size) out_ktx,
                                                 size_t out_size) {
     size_t need;
     static const uint8_t ktx_id[12] = {0xab, 0x4b, 0x54, 0x58, 0x20, 0x31,
@@ -442,6 +423,7 @@ static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
     need = 68u + payload;
     if (out_size < need) return TC_ERROR_INVALID_ARGUMENT;
 
+    const uint8_t *payload_span = tc_span(payload_data, payload);
     memset(out_ktx, 0, need);
     memcpy(out_ktx, ktx_id, sizeof(ktx_id));
     tc_wr_u32(out_ktx + 12, 0x04030201u);
@@ -453,32 +435,29 @@ static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
     tc_wr_u32(out_ktx + 52, 1u);
     tc_wr_u32(out_ktx + 56, 1u);
     tc_wr_u32(out_ktx + 64, (uint32_t)payload);
-    memcpy(out_ktx + 68, payload_data, payload);
+    memcpy(out_ktx + 68, payload_span, payload);
     return TC_SUCCESS;
 }
 
 tc_result tc_ktx_write_etc2_memory(const uint8_t *etc2, uint32_t width,
                                    uint32_t height,
                                    const tc_etc2_options *opt,
-                                   uint8_t *out_ktx, size_t out_size) {
-    tc_etc2_options defopt;
+                                   uint8_t *__counted_by(out_size) out_ktx, size_t out_size) {
+    tc_etc2_options o;
     size_t payload;
-    if (!opt) {
-        tc_etc2_options_init(&defopt);
-        opt = &defopt;
-    }
-    payload = opt->alpha ? tc_etc2_rgba_compressed_size(width, height)
-                         : tc_etc2_rgb_compressed_size(width, height);
+    if (opt) o = *opt; else etc2_opts_init(&o);
+    payload = o.alpha ? tc_etc2_rgba_compressed_size(width, height)
+                      : tc_etc2_rgb_compressed_size(width, height);
     return tc_ktx_write_compressed_memory(
         etc2, width, height,
-        opt->alpha ? (opt->srgb ? 0x9279u : 0x9278u)
-                   : (opt->srgb ? 0x9275u : 0x9274u),
-        opt->alpha ? 0x1908u : 0x1907u, payload, out_ktx, out_size);
+        o.alpha ? (o.srgb ? 0x9279u : 0x9278u)
+                : (o.srgb ? 0x9275u : 0x9274u),
+        o.alpha ? 0x1908u : 0x1907u, payload, out_ktx, out_size);
 }
 
 tc_result tc_ktx_write_eac_memory(const uint8_t *eac, uint32_t width,
                                   uint32_t height, int rg11,
-                                  uint8_t *out_ktx, size_t out_size) {
+                                  uint8_t *__counted_by(out_size) out_ktx, size_t out_size) {
     size_t payload = rg11 ? tc_eac_rg11_compressed_size(width, height)
                           : tc_eac_r11_compressed_size(width, height);
     return tc_ktx_write_compressed_memory(eac, width, height,

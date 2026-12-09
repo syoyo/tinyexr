@@ -11,6 +11,7 @@
 
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
@@ -18,7 +19,7 @@
 
 void tc_bc6h_options_init(tc_bc6h_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_bc6h_options){0};
 }
 
 size_t tc_bc6h_compressed_size(uint32_t width, uint32_t height) {
@@ -209,8 +210,8 @@ static uint64_t tc_bc6h_choose_selectors_uf16_sse41(const uint32_t target[16][3]
                                 _mm_andnot_si128(lt, bsel));
             best = nm;
         }
-        _mm_storeu_si128((__m128i *)eb, best);
-        _mm_storeu_si128((__m128i *)sb, bsel);
+        memcpy(eb, &best, sizeof(best));
+        memcpy(sb, &bsel, sizeof(bsel));
         for (k = 0; k < 4u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];
@@ -260,8 +261,8 @@ static uint64_t tc_bc6h_choose_selectors_uf16_avx2(const uint32_t target[16][3],
                                    _mm256_andnot_si256(lt, bsel));
             best = nm;
         }
-        _mm256_storeu_si256((__m256i *)eb, best);
-        _mm256_storeu_si256((__m256i *)sb, bsel);
+        memcpy(eb, &best, sizeof(best));
+        memcpy(sb, &bsel, sizeof(bsel));
         for (k = 0; k < 8u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];
@@ -337,15 +338,13 @@ static void tc_bc6h_pal16_sf16(const int32_t lo[3], const int32_t hi[3],
     uint32_t s, c;
     for (s = 0; s < 16u; ++s) {
         uint32_t w = tc_bc7_weights4[s];
-        int32_t *P[3];
-        P[0] = pr;
-        P[1] = pg;
-        P[2] = pb;
-        for (c = 0; c < 3u; ++c) {
-            int32_t qv = (int32_t)(((int64_t)(64u - w) * lo[c] +
-                                    (int64_t)w * hi[c] + 32) >> 6);
-            P[c][s] = tc_bc6h_unquant_sf16_to_smag(qv);
-        }
+        int32_t qv[3];
+        for (c = 0; c < 3u; ++c)
+            qv[c] = (int32_t)(((int64_t)(64u - w) * lo[c] +
+                               (int64_t)w * hi[c] + 32) >> 6);
+        pr[s] = tc_bc6h_unquant_sf16_to_smag(qv[0]);
+        pg[s] = tc_bc6h_unquant_sf16_to_smag(qv[1]);
+        pb[s] = tc_bc6h_unquant_sf16_to_smag(qv[2]);
     }
 }
 
@@ -421,8 +420,8 @@ static uint64_t tc_bc6h_choose_selectors_sf16_sse41(const int32_t target[16][3],
                                 _mm_andnot_si128(lt, bsel));
             best = nm;
         }
-        _mm_storeu_si128((__m128i *)eb, best);
-        _mm_storeu_si128((__m128i *)sb, bsel);
+        memcpy(eb, &best, sizeof(best));
+        memcpy(sb, &bsel, sizeof(bsel));
         for (k = 0; k < 4u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];
@@ -483,8 +482,8 @@ static uint64_t tc_bc6h_choose_selectors_sf16_avx2(const int32_t target[16][3],
                 _mm256_andnot_si256(lt, bsel));
             best = nm;
         }
-        _mm256_storeu_si256((__m256i *)eb, best);
-        _mm256_storeu_si256((__m256i *)sb, bsel);
+        memcpy(eb, &best, sizeof(best));
+        memcpy(sb, &bsel, sizeof(bsel));
         for (k = 0; k < 8u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];
@@ -775,7 +774,8 @@ static uint64_t tc_bc6h_mode9_selectors(const uint32_t q[16][3],
     return err;
 }
 
-static void tc_bc6h_w(uint8_t out[16], uint32_t *bp, uint32_t v, uint32_t n) {
+__unsafe static void tc_bc6h_w(uint8_t out[16], uint32_t *bp, uint32_t v,
+                               uint32_t n) {
     tc_set_bits(out, bp, v, (int)n);
 }
 
@@ -2170,13 +2170,9 @@ static uint64_t tc_bc6h_mode9_uf16(const float pix[16][3], uint8_t out[16]) {
 
     /* Mode 9 (like mode 11) stores all four endpoints explicitly at 6 bits --
      * no delta transform -- so any two regions are representable. */
-    for (c = 0; c < 3u; ++c) {
-        uint32_t *E = (c == 0) ? R : (c == 1) ? G : B;
-        E[0] = bep[0][c];
-        E[1] = bep[1][c];
-        E[2] = bep[2][c];
-        E[3] = bep[3][c];
-    }
+    R[0] = bep[0][0]; R[1] = bep[1][0]; R[2] = bep[2][0]; R[3] = bep[3][0];
+    G[0] = bep[0][1]; G[1] = bep[1][1]; G[2] = bep[2][1]; G[3] = bep[3][1];
+    B[0] = bep[0][2]; B[1] = bep[1][2]; B[2] = bep[2][2]; B[3] = bep[3][2];
 
     memset(out, 0, 16u);
     tc_bc6h_w(out, &bitpos, 30u, 5); /* mode 9 code 0b11110 */
@@ -2353,13 +2349,12 @@ static uint64_t tc_bc6h_mode9_sf16(const float pix[16][3], uint8_t out[16]) {
                 if (tc_bc6h_part2[best_p][i] == (uint32_t)r) bsel[i] = (uint8_t)(7u - bsel[i]);
         }
     }
-    for (c = 0; c < 3u; ++c) {
-        uint32_t *E = (c == 0) ? R : (c == 1) ? G : B;
-        E[0] = (uint32_t)(bep[0][c] & 63u);
-        E[1] = (uint32_t)(bep[1][c] & 63u);
-        E[2] = (uint32_t)(bep[2][c] & 63u);
-        E[3] = (uint32_t)(bep[3][c] & 63u);
-    }
+    R[0] = (uint32_t)(bep[0][0] & 63u); R[1] = (uint32_t)(bep[1][0] & 63u);
+    R[2] = (uint32_t)(bep[2][0] & 63u); R[3] = (uint32_t)(bep[3][0] & 63u);
+    G[0] = (uint32_t)(bep[0][1] & 63u); G[1] = (uint32_t)(bep[1][1] & 63u);
+    G[2] = (uint32_t)(bep[2][1] & 63u); G[3] = (uint32_t)(bep[3][1] & 63u);
+    B[0] = (uint32_t)(bep[0][2] & 63u); B[1] = (uint32_t)(bep[1][2] & 63u);
+    B[2] = (uint32_t)(bep[2][2] & 63u); B[3] = (uint32_t)(bep[3][2] & 63u);
     memset(out, 0, 16u);
     tc_bc6h_w(out, &bitpos, 30u, 5);
     tc_bc6h_w(out, &bitpos, R[0], 6);
@@ -3189,15 +3184,15 @@ static void tc_encode_bc6h_block_uf16(const float pix[16][3], uint8_t out[16]) {
             }
             for (i = 0; i < 16u; ++i) sel[i] = (uint8_t)(15u - sel[i]);
         }
-        tc_set_bits(out, &bitpos, 0x03u, 5); /* mode 11: bit pattern 00011 */
-        tc_set_bits(out, &bitpos, lo[0], 10);
-        tc_set_bits(out, &bitpos, lo[1], 10);
-        tc_set_bits(out, &bitpos, lo[2], 10);
-        tc_set_bits(out, &bitpos, hi[0], 10);
-        tc_set_bits(out, &bitpos, hi[1], 10);
-        tc_set_bits(out, &bitpos, hi[2], 10);
-        tc_set_bits(out, &bitpos, sel[0], 3);
-        for (i = 1; i < 16u; ++i) tc_set_bits(out, &bitpos, sel[i], 4);
+        tc_bc6h_w(out, &bitpos, 0x03u, 5); /* mode 11: bit pattern 00011 */
+        tc_bc6h_w(out, &bitpos, lo[0], 10);
+        tc_bc6h_w(out, &bitpos, lo[1], 10);
+        tc_bc6h_w(out, &bitpos, lo[2], 10);
+        tc_bc6h_w(out, &bitpos, hi[0], 10);
+        tc_bc6h_w(out, &bitpos, hi[1], 10);
+        tc_bc6h_w(out, &bitpos, hi[2], 10);
+        tc_bc6h_w(out, &bitpos, sel[0], 3);
+        for (i = 1; i < 16u; ++i) tc_bc6h_w(out, &bitpos, sel[i], 4);
         /* Two-region mode 9 only helps when a single endpoint line leaves real
          * error, so skip its partition search on blocks mode 11 already fits
          * well (~per-channel RMS below ~256 of the 0..31744 magnitude range). */
@@ -3328,15 +3323,15 @@ static void tc_encode_bc6h_block_sf16(const float pix[16][3], uint8_t out[16]) {
         for (i = 0; i < 16u; ++i) sel[i] = (uint8_t)(15u - sel[i]);
     }
     /* Pack mode10 as initial output, then try alternative modes. */
-    tc_set_bits(out, &bitpos, 0x03u, 5);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(lo[0]), 10);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(lo[1]), 10);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(lo[2]), 10);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(hi[0]), 10);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(hi[1]), 10);
-    tc_set_bits(out, &bitpos, tc_bc6h_pack_signed10(hi[2]), 10);
-    tc_set_bits(out, &bitpos, sel[0], 3);
-    for (i = 1; i < 16u; ++i) tc_set_bits(out, &bitpos, sel[i], 4);
+    tc_bc6h_w(out, &bitpos, 0x03u, 5);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(lo[0]), 10);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(lo[1]), 10);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(lo[2]), 10);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(hi[0]), 10);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(hi[1]), 10);
+    tc_bc6h_w(out, &bitpos, tc_bc6h_pack_signed10(hi[2]), 10);
+    tc_bc6h_w(out, &bitpos, sel[0], 3);
+    for (i = 1; i < 16u; ++i) tc_bc6h_w(out, &bitpos, sel[i], 4);
     {
         uint8_t tmp[16];
         uint64_t e;
@@ -3369,17 +3364,20 @@ static void tc_encode_bc6h_block_sf16(const float pix[16][3], uint8_t out[16]) {
 tc_result tc_bc6h_compress_rgb32f(const float *rgb, uint32_t width,
                                   uint32_t height, size_t stride_bytes,
                                   const tc_bc6h_options *opt,
-                                  uint8_t *out_bc6h, size_t out_size) {
+                                  uint8_t *__counted_by(out_size) out_bc6h,
+                                  size_t out_size) {
     uint32_t bx, by, x, y, xx, yy;
     float block[16][3];
-    size_t need, off = 0;
+    size_t need, off = 0, image_size;
+    const uint8_t *ib;
     (void)opt;
 
     if (!rgb || !out_bc6h || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride_bytes < (size_t)width * 3u * sizeof(float))
-        return TC_ERROR_INVALID_ARGUMENT;
+    image_size = tc_image_span(width, height, stride_bytes, 3u * sizeof(float));
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc6h_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    ib = tc_input_span((const uint8_t *)rgb, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -3387,12 +3385,12 @@ tc_result tc_bc6h_compress_rgb32f(const float *rgb, uint32_t width,
                 y = by + yy;
                 if (y >= height) y = height - 1u;
                 for (xx = 0; xx < 4; ++xx) {
-                    const float *src;
+                    float src[3];
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = (const float *)((const uint8_t *)rgb +
-                                          (size_t)y * stride_bytes) +
-                          (size_t)x * 3u;
+                    tc_load_bytes(src, ib + (size_t)y * stride_bytes +
+                                            (size_t)x * 3u * sizeof(float),
+                                  sizeof(src));
                     block[yy * 4u + xx][0] = src[0];
                     block[yy * 4u + xx][1] = src[1];
                     block[yy * 4u + xx][2] = src[2];

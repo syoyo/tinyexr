@@ -17,6 +17,7 @@
  */
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <string.h>
 
@@ -713,7 +714,7 @@ void tc_astc_cem7_pack(const int e0[3], const int e1[3], int level,
 
 void tc_astc_hdr_options_init(tc_astc_hdr_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    *opt = (tc_astc_hdr_options){0};
     opt->quality = 1;
 }
 
@@ -752,19 +753,44 @@ static void tc_astc_hdr_write_void_extent(uint16_t r, uint16_t g, uint16_t b,
     out[15] = (uint8_t)(a >> 8);
 }
 
+/* The ASTC block encoders live in texcomp_astc.c, declared through the legacy
+ * internal header with no ownership contract, so call them from wrappers. */
+__unsafe static uint64_t astc_hdr_cem11_block(const int lns[16][3],
+                                              uint8_t out[16]) {
+    return tc_encode_astc_hdr_cem11_block(lns, out);
+}
+
+__unsafe static uint64_t astc_hdr_cem15_block(const int lns[16][4],
+                                              uint8_t out[16]) {
+    return tc_encode_astc_hdr_cem15_block(lns, out);
+}
+
+__unsafe static uint64_t astc_hdr_cem11_2subset_block(const int lns[16][3],
+                                                       uint8_t out[16]) {
+    return tc_encode_astc_hdr_cem11_2subset_block(lns, out);
+}
+
+__unsafe static uint64_t astc_hdr_cem7_block(const int lns[16][3],
+                                             uint8_t out[16]) {
+    return tc_encode_astc_hdr_cem7_block(lns, out);
+}
+
 tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
                                     uint32_t height, size_t stride_bytes,
                                     const tc_astc_hdr_options *opt,
-                                    uint8_t *out_astc, size_t out_size) {
+                                    uint8_t *__counted_by(out_size) out_astc,
+                                    size_t out_size) {
     uint32_t bx, by, x, y, xx, yy;
-    size_t need, off = 0;
+    size_t need, off = 0, image_size;
+    const uint8_t *ib;
     (void)opt;
 
     if (!rgb || !out_astc || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
-    if (stride_bytes < (size_t)width * 3u * sizeof(float))
-        return TC_ERROR_INVALID_ARGUMENT;
+    image_size = tc_image_span(width, height, stride_bytes, 3u * sizeof(float));
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_astc_hdr_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    ib = tc_input_span((const uint8_t *)rgb, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -775,13 +801,13 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
                 y = by + yy;
                 if (y >= height) y = height - 1u;
                 for (xx = 0; xx < 4; ++xx) {
-                    const float *src;
+                    float src[3];
                     int idx = (int)(yy * 4u + xx);
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = (const float *)((const uint8_t *)rgb +
-                                          (size_t)y * stride_bytes +
-                                          (size_t)x * 3u * sizeof(float));
+                    tc_load_bytes(src, ib + (size_t)y * stride_bytes +
+                                            (size_t)x * 3u * sizeof(float),
+                                  sizeof(src));
                     lns[idx][0] = tc_astc_float_to_lns16(src[0]);
                     lns[idx][1] = tc_astc_float_to_lns16(src[1]);
                     lns[idx][2] = tc_astc_float_to_lns16(src[2]);
@@ -806,24 +832,23 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
                 /* Try CEM 11 (single/dual plane), 2-subset partitions, and a
                  * constant (block-mean void-extent); keep whichever
                  * reconstructs the block with the least LNS-domain error. */
-                uint8_t cem[16], sub[16], cem7[16];
+                uint8_t cem[16], sub[16], cem7[16], best[16];
                 uint64_t cem_sse, sub_sse, cem7_sse, ve_sse = 0, best_sse;
-                const uint8_t *best_buf;
                 int mean[3];
                 int64_t sum[3] = {0, 0, 0};
                 int i, cc;
-                cem_sse = tc_encode_astc_hdr_cem11_block(lns, cem);
-                sub_sse = tc_encode_astc_hdr_cem11_2subset_block(lns, sub);
-                cem7_sse = tc_encode_astc_hdr_cem7_block(lns, cem7);
-                best_buf = cem;
+                cem_sse = astc_hdr_cem11_block(lns, cem);
+                sub_sse = astc_hdr_cem11_2subset_block(lns, sub);
+                cem7_sse = astc_hdr_cem7_block(lns, cem7);
+                memcpy(best, cem, 16u);
                 best_sse = cem_sse;
                 if (sub_sse < best_sse) {
                     best_sse = sub_sse;
-                    best_buf = sub;
+                    memcpy(best, sub, 16u);
                 }
                 if (cem7_sse < best_sse) {
                     best_sse = cem7_sse;
-                    best_buf = cem7;
+                    memcpy(best, cem7, 16u);
                 }
                 for (i = 0; i < 16; ++i)
                     for (cc = 0; cc < 3; ++cc) sum[cc] += lns[i][cc];
@@ -839,7 +864,7 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
                         tc_astc_lns16_to_sf16(mean[1]),
                         tc_astc_lns16_to_sf16(mean[2]), 0x3C00u, out_astc + off);
                 } else {
-                    memcpy(out_astc + off, best_buf, 16u);
+                    memcpy(out_astc + off, best, 16u);
                 }
             }
             off += 16u;
@@ -855,17 +880,20 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
 tc_result tc_astc_hdr_compress_rgbaf(const float *rgba, uint32_t width,
                                      uint32_t height, size_t stride_bytes,
                                      const tc_astc_hdr_options *opt,
-                                     uint8_t *out_astc, size_t out_size) {
+                                     uint8_t *__counted_by(out_size) out_astc,
+                                     size_t out_size) {
     uint32_t bx, by, x, y, xx, yy;
-    size_t need, off = 0;
+    size_t need, off = 0, image_size;
+    const uint8_t *ib;
     (void)opt;
 
     if (!rgba || !out_astc || !width || !height)
         return TC_ERROR_INVALID_ARGUMENT;
-    if (stride_bytes < (size_t)width * 4u * sizeof(float))
-        return TC_ERROR_INVALID_ARGUMENT;
+    image_size = tc_image_span(width, height, stride_bytes, 4u * sizeof(float));
+    if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_astc_hdr_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
+    ib = tc_input_span((const uint8_t *)rgba, image_size);
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -876,13 +904,13 @@ tc_result tc_astc_hdr_compress_rgbaf(const float *rgba, uint32_t width,
                 y = by + yy;
                 if (y >= height) y = height - 1u;
                 for (xx = 0; xx < 4; ++xx) {
-                    const float *src;
+                    float src[4];
                     int idx = (int)(yy * 4u + xx);
                     x = bx + xx;
                     if (x >= width) x = width - 1u;
-                    src = (const float *)((const uint8_t *)rgba +
-                                          (size_t)y * stride_bytes +
-                                          (size_t)x * 4u * sizeof(float));
+                    tc_load_bytes(src, ib + (size_t)y * stride_bytes +
+                                            (size_t)x * 4u * sizeof(float),
+                                  sizeof(src));
                     lns[idx][0] = tc_astc_float_to_lns16(src[0]);
                     lns[idx][1] = tc_astc_float_to_lns16(src[1]);
                     lns[idx][2] = tc_astc_float_to_lns16(src[2]);
@@ -911,7 +939,7 @@ tc_result tc_astc_hdr_compress_rgbaf(const float *rgba, uint32_t width,
                 uint64_t cem15_sse, ve_sse = 0;
                 int mean[4], i, cc;
                 int64_t sum[4] = {0, 0, 0, 0};
-                cem15_sse = tc_encode_astc_hdr_cem15_block(lns, cem15);
+                cem15_sse = astc_hdr_cem15_block(lns, cem15);
                 for (i = 0; i < 16; ++i)
                     for (cc = 0; cc < 4; ++cc) sum[cc] += lns[i][cc];
                 for (cc = 0; cc < 4; ++cc) mean[cc] = (int)(sum[cc] / 16);

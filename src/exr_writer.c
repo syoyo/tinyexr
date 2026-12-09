@@ -166,7 +166,7 @@ __unsafe static void ob_u64(obuf *b, uint64_t v) {
 static void ob_u8(obuf *b, uint8_t v);
 /* Append a NUL-terminated string including its NUL. */
 static void ob_cstr(obuf *b, const char *s) {
-    size_t n = strlen(s);
+    size_t n = exr_strlen(s);
     const char *v = __null_terminated_to_indexable(s);
     ob_bytes(b, v, n);
     ob_u8(b, 0);
@@ -262,7 +262,7 @@ static int is_reserved_attr_name(const char *name) {
         "version",          "maxSamplesPerPixel"};
     size_t i;
     for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i)
-        if (strcmp(name, reserved[i]) == 0) return 1;
+        if (exr_strcmp(name, reserved[i]) == 0) return 1;
     return 0;
 }
 
@@ -347,7 +347,7 @@ __unsafe static void write_header(obuf *b, const exr_header *h, const int *order
         const char *ty = part_type_string(h->part_type);
         ob_attr(b, "name", "string", part_name, (uint32_t)wr_name_len(part_name));
         ob_attr(b, "type", "string", __null_terminated_to_indexable(ty),
-                (uint32_t)strlen(ty));
+                (uint32_t)exr_strlen(ty));
         {
             uint8_t t[4];
             exr_wr_i32(t, (int32_t)chunk_count);
@@ -360,7 +360,7 @@ __unsafe static void write_header(obuf *b, const exr_header *h, const int *order
         if (!multipart) {
             const char *ty = part_type_string(h->part_type);
             ob_attr(b, "type", "string", __null_terminated_to_indexable(ty),
-                    (uint32_t)strlen(ty));
+                    (uint32_t)exr_strlen(ty));
         }
         exr_wr_i32(t, 1);
         ob_attr(b, "version", "int", t, 4); /* deep data version */
@@ -1851,7 +1851,7 @@ __unsafe exr_result exr_writer_set_channel(exr_writer *w, int32_t part,
     chs = exr_sc_channels(&pt->header, nch);
     imgs = WR_SPAN(void *, pt->images, nch);
     for (c = 0; c < nch; ++c)
-        if (strcmp(__unsafe_forge_null_terminated(const char *, chs[c].name),
+        if (exr_strcmp(__unsafe_forge_null_terminated(const char *, chs[c].name),
                    __unsafe_forge_null_terminated(const char *, name)) == 0) {
             /* exr_part::images is non-const; the writer only reads it. */
             imgs[c] = __unsafe_forge_single(void *, (uintptr_t)pixels);

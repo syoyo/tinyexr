@@ -535,7 +535,7 @@ const toc_node *toc_node_map_get(const toc_node *n, const char *key) {
     size_t i;
     if (!n || n->kind != TOC_NODE_MAP) return NULL;
     for (i = 0; i < n->n_pairs; ++i)
-        if (strcmp(n->keys[i], key) == 0) return n->vals[i];
+        if (toc_strcmp(n->keys[i], key) == 0) return n->vals[i];
     return NULL;
 }
 

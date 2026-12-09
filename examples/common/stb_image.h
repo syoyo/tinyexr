@@ -106,6 +106,11 @@ RECENT REVISION HISTORY:
 #ifndef STBI_INCLUDE_STB_IMAGE_H
 #define STBI_INCLUDE_STB_IMAGE_H
 
+#ifdef __SAFE_C__
+/* third-party header, not ported: trust its declarations */
+#pragma clang safe_c legacy
+#endif
+
 // DOCUMENTATION
 //
 // Limitations:

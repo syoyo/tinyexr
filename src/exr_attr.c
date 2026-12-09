@@ -83,7 +83,7 @@ __unsafe exr_result exr_parse_chlist(const exr_allocator *a,
             chans = nc;
             cap = ncap;
         }
-        if (count > 0 && strcmp(chans[count - 1].name, ch.name) >= 0)
+        if (count > 0 && exr_strcmp(chans[count - 1].name, ch.name) >= 0)
             goto corrupt;
         chans[count++] = ch;
     }

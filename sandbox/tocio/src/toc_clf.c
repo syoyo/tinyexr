@@ -160,7 +160,7 @@ static int clf_prefix(const char *s, const char *pre) {
  * Without this an unknown child with text content (e.g. <Description>)
  * ended the parent's child loop early and the op was silently dropped. */
 static void xskip_elem(xr *r, const char *tag) {
-    size_t tl = strlen(tag);
+    size_t tl = toc_strlen(tag);
     if (xc(r)) return; /* self-closing */
     while (r->p < r->end) {
         if (*r->p == '<' && r->p + 1 < r->end && r->p[1] == '/' &&
@@ -178,10 +178,10 @@ static void xskip_elem(xr *r, const char *tag) {
 /* Largest code value of a CLF bit depth ("8i" .. "16i"; float depths are 1).
  * OCIO normalizes array values by these so the op works on [0,1] floats. */
 static float clf_depth_scale(const char *v) {
-    if (strcmp(v, "8i") == 0) return 255.0f;
-    if (strcmp(v, "10i") == 0) return 1023.0f;
-    if (strcmp(v, "12i") == 0) return 4095.0f;
-    if (strcmp(v, "16i") == 0) return 65535.0f;
+    if (toc_strcmp(v, "8i") == 0) return 255.0f;
+    if (toc_strcmp(v, "10i") == 0) return 1023.0f;
+    if (toc_strcmp(v, "12i") == 0) return 4095.0f;
+    if (toc_strcmp(v, "16i") == 0) return 65535.0f;
     return 1.0f; /* 16f, 32f, absent */
 }
 
@@ -219,7 +219,7 @@ static int clf_dims(const char *val, int dims[4]) {
     while (*vp && nd < 4) {
         long d;
         const char *before = vp;
-        if (toc_parse_int(&vp, vp + strlen(vp), &d) && d > 0 && d <= (1L << 20))
+        if (toc_parse_int(&vp, vp + toc_strlen(vp), &d) && d > 0 && d <= (1L << 20))
             dims[nd++] = (int)d;
         while (*vp == ' ' || *vp == '\t' || *vp == '\n' || *vp == '\r') ++vp;
         if (vp == before) break; /* unparsable: no progress */
@@ -233,11 +233,11 @@ static toc_result clf_matrix(toc_op_list *list, xr *r, float in_s, float out_s) 
     float off[4] = {0,0,0,0};
     char tag[64];
     while (xtag(r, tag, sizeof(tag))) {
-        if (strcmp(tag, "Array") == 0) {
+        if (toc_strcmp(tag, "Array") == 0) {
             char key[64], val[64];
             int dims[4] = {0, 0, 0, 0}, nd = 0, rows = 0, cols = 0;
             while (xa(r, key, sizeof(key), val, sizeof(val)))
-                if (strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
+                if (toc_strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
             xc(r); /* consume > */
             /* Shapes OpenColorIO accepts: CLF v3 "R C" with 3x3, 3x4, 4x4,
              * 4x5 (last column = offset); legacy "3 3 3" and "4 4 3" (3x4). */
@@ -263,7 +263,7 @@ static toc_result clf_matrix(toc_op_list *list, xr *r, float in_s, float out_s) 
             }
             /* skip </Array> */
             if (xat(r)) { ++r->p; if (r->p < r->end && *r->p == '/') xskip_close(r); }
-        } else if (strcmp(tag, "Offset") == 0) {
+        } else if (toc_strcmp(tag, "Offset") == 0) {
             xc(r);
             xfloats(r, off, 4);
             if (xat(r)) { ++r->p; if (r->p < r->end && *r->p == '/') xskip_close(r); }
@@ -296,8 +296,8 @@ static toc_result clf_range(toc_op_list *list, xr *r, float in_s, float out_s,
     while (xtag(r, tag, sizeof(tag))) {
         float v = 0.0f;
         int got = 0;
-        if (strcmp(tag, "minInValue") != 0 && strcmp(tag, "maxInValue") != 0 &&
-            strcmp(tag, "minOutValue") != 0 && strcmp(tag, "maxOutValue") != 0) {
+        if (toc_strcmp(tag, "minInValue") != 0 && toc_strcmp(tag, "maxInValue") != 0 &&
+            toc_strcmp(tag, "minOutValue") != 0 && toc_strcmp(tag, "maxOutValue") != 0) {
             xskip_elem(r, tag);
             continue;
         }
@@ -309,9 +309,9 @@ static toc_result clf_range(toc_op_list *list, xr *r, float in_s, float out_s,
         if (xat(r)) { ++r->p; if (r->p < r->end && *r->p == '/') xskip_close(r); }
         if (!got) return TOC_ERROR_PARSE;
         if (tag[3] == 'I') v /= in_s; else v /= out_s; /* bit-depth normalize */
-        if (strcmp(tag, "minInValue") == 0) { min_in = v; has_min_in = 1; }
-        else if (strcmp(tag, "maxInValue") == 0) { max_in = v; has_max_in = 1; }
-        else if (strcmp(tag, "minOutValue") == 0) { min_out = v; has_min_out = 1; }
+        if (toc_strcmp(tag, "minInValue") == 0) { min_in = v; has_min_in = 1; }
+        else if (toc_strcmp(tag, "maxInValue") == 0) { max_in = v; has_max_in = 1; }
+        else if (toc_strcmp(tag, "minOutValue") == 0) { min_out = v; has_min_out = 1; }
         else { max_out = v; has_max_out = 1; }
     }
     if (!xskip_close(r)) return TOC_ERROR_PARSE;
@@ -364,14 +364,14 @@ static void clf_read_params(xr *r, const char *tag, clf_param *p, int np) {
     int has[16], i, ch = -1;
     for (i = 0; i < np && i < 16; ++i) has[i] = 0;
     while (xa(r, key, sizeof(key), val, sizeof(val))) {
-        if (strcmp(key, "channel") == 0) {
+        if (toc_strcmp(key, "channel") == 0) {
             ch = val[0] == 'R' ? 0 : val[0] == 'G' ? 1 : val[0] == 'B' ? 2 : -2;
             continue;
         }
         for (i = 0; i < np && i < 16; ++i)
-            if (strcmp(key, p[i].name) == 0) {
+            if (toc_strcmp(key, p[i].name) == 0) {
                 const char *vp = val;
-                has[i] = toc_parse_float(&vp, vp + strlen(vp), &tmp[i]);
+                has[i] = toc_parse_float(&vp, vp + toc_strlen(vp), &tmp[i]);
             }
     }
     xskip_elem(r, tag);
@@ -396,10 +396,10 @@ static toc_result clf_exponent(toc_op_list *list, xr *r, const char *style) {
     else if (clf_prefix(style, "basic")) style += 5;
     else return TOC_ERROR_UNSUPPORTED;
     if (clf_prefix(style, "Mirror")) { mirror = 1; style += 6; }
-    if (strcmp(style, "Rev") == 0) rev = 1;
-    else if (strcmp(style, "Fwd") != 0) return TOC_ERROR_UNSUPPORTED;
+    if (toc_strcmp(style, "Rev") == 0) rev = 1;
+    else if (toc_strcmp(style, "Fwd") != 0) return TOC_ERROR_UNSUPPORTED;
     while (xtag(r, tag, sizeof(tag))) {
-        if (strcmp(tag, "ExponentParams") == 0) clf_read_params(r, tag, p, 2);
+        if (toc_strcmp(tag, "ExponentParams") == 0) clf_read_params(r, tag, p, 2);
         else xskip_elem(r, tag);
     }
     if (!xskip_close(r)) return TOC_ERROR_PARSE;
@@ -436,18 +436,18 @@ static toc_result clf_log(toc_op_list *list, xr *r, const char *style,
     int inverse = 0, camera = 0, simple = 0, i;
     float base = 2.0f;
     char tag[64];
-    if (strcmp(style, "log10") == 0) { simple = 1; base = 10.0f; }
-    else if (strcmp(style, "log2") == 0) { simple = 1; }
-    else if (strcmp(style, "antiLog10") == 0) { simple = 1; base = 10.0f; inverse = 1; }
-    else if (strcmp(style, "antiLog2") == 0) { simple = 1; inverse = 1; }
-    else if (strcmp(style, "linToLog") == 0) { }
-    else if (strcmp(style, "logToLin") == 0) { inverse = 1; }
-    else if (strcmp(style, "cameraLinToLog") == 0) { camera = 1; }
-    else if (strcmp(style, "cameraLogToLin") == 0) { camera = 1; inverse = 1; }
+    if (toc_strcmp(style, "log10") == 0) { simple = 1; base = 10.0f; }
+    else if (toc_strcmp(style, "log2") == 0) { simple = 1; }
+    else if (toc_strcmp(style, "antiLog10") == 0) { simple = 1; base = 10.0f; inverse = 1; }
+    else if (toc_strcmp(style, "antiLog2") == 0) { simple = 1; inverse = 1; }
+    else if (toc_strcmp(style, "linToLog") == 0) { }
+    else if (toc_strcmp(style, "logToLin") == 0) { inverse = 1; }
+    else if (toc_strcmp(style, "cameraLinToLog") == 0) { camera = 1; }
+    else if (toc_strcmp(style, "cameraLogToLin") == 0) { camera = 1; inverse = 1; }
     else return TOC_ERROR_UNSUPPORTED;
     if (!empty) { /* <Log style="log10"/> needs no LogParams */
         while (xtag(r, tag, sizeof(tag))) {
-            if (strcmp(tag, "LogParams") == 0) clf_read_params(r, tag, p, 7);
+            if (toc_strcmp(tag, "LogParams") == 0) clf_read_params(r, tag, p, 7);
             else xskip_elem(r, tag);
         }
         if (!xskip_close(r)) return TOC_ERROR_PARSE;
@@ -484,20 +484,20 @@ static toc_result clf_cdl(toc_op_list *list, xr *r, const char *style) {
     float sl[3] = {1, 1, 1}, of[3] = {0, 0, 0}, pw[3] = {1, 1, 1}, sat = 1.0f;
     int inverse, clamp_val;
     char tag[64];
-    if (!style[0] || strcmp(style, "Fwd") == 0) { inverse = 0; clamp_val = 1; }
-    else if (strcmp(style, "Rev") == 0) { inverse = 1; clamp_val = 1; }
-    else if (strcmp(style, "FwdNoClamp") == 0) { inverse = 0; clamp_val = 0; }
-    else if (strcmp(style, "RevNoClamp") == 0) { inverse = 1; clamp_val = 0; }
+    if (!style[0] || toc_strcmp(style, "Fwd") == 0) { inverse = 0; clamp_val = 1; }
+    else if (toc_strcmp(style, "Rev") == 0) { inverse = 1; clamp_val = 1; }
+    else if (toc_strcmp(style, "FwdNoClamp") == 0) { inverse = 0; clamp_val = 0; }
+    else if (toc_strcmp(style, "RevNoClamp") == 0) { inverse = 1; clamp_val = 0; }
     else return TOC_ERROR_UNSUPPORTED;
     while (xtag(r, tag, sizeof(tag))) {
-        if (strcmp(tag, "SOPNode") == 0 || strcmp(tag, "SatNode") == 0) {
+        if (toc_strcmp(tag, "SOPNode") == 0 || toc_strcmp(tag, "SatNode") == 0) {
             char t2[64];
             if (xc(r)) continue;
             while (xtag(r, t2, sizeof(t2))) {
-                float *dst = strcmp(t2, "Slope") == 0 ? sl
-                           : strcmp(t2, "Offset") == 0 ? of
-                           : strcmp(t2, "Power") == 0 ? pw
-                           : strcmp(t2, "Saturation") == 0 ? &sat : NULL;
+                float *dst = toc_strcmp(t2, "Slope") == 0 ? sl
+                           : toc_strcmp(t2, "Offset") == 0 ? of
+                           : toc_strcmp(t2, "Power") == 0 ? pw
+                           : toc_strcmp(t2, "Saturation") == 0 ? &sat : NULL;
                 int want = dst == &sat ? 1 : 3;
                 if (!dst) { xskip_elem(r, t2); continue; }
                 if (xc(r)) return TOC_ERROR_PARSE;
@@ -519,11 +519,11 @@ static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
     float *data = NULL;
     char tag[64];
     while (xtag(r, tag, sizeof(tag))) {
-        if (strcmp(tag, "Array") == 0) {
+        if (toc_strcmp(tag, "Array") == 0) {
             char key[64], val[64];
             int dims[4] = {0,0,0,0}, nd = 0;
             while (xa(r, key, sizeof(key), val, sizeof(val)))
-                if (strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
+                if (toc_strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
             xc(r);
             if (data) goto parse_fail; /* one Array per LUT1D */
             /* CLF: dim="length components", components 1 or 3 (as OCIO). */
@@ -591,11 +591,11 @@ static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
     float *data = NULL;
     char tag[64];
     while (xtag(r, tag, sizeof(tag))) {
-        if (strcmp(tag, "Array") == 0) {
+        if (toc_strcmp(tag, "Array") == 0) {
             char key[64], val[64];
             int dims[4] = {0,0,0,0}, nd = 0;
             while (xa(r, key, sizeof(key), val, sizeof(val)))
-                if (strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
+                if (toc_strcmp(key, "dim") == 0) nd = clf_dims(val, dims);
             xc(r);
             if (data) goto parse_fail; /* one Array per LUT3D */
             /* CLF (SMPTE ST 2136-1 / Academy CLF v3): dim="N N N 3", as
@@ -664,10 +664,10 @@ toc_result toc_load_clf(toc_op_list *list, const char *data, size_t len) {
     r.end = data + len;
     /* find <ProcessList> */
     while (xtag(&r, tag, sizeof(tag))) {
-        if (strcmp(tag, "ProcessList") == 0) break;
+        if (toc_strcmp(tag, "ProcessList") == 0) break;
         xc(&r); /* skip unknown top-level tags */
     }
-    if (strcmp(tag, "ProcessList") != 0) return TOC_ERROR_PARSE;
+    if (toc_strcmp(tag, "ProcessList") != 0) return TOC_ERROR_PARSE;
     /* consume ProcessList attributes */
     while (xa(&r, key, sizeof(key), val, sizeof(val))) {}
     xc(&r); /* consume > */
@@ -676,25 +676,25 @@ toc_result toc_load_clf(toc_op_list *list, const char *data, size_t len) {
         size_t _maxit = len + 1;
         while (xtag(&r, tag, sizeof(tag)) && _maxit--) {
             toc_result rc = TOC_SUCCESS;
-            if (strcmp(tag, "InputDescriptor") == 0 ||
-                strcmp(tag, "OutputDescriptor") == 0 ||
-                strcmp(tag, "Description") == 0) {
+            if (toc_strcmp(tag, "InputDescriptor") == 0 ||
+                toc_strcmp(tag, "OutputDescriptor") == 0 ||
+                toc_strcmp(tag, "Description") == 0) {
                 xskip_elem(&r, tag);
                 continue;
             }
-            if (strcmp(tag, "ExposureContrast") == 0 ||
-                strcmp(tag, "FixedFunction") == 0 ||
-                clf_prefix(tag, "Grading") || strcmp(tag, "Function") == 0 ||
-                strcmp(tag, "InverseLUT1D") == 0 || strcmp(tag, "InverseLUT3D") == 0 ||
-                strcmp(tag, "Reference") == 0 || strcmp(tag, "Gamma") == 0) {
+            if (toc_strcmp(tag, "ExposureContrast") == 0 ||
+                toc_strcmp(tag, "FixedFunction") == 0 ||
+                clf_prefix(tag, "Grading") || toc_strcmp(tag, "Function") == 0 ||
+                toc_strcmp(tag, "InverseLUT1D") == 0 || toc_strcmp(tag, "InverseLUT3D") == 0 ||
+                toc_strcmp(tag, "Reference") == 0 || toc_strcmp(tag, "Gamma") == 0) {
                 /* real process nodes tocio does not implement: fail loudly
                  * rather than silently dropping a transform step */
                 return TOC_ERROR_UNSUPPORTED;
             }
-            if (strcmp(tag, "Matrix") == 0 || strcmp(tag, "Range") == 0 ||
-                strcmp(tag, "Exponent") == 0 || strcmp(tag, "Log") == 0 ||
-                strcmp(tag, "LUT1D") == 0 || strcmp(tag, "LUT3D") == 0 ||
-                strcmp(tag, "ASC_CDL") == 0) {
+            if (toc_strcmp(tag, "Matrix") == 0 || toc_strcmp(tag, "Range") == 0 ||
+                toc_strcmp(tag, "Exponent") == 0 || toc_strcmp(tag, "Log") == 0 ||
+                toc_strcmp(tag, "LUT1D") == 0 || toc_strcmp(tag, "LUT3D") == 0 ||
+                toc_strcmp(tag, "ASC_CDL") == 0) {
                 /* Op attributes: bit depths for Matrix/Range/LUT value
                  * normalization; LUT3D interpolation "trilinear" (default)
                  * or "tetrahedral". */
@@ -703,22 +703,22 @@ toc_result toc_load_clf(toc_op_list *list, const char *data, size_t len) {
                 char style[64];
                 style[0] = 0;
                 while (xa(&r, key, sizeof(key), val, sizeof(val))) {
-                    if (strcmp(key, "style") == 0) {
-                        size_t vl = strlen(val);
+                    if (toc_strcmp(key, "style") == 0) {
+                        size_t vl = toc_strlen(val);
                         if (vl >= sizeof(style)) vl = sizeof(style) - 1;
                         memcpy(style, val, vl);
                         style[vl] = 0;
-                        if (strcmp(val, "noClamp") == 0) noclamp = 1;
+                        if (toc_strcmp(val, "noClamp") == 0) noclamp = 1;
                     }
                     /* halfDomain/rawHalfs LUT1D index by half-float bit
                      * pattern: no tocio kernel, so fail loudly */
-                    if ((strcmp(key, "halfDomain") == 0 || strcmp(key, "rawHalfs") == 0) &&
-                        strcmp(val, "true") == 0)
+                    if ((toc_strcmp(key, "halfDomain") == 0 || toc_strcmp(key, "rawHalfs") == 0) &&
+                        toc_strcmp(val, "true") == 0)
                         halfdom = 1;
-                    if (strcmp(key, "inBitDepth") == 0) in_s = clf_depth_scale(val);
-                    else if (strcmp(key, "outBitDepth") == 0) out_s = clf_depth_scale(val);
-                    else if (strcmp(key, "interpolation") == 0 &&
-                             strcmp(val, "tetrahedral") == 0)
+                    if (toc_strcmp(key, "inBitDepth") == 0) in_s = clf_depth_scale(val);
+                    else if (toc_strcmp(key, "outBitDepth") == 0) out_s = clf_depth_scale(val);
+                    else if (toc_strcmp(key, "interpolation") == 0 &&
+                             toc_strcmp(val, "tetrahedral") == 0)
                         interp = TOC_INTERP_TETRAHEDRAL;
                 }
                 int empty = xc(&r);
@@ -739,7 +739,7 @@ toc_result toc_load_clf(toc_op_list *list, const char *data, size_t len) {
             else {
                 /* unknown node: skip entire element (content + closing tag) */
                 char skip_tag[64];
-                size_t stn = strlen(tag);
+                size_t stn = toc_strlen(tag);
                 if (stn >= sizeof(skip_tag)) stn = sizeof(skip_tag) - 1;
                 memcpy(skip_tag, tag, stn);
                 skip_tag[stn] = 0;
@@ -752,7 +752,7 @@ toc_result toc_load_clf(toc_op_list *list, const char *data, size_t len) {
                         if (xtag(&r, ct, sizeof(ct))) {
                             xc(&r);
                         } else {
-                            if (strcmp(ct, skip_tag) == 0) {
+                            if (toc_strcmp(ct, skip_tag) == 0) {
                                 if (r.p < r.end) ++r.p;
                                 break;
                             }

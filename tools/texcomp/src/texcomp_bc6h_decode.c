@@ -16,6 +16,7 @@
  */
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_spans.h"
 
 #include <string.h>
 
@@ -82,8 +83,8 @@ static uint16_t tc_bc6h_finish(int val, int is_signed) {
     return (uint16_t)(s | val);
 }
 
-static int tc_bc6h_interp(int a, int b, const int *w, int idx) {
-    return (a * (64 - w[idx]) + b * w[idx] + 32) >> 6;
+static int tc_bc6h_interp(int a, int b, int w) {
+    return (a * (64 - w) + b * w + 32) >> 6;
 }
 
 /* Decode one BC6H block to 16 texels of FP16 RGB (row-major). */
@@ -135,7 +136,6 @@ void tc_bc6h_decode_block_half(const uint8_t blk[16], int is_signed,
     tc_bc6h_bs bs;
     int mode, partition = 0, nparts, i, j, ab0;
     int r[4] = {0, 0, 0, 0}, g[4] = {0, 0, 0, 0}, b[4] = {0, 0, 0, 0};
-    const int *weights;
 
     bs.low = (uint64_t)blk[0] | ((uint64_t)blk[1] << 8) |
              ((uint64_t)blk[2] << 16) | ((uint64_t)blk[3] << 24) |
@@ -470,22 +470,22 @@ void tc_bc6h_decode_block_half(const uint8_t blk[16], int is_signed,
         b[i] = tc_bc6h_unq(b[i], ab0, is_signed);
     }
 
-    weights = (mode >= 10) ? w4 : w3;
     for (i = 0; i < 4; ++i)
         for (j = 0; j < 4; ++j) {
             int pset = (mode >= 10) ? (((i | j) ? 0 : 128)) : psets[partition][i][j];
             int ibits = (mode >= 10) ? 4 : 3;
-            int idx, ep;
+            int idx, ep, wv;
             if (pset & 0x80) ibits--;
             pset &= 0x01;
             idx = tc_bc6h_rd(&bs, ibits);
+            wv = (mode >= 10) ? w4[idx] : w3[idx];
             ep = pset * 2;
             out[i * 4 + j][0] =
-                tc_bc6h_finish(tc_bc6h_interp(r[ep], r[ep + 1], weights, idx), is_signed);
+                tc_bc6h_finish(tc_bc6h_interp(r[ep], r[ep + 1], wv), is_signed);
             out[i * 4 + j][1] =
-                tc_bc6h_finish(tc_bc6h_interp(g[ep], g[ep + 1], weights, idx), is_signed);
+                tc_bc6h_finish(tc_bc6h_interp(g[ep], g[ep + 1], wv), is_signed);
             out[i * 4 + j][2] =
-                tc_bc6h_finish(tc_bc6h_interp(b[ep], b[ep + 1], weights, idx), is_signed);
+                tc_bc6h_finish(tc_bc6h_interp(b[ep], b[ep + 1], wv), is_signed);
         }
 }
 
@@ -528,25 +528,34 @@ tc_result tc_bc6h_decompress_rgb16f(const uint8_t *bc6h, uint32_t width,
                                     size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
     size_t row = (size_t)width * 3u * sizeof(uint16_t);
+    size_t compressed;
+    const uint8_t *blocks;
+    uint8_t *__unsafe_indexable ob;
     if (!bc6h || !out_rgb || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
     if (stride_bytes < row) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride_bytes + row)
         return TC_ERROR_INVALID_ARGUMENT;
+    compressed = tc_bc6h_compressed_size(width, height);
+    if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
+    blocks = tc_input_span(bc6h, compressed);
+    ob = (uint8_t *__unsafe_indexable)out_rgb;
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint16_t px[16][3];
             size_t bi = ((size_t)(by / 4u) * bxc + bx / 4u) * 16u;
-            tc_bc6h_decode_block_half(bc6h + bi, is_signed, px);
+            tc_bc6h_decode_block_half(blocks + bi, is_signed, px);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {
-                    uint16_t *d = (uint16_t *)((uint8_t *)out_rgb +
-                                               (size_t)(by + yy) * stride_bytes) +
-                                  (size_t)(bx + xx) * 3u;
+                    uint8_t *__unsafe_indexable d =
+                        ob + (size_t)(by + yy) * stride_bytes +
+                        (size_t)(bx + xx) * 3u * sizeof(uint16_t);
+                    uint16_t texel[3];
                     const uint16_t *s = px[yy * 4u + xx];
-                    d[0] = s[0];
-                    d[1] = s[1];
-                    d[2] = s[2];
+                    texel[0] = s[0];
+                    texel[1] = s[1];
+                    texel[2] = s[2];
+                    tc_store_bytes(d, texel, sizeof(texel));
                 }
         }
     return TC_SUCCESS;
@@ -558,26 +567,35 @@ tc_result tc_bc6h_decompress_rgbaf(const uint8_t *bc6h, uint32_t width,
                                    size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
     size_t row = (size_t)width * 4u * sizeof(float);
+    size_t compressed;
+    const uint8_t *blocks;
+    uint8_t *__unsafe_indexable ob;
     if (!bc6h || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
     if (stride_bytes < row) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride_bytes + row)
         return TC_ERROR_INVALID_ARGUMENT;
+    compressed = tc_bc6h_compressed_size(width, height);
+    if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
+    blocks = tc_input_span(bc6h, compressed);
+    ob = (uint8_t *__unsafe_indexable)out_rgba;
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
             uint16_t px[16][3];
             size_t bi = ((size_t)(by / 4u) * bxc + bx / 4u) * 16u;
-            tc_bc6h_decode_block_half(bc6h + bi, is_signed, px);
+            tc_bc6h_decode_block_half(blocks + bi, is_signed, px);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {
-                    float *d = (float *)((uint8_t *)out_rgba +
-                                         (size_t)(by + yy) * stride_bytes) +
-                               (size_t)(bx + xx) * 4u;
+                    uint8_t *__unsafe_indexable d =
+                        ob + (size_t)(by + yy) * stride_bytes +
+                        (size_t)(bx + xx) * 4u * sizeof(float);
+                    float texel[4];
                     const uint16_t *s = px[yy * 4u + xx];
-                    d[0] = tc_bc6h_h2f(s[0]);
-                    d[1] = tc_bc6h_h2f(s[1]);
-                    d[2] = tc_bc6h_h2f(s[2]);
-                    d[3] = 1.0f; /* BC6H carries no alpha */
+                    texel[0] = tc_bc6h_h2f(s[0]);
+                    texel[1] = tc_bc6h_h2f(s[1]);
+                    texel[2] = tc_bc6h_h2f(s[2]);
+                    texel[3] = 1.0f; /* BC6H carries no alpha */
+                    tc_store_bytes(d, texel, sizeof(texel));
                 }
         }
     return TC_SUCCESS;

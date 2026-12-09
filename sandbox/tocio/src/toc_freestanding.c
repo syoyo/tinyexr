@@ -1,5 +1,6 @@
 /*
- * tocio - freestanding mem/str implementations.
+ * tocio - freestanding mem* implementations (string helpers are toc_str* in
+ * toc_core.c).
  *
  * Compiled and linked ONLY for freestanding builds (TOC_FREESTANDING), where no
  * hosted <string.h> is available. MUST be built with -fno-builtin so the byte
@@ -55,20 +56,6 @@ TOC_FS_WEAK int memcmp(const void *a, const void *b, size_t n) {
         ++y;
     }
     return 0;
-}
-
-TOC_FS_WEAK size_t strlen(const char *s) {
-    const char *p = s;
-    while (*p) ++p;
-    return (size_t)(p - s);
-}
-
-TOC_FS_WEAK int strcmp(const char *a, const char *b) {
-    while (*a && *a == *b) {
-        ++a;
-        ++b;
-    }
-    return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
 #else

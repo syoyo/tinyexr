@@ -345,9 +345,14 @@ SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
 SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c
 SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \
     tools/texcomp/src/texcomp_bc1.c tools/texcomp/src/texcomp_bc3.c tools/texcomp/src/texcomp_bc5.c \
-    tools/texcomp/src/texcomp_etc2.c tools/texcomp/src/texcomp_eac.c tools/texcomp/src/texcomp_etc2_decode.c
+    tools/texcomp/src/texcomp_etc2.c tools/texcomp/src/texcomp_eac.c tools/texcomp/src/texcomp_etc2_decode.c \
+    tools/texcomp/src/texcomp_bc6h_decode.c tools/texcomp/src/texcomp_astc_hdr.c \
+    tools/texcomp/src/texcomp_bc6h.c tools/texcomp/src/texcomp_bc7.c \
+    tools/texcomp/src/texcomp.c tools/texcomp/src/texcomp_astc_decode.c \
+    tools/texcomp/src/texcomp_astc.c
 
 .PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-report \
+        safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib \
         texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test
 
@@ -404,6 +409,44 @@ safe-c-report: | build
 	done | sort -rn
 
 safe-c: safe-c-clang-gate safe-c-clang-lib safe-c-check
+
+# ---- v3 mixed Safe C archive ----------------------------------------------
+# Ratchet sources are compiled with strict safecc; the remaining first-party
+# sources and vendored deps use the Safe C toolchain's plain clang.
+SAFEC_V3_DIR = build/safec-v3
+SAFEC_V3_SRC = $(filter $(SAFE_C_FILES_V3),$(V3_SRC))
+SAFEC_V3_PLAIN = $(filter-out $(SAFE_C_FILES_V3),$(V3_SRC))
+SAFEC_V3_OBJ = $(patsubst src/%.c,$(SAFEC_V3_DIR)/%.o,$(SAFEC_V3_SRC))
+SAFEC_V3_PLAIN_OBJ = $(patsubst src/%.c,$(SAFEC_V3_DIR)/plain-%.o,$(SAFEC_V3_PLAIN))
+
+$(SAFEC_V3_DIR):
+	@mkdir -p $@
+
+$(SAFEC_V3_DIR)/%.o: src/%.c | $(SAFEC_V3_DIR)
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) $(SAFE_CFLAGS) \
+	  -O2 -g -c $< -o $@
+
+$(SAFEC_V3_DIR)/plain-%.o: src/%.c | $(SAFEC_V3_DIR)
+	$(SAFECLANG) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) \
+	  -O2 -g -c $< -o $@
+
+build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) | build
+	$(AR) rcs $@ $^
+
+safe-c-lib: build/libtinyexr3-safec.a
+	@echo "built build/libtinyexr3-safec.a"
+
+# Link and run the v3 unit suite against the mixed Safe C archive.
+safe-c-lib-test: build/libtinyexr3-safec.a test/unit/test_exr_v3.c \
+                 test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g \
+	  test/unit/test_exr_v3.c build/libtinyexr3-safec.a $(THREAD_LIBS) -lm \
+	  -o build/test_exr_v3_safec
+	./build/test_exr_v3_safec
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g \
+	  -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c \
+	  build/libtinyexr3-safec.a $(THREAD_LIBS) -lm -o build/test_exr_streaming_safec
+	./build/test_exr_streaming_safec
 
 tocio-safe-c-lib: | build
 	@for f in $(TOC_SRC); do \
@@ -1369,7 +1412,8 @@ test-c: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/unit/test_e
 # ---- tools/texcomp: pure-C11 BC/ETC/ASTC texture compression --------------
 # One translation unit per codec, plus texcomp.c for the shared core
 # (backend dispatch, options, sizes, DDS/KTX/ASTC containers).
-TEXCOMP_INC = -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common -Ideps/math
+TEXCOMP_INC = -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common -Ideps/math \
+              -isystem deps/zstd
 TEXCOMP_SRC = tools/texcomp/src/texcomp.c \
   tools/texcomp/src/texcomp_bc1.c tools/texcomp/src/texcomp_bc3.c \
   tools/texcomp/src/texcomp_bc5.c tools/texcomp/src/texcomp_bc6h.c \
@@ -1434,10 +1478,14 @@ texcomp-safe-c-test: texcomp-safe-c-lib
 	  tools/texcomp/test/test_texcomp.c build/libtexcomp-safec.a -lm -o build/test_texcomp_safec
 	./build/test_texcomp_safec
 
-texcomp: lib $(TEXCOMP_OBJ) tools/texcomp/src/texcomp_cli.c | build/texcomp
+build/texcomp/stb_image_impl.o: examples/common/stb_image_impl.c examples/common/stb_image.h | build/texcomp
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O2 -g -c $< -o $@
+
+texcomp: lib $(TEXCOMP_OBJ) build/texcomp/stb_image_impl.o tools/texcomp/src/texcomp_cli.c | build/texcomp
 	$(AR) rcs build/libtexcomp.a $(TEXCOMP_OBJ)
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) $(V3_DEFS) $(V3_INC) -O2 -g \
-	  tools/texcomp/src/texcomp_cli.c build/libtexcomp.a build/libtinyexr3.a \
+	  tools/texcomp/src/texcomp_cli.c build/texcomp/stb_image_impl.o \
+	  build/libtexcomp.a build/libtinyexr3.a \
 	  -pthread -lm -o build/texcomp/texcomp
 
 TEXCOMP_WASM_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/wasm/%.o,$(TEXCOMP_SRC))
@@ -1473,14 +1521,16 @@ build/texcomp/wasm-simd/texcomp.mjs: $(TEXCOMP_WASM_SIMD_OBJ) | $(TEXCOMP_WASM_C
 
 build/texcomp/wasm/texcomp_cli.js: tools/texcomp/src/texcomp_cli.c $(TEXCOMP_SRC) $(TEXCOMP_HDRS) $(TEXCOMP_WASM_EXR_SRC) | build/texcomp/wasm $(TEXCOMP_WASM_CACHE)
 	$(TEXCOMP_WASM_EMCC) $(TEXCOMP_WASM_COMMON) $(TEXCOMP_WASM_CLI_WARN) $(V3_INC) \
-	  tools/texcomp/src/texcomp_cli.c $(TEXCOMP_SRC) $(TEXCOMP_WASM_EXR_SRC) \
+	  tools/texcomp/src/texcomp_cli.c examples/common/stb_image_impl.c \
+	  $(TEXCOMP_SRC) $(TEXCOMP_WASM_EXR_SRC) \
 	  -s FORCE_FILESYSTEM=1 -s NODERAWFS=1 -s ALLOW_MEMORY_GROWTH=1 \
 	  -s EXIT_RUNTIME=1 -s ENVIRONMENT=node \
 	  -o $@
 
 build/texcomp/wasm-simd/texcomp_cli.js: tools/texcomp/src/texcomp_cli.c $(TEXCOMP_SRC) $(TEXCOMP_HDRS) $(TEXCOMP_WASM_EXR_SRC) | build/texcomp/wasm-simd $(TEXCOMP_WASM_CACHE)
 	$(TEXCOMP_WASM_EMCC) $(TEXCOMP_WASM_COMMON) $(TEXCOMP_WASM_CLI_WARN) $(TEXCOMP_WASM_SIMD) $(V3_INC) \
-	  tools/texcomp/src/texcomp_cli.c $(TEXCOMP_SRC) $(TEXCOMP_WASM_EXR_SRC) \
+	  tools/texcomp/src/texcomp_cli.c examples/common/stb_image_impl.c \
+	  $(TEXCOMP_SRC) $(TEXCOMP_WASM_EXR_SRC) \
 	  -s FORCE_FILESYSTEM=1 -s NODERAWFS=1 -s ALLOW_MEMORY_GROWTH=1 \
 	  -s EXIT_RUNTIME=1 -s ENVIRONMENT=node \
 	  -o $@
@@ -1568,8 +1618,10 @@ texcomp-arm: lib $(TEXCOMP_OBJ) $(ASTCENC_LIB_OBJ) tools/texcomp/src/texcomp_cli
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) $(V3_DEFS) $(V3_INC) -O2 -g \
 	  -DTEXCOMP_HAVE_ASTCENC -Ideps/astcenc \
 	  -c tools/texcomp/src/texcomp_cli.c -o build/texcomp/texcomp_cli_arm.o
-	$(CXX) build/texcomp/texcomp_cli_arm.o $(TEXCOMP_OBJ) \
-	  build/libtexcomp_astcenc.a build/libtinyexr3.a \
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TEXCOMP_INC) -O2 -g \
+	  -c examples/common/stb_image_impl.c -o build/texcomp/stb_image_impl_arm.o
+	$(CXX) build/texcomp/texcomp_cli_arm.o build/texcomp/stb_image_impl_arm.o \
+	  $(TEXCOMP_OBJ) build/libtexcomp_astcenc.a build/libtinyexr3.a \
 	  -pthread -lm -o build/texcomp/texcomp-arm
 
 ASTCENC ?= /tmp/astc-encoder/build/Source/astcenc-native
@@ -2043,7 +2095,7 @@ FS_OBJ = $(patsubst src/%.c,$(FS_DIR)/%.o,$(FS_CORE_SRC)) $(FS_ZSTD_OBJ)
 FS_FORBIDDEN = fopen|fread|fwrite|fseek|ftell|fclose|fprintf|printf|snprintf|malloc|calloc|realloc|free|abort|exit|qsort|$(LIBM_FORBIDDEN)
 FS_SAFECC = $(SAFECC) $(SAFE_C_INC) $(SAFE_CFLAGS) -mllvm -safec-panic-messages=false
 FS_COMPILER = $(if $(and $(filter 1,$(FS_SAFEC)),$(filter $<,$(SAFE_C_FILES_V3))),$(FS_SAFECC),$(CC))
-FS_HEADERS = include/exr.h src/exr_internal.h src/safec.h src/exr_out_buf.h src/exr_safec_helpers.h \
+FS_HEADERS = include/exr.h src/exr_internal.h src/safec.h src/exr_string.h src/exr_out_buf.h src/exr_safec_helpers.h \
              src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_scalar.h src/exr_jph_workspace.h \
              src/exr_jph_writer.h src/exr_jph_entropy_writer.h src/exr_jph_entropy_reader.h src/exr_jph_block.h \
              src/exr_jph_x86_targets.h src/exr_jph_packet_encode.h src/exr_jph_plan.h \
@@ -2072,12 +2124,20 @@ $(FS_DIR)/tinyexr_zstd.o: deps/zstd/tinyexr_zstd.c src/freestanding/string.h Mak
 
 # A relocatable link resolves all internal references without pulling in CRT,
 # libc, libm, or compiler libraries. The GOT is linker-provided on ELF.
+# The core must neither reference nor define libc string symbols; string
+# handling goes through the exr_str* helpers in exr_core.c.
+FS_STR_FORBIDDEN = strlen|strnlen|strcmp|strncmp|strchr|strrchr|strstr|strcpy|strncpy|strcat|strdup|strtol|strtoul|atoi|sscanf|snprintf|sprintf
 define freestanding-link
 	$(CC) -nostdlib -r -o $@ $^
 	@undefined=$$(nm -u $@) || { rm -f $@; exit 1; }; \
 	  unresolved=$$(printf '%s\n' "$$undefined" | awk 'NF && $$NF != "_GLOBAL_OFFSET_TABLE_" { print $$NF }') && \
 	  if [ -n "$$unresolved" ]; then \
 	    printf 'Unresolved symbols in %s:\n%s\n' "$@" "$$unresolved"; rm -f $@; exit 1; \
+	  fi; \
+	  defined=$$(nm --defined-only $@ | awk 'NF { print $$NF }' | \
+	    grep -E '^($(FS_STR_FORBIDDEN))$$' || true); \
+	  if [ -n "$$defined" ]; then \
+	    printf 'libc string symbols defined in %s:\n%s\n' "$@" "$$defined"; rm -f $@; exit 1; \
 	  fi
 endef
 
@@ -2138,7 +2198,7 @@ TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
 # hosted JIT (needs OS executable memory).
 TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_jit.c,$(TOC_SRC))
 TOC_FS_OBJ   = $(patsubst sandbox/tocio/src/%.c,build/toc-fs-%.o,$(TOC_CORE_SRC))
-TOC_FS_FORBIDDEN = $(FS_FORBIDDEN)
+TOC_FS_FORBIDDEN = $(FS_FORBIDDEN)|strlen|strnlen|strcmp|strncmp|strchr|strrchr|strstr|strcpy|strncpy|strcat|strdup|strtol|strtoul|atoi|sscanf
 
 .PHONY: tocio-lib tocio-c11-gate tocio-freestanding-gate tocio-test tocio-jit-diff tocio-simd-diff
 
