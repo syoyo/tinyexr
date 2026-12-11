@@ -3,9 +3,8 @@
 These images contain estimated reflectances from [the source CSV](EstimatedReflectanceColorcheckerClassic2018_20201027.csv), described by the provider as an X-Rite ColorChecker Classic 2018 measured with a CS-2000 Spectroradiometer. The CSV measurement was performed by Light Transport Entertainment, Inc. in October 2020 using a CS-2000 Spectroradiometer and a halogen lamp. The CSV itself does not document the measurement geometry, lamp spectrum, calibration, uncertainty, or estimation procedure; the measurement attribution and equipment details are supplied with this dataset, not independently verified here. Reflectance is dimensionless.
 
 - `1.DS.exr` through `24.BK.exr`: one 1 × 1 image per patch, in CSV order. Column `0.SD` is not included.
-- `colorchecker_640x448.exr`: 6 × 4 chart with square patches, black frame and four crosses. Its proportions are estimated from [this reference photograph](https://web.tecgraf.puc-rio.br/~mgattass/modvis/t1/t1Color.html); branding and title are omitted. The earlier 640 × 480 files retain the original simplified layout.
-- `colorchecker_320x224.exr` and `colorchecker_320x224.png`: half-width, half-height versions sampled without averaging.
-- `colorchecker_640x448.png`: an sRGB visual preview, using approximate CIE matching functions and a 6504 K blackbody illuminant, with white normalization. It is not a calibrated D65 rendering.
+- `colorchecker_320x224.exr`: 6 × 4 chart with square patches, a black frame and corner registration marks. Its proportions are estimated from [this reference photograph](https://web.tecgraf.puc-rio.br/~mgattass/modvis/t1/t1Color.html); branding and title are omitted. The image was sampled without averaging.
+- `colorchecker_320x224.png`: an sRGB visual preview, using approximate CIE matching functions and a 6504 K blackbody illuminant, with white normalization. It is not a calibrated D65 rendering.
 
 Each EXR uses lossless OpenEXR ZIP compression (16-scanline blocks) and has 401 float channels from 380 to 780 nm inclusive, in 1 nm steps, named `T.380,000000nm` through `T.780,000000nm`; the file carries `spectralLayoutVersion = 1.0`. Patch values are the CSV values rounded to float32. In the geometry EXR, the frame is assumed to have zero reflectance and the crosses unit reflectance at all wavelengths; these are geometric aids, not measurements.
 
