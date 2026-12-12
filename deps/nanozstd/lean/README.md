@@ -24,6 +24,10 @@ Mathlib. Only the Lean core library is used.
     and joining them back is the identity for elements `< 256^es`
     (`zipAdd_map_map` and the `Nat.mod_add_div` digit recombination).
 
+- `NanoZstd/RawFrame.lean` - a total model of the raw-block frame path
+  (header fields as bits, payload split) with **proved**
+  `decodeRawBlock_encode`: decoding a raw block reproduces its payload.
+
 - `NanoZstd/Frame.lean` - an executable model of the complete frame decoder:
   frame header, block loop, raw/RLE/compressed blocks, raw/RLE/Huffman
   (1- and 4-stream, treeless) literals, FSE tables (predefined/RLE/custom/
@@ -45,9 +49,10 @@ decoder. It uses `partial` recursion (the loops are unbounded), so it is
 opaque to the kernel and cannot be the subject of theorems; the verified
 pieces are the total models above. The frame format is not invertible in
 general, so the proof plan targets those total components: bitstream inverse
-(done), container delta inverse (done), byte-plane split inverse (done). The
-two-segment interleaving and the 24-byte container header are covered by the
-C differential test (`test/test_exr.c`), not by Lean.
+(done), container delta inverse (done), byte-plane split inverse (done),
+raw-block frame roundtrip (done, `RawFrame.lean`). The two-segment
+interleaving and the 24-byte container header are covered by the C
+differential test (`test/test_exr.c`), not by Lean.
 
 ## Conventions
 
