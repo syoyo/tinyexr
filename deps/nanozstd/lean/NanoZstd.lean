@@ -7,3 +7,4 @@
 import NanoZstd.Bitstream
 import NanoZstd.Frame
 import NanoZstd.Vectors
+import NanoZstd.Container

@@ -10,9 +10,9 @@ written for the OpenEXR `ZSTD` codec (compression IDs 12 and 13).
   multi-block frames, matches across block boundaries and the optional XXH64
   content checksum. Dictionaries and concatenated frames are rejected with an
   explicit unsupported error.
-- **Encoder**: valid zstd frames using a greedy LZ77 parser, raw or RLE
-  literals and the predefined FSE sequence tables. Output is accepted by
-  upstream libzstd (tested) and therefore by OpenEXR.
+- **Encoder**: valid zstd frames using a greedy LZ77 parser, Huffman (1- or
+  4-stream), raw or RLE literals and the predefined FSE sequence tables.
+  Output is accepted by upstream libzstd (tested) and therefore by OpenEXR.
 - **No allocation, no libc**: every codec call works on caller-provided output
   and workspace, so the library is usable from the freestanding TinyEXR build
   (`make freestanding-gate` checks that no external symbol is needed).
@@ -51,10 +51,10 @@ validated against.
 | --- | --- |
 | zstd decoder | full frame profile used by OpenEXR, differential-tested |
 | zstd encoder | LZ77 + predefined FSE, raw/RLE literals |
-| Huffman literal encoder | not yet (the decoder supports Huffman literals) |
+| Huffman literal encoder | 1- and 4-stream, direct-weight trees (FSE weight trees fall back to raw) |
 | dictionaries | unsupported (rejected) |
 | concatenated / skippable frames | unsupported (rejected) |
-| Lean model | executable frame decoder checked on 159 differential vectors; bitstream inverse proved; see `lean/README.md` |
+| Lean model | executable frame decoder checked on 159 differential vectors; bitstream and container-delta inverses proved; see `lean/README.md` |
 
 ## License
 

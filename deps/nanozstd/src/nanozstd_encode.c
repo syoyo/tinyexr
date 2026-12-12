@@ -235,6 +235,155 @@ static size_t nz_write_lit_header(uint8_t *dst, size_t cap, unsigned type,
   return 0;
 }
 
+/* ---- Huffman literal encoder ---- */
+
+typedef struct nz_huf_enc {
+  uint32_t code[256];
+  uint8_t len[256];
+  unsigned last;     /* highest present symbol */
+  unsigned max_bits;
+} nz_huf_enc;
+
+/* Build code lengths (max 11 bits) and canonical codes from frequencies.
+ * The code assignment matches the decoder's table construction. */
+static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
+  uint32_t w[512];
+  int parent[512];
+  unsigned present[256];
+  unsigned k = 0, s, i, maxlen = 0;
+
+  for (s = 0; s < 256; ++s) {
+    h->len[s] = 0;
+    h->code[s] = 0;
+    if (freq[s]) present[k++] = s;
+  }
+  if (k < 2) return 0;
+  for (i = 0; i < k; ++i) {
+    w[i] = freq[present[i]];
+    parent[i] = -1;
+  }
+  {
+    unsigned next = k;
+    while (next < 2 * k - 1) {
+      int a = -1, b = -1;
+      for (i = 0; i < next; ++i) {
+        if (parent[i] != -1) continue;
+        if (a < 0 || w[i] < w[a]) {
+          b = a;
+          a = (int)i;
+        } else if (b < 0 || w[i] < w[b]) {
+          b = (int)i;
+        }
+      }
+      if (b < 0) return 0;
+      w[next] = w[a] + w[b];
+      parent[a] = (int)next;
+      parent[b] = (int)next;
+      parent[next] = -1;
+      next++;
+    }
+  }
+  for (i = 0; i < k; ++i) {
+    unsigned len = 0;
+    int j = (int)i;
+    while (parent[j] != -1) {
+      j = parent[j];
+      len++;
+    }
+    h->len[present[i]] = (uint8_t)len;
+    if (len > maxlen) maxlen = len;
+  }
+  if (maxlen > 11) return 0;
+  h->max_bits = maxlen;
+  h->last = present[k - 1];
+  if (h->last > 128) return 0; /* tree description would need FSE weights */
+  {
+    uint32_t cnt[13] = {0}, next_code[13], code = 0;
+    for (s = 0; s < 256; ++s)
+      if (h->len[s]) cnt[h->len[s]]++;
+    for (i = maxlen; i >= 1; --i) {
+      next_code[i] = code;
+      code = (code + cnt[i]) >> 1;
+    }
+    for (s = 0; s < 256; ++s)
+      if (h->len[s]) h->code[s] = next_code[h->len[s]]++;
+  }
+  return 1;
+}
+
+/* Direct-weight tree description; returns bytes written or 0. */
+static size_t nz_huf_write_tree(uint8_t *dst, size_t cap, const nz_huf_enc *h) {
+  unsigned o_size = h->last; /* weights for symbols 0..o_size-1 */
+  size_t bytes = (o_size + 1) / 2;
+  unsigned n;
+  if (o_size > 128 || cap < 1 + bytes) return 0;
+  dst[0] = (uint8_t)(127 + o_size);
+  for (n = 0; n < o_size; n += 2) {
+    unsigned w0 = h->len[n] ? h->max_bits + 1 - h->len[n] : 0;
+    unsigned w1 = (n + 1 < o_size && h->len[n + 1])
+                      ? h->max_bits + 1 - h->len[n + 1]
+                      : 0;
+    dst[1 + n / 2] = (uint8_t)((w0 << 4) | w1);
+  }
+  return 1 + bytes;
+}
+
+/* Encode literal indices [from, to) of the block into one bitstream.
+ * The decoder reads the stream backward, so symbols are written from the
+ * last literal to the first. */
+static size_t nz_huf_encode_range(uint8_t *dst, size_t cap, const uint8_t *src,
+                                  const nz_seq *seqs, size_t nseq,
+                                  size_t tail_start, size_t n,
+                                  size_t lit_total, size_t from, size_t to,
+                                  const nz_huf_enc *h) {
+  nz_wbits w;
+  size_t idx = lit_total;
+  size_t k, j, next;
+  nz_wbits_init(&w, dst, cap);
+  for (k = n; k-- > tail_start;) {
+    idx--;
+    if (idx >= from && idx < to)
+      nz_wbits_add(&w, h->code[src[k]], h->len[src[k]]);
+  }
+  next = tail_start;
+  for (k = nseq; k-- > 0;) {
+    size_t l = seqs[k].litlen;
+    size_t m = seqs[k].matchlen;
+    size_t start = next - l - m;
+    for (j = l; j-- > 0;) {
+      idx--;
+      if (idx >= from && idx < to)
+        nz_wbits_add(&w, h->code[src[start + j]], h->len[src[start + j]]);
+    }
+    next = start;
+  }
+  if (idx != 0) return 0;
+  if (nz_wbits_close(&w) != NZ_OK) return 0;
+  return (size_t)(w.ptr - dst);
+}
+
+/* Single-stream literals header (3 bytes). */
+static int nz_write_huf_header1(uint8_t *dst, size_t lit_size,
+                                size_t lit_csize) {
+  if (lit_size > 1023 || lit_csize > 1023) return 0;
+  dst[0] = (uint8_t)(2u | (((unsigned)lit_size & 15u) << 4));
+  dst[1] = (uint8_t)(((lit_size >> 4) & 0x3F) | ((lit_csize & 3u) << 6));
+  dst[2] = (uint8_t)(lit_csize >> 2);
+  return 1;
+}
+
+/* Four-stream literals header (5 bytes, size format 3). */
+static int nz_write_huf_header4(uint8_t *dst, size_t lit_size,
+                                size_t lit_csize) {
+  if (lit_size >= (1u << 18) || lit_csize >= (1u << 18)) return 0;
+  dst[0] = (uint8_t)(2u | (3u << 2) | (((unsigned)lit_size & 15u) << 4));
+  dst[1] = (uint8_t)(lit_size >> 4);
+  dst[2] = (uint8_t)(((lit_size >> 12) & 0x3F) | ((lit_csize & 3u) << 6));
+  dst[3] = (uint8_t)(lit_csize >> 2);
+  dst[4] = (uint8_t)(lit_csize >> 10);
+  return 1;
+}
+
 static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
                                 size_t n, uint8_t *dst, size_t cap) {
   nz_seq *seqs = ctx->seqs;
@@ -289,14 +438,17 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
   op = dst;
   limit = dst + cap;
   {
+    uint32_t freq[256];
     uint8_t first = 0;
-    int have_first = 0, same = 1;
-    size_t p = 0, k;
+    int have_first = 0, same = 1, done = 0;
+    size_t p = 0, k, j;
+
+    for (k = 0; k < 256; ++k) freq[k] = 0;
     for (k = 0; k < nseq; ++k) {
       size_t l = seqs[k].litlen;
-      size_t j;
       for (j = 0; j < l; ++j) {
         uint8_t b = src[p + j];
+        freq[b]++;
         if (!have_first) {
           first = b;
           have_first = 1;
@@ -308,6 +460,7 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
     }
     for (k = lit_start; k < n; ++k) {
       uint8_t b = src[k];
+      freq[b]++;
       if (!have_first) {
         first = b;
         have_first = 1;
@@ -315,25 +468,81 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
         same = 0;
       }
     }
-    if (lit_total > 0 && same) {
-      size_t h = nz_write_lit_header(op, cap, 1, lit_total);
-      if (h == 0) return 0;
-      op += h;
-      if (op >= limit) return 0;
-      *op++ = first;
-    } else {
-      size_t h = nz_write_lit_header(op, cap, 0, lit_total);
-      if (h == 0) return 0;
-      op += h;
-      if ((size_t)(limit - op) < lit_total) return 0;
-      p = 0;
-      for (k = 0; k < nseq; ++k) {
-        nz_copy(op, src + p, seqs[k].litlen);
-        op += seqs[k].litlen;
-        p += seqs[k].litlen + seqs[k].matchlen;
+
+    if (lit_total > 0 && !same) {
+      nz_huf_enc h;
+      if (nz_huf_enc_build(&h, freq)) {
+        int single = lit_total <= 1023;
+        size_t hdr = single ? 3u : 5u;
+        uint8_t *hdrp = op;
+        if ((size_t)(limit - op) >= hdr + 1) {
+          op += hdr;
+          {
+            size_t tree = nz_huf_write_tree(op, (size_t)(limit - op), &h);
+            if (tree) {
+              op += tree;
+              if (single) {
+                size_t cs = nz_huf_encode_range(op, (size_t)(limit - op), src,
+                                                seqs, nseq, lit_start, n,
+                                                lit_total, 0, lit_total, &h);
+                if (cs && nz_write_huf_header1(hdrp, lit_total, tree + cs)) {
+                  op += cs;
+                  done = 1;
+                }
+              } else if ((size_t)(limit - op) >= 6) {
+                uint8_t *jump = op;
+                size_t seg = (lit_total + 3) / 4;
+                size_t sz[4];
+                op += 6;
+                for (j = 0; j < 4; ++j) {
+                  size_t from = j * seg;
+                  size_t to = (j == 3) ? lit_total : (j + 1) * seg;
+                  if (from > lit_total) from = lit_total;
+                  if (to > lit_total) to = lit_total;
+                  sz[j] = nz_huf_encode_range(op, (size_t)(limit - op), src,
+                                              seqs, nseq, lit_start, n,
+                                              lit_total, from, to, &h);
+                  if (sz[j] == 0) break;
+                  op += sz[j];
+                }
+                if (j == 4 && nz_write_huf_header4(hdrp, lit_total,
+                                                   (size_t)(op - hdrp) - hdr)) {
+                  jump[0] = (uint8_t)sz[0];
+                  jump[1] = (uint8_t)(sz[0] >> 8);
+                  jump[2] = (uint8_t)sz[1];
+                  jump[3] = (uint8_t)(sz[1] >> 8);
+                  jump[4] = (uint8_t)sz[2];
+                  jump[5] = (uint8_t)(sz[2] >> 8);
+                  done = 1;
+                }
+              }
+            }
+          }
+          if (!done) op = hdrp;
+        }
       }
-      nz_copy(op, src + lit_start, n - lit_start);
-      op += n - lit_start;
+    }
+    if (!done) {
+      if (lit_total > 0 && same) {
+        size_t h = nz_write_lit_header(op, (size_t)(limit - op), 1, lit_total);
+        if (h == 0) return 0;
+        op += h;
+        if (op >= limit) return 0;
+        *op++ = first;
+      } else {
+        size_t h = nz_write_lit_header(op, (size_t)(limit - op), 0, lit_total);
+        if (h == 0) return 0;
+        op += h;
+        if ((size_t)(limit - op) < lit_total) return 0;
+        p = 0;
+        for (k = 0; k < nseq; ++k) {
+          nz_copy(op, src + p, seqs[k].litlen);
+          op += seqs[k].litlen;
+          p += seqs[k].litlen + seqs[k].matchlen;
+        }
+        nz_copy(op, src + lit_start, n - lit_start);
+        op += n - lit_start;
+      }
     }
   }
 

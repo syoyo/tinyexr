@@ -209,17 +209,23 @@ def buildHufTable (weights : Array Nat) (maxBitsAllowed : Nat) :
         let allW := weights.push lastW
         if allW.any (fun w => w > tlog) then none
         else
-          let cnt := allW.foldl (fun (c : Array Nat) w =>
+          let cntW := allW.foldl (fun (c : Array Nat) w =>
             c.set! w (c.getD w 0 + 1)) (Array.replicate (tlog + 2) 0)
-          if cnt.getD 1 0 < 2 || cnt.getD 1 0 % 2 != 0 then none
+          if cntW.getD 1 0 < 2 || cntW.getD 1 0 % 2 != 0 then none
           else
+            let cntL := Id.run do
+              let mut c := Array.replicate (tlog + 2) 0
+              for w in allW do
+                if w != 0 then
+                  c := c.set! (tlog + 1 - w) (c.getD (tlog + 1 - w) 0 + 1)
+              c
             let next := Id.run do
               let mut code := 0
               let mut nc := Array.replicate (tlog + 2) 0
               for k in [:tlog] do
                 let l := tlog - k
                 nc := nc.set! l code
-                code := (code + cnt.getD l 0) >>> 1
+                code := (code + cntL.getD l 0) >>> 1
               nc
             let codes := Id.run do
               let mut nc := next

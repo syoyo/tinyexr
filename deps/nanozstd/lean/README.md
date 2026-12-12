@@ -14,6 +14,9 @@ Mathlib. Only the Lean core library is used.
     `readBits (writeBits bs v n) n = some (v % 2^n, bs)`.
   - Supporting arithmetic: `bitsTo_append`, `mod_two_pow_succ`,
     `bitsTo_bitsOf`, `foldl_affine`.
+- `NanoZstd/Container.lean` - the OpenEXR chunk transform's value model
+  (per-row modular delta). **Proved** `deltaDec_deltaEnc`: the delta undo is
+  exact for in-range samples, via `undoStep_deltaStep`.
 - `NanoZstd/Frame.lean` - an executable model of the complete frame decoder:
   frame header, block loop, raw/RLE/compressed blocks, raw/RLE/Huffman
   (1- and 4-stream, treeless) literals, FSE tables (predefined/RLE/custom/
@@ -31,9 +34,8 @@ Mathlib. Only the Lean core library is used.
 
 `Frame.lean` is an executable model checked against vectors, not a verified
 decoder. The frame format is not invertible in general, so the proof plan is
-targeted: bitstream inverse (done), OpenEXR container transform inverse, and
-raw-block frame roundtrip. The container transform and its proof are not in
-the package yet.
+targeted: bitstream inverse (done), container delta inverse (done), byte-plane
+split inverse and raw-block frame roundtrip (open).
 
 ## Conventions
 
