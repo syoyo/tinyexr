@@ -5,12 +5,12 @@
 **Pull request policy:** Only those who have made a one-time sponsorship
 contribution of US$5,000 or more are eligible to submit pull requests.
 
-**Release history**
+**Feature history**
 
-- **v3.5.0** — Safe C compile support: a strict per-file Safe C ratchet for the
+- Safe C compile support: a strict per-file Safe C ratchet for the
   v3 core, tocio and texcomp, a mixed Safe C archive with both v3 unit suites
   passing, and libc-free string helpers in the freestanding cores.
-- **v3.4.0** — [Lean formalization and validation](lean/VERIFICATION.md).
+- [Lean formalization and validation](lean/VERIFICATION.md).
 
 | ![Example](https://github.com/syoyo/tinyexr/blob/release/data/asakusa.png?raw=true) | [![Multispectral EXR: ColorChecker](data/colorchecker_spectral/colorchecker_320x224.png)](data/colorchecker_spectral/) |
 |:---:|:---:|
@@ -60,7 +60,7 @@ Highlights:
 |---|---|
 | **Language** | Pure C11 core (no C++ in the library); the public header is C++-safe |
 | **Codecs** (read + write) | NONE · RLE · ZIP · ZIPS · PIZ · PXR24 · B44/B44A · ZSTD · HTJ2K — DWAA/DWAB intentionally unsupported |
-| **ZSTD** | OpenEXR 3.5 layout (compression 13). Files from TinyEXR 3.5.0 and earlier (compression 12) are still read, and are rewritten as 13. `EXR_ZSTD=nanozstd` builds the small codec in [`deps/nanozstd`](deps/nanozstd/README.md) instead of the vendored libzstd (larger, slower-written files) |
+| **ZSTD** | OpenEXR 3.5 layout (compression 13). Files from TinyEXR 3.5.0 and earlier (compression 12) are still read, and are rewritten as 13. `EXR_ZSTD=nanozstd` builds the small codec in [`deps/nanozstd`](deps/nanozstd/README.md) instead of the vendored libzstd (files a few percent larger, written about as fast, read more slowly) |
 | **JPEG XL** (optional, TinyEXR extension) | Lossless, quantised or lossy, compression 128, 256 scanlines/block; **OpenEXR cannot read these files**. `EXR_ENABLE_JXL_DECODE=1` and `EXR_ENABLE_JXL_ENCODE=1` build the small C codec in [`deps/nanojpxl`](deps/nanojpxl/README.md); `EXR_JXL_ENCODER=libjxl` writes with libjxl instead. HALF and FLOAT are stored as float16 and float32 JPEG XL streams. For a lossy, smaller file set the `int` attribute `tinyexrJxlMantissaBits` to keep that many mantissa bits (relative error at most 2^-(n+1); [sizes](deps/nanojpxl/README.md#quantised-lossy-chunks)). For much smaller files without a per-sample bound, set the `float` attribute `tinyexrJxlDistance` to code the R, G, B (or Y) channels with JPEG XL's DCT mode; writing that needs `EXR_JXL_ENCODER=libjxl`, reading does not ([sizes](deps/nanojpxl/README.md#lossy-images)). On 12 natural images its files were 13% smaller than ZIP and decoded about 7× slower (libjxl-written files: 17% smaller, about 22× slower to decode). See the [JPEG XL benchmark](doc/jxl-bench.md) (placeholder numbers) |
 | **Image kinds** | Scanline + tiled (ONE_LEVEL / MIPMAP / RIPMAP), multipart, deep |
 | **Streaming** | Block-at-a-time I/O for bounded working memory (see below) |
