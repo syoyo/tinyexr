@@ -385,7 +385,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
 
     at = exr_attr_find(h->attrs, "compression");
     if (!attr_schema(at, "compression", 1) ||
-        at->data[0] > EXR_COMPRESSION_ZSTD) return EXR_ERROR_CORRUPT;
+        !exr_compression_known(at->data[0])) return EXR_ERROR_CORRUPT;
     h->compression = (exr_compression)at->data[0];
 
     at = exr_attr_find(h->attrs, "dataWindow");

@@ -41,7 +41,9 @@ static const char *compression_name(exr_compression c) {
         case EXR_COMPRESSION_DWAB: return "DWAB";
         case EXR_COMPRESSION_HTJ2K256: return "HTJ2K256";
         case EXR_COMPRESSION_HTJ2K32: return "HTJ2K32";
+        case EXR_COMPRESSION_ZSTD_LEGACY:
         case EXR_COMPRESSION_ZSTD: return "ZSTD";
+        case EXR_COMPRESSION_JXL: return "JXL";
         default: return "UNKNOWN";
     }
 }

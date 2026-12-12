@@ -146,6 +146,12 @@ __unsafe static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part 
 }
 __unsafe static uint64_t spec_image_limit(const exr_reader *r) { return exr_reader_image_limit(r); }
 static const exr_allocator *spec_reader_alloc(const exr_reader *r) { return &r->alloc; }
+/* Fourier-coefficient parts (exr_spectral_fourier.c). */
+__unsafe static int spec_is_fourier(const exr_header *h) { return exr_is_spectral_fourier(h); }
+__unsafe static exr_result spec_fourier_fill(const exr_allocator *a, const exr_part *part,
+                                             uint64_t limit, exr_spectral_image *out) {
+    return exr_spectral_fourier_fill(a, part, limit, out);
+}
 
 /* ---------------------------------------------------------------- low level */
 
@@ -161,26 +167,21 @@ static size_t name_len(const char *__counted_by(cap) s, size_t cap) {
     return n;
 }
 
-/* Locale-independent decimal parser. Reads an optional sign, integer digits,
- * and (after '.' or ',') fractional digits starting at *pos; stops at the first
- * other byte and leaves its index in *pos. */
+/* Locale-independent wavelength parser for the spectral-EXR layout
+ * (afichet/spectral-exr, JCGT 2021): integer digits, then optionally ',' and
+ * fractional digits, starting at *pos. No sign, no '.' separator, no exponent.
+ * Leaves the index of the first unconsumed byte in *pos. */
 static float parse_decimal(const char *__counted_by(len) s, size_t len,
                            size_t *pos, int *digits) {
-    float val = 0.0f, sign = 1.0f;
+    float val = 0.0f;
     int nd = 0;
     size_t i = *pos;
-    if (name_at(s, len, i) == '-') {
-        sign = -1.0f;
-        i++;
-    } else if (name_at(s, len, i) == '+') {
-        i++;
-    }
     while (name_at(s, len, i) >= '0' && name_at(s, len, i) <= '9') {
         if (val < 1e30f) val = val * 10.0f + (float)(name_at(s, len, i) - '0');
         nd++;
         i++;
     }
-    if (name_at(s, len, i) == '.' || name_at(s, len, i) == ',') {
+    if (name_at(s, len, i) == ',') {
         float scale = 0.1f;
         i++;
         while (name_at(s, len, i) >= '0' && name_at(s, len, i) <= '9') {
@@ -192,7 +193,7 @@ static float parse_decimal(const char *__counted_by(len) s, size_t len,
     }
     *pos = i;
     *digits = nd;
-    return val * sign;
+    return val;
 }
 
 /* Append the decimal digits of an unsigned value; returns the count written. */
@@ -224,7 +225,10 @@ static float name_wavelength(const char *__counted_by(len) s, size_t len) {
     else
         return -1.0f;
     wl = parse_decimal(s, len, &pos, &digits);
-    if (name_at(s, len, pos) != 'n' || name_at(s, len, pos + 1) != 'm') return -1.0f;
+    /* "nm" must end the name (the layout's regex is anchored). */
+    if (name_at(s, len, pos) != 'n' || name_at(s, len, pos + 1) != 'm' ||
+        pos + 2 != len)
+        return -1.0f;
     /* Reject names without digits and implausible magnitudes so hostile
      * names never yield infinities or NaN wavelengths. */
     if (!digits || !(wl >= 0.0f && wl <= EXR_SPECTRAL_MAX_NM)) return -1.0f;
@@ -389,9 +393,10 @@ int32_t exr_spectral_wavelengths(const exr_header *_Nullable hdr,
 
 exr_result exr_spectral_units(const exr_header *hdr,
                               char *__counted_by(buf_size) buf, size_t buf_size) {
-    if (spec_get_string(hdr, "ROOT/units", buf, buf_size) == EXR_SUCCESS)
+    if (spec_get_string(hdr, "emissiveUnits", buf, buf_size) == EXR_SUCCESS)
         return EXR_SUCCESS;
-    return spec_get_string(hdr, "emissiveUnits", buf, buf_size);
+    /* Legacy: tinyexr 3.5.0 and earlier wrote reflective units to "ROOT/units". */
+    return spec_get_string(hdr, "ROOT/units", buf, buf_size);
 }
 
 exr_result exr_spectral_set_attributes(const exr_allocator *_Nullable alloc,
@@ -403,10 +408,10 @@ exr_result exr_spectral_set_attributes(const exr_allocator *_Nullable alloc,
     rc = spec_set_string(alloc, hdr, "spectralLayoutVersion",
                          EXR_SPECTRAL_LAYOUT_VERSION);
     if (!EXR_OK(rc)) return rc;
-    if (units && units[0]) {
-        const char *key = (type == EXR_SPECTRUM_REFLECTIVE) ? "ROOT/units"
-                                                            : "emissiveUnits";
-        rc = spec_set_string(alloc, hdr, key, units);
+    /* The layout defines units only for emissive data ("emissiveUnits");
+     * reflectance is dimensionless, so reflective images carry none. */
+    if (type != EXR_SPECTRUM_REFLECTIVE && units && units[0]) {
+        rc = spec_set_string(alloc, hdr, "emissiveUnits", units);
         if (!EXR_OK(rc)) return rc;
     }
     if (type == EXR_SPECTRUM_POLARISED) {
@@ -461,7 +466,10 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
 
     if (part->is_deep || !exr_sc_part_has_images(part)) return EXR_ERROR_UNSUPPORTED;
     h = &part->header;
-    if (!exr_is_spectral(h)) return EXR_ERROR_UNSUPPORTED;
+    if (!exr_is_spectral(h)) {
+        if (spec_is_fourier(h)) return spec_fourier_fill(a, part, limit, out);
+        return EXR_ERROR_UNSUPPORTED;
+    }
     type = exr_spectrum_type_of(h);
     if (type == EXR_SPECTRUM_NONE) return EXR_ERROR_UNSUPPORTED;
 
@@ -596,7 +604,7 @@ exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
         for (i = 0; i < spec_num_parts(r); ++i) {
             const exr_header *h = spec_part_header(r, i);
             if ((h->part_type == EXR_PART_SCANLINE || h->part_type == EXR_PART_TILED) &&
-                exr_is_spectral(h)) { part = i; break; }
+                (exr_is_spectral(h) || spec_is_fourier(h))) { part = i; break; }
         }
         if (part == -1) return EXR_ERROR_UNSUPPORTED;
     }
@@ -604,7 +612,8 @@ exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
     {
         const exr_header *h = spec_part_header(r, part);
         if ((h->part_type != EXR_PART_SCANLINE && h->part_type != EXR_PART_TILED) ||
-            !exr_is_spectral(h)) return EXR_ERROR_UNSUPPORTED;
+            (!exr_is_spectral(h) && !spec_is_fourier(h)))
+            return EXR_ERROR_UNSUPPORTED;
     }
     rc = spec_read_part(r, part, &native);
     const exr_allocator *a = spec_reader_alloc(r);

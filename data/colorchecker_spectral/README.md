@@ -2,11 +2,49 @@
 
 These images contain estimated reflectances from [the source CSV](EstimatedReflectanceColorcheckerClassic2018_20201027.csv), described by the provider as an X-Rite ColorChecker Classic 2018 measured with a CS-2000 Spectroradiometer. The CSV measurement was performed by Light Transport Entertainment, Inc. in October 2020 using a CS-2000 Spectroradiometer and a halogen lamp. The CSV itself does not document the measurement geometry, lamp spectrum, calibration, uncertainty, or estimation procedure; the measurement attribution and equipment details are supplied with this dataset, not independently verified here. Reflectance is dimensionless.
 
+![sRGB preview of the spectral ColorChecker](colorchecker_320x224.png)
+
 - `1.DS.exr` through `24.BK.exr`: one 1 × 1 image per patch, in CSV order. Column `0.SD` is not included: it is the reference standard white used for the measurement (reflectance ≈ 0.99, nearly flat across 380–780 nm), not a chart patch.
 - `colorchecker_320x224.exr`: 6 × 4 chart with square patches, a black frame and corner registration marks. Its proportions are estimated from [this reference photograph](https://web.tecgraf.puc-rio.br/~mgattass/modvis/t1/t1Color.html); branding and title are omitted. The image was sampled without averaging.
 - `colorchecker_320x224.png`: an sRGB visual preview, using approximate CIE matching functions and a 6504 K blackbody illuminant, with white normalization. It is not a calibrated D65 rendering.
 
-Each EXR uses lossless OpenEXR ZIP compression (16-scanline blocks) and has 401 float channels from 380 to 780 nm inclusive, in 1 nm steps, named `T.380,000000nm` through `T.780,000000nm`; the file carries `spectralLayoutVersion = 1.0`. Patch values are the CSV values rounded to float32. In the geometry EXR, the frame is assumed to have zero reflectance and the crosses unit reflectance at all wavelengths; these are geometric aids, not measurements.
+Each EXR uses lossless OpenEXR ZIP compression (16-scanline blocks) and has 401 float channels from 380 to 780 nm inclusive, in 1 nm steps, named `T.380,000000nm` through `T.780,000000nm`; the files follow the [spectral EXR layout](https://github.com/afichet/spectral-exr) (Fichet et al., JCGT 2021): `spectralLayoutVersion = "1.0"`, `EV = 0`, and 32-bit float `R`, `G`, `B` preview channels holding linear Rec.709/sRGB values under D65 (CIE 1931 2° observer, perfect white normalized to Y = 1). Patch values are the CSV values rounded to float32. In the geometry EXR, the frame is assumed to have zero reflectance and the crosses unit reflectance at all wavelengths; these are geometric aids, not measurements.
+
+## Compressed version (Fourier coefficients, HTJ2K)
+
+`colorchecker_320x224_htj2k.exr` stores the same chart with the spectral compression of
+[Fichet & Peters, "Compression of Spectral Images using Spectral JPEG XL" (JCGT 14(1), 2025)](https://jcgt.org/published/0014/01/04/),
+but with the coefficient images kept as channels of a single OpenEXR part compressed with HTJ2K
+(`EXR_COMPRESSION_HTJ2K256`) instead of separate JPEG XL files. A real Fourier transform over the
+401 wavelengths gives the mean `c0` (stored as float) and 400 AC coefficients. The AC coefficients are
+divided by `c0`, rescaled to [0, 1] per frequency and quantised with the paper's sigmoid curve, from
+10 bits at the first frequency to 3 bits at the last. The layout is a tinyexr extension
+(`fourier.T.cNNNN` channels plus `spectralFourier*` attributes; see `include/exr.h`).
+`exr_spectral_load_*` decodes it back to bands. OpenEXR 3.4+ reads the coefficient channels
+bit-identically.
+
+Made with `build/spectral_compress -bits 10 -last 3` (`make examples-c`):
+
+| File | Size | RMSE vs ZIP original | Max abs error |
+|---|---:|---:|---:|
+| `colorchecker_320x224.exr` (ZIP, 401 float bands) | 5.51 MB | — | — |
+| `colorchecker_320x224_htj2k.exr` (10→3 bits) | 2.81 MB | 2.1e-4 | 2.2e-3 |
+| 8→2 bits | 2.08 MB | 6.4e-4 | 5.8e-3 |
+| 8→2 bits, 2×2 AC subsampling | 0.94 MB | 1.3e-2 | 0.44 (patch edges) |
+
+The ratio is modest because this synthetic chart is flat patches that ZIP already compresses about
+21× from 115 MB of raw float. The paper reports 10–60× over ZIP on natural spectral photographs.
+
+### JPEG XL variant
+
+`colorchecker_320x224_jxl.exr` holds the same coefficients (10→3 bits, same reconstruction error)
+compressed with lossless JPEG XL instead: **0.10 MB**, about 27× smaller than the HTJ2K file and
+53× smaller than the ZIP original. This chart is flat patches, which suits JPEG XL unusually well;
+do not expect this ratio on natural images.
+
+It uses `EXR_COMPRESSION_JXL`, a TinyEXR extension: **OpenEXR cannot read it**. Reading needs a
+build with `EXR_ENABLE_JXL_DECODE=1`. Made with an `EXR_ENABLE_JXL_ENCODE=1` build (deps/nanojpxl):
+`build/spectral_compress -bits 10 -last 3 -jxl`.
 
 ## Spectral curves
 

@@ -22,6 +22,7 @@ static int parse_comp(const char *s, exr_compression *out) {
         {"b44", EXR_COMPRESSION_B44}, {"b44a", EXR_COMPRESSION_B44A},
         {"htj2k256", EXR_COMPRESSION_HTJ2K256},
         {"htj2k32", EXR_COMPRESSION_HTJ2K32}, {"zstd", EXR_COMPRESSION_ZSTD},
+        {"jxl", EXR_COMPRESSION_JXL},
     };
     size_t i;
     for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i)

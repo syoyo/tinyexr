@@ -184,7 +184,9 @@ int exr_lines_per_block(exr_compression c) {
     case EXR_COMPRESSION_B44:
     case EXR_COMPRESSION_B44A:
     case EXR_COMPRESSION_HTJ2K32:
-    case EXR_COMPRESSION_ZSTD: return 32;
+    case EXR_COMPRESSION_ZSTD_LEGACY: return 32;
+    case EXR_COMPRESSION_ZSTD: return 1;
+    case EXR_COMPRESSION_JXL: return 256;
     case EXR_COMPRESSION_DWAA: return 32;
     case EXR_COMPRESSION_HTJ2K256:
     case EXR_COMPRESSION_DWAB: return 256;
@@ -370,8 +372,7 @@ exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
         !exr_sc_has_channels(h))
         return EXR_ERROR_CORRUPT;
     if (h->part_type < EXR_PART_SCANLINE || h->part_type > EXR_PART_DEEP_TILED ||
-        h->compression < EXR_COMPRESSION_NONE ||
-        h->compression > EXR_COMPRESSION_ZSTD ||
+        !exr_compression_known((int)h->compression) ||
         h->line_order < EXR_LINEORDER_INCREASING_Y ||
         h->line_order > EXR_LINEORDER_RANDOM_Y)
         return EXR_ERROR_CORRUPT;

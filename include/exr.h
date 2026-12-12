@@ -125,7 +125,16 @@ typedef enum exr_compression {
     EXR_COMPRESSION_DWAB = 9,  /* not yet supported */
     EXR_COMPRESSION_HTJ2K256 = 10, /* HTJ2K/JPH, 256 scanlines/block */
     EXR_COMPRESSION_HTJ2K32 = 11,  /* HTJ2K/JPH, 32 scanlines/block */
-    EXR_COMPRESSION_ZSTD = 12  /* zstd, 32 scanlines/block */
+    /* zstd as written by TinyEXR 3.5.0 and earlier: a bare frame, 32
+     * scanlines/block. Read-only; writers store EXR_COMPRESSION_ZSTD instead.
+     * (OpenEXR uses 12 for lossy LJ2K, which is not supported.) */
+    EXR_COMPRESSION_ZSTD_LEGACY = 12,
+    EXR_COMPRESSION_ZSTD = 13, /* OpenEXR zstd, 1 scanline/block */
+    /* Lossless JPEG XL, 256 scanlines/block. A TinyEXR extension: OpenEXR
+     * cannot read it. Not for deep parts. Reading needs a build with
+     * EXR_ENABLE_JXL_DECODE, writing one with EXR_ENABLE_JXL_ENCODE;
+     * otherwise EXR_ERROR_UNSUPPORTED. */
+    EXR_COMPRESSION_JXL = 128
 } exr_compression;
 
 typedef enum exr_line_order {
@@ -647,8 +656,11 @@ exr_result exr_writer_end_stream(exr_writer *w);
  *     "S0.550,000000nm"); S0 is intensity, S1..S3 the polarisation state.
  *   - reflective:                         "T.{wavelength}nm".
  * A "spectralLayoutVersion" string attribute (value "1.0") marks the file as
- * spectral; units live in "ROOT/units" (reflective) or "emissiveUnits"
- * (emissive/polarised), with optional "polarisationHandedness".
+ * spectral (layout of afichet/spectral-exr, JCGT 10(3) 2021). Emissive and
+ * polarised images carry "emissiveUnits" (and "polarisationHandedness");
+ * reflective images carry no units. Names are parsed strictly:
+ * "{S0..S3|T}.{digits}[,{digits}]nm" with at least one digit; other SI
+ * prefixes, "Hz" and exponents allowed by the reference reader are rejected.
  * ========================================================================== */
 
 typedef enum exr_spectrum_type {
@@ -683,8 +695,8 @@ int exr_is_spectral_channel(const char *channel_name);
  * it does NOT equal ascending wavelength — always rely on this sort. */
 int32_t exr_spectral_wavelengths(const exr_header *hdr, float *out, int32_t max);
 
-/* Copy the spectral units string ("ROOT/units" for reflective, else
- * "emissiveUnits") into buf (NUL-terminated). EXR_SUCCESS if present, else
+/* Copy the spectral units string ("emissiveUnits"; legacy "ROOT/units" written
+ * by older tinyexr for reflective images is still read) into buf (NUL-terminated). EXR_SUCCESS if present, else
  * EXR_ERROR_INVALID_ARGUMENT. */
 exr_result exr_spectral_units(const exr_header *hdr, char *buf, size_t buf_size);
 
@@ -777,6 +789,47 @@ exr_result exr_spectral_setup_reflective(const exr_allocator *alloc,
                                          const float *wavelengths,
                                          const float *samples, const char *units,
                                          exr_image *out_img);
+
+/* ----------------------------------------------------------------------------
+ * Compressed spectral images (Fourier coefficients, HTJ2K).
+ *
+ * The transform of Fichet & Peters, "Compression of Spectral Images using
+ * Spectral JPEG XL" (JCGT 14(1), 2025): a real Fourier transform over the
+ * wavelengths, the AC coefficients divided by the mean (DC) and rescaled to
+ * [0,1] per frequency. The coefficient images are stored as channels of one
+ * OpenEXR part ("fourier.<T|S0..S3>.cNNNN" plus spectralFourier* attributes,
+ * no spectralLayoutVersion) instead of JPEG XL files; save it with
+ * EXR_COMPRESSION_HTJ2K256 / HTJ2K32. The spectral loaders
+ * (exr_spectral_load_*, exr_spectral_read_part) decode such parts back to
+ * bands transparently.
+ * ------------------------------------------------------------------------- */
+#define EXR_SPECTRAL_FOURIER_VERSION "1.0"
+
+typedef struct exr_spectral_fourier_params {
+    exr_pixel_type dc_pixel_type; /* DC (mean) channel: HALF or FLOAT */
+    int32_t ac_bits;      /* AC bits 1..14 at the first frequency (the integer
+                             level is stored as the raw HALF bit pattern);
+                             0 = FLOAT, unquantised */
+    int32_t ac_bits_last; /* AC bits at the last frequency (1..14); the bits in
+                             between follow the paper's sigmoid curve (eq. 5).
+                             Equal to ac_bits = flat. */
+    int32_t ac_subsample; /* 1, or 2 = AC at half resolution (even sizes only) */
+} exr_spectral_fourier_params;
+
+/* FLOAT DC, flat 12-bit AC, no subsampling. */
+void exr_spectral_fourier_default_params(exr_spectral_fourier_params *params);
+
+/* Build a single-part exr_image of Fourier coefficients from `src` (params
+ * NULL = defaults). Needs >= 2 strictly increasing wavelengths. On success
+ * *out_img is owned by the caller (exr_image_free); save it with
+ * exr_save_to_file/memory and an HTJ2K compression. */
+exr_result exr_spectral_fourier_setup(const exr_allocator *alloc,
+                                      const exr_spectral_image *src,
+                                      const exr_spectral_fourier_params *params,
+                                      exr_image *out_img);
+
+/* True if the header carries "spectralFourierVersion". */
+int exr_is_spectral_fourier(const exr_header *hdr);
 
 /* ============================================================================
  * Utilities

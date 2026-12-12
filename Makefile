@@ -16,7 +16,7 @@ NODE ?= node
 
 CFLAGS   ?= -O2
 
-.PHONY: all test clean help lib test-c test-c-threads test-c-tsan math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
+.PHONY: all test clean help lib test-c test-c-threads test-c-tsan math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff spectral-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
 
 all: lib
 
@@ -135,6 +135,34 @@ ifeq ($(THREADS),1)
   THREAD_LIBS = -pthread          # C11 threads need pthreads on glibc < 2.34
 endif
 
+# ---- optional lossless JPEG XL compression (default OFF) --------------------
+# EXR_ENABLE_JXL_DECODE=1 and EXR_ENABLE_JXL_ENCODE=1 build the plain-C codec
+# in deps/nanojpxl; EXR_JXL_ENCODER=libjxl writes with the system libjxl
+# instead. Without the flags EXR_COMPRESSION_JXL reports "unsupported".
+EXR_ENABLE_JXL_DECODE ?= 0
+EXR_ENABLE_JXL_ENCODE ?= 0
+EXR_JXL_ENCODER ?= nanojpxl
+NANOJPXL_PARTS = bits entropy modular decode encode
+NANOJPXL_SRC = $(NANOJPXL_PARTS:%=deps/nanojpxl/src/nanojpxl_%.c)
+NANOJPXL_HDR = deps/nanojpxl/nanojpxl.h deps/nanojpxl/src/nanojpxl_internal.h
+ifneq (,$(filter 1,$(EXR_ENABLE_JXL_DECODE) $(EXR_ENABLE_JXL_ENCODE)))
+  V3_INC      += -Ideps/nanojpxl
+  LD_OBJ      += $(NANOJPXL_PARTS:%=build/nanojpxl_%.o)
+  LD_TEST_OBJ += $(NANOJPXL_PARTS:%=build/test-nanojpxl_%.o)
+endif
+ifeq ($(EXR_ENABLE_JXL_DECODE),1)
+  V3_DEFS     += -DEXR_ENABLE_JXL_DECODE
+endif
+ifeq ($(EXR_ENABLE_JXL_ENCODE),1)
+  V3_DEFS     += -DEXR_ENABLE_JXL_ENCODE
+  ifeq ($(EXR_JXL_ENCODER),libjxl)
+    V3_DEFS     += -DEXR_JXL_ENCODE_LIBJXL
+    THREAD_LIBS += -ljxl            # appended here: every link line has it
+  else ifneq ($(EXR_JXL_ENCODER),nanojpxl)
+    $(error EXR_JXL_ENCODER must be nanojpxl or libjxl)
+  endif
+endif
+
 # ---- optional CUDA GPU backend (default OFF; runtime dlopen via cuew) -------
 # Build any target with CUDA=1 to compile the GPU backend (src/exr_gpu_cuda.c +
 # third_party/cuew). The CUDA driver and NVRTC are resolved at runtime via cuew
@@ -237,6 +265,20 @@ $(V3_OBJ) $(V3_TEST_OBJ): src/exr_jph_plan.h
 build/tinyexr_zstd.o: $(ZSTD_SRC) deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_INC) -O2 -g -w -c $< -o $@
 
+# nanojpxl, the JPEG XL codec.
+build/nanojpxl_%.o: deps/nanojpxl/src/nanojpxl_%.c $(NANOJPXL_HDR) | build
+	$(CC) $(V3_CSTD) $(V3_WARN) -Ideps/nanojpxl -O2 -g -c $< -o $@
+
+build/test-nanojpxl_%.o: deps/nanojpxl/src/nanojpxl_%.c $(NANOJPXL_HDR) build/.v3-test-flags | build
+	$(CC) $(V3_CSTD) $(V3_WARN) -Ideps/nanojpxl -O1 -g $(SAN) -c $< -o $@
+
+# The only object whose code depends on the JPEG XL flags.
+build/exr_jxl_api.o: build/.jxl-flags
+build/.jxl-flags: FORCE | build
+	@echo '$(EXR_ENABLE_JXL_DECODE) $(EXR_ENABLE_JXL_ENCODE) $(EXR_JXL_ENCODER)' > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp
+
 # Vendored libdeflate (third-party: warnings off). Release + sanitized variants.
 build/libdeflate/%.o: deps/libdeflate/%.c | build
 	@mkdir -p $(dir $@)
@@ -321,10 +363,10 @@ SAFE_C_FILES_JPH   := $(wildcard src/exr_jph*.c)
 SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
     src/exr_libdeflate.c src/exr_simd_neon.c src/exr_util_simd_neon.c \
     src/exr_thread.c src/exr_tonemap.c src/exr_half.c \
-    src/exr_rle.c src/exr_zip.c src/exr_zstd.c src/exr_pxr24.c src/exr_source.c \
+    src/exr_rle.c src/exr_zip.c src/exr_zstd.c src/exr_zstd_exr.c src/exr_jxl.c src/exr_pxr24.c src/exr_source.c \
     src/exr_attr.c src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c \
     src/exr_gpu_cuda.c src/exr_vk_vulkan.c src/exr_util_simd_x86.c \
-    src/exr_resize.c src/exr_spectral.c src/exr_fpnge.c src/exr_convert.c \
+    src/exr_resize.c src/exr_spectral.c src/exr_spectral_fourier.c src/exr_fpnge.c src/exr_convert.c \
     src/exr_cpu.c src/exr_mip.c src/exr_color.c src/exr_simd_x86.c src/exr_core.c \
     src/exr_source_part.c src/exr_deep.c src/exr_deflate.c src/exr_reader.c src/exr_writer.c \
     $(SAFE_C_FILES_JPH)
@@ -552,6 +594,41 @@ tile-geometry-diff:
 	cd lean && $(LAKE) build tilegeomcheck
 	./lean/.lake/build/bin/tilegeomcheck build/lean-gen/tile_geom_vectors.txt
 	@echo "tile-geometry-diff: OK"
+
+SPECTRAL_DIFF_FILES = $(sort $(wildcard data/colorchecker_spectral/[0-9]*.exr)) \
+  data/colorchecker_spectral/colorchecker_320x224.exr
+
+# Spectral-EXR layout (afichet/spectral-exr): C reader/writer vs lean/Exr/Spectral.lean.
+.PHONY: spectral-diff
+spectral-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/spectral_vectors.c \
+	  build/libtinyexr3.a -lm -pthread -o build/spectral_vectors
+	./build/spectral_vectors build/lean-gen $(SPECTRAL_DIFF_FILES) \
+	  > build/lean-gen/spectral_vectors.txt
+	cd lean && $(LAKE) build spectralcheck
+	./lean/.lake/build/bin/spectralcheck build/lean-gen/spectral_vectors.txt
+	@echo "spectral-diff: OK"
+
+# JPEG XL lossless measurement (sandbox; needs system libjxl).
+.PHONY: jxl-bench
+build/jxl_bench: sandbox/jxl/jxl_bench.c lib | build
+ifneq ($(JXLDEC_DIR),)
+	$(CC) -std=c11 -O2 -g -c $(JXLDEC_DIR)/jxl.c -o build/jxldec.o
+endif
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -Iinclude -O2 -g \
+	  $(if $(JXLDEC_DIR),-DBENCH_JXLDEC -isystem $(JXLDEC_DIR)) sandbox/jxl/jxl_bench.c \
+	  build/libtinyexr3.a $(if $(JXLDEC_DIR),build/jxldec.o) -ljxl \
+	  $(THREAD_LIBS) -lm -o $@
+
+# Sandbox experiment: lossless JPEG (tinydng LJ92) for spectral data.
+.PHONY: spectral-lj92-bench
+spectral-lj92-bench: lib
+	$(CC) $(V3_CSTD) -O2 -Wall -Wextra -Werror -Iinclude -Isandbox/spectral_lj92 \
+	  sandbox/spectral_lj92/lj92_spectral_bench.c sandbox/spectral_lj92/tiny_dng_ljpeg92_v2.c \
+	  build/libtinyexr3.a -lm -pthread -o build/lj92_spectral_bench
+	./build/lj92_spectral_bench
+	./build/lj92_spectral_bench data/colorchecker_spectral/colorchecker_320x224.exr
 
 .PHONY: image-budget-diff
 image-budget-diff: lib
@@ -1916,6 +1993,17 @@ fuzz: test/fuzzer/fuzz_v3.c | build
 	  test/fuzzer/fuzz_v3.c $(V3_SRC) $(ZSTD_SRC) -lm -o build/fuzz_v3
 	@echo "built build/fuzz_v3 - e.g. ./build/fuzz_v3 -dict=test/fuzzer/exr.dict -max_total_time=60 build/fuzz-corpus-v3 test/unit/regression"
 
+# JPEG XL chunk decoder. Seeds: width-1, height-1, then a .jxl stream.
+.PHONY: fuzz-jxl
+fuzz-jxl: test/fuzzer/fuzz_jxl.c | build
+	clang $(V3_CSTD) -DEXR_ENABLE_JXL_DECODE $(V3_INC) -Ideps/nanojpxl -O1 -g -w \
+	  -fsanitize=fuzzer,address,undefined test/fuzzer/fuzz_jxl.c $(V3_SRC) \
+	  $(ZSTD_SRC) deps/libdeflate/lib/adler32.c deps/libdeflate/lib/deflate_compress.c \
+	  deps/libdeflate/lib/deflate_decompress.c deps/libdeflate/lib/zlib_compress.c \
+	  deps/libdeflate/lib/zlib_decompress.c deps/libdeflate/lib/utils.c \
+	  deps/libdeflate/lib/x86/cpu_features.c deps/libdeflate/lib/arm/cpu_features.c \
+	  $(NANOJPXL_SRC) -lm -o build/fuzz_jxl
+
 # Same fuzzer with the thread pool enabled (4 workers) so the parallel
 # scanline/tile/source-batch decode paths are fuzzed too.
 fuzz-threads: test/fuzzer/fuzz_v3.c | build
@@ -1963,7 +2051,7 @@ regen-jph-corpus: lib
 fuzz-corpus: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_INC) -O1 -g $(SAN) -DEXR_FUZZ_STANDALONE \
-	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) -lm \
+	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
 	  -o build/fuzz_replay
 	@for f in data/asakusa.exr data/deepscanline.exr; do \
 	  test -f "$$f" || { echo "FATAL: missing corpus entry $$f"; exit 1; }; \
@@ -1976,7 +2064,7 @@ fuzz-corpus: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer
 fuzz-corpus-asan: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_INC) -O1 -g $(SAN) -DEXR_FUZZ_STANDALONE \
-	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) -lm \
+	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
 	  -o build/fuzz_replay
 	@for f in data/asakusa.exr data/deepscanline.exr; do \
 	  test -f "$$f" || { echo "FATAL: missing corpus entry $$f"; exit 1; }; \
@@ -1997,8 +2085,12 @@ parse-test: lib $(PARSE_HARNESS)
 # ---- native example (uses the optional stdio layer) -----------------------
 examples-c: lib
 	$(CC) $(V3_CSTD) -Wall -Wextra -Iinclude -O2 \
-	  examples/exrinfo/exrinfo.c build/libtinyexr3.a -o build/exrinfo
+	  examples/exrinfo/exrinfo.c build/libtinyexr3.a $(THREAD_LIBS) -o build/exrinfo
 	@echo "built build/exrinfo - e.g. ./build/exrinfo data/asakusa.exr"
+	$(CC) $(V3_CSTD) -Wall -Wextra -Iinclude -O2 \
+	  examples/spectral_compress/spectral_compress.c build/libtinyexr3.a $(THREAD_LIBS) -lm -pthread \
+	  -o build/spectral_compress
+	@echo "built build/spectral_compress - spectral EXR <-> Fourier/HTJ2K"
 
 # ---- Emscripten WASM build of the v3 C API --------------------------------
 # Pure-C exports, no filesystem. Produces an ES6 module + wasm. Needs emcc on

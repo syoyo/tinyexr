@@ -185,6 +185,7 @@ static const char *comp_name(exr_compression c) {
         return "htj2k256";
     case EXR_COMPRESSION_HTJ2K32:
         return "htj2k32";
+    case EXR_COMPRESSION_ZSTD_LEGACY:
     case EXR_COMPRESSION_ZSTD:
         return "zstd";
     }

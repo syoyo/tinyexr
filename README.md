@@ -12,7 +12,9 @@ contribution of US$5,000 or more are eligible to submit pull requests.
   passing, and libc-free string helpers in the freestanding cores.
 - **v3.4.0** — [Lean formalization and validation](lean/VERIFICATION.md).
 
-![Example](https://github.com/syoyo/tinyexr/blob/release/data/asakusa.png?raw=true)
+| ![Example](https://github.com/syoyo/tinyexr/blob/release/data/asakusa.png?raw=true) | [![Multispectral EXR: ColorChecker](data/colorchecker_spectral/colorchecker_320x224.png)](data/colorchecker_spectral/) |
+|:---:|:---:|
+| Example | [Multispectral EXR](data/colorchecker_spectral/) (ColorChecker, 380–780 nm) |
 
 ### 🚀 Live demos — all run entirely in your browser
 
@@ -58,6 +60,8 @@ Highlights:
 |---|---|
 | **Language** | Pure C11 core (no C++ in the library); the public header is C++-safe |
 | **Codecs** (read + write) | NONE · RLE · ZIP · ZIPS · PIZ · PXR24 · B44/B44A · ZSTD · HTJ2K — DWAA/DWAB intentionally unsupported |
+| **ZSTD** | OpenEXR 3.5 layout (compression 13). Files from TinyEXR 3.5.0 and earlier (compression 12) are still read, and are rewritten as 13 |
+| **JPEG XL** (optional, TinyEXR extension) | Lossless, compression 128, 256 scanlines/block; **OpenEXR cannot read these files**. `EXR_ENABLE_JXL_DECODE=1` and `EXR_ENABLE_JXL_ENCODE=1` build the small C codec in [`deps/nanojpxl`](deps/nanojpxl/README.md); `EXR_JXL_ENCODER=libjxl` writes with libjxl instead. On 12 natural images its files were 13% smaller than ZIP and decoded about 7× slower (libjxl-written files: 17% smaller, about 22× slower to decode) |
 | **Image kinds** | Scanline + tiled (ONE_LEVEL / MIPMAP / RIPMAP), multipart, deep |
 | **Streaming** | Block-at-a-time I/O for bounded working memory (see below) |
 | **Custom attributes** | Read **and** write arbitrary header attributes; round-trip through save |

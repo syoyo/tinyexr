@@ -68,7 +68,9 @@ inductive Compression where
   | dwab     --  9 (TinyEXR v3: unsupported, container modelled only)
   | htj2k256 -- 10
   | htj2k32  -- 11
-  | zstd     -- 12
+  | zstdLegacy -- 12 (TinyEXR 3.5.0 and earlier; OpenEXR: LJ2K, not modelled)
+  | zstd     -- 13
+  | jxl      -- 128 (TinyEXR extension: lossless JPEG XL)
   deriving DecidableEq, Repr, Inhabited
 
 namespace Compression
@@ -87,7 +89,9 @@ def ofBits (u : UInt8) : Option Compression :=
   | 9  => some .dwab
   | 10 => some .htj2k256
   | 11 => some .htj2k32
-  | 12 => some .zstd
+  | 12 => some .zstdLegacy
+  | 13 => some .zstd
+  | 128 => some .jxl
   | _  => none
 
 def toBits (c : Compression) : UInt8 :=
@@ -104,7 +108,9 @@ def toBits (c : Compression) : UInt8 :=
   | .dwab     => 9
   | .htj2k256 => 10
   | .htj2k32  => 11
-  | .zstd     => 12
+  | .zstdLegacy => 12
+  | .zstd     => 13
+  | .jxl      => 128
 
 theorem ofBits_toBits (c : Compression) : ofBits c.toBits = some c := by
   cases c <;> rfl
@@ -127,7 +133,9 @@ def linesPerBlock (c : Compression) : Nat :=
   | .dwab     => 256
   | .htj2k256 => 256
   | .htj2k32  => 32
-  | .zstd     => 32
+  | .zstdLegacy => 32
+  | .zstd     => 1
+  | .jxl      => 256
 
 theorem linesPerBlock_mem (c : Compression) :
     linesPerBlock c ∈ [1, 16, 32, 256] := by

@@ -50,6 +50,10 @@ lean_exe tocioboundscheck where
 lean_exe tirstreamcheck where
   root := `TirStreamCheck
 
+/-- Spectral-EXR layout differential checker (C vs Lean). -/
+lean_exe spectralcheck where
+  root := `SpectralCheck
+
 /-- Tile-geometry ceil-div differential checker (C vs Lean). -/
 lean_exe tilegeomcheck where
   root := `TileGeomCheck

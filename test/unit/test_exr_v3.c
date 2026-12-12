@@ -1017,6 +1017,165 @@ static void zstd_corruption_rejects(const char *path) {
     exr_image_free(&src);
 }
 
+/* TinyEXR 3.5.0 wrote zstd as compression 12 with its own layout; 13 is the
+ * OpenEXR layout. Both fixtures hold the same pixels. */
+static void zstd_layout_tests(void) {
+    const char *legacy = "test/unit/regression/zstd_legacy_id12.exr";
+    const char *openexr = "test/unit/regression/zstd_openexr.exr";
+    exr_image a, b, c;
+    void *buf = NULL;
+    size_t sz = 0, payload = 0, i;
+    unsigned payload_size = 0;
+    int ch, same = 1;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    memset(&c, 0, sizeof(c));
+    if (!EXR_OK(exr_load_from_file(legacy, NULL, &a)) ||
+        !EXR_OK(exr_load_from_file(openexr, NULL, &b))) {
+        g_fail++;
+        printf("  FAIL: zstd layout fixtures do not load\n");
+        exr_image_free(&a);
+        return;
+    }
+    CHECK(a.parts[0].header.compression == EXR_COMPRESSION_ZSTD_LEGACY,
+          "legacy zstd fixture is compression 12");
+    CHECK(b.parts[0].header.compression == EXR_COMPRESSION_ZSTD,
+          "OpenEXR zstd fixture is compression 13");
+    for (ch = 0; ch < a.parts[0].header.num_channels; ++ch) {
+        size_t n = (size_t)a.parts[0].width * (size_t)a.parts[0].height *
+                   (a.parts[0].header.channels[ch].pixel_type == EXR_PIXEL_HALF
+                        ? 2u : 4u);
+        same &= memcmp(a.parts[0].images[ch], b.parts[0].images[ch], n) == 0;
+    }
+    CHECK(same, "legacy and OpenEXR zstd decode to the same pixels");
+
+    /* A legacy part is rewritten as 13. */
+    CHECK(EXR_OK(exr_save_to_memory(&buf, &sz, NULL, &a,
+                                    EXR_COMPRESSION_ZSTD_LEGACY)) &&
+              EXR_OK(exr_load_from_memory(buf, sz, NULL, &c)) &&
+              c.parts[0].header.compression == EXR_COMPRESSION_ZSTD,
+          "legacy zstd is rewritten in the OpenEXR layout");
+    exr_image_free(&c);
+
+    /* Damaged chunk headers and truncated frames are rejected. */
+    if (buf && first_scanline_payload(buf, sz, &payload, &payload_size) &&
+        payload_size > 32) {
+        static const size_t at[] = {0, 8, 12, 16, 25};
+        for (i = 0; i < sizeof(at) / sizeof(at[0]); ++i) {
+            unsigned char *q = (unsigned char *)buf + payload + at[i];
+            memset(&c, 0, sizeof(c));
+            *q ^= 0x5au;
+            CHECK(!EXR_OK(exr_load_from_memory(buf, sz, NULL, &c)),
+                  "damaged zstd chunk rejected");
+            exr_image_free(&c);
+            *q ^= 0x5au;
+        }
+    } else {
+        g_fail++;
+        printf("  FAIL: no compressed zstd chunk to damage\n");
+    }
+    printf("  ok: zstd layouts\n");
+    free(buf);
+    exr_image_free(&a);
+    exr_image_free(&b);
+}
+
+/* EXR_COMPRESSION_JXL: needs EXR_ENABLE_JXL_DECODE to read and
+ * EXR_ENABLE_JXL_ENCODE to write. */
+static void jxl_tests(void) {
+    const char *fixture = "test/unit/regression/jxl_mixed.exr";
+    exr_image src, back;
+    void *buf = NULL;
+    size_t sz = 0;
+    exr_result rc;
+    memset(&src, 0, sizeof(src));
+    memset(&back, 0, sizeof(back));
+
+    /* The fixture holds the same HALF/FLOAT/UINT pixels as the zstd one. */
+    rc = exr_load_from_file(fixture, NULL, &back);
+#ifdef EXR_ENABLE_JXL_DECODE
+    CHECK(EXR_OK(rc) &&
+              back.parts[0].header.compression == EXR_COMPRESSION_JXL &&
+              EXR_OK(exr_load_from_file("test/unit/regression/zstd_openexr.exr",
+                                        NULL, &src)) &&
+              images_equal(&src, &back),
+          "JXL fixture decodes bit-exactly");
+    exr_image_free(&back);
+#else
+    CHECK(rc == EXR_ERROR_UNSUPPORTED, "JXL read without decoder");
+    CHECK(EXR_OK(exr_load_from_file("test/unit/regression/zstd_openexr.exr",
+                                    NULL, &src)),
+          "load JXL test source");
+#endif
+
+#ifdef EXR_ENABLE_JXL_ENCODE
+    rc = exr_save_to_memory(&buf, &sz, NULL, &src, EXR_COMPRESSION_JXL);
+    CHECK(EXR_OK(rc), "JXL save");
+#else
+    rc = exr_save_to_memory(&buf, &sz, NULL, &src, EXR_COMPRESSION_JXL);
+    CHECK(rc == EXR_ERROR_UNSUPPORTED, "JXL write without encoder");
+#endif
+#if defined(EXR_ENABLE_JXL_ENCODE) && defined(EXR_ENABLE_JXL_DECODE)
+    {
+        size_t payload = 0, i;
+        unsigned payload_size = 0;
+        roundtrip("test/unit/regression/flaga.exr", EXR_COMPRESSION_JXL,
+                  "JXL-8ch");
+        roundtrip("data/asakusa.exr", EXR_COMPRESSION_JXL, "JXL");
+        tiled_roundtrip("data/asakusa.exr", EXR_COMPRESSION_JXL, "JXL");
+        /* Incompressible 256-wide data (random floats, 64 stacked rows):
+         * libjxl's effort 1 wrote past its buffer on this. */
+        {
+            static float px[256 * 32];
+            const float wavelength = 550.0f;
+            exr_image noise, got;
+            void *nbuf = NULL;
+            size_t nsz = 0;
+            uint32_t seed = 1;
+            memset(&noise, 0, sizeof(noise));
+            memset(&got, 0, sizeof(got));
+            for (i = 0; i < sizeof(px) / sizeof(px[0]); ++i) {
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                memcpy(&px[i], &seed, sizeof(seed));
+            }
+            CHECK(EXR_OK(exr_spectral_setup_emissive(NULL, 256, 32, 1,
+                                                     &wavelength, px, NULL,
+                                                     &noise)) &&
+                      EXR_OK(exr_save_to_memory(&nbuf, &nsz, NULL, &noise,
+                                                EXR_COMPRESSION_JXL)) &&
+                      EXR_OK(exr_load_from_memory(nbuf, nsz, NULL, &got)) &&
+                      images_equal(&noise, &got),
+                  "JXL noise round trip");
+            free(nbuf);
+            exr_image_free(&noise);
+            exr_image_free(&got);
+        }
+        /* damaged payload header and stream length; truncated file */
+        if (buf && first_scanline_payload(buf, sz, &payload, &payload_size) &&
+            payload_size > 64) {
+            static const size_t at[] = {0, 4, 8, 11, 12};
+            for (i = 0; i < sizeof(at) / sizeof(at[0]); ++i) {
+                unsigned char *q = (unsigned char *)buf + payload + at[i];
+                *q ^= 0x5au;
+                CHECK(!EXR_OK(exr_load_from_memory(buf, sz, NULL, &back)),
+                      "damaged JXL chunk rejected");
+                exr_image_free(&back);
+                *q ^= 0x5au;
+            }
+            CHECK(!EXR_OK(exr_load_from_memory(buf, sz - 16, NULL, &back)),
+                  "truncated JXL file rejected");
+            exr_image_free(&back);
+        } else {
+            g_fail++;
+            printf("  FAIL: no JXL chunk to damage\n");
+        }
+    }
+#endif
+    printf("  ok: JXL\n");
+    free(buf);
+    exr_image_free(&src);
+}
+
 static int test_put_u8(uint8_t **p, uint8_t *end, uint8_t v) {
     if (*p >= end) return 0;
     *(*p)++ = v;
@@ -3807,6 +3966,151 @@ static void spectral_tests(void) {
         CHECK(exr_spectral_channel_wavelength(nm) < 0.0f,
               "overflowing spectral wavelength rejected");
     }
+
+    /* Strict spectral-EXR layout grammar: {S0..S3|T}.digits[,digits]nm<end>. */
+    CHECK(exr_spectral_channel_wavelength("T.400nm") == 400.0f, "integer wavelength");
+    CHECK(exr_spectral_channel_wavelength("T.400,5nm") == 400.5f, "comma fraction");
+    CHECK(exr_spectral_channel_wavelength("T.400.5nm") < 0.0f, "dot separator rejected");
+    CHECK(exr_spectral_channel_wavelength("T.400nmX") < 0.0f, "trailing bytes rejected");
+    CHECK(exr_spectral_channel_wavelength("T.+400nm") < 0.0f, "sign rejected");
+    CHECK(exr_spectral_channel_wavelength("S4.400nm") < 0.0f, "stokes > 3 rejected");
+    CHECK(exr_spectral_channel_wavelength("T.400um") < 0.0f, "non-nm unit rejected");
+}
+
+/* Fourier-coefficient (HTJ2K) spectral compression, after Fichet & Peters,
+ * JCGT 2025: lossless-coefficient round trip, quantised curve, subsampling,
+ * hostile attribute payloads. */
+static double fourier_max_err(const exr_spectral_image *a, const exr_spectral_image *b) {
+    size_t n = (size_t)a->width * a->height * a->num_wavelengths, i;
+    double m = 0.0;
+    for (i = 0; i < n; ++i) {
+        double e = fabs((double)a->stokes[0][i] - (double)b->stokes[0][i]);
+        if (e > m) m = e;
+    }
+    return m;
+}
+
+static int fourier_roundtrip(const exr_spectral_image *src,
+                             const exr_spectral_fourier_params *p, exr_compression comp,
+                             exr_spectral_image *back, void **data, size_t *size) {
+    exr_image img;
+    *data = NULL;
+    *size = 0;
+    if (exr_spectral_fourier_setup(NULL, src, p, &img) != EXR_SUCCESS) return 0;
+    if (exr_save_to_memory(data, size, NULL, &img, comp) != EXR_SUCCESS) {
+        exr_image_free(&img);
+        return 0;
+    }
+    exr_image_free(&img);
+    return exr_spectral_load_from_memory(*data, *size, NULL, back) == EXR_SUCCESS;
+}
+
+static void spectral_fourier_tests(void) {
+    enum { W = 8, H = 6, NW = 23 };
+    float wls[NW], cube[NW * W * H];
+    exr_spectral_image src, back;
+    exr_spectral_fourier_params p;
+    void *data = NULL;
+    size_t size = 0, i;
+    int k, x, y;
+
+    /* Smooth emissive spectra plus a black (c0 = 0) pixel; uneven spacing. */
+    for (k = 0; k < NW; ++k) wls[k] = 380.0f + 17.5f * k + (k % 3) * 1.25f;
+    for (y = 0; y < H; ++y)
+        for (x = 0; x < W; ++x)
+            for (k = 0; k < NW; ++k) {
+                double t = (double)k / (NW - 1);
+                double v = 0.2 + 0.6 * x / W * t + 0.3 * y / H * (1.0 - t) * (1.0 - t) +
+                           0.05 * ((x + k) % 4);
+                cube[(size_t)k * W * H + (size_t)y * W + x] =
+                    (x == 0 && y == 0) ? 0.0f : (float)(v * (1 + y));
+            }
+    memset(&src, 0, sizeof(src));
+    src.width = W;
+    src.height = H;
+    src.type = EXR_SPECTRUM_EMISSIVE;
+    src.num_wavelengths = NW;
+    src.wavelengths = wls;
+    src.stokes[0] = cube;
+    memcpy(src.units, "W.m^-2.sr^-1", 13);
+
+    /* Unquantised FLOAT coefficients: exact up to float rounding. */
+    exr_spectral_fourier_default_params(&p);
+    p.ac_bits = 0;
+    CHECK(fourier_roundtrip(&src, &p, EXR_COMPRESSION_HTJ2K256, &back, &data, &size),
+          "fourier lossless round trip");
+    if (back.stokes[0]) {
+        CHECK(back.type == EXR_SPECTRUM_EMISSIVE && back.num_wavelengths == NW &&
+                  back.width == W && back.height == H,
+              "fourier geometry");
+        CHECK(fourier_max_err(&src, &back) < 1e-4, "fourier lossless max error");
+        CHECK(fabsf(back.wavelengths[7] - wls[7]) == 0.0f, "fourier wavelengths");
+        CHECK(strcmp(back.units, "W.m^-2.sr^-1") == 0, "fourier emissive units");
+        CHECK(back.stokes[0][0] == 0.0f, "fourier black pixel");
+    }
+    exr_spectral_image_free(&back);
+    free(data);
+
+    /* Quantised sigmoid curve, HTJ2K32: bounded error. */
+    p.ac_bits = 12;
+    p.ac_bits_last = 5;
+    CHECK(fourier_roundtrip(&src, &p, EXR_COMPRESSION_HTJ2K32, &back, &data, &size),
+          "fourier quantised round trip");
+    if (back.stokes[0]) CHECK(fourier_max_err(&src, &back) < 0.05, "fourier quantised error");
+    exr_spectral_image_free(&back);
+    free(data);
+
+    /* HALF DC + subsampled AC, ZIP. */
+    p.dc_pixel_type = EXR_PIXEL_HALF;
+    p.ac_subsample = 2;
+    CHECK(fourier_roundtrip(&src, &p, EXR_COMPRESSION_ZIP, &back, &data, &size),
+          "fourier subsampled round trip");
+    if (back.stokes[0]) /* Values reach ~6 and vary per pixel; 2x2 AC subsampling smooths that. */
+        CHECK(fourier_max_err(&src, &back) < 1.0, "fourier subsampled error");
+    exr_spectral_image_free(&back);
+
+    /* Hostile payloads: corrupt the range vector and the bits vector in the
+     * serialised header; loads must fail cleanly or stay finite. */
+    if (data) {
+        static const char *keys[] = {"spectralFourierRange.S0", "spectralFourierACBits",
+                                     "spectralFourierWavelengths"};
+        unsigned char *b = (unsigned char *)data;
+        size_t kk;
+        for (kk = 0; kk < sizeof(keys) / sizeof(keys[0]); ++kk) {
+            size_t kl = strlen(keys[kk]);
+            for (i = 0; i + kl < size; ++i)
+                if (memcmp(b + i, keys[kk], kl + 1) == 0) {
+                    unsigned char *val = b + i + kl + 1 + strlen((char *)b + i + kl + 1) + 1 + 4;
+                    unsigned char saved[8];
+                    exr_result rc;
+                    memcpy(saved, val, 8);
+                    memset(val, 0xff, 8); /* NaN floats */
+                    rc = exr_spectral_load_from_memory(data, size, NULL, &back);
+                    CHECK(rc != EXR_SUCCESS, "fourier hostile attribute rejected");
+                    exr_spectral_image_free(&back);
+                    memcpy(val, saved, 8);
+                    break;
+                }
+        }
+    }
+    free(data);
+
+    /* Invalid parameters / inputs. */
+    {
+        exr_image img;
+        exr_spectral_fourier_default_params(&p);
+        p.ac_bits = 15;
+        CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
+              "fourier ac_bits > 14 rejected");
+        exr_spectral_fourier_default_params(&p);
+        src.num_wavelengths = 1;
+        CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
+              "fourier single band rejected");
+        src.num_wavelengths = NW;
+        wls[3] = wls[2];
+        CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
+              "fourier non-increasing wavelengths rejected");
+    }
 }
 
 /* ============================================================================
@@ -5028,6 +5332,9 @@ int main(void) {
 
     printf("== spectral (JCGT layout) ==\n");
     spectral_tests();
+    spectral_fourier_tests();
+    zstd_layout_tests();
+    jxl_tests();
 
     printf("== util module ==\n");
     util_tests();

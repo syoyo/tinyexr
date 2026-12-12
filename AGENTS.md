@@ -74,6 +74,14 @@ Keep first-party code out of the allowlist.
   `src/exr_string.h`, `toc_str*` in `sandbox/tocio/src/toc_string.h`); do not
   add libc `str*` calls or definitions to core sources.
 
+## deps/nanojpxl (JPEG XL codec)
+
+First-party codec behind `EXR_ENABLE_JXL_DECODE` / `EXR_ENABLE_JXL_ENCODE`.
+Gates: `make -C deps/nanojpxl test test-exr c11-gate freestanding-gate
+lean-check lean-diff`. An encoder change must be mirrored in
+`lean/NanoJpxl/Encode.lean` (`lean-diff` compares bytes; regenerate with
+`lean-vectors`). See its README.
+
 ## lean/ — Lean 4 formalization of the OpenEXR format
 
 `lean/` holds the machine-checked model: the structural encode/decode
@@ -92,6 +100,9 @@ Build / test:
   corpus (`test/v3/lean_diff.py`, `build/lean-gen/*`, `~/work/openexr-images`).
 - `make codec-diff`   — codec differential (`test/v3/codec_diff.c` vs
   `CodecGen.lean` vectors): PXR24, B44/B44A, RLE and ADLER32 bit-exact.
+- `make spectral-diff` — spectral-EXR layout (`Exr/Spectral.lean` vs
+  `test/v3/spectral_vectors.c`): name grammar, writer, classifier, and header
+  conformance of `data/colorchecker_spectral/*.exr` + tinyexr-written files.
 - `make lean-gen`     — regenerate the Lean structural fixtures
   (`build/lean-gen/*.exr`); `make lean-gen-update` commits them;
   `make lean-gen-check` fails if the committed fixtures go stale.
@@ -133,10 +144,11 @@ Two tiers (mirror the `c11-gate` naming):
   seeded `src/exr_math.c src/exr_freestanding.c src/exr_libdeflate.c
   src/exr_simd_neon.c src/exr_util_simd_neon.c src/exr_jph_simd_neon.c
   src/exr_thread.c src/exr_tonemap.c src/exr_half.c src/exr_rle.c src/exr_zip.c
-  src/exr_zstd.c src/exr_pxr24.c src/exr_source.c src/exr_attr.c
+  src/exr_zstd.c src/exr_zstd_exr.c src/exr_jxl.c src/exr_pxr24.c src/exr_source.c src/exr_attr.c
   src/exr_context.c src/exr_stdio.c src/exr_codec.c src/exr_b44.c src/exr_piz.c
   src/exr_gpu_cuda.c src/exr_vk_vulkan.c src/exr_util_simd_x86.c
-  src/exr_resize.c src/exr_spectral.c src/exr_fpnge.c src/exr_convert.c
+  src/exr_resize.c src/exr_spectral.c src/exr_spectral_fourier.c src/exr_fpnge.c
+  src/exr_convert.c
   src/exr_cpu.c src/exr_mip.c src/exr_color.c src/exr_simd_x86.c
   src/exr_core.c src/exr_source_part.c src/exr_deep.c src/exr_deflate.c
   src/exr_reader.c src/exr_writer.c

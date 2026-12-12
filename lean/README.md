@@ -31,6 +31,7 @@ make header-validate-diff # shared reader/writer header validation: C vs Lean (2
 make reader-state-diff # reader error latch / part ownership: C vs Lean (6 vectors)
 make image-budget-diff # flat-plane byte budget: C vs Lean (240 vectors)
 make tile-geometry-diff # 64-bit tile ceil-div (task.md S4): C vs Lean (104 vectors)
+make spectral-diff   # spectral-EXR layout names/attributes: C vs Lean (537 name vectors, 27 files)
 make tocio-model-diff # tocio matrix/LUT/exponential models: C vs Lean (600 vectors)
 make tocio-bounds-diff # tocio values-fit loader guards: C vs Lean (120 vectors)
 make tocio-codegen-semantics-diff # emitted statement AST eval vs C kernels (1080 vectors, incl. exp-linear, log, log-camera, CDL, fixed-function)
@@ -64,6 +65,7 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Tir/Streaming.lean` | Ring occupancy, push eviction guard and pull progress model with proved no-deadlock/occupancy properties. |
 | `Tocio/LoaderBoundsCsp.lean` / `Tocio/YamlFuelExact.lean` | CSP/.cube allocation-guard soundness, cube size bounds, and exact YAML fuel/depth boundary (127 parses, 128 fails). |
 | `Exr/TileGeom.lean` | 64-bit tile ceil-division model with positivity/coverage proofs (task.md S4). |
+| `Exr/Spectral.lean` | Spectral-EXR layout (afichet/spectral-exr, JCGT 2021): channel-name grammar and canonical writer with proved round trip, prefix classifier, header conformance. Boundary: only the `nm` unit, no exponent, SI prefix or `Hz` (the reference regex admits them; no known writer emits them). |
 | `Exr/ImageBudget.lean` | Flat-plane byte-size model and `budgetReject` guard (task.md S2). |
 | `Tocio/CodegenSemantics.lean` | Statement AST for emitted AOT-C code with proved matrix emit/kernel equivalence. |
 | `Tocio/MatrixModel.lean` / `Tocio/LutModel.lean` | Rational-algebra laws: matrix identity/associativity/inverse cancellation and LUT node exactness / interpolation bounds. |
@@ -164,6 +166,7 @@ full Lean model and differential gates. No duplicate resizer model is planned.
 | reader error latch and part ownership | `Exr/ReaderState.lean` | `retry_latched`, `appendPart_capSafe`, `retry_preserves_ownership` | `reader-state-diff` |
 | flat-plane byte budget guard | `Exr/ImageBudget.lean` | `budgetReject_mono` | `image-budget-diff` |
 | 64-bit tile ceil-division | `Exr/TileGeom.lean` | `ceilDivPos_pos`, `ceilDivPos_covers` | `tile-geometry-diff` |
+| spectral-EXR channel names and header layout | `Exr/Spectral.lean` | `parseName_emitName`, `emitName_value` | `spectral-diff` |
 | shared reader/writer header validation | `Exr/HeaderValidate.lean` | `headerValid_numChannels_pos` and field predicates | `header-validate-diff` |
 | tir ring occupancy and pull progress | `Tir/Streaming.lean` | `resident_length_le`, `push_preserves_occupancy`, `pull_no_deadlock`, `pull_progress` | `tir-streaming-diff` |
 | tir measure/fill classification agreement | `Tir/Table.lean` | `measureScan_spec`, window trim/normalisation laws | `tir-diff` |

@@ -68,6 +68,19 @@ __unsafe exr_result exr_zlib_deflate(const exr_allocator *a, const uint8_t *src,
     return exr_deflate_zlib(a, src, n, out);
 }
 
+#ifndef EXR_NO_ZSTD
+__unsafe static exr_zstd_layout codec_zstd_layout(const exr_codec_ctx *ctx) {
+    exr_zstd_layout l = {0};
+    l.channels = ctx->channels;
+    l.num_channels = ctx->num_channels;
+    l.x = ctx->x;
+    l.y = ctx->y;
+    l.width = ctx->width;
+    l.num_lines = ctx->num_lines;
+    return l;
+}
+#endif
+
 /*
  * Decompress one chunk's compressed payload into the canonical uncompressed
  * block layout (per scanline, then per channel: sample data).
@@ -114,6 +127,16 @@ __unsafe exr_result exr_decompress_block(const exr_codec_ctx *ctx,
 #ifdef EXR_NO_ZSTD
         return EXR_ERROR_UNSUPPORTED;
 #else
+    {
+        exr_zstd_layout l = codec_zstd_layout(ctx);
+        return exr_zstd_exr_decompress(ctx->alloc, &l, src, src_size, dst,
+                                       dst_size);
+    }
+#endif
+    case EXR_COMPRESSION_ZSTD_LEGACY:
+#ifdef EXR_NO_ZSTD
+        return EXR_ERROR_UNSUPPORTED;
+#else
         return exr_zstd_decompress(ctx->alloc, src, src_size, dst, dst_size);
 #endif
     case EXR_COMPRESSION_HTJ2K256:
@@ -123,6 +146,8 @@ __unsafe exr_result exr_decompress_block(const exr_codec_ctx *ctx,
 #else
         return exr_jph_decompress(ctx, src, src_size, dst, dst_size);
 #endif
+    case EXR_COMPRESSION_JXL:
+        return exr_jxl_decompress(ctx, src, src_size, dst, dst_size);
     case EXR_COMPRESSION_DWAA:
     case EXR_COMPRESSION_DWAB:
         return EXR_ERROR_UNSUPPORTED;
@@ -152,9 +177,13 @@ __unsafe exr_result exr_compress_block_owned(const exr_codec_ctx *ctx,
     case EXR_COMPRESSION_PXR24:
         return exr_pxr24_compress(ctx, block, n, out);
 #ifndef EXR_NO_ZSTD
-    case EXR_COMPRESSION_ZSTD:
-        return exr_zstd_compress(ctx->alloc, block, n, out);
+    case EXR_COMPRESSION_ZSTD: {
+        exr_zstd_layout l = codec_zstd_layout(ctx);
+        return exr_zstd_exr_compress(ctx->alloc, &l, block, n, out);
+    }
 #endif
+    case EXR_COMPRESSION_JXL:
+        return exr_jxl_compress(ctx, block, n, out);
     case EXR_COMPRESSION_B44:
     case EXR_COMPRESSION_B44A:
         return exr_b44_compress(ctx, block, n, out, ctx->compression == EXR_COMPRESSION_B44A);

@@ -1048,6 +1048,51 @@ exr_result exr_b44_decompress(const exr_codec_ctx *ctx, const uint8_t *src,
                               int optimize_flat);
 exr_result exr_zstd_decompress(const exr_allocator *a, const uint8_t *src,
                                size_t src_size, uint8_t *dst, size_t dst_size);
+/* Compression values a header may hold: OpenEXR's, plus TinyEXR's JPEG XL. */
+static inline int exr_compression_known(int c) {
+    return (c >= (int)EXR_COMPRESSION_NONE && c <= (int)EXR_COMPRESSION_ZSTD) ||
+           c == (int)EXR_COMPRESSION_JXL;
+}
+
+/* JPEG XL chunk layout (exr_jxl.c). */
+exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
+                            const uint8_t *__counted_by(n) block, size_t n,
+                            exr_out_buf *out);
+exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
+                              const uint8_t *__counted_by(src_size) src,
+                              size_t src_size,
+                              uint8_t *__counted_by(dst_size) dst,
+                              size_t dst_size);
+/* Adapters over nanojpxl (or libjxl to encode) in exr_jxl_api.c: one
+ * 16-bit grayscale image. They return EXR_ERROR_UNSUPPORTED when the library
+ * was built without them. */
+int exr_jxl_has_encoder(void);
+exr_result exr_jxl_encode_gray16(const exr_allocator *a, const uint16_t *px,
+                                 uint32_t w, uint32_t h, int effort,
+                                 exr_out_buf *out);
+exr_result exr_jxl_decode_gray16(const exr_allocator *a, const uint8_t *data,
+                                 size_t size, uint16_t *px, uint32_t w,
+                                 uint32_t h);
+
+/* OpenEXR ZSTD chunk layout (exr_zstd_exr.c). `channels` NULL describes a
+ * deep sample-count table. Deep sample data sets `counts` (per pixel, `stride`
+ * between lines) or `cum` (the cumulative count table); both NULL is flat. */
+typedef struct exr_zstd_layout {
+    const exr_channel *__counted_by_or_null(num_channels) channels;
+    int32_t num_channels;
+    int32_t x, y, width, num_lines;
+    const int32_t *__unsafe_indexable counts;
+    size_t first, stride; /* counts[first + line * stride + x] */
+    const uint8_t *__unsafe_indexable cum;
+} exr_zstd_layout;
+exr_result exr_zstd_exr_compress(const exr_allocator *a, const exr_zstd_layout *l,
+                                 const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out);
+exr_result exr_zstd_exr_decompress(const exr_allocator *a,
+                                   const exr_zstd_layout *l,
+                                   const uint8_t *__counted_by(src_size) src,
+                                   size_t src_size,
+                                   uint8_t *__counted_by(dst_size) dst,
+                                   size_t dst_size);
 exr_result exr_jph_decompress(const exr_codec_ctx *ctx, const uint8_t *__counted_by(src_size) src,
                               size_t src_size, uint8_t *__counted_by(dst_size) dst, size_t dst_size);
 
@@ -1265,5 +1310,10 @@ static inline exr_result exr_compress_block(const exr_codec_ctx *ctx, const uint
     *size = out.size;
     return rc;
 }
+
+/* exr_spectral_fourier.c: decode one Fourier-coefficient part into `out`
+ * (allocator already set; caller frees on failure). */
+exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *part,
+                                     uint64_t limit, exr_spectral_image *out);
 
 #endif /* TINYEXR_INTERNAL_H_ */

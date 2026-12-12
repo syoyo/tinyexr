@@ -266,6 +266,11 @@ static int is_reserved_attr_name(const char *name) {
     return 0;
 }
 
+/* Old tinyexr ZSTD parts are rewritten in the OpenEXR layout. */
+static exr_compression w_comp(exr_compression c) {
+    return c == EXR_COMPRESSION_ZSTD_LEGACY ? EXR_COMPRESSION_ZSTD : c;
+}
+
 /* order (or NULL for header order) holds h->num_channels entries; part_name
  * is an EXR_MAX_NAME name field. */
 __unsafe static void write_header(obuf *b, const exr_header *h, const int *order,
@@ -1044,8 +1049,8 @@ __unsafe static exr_result writer_metadata_size(exr_context *ctx,
     for (p = 0; p < np; ++p) {
         uint32_t nc;
         exr_result rc;
-        exr_compression comp = override < 0 ? parts[p].header.compression
-                                           : (exr_compression)override;
+        exr_compression comp = w_comp(override < 0 ? parts[p].header.compression
+                                                  : (exr_compression)override);
         rc = w_chunk_count(&parts[p], comp, &nc);
         if (rc != EXR_SUCCESS) return rc;
         write_header(&count, &parts[p].header, NULL, comp, np > 1, nc, 0,
@@ -1514,8 +1519,7 @@ __unsafe static exr_result serialize(exr_context *context, const exr_allocator *
 
     result->size = 0;
     result->status = EXR_SUCCESS;
-    if (num_parts <= 0 || !parts_in || comp_override < -1 ||
-        comp_override > EXR_COMPRESSION_ZSTD)
+    if (num_parts <= 0 || !parts_in || (comp_override != -1 && !exr_compression_known(comp_override)))
         return EXR_ERROR_INVALID_ARGUMENT;
     parts = WR_SPAN(const exr_part, parts_in, num_parts);
 
@@ -1587,8 +1591,8 @@ __unsafe static exr_result serialize(exr_context *context, const exr_allocator *
     st = WR_ALLOC(wr_part_state, a, num_parts);
     if (!st) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
     for (p = 0; p < num_parts; ++p) {
-        exr_compression comp = comp_override >= 0 ? (exr_compression)comp_override
-                                                  : parts[p].header.compression;
+        exr_compression comp = w_comp(comp_override >= 0
+            ? (exr_compression)comp_override : parts[p].header.compression);
         rc = wr_state_init(a, &parts[p], comp, &st[p]);
         if (!EXR_OK(rc)) goto done;
     }
@@ -1607,8 +1611,8 @@ __unsafe static exr_result serialize(exr_context *context, const exr_allocator *
     /* headers */
     for (p = 0; p < num_parts; ++p) {
         const exr_part *pt = &parts[p];
-        exr_compression comp =
-            comp_override >= 0 ? (exr_compression)comp_override : pt->header.compression;
+        exr_compression comp = w_comp(
+            comp_override >= 0 ? (exr_compression)comp_override : pt->header.compression);
         int32_t max_samples = 0;
         if (pt->is_deep && pt->deep_sample_counts) {
             size_t npix = (size_t)pt->width * pt->height, i;
@@ -1648,8 +1652,8 @@ __unsafe static exr_result serialize(exr_context *context, const exr_allocator *
     for (p = 0; p < num_parts; ++p) {
         const exr_part *pt = &parts[p];
         const exr_header *h = &pt->header;
-        exr_compression comp =
-            comp_override >= 0 ? (exr_compression)comp_override : h->compression;
+        exr_compression comp = w_comp(
+            comp_override >= 0 ? (exr_compression)comp_override : h->compression);
         if (pt->is_deep)
             rc = wr_emit_deep_part(&b, a, comp, pt, p, multipart, &st[p]);
         else if (h->tiled && h->level_mode == EXR_TILE_MIPMAP_LEVELS)
@@ -2169,17 +2173,16 @@ __unsafe exr_result exr_writer_begin_stream(exr_writer *w, const exr_data_sink *
 
     if (!w || !sink || !sink->write || !sink->seek)
         return EXR_ERROR_INVALID_ARGUMENT;
-    if (w->streaming || w->num_parts <= 0 || comp < EXR_COMPRESSION_NONE ||
-        comp > EXR_COMPRESSION_ZSTD)
+    if (w->streaming || w->num_parts <= 0 || !exr_compression_known((int)comp))
         return EXR_ERROR_INVALID_ARGUMENT;
 
     w->snames = writer_preflight(w->context, &w->alloc, w->parts, w->num_parts,
-                                 (int)comp, &rc);
+                                 (int)w_comp(comp), &rc);
     if (rc != EXR_SUCCESS) return rc;
     w->sink = *sink;
     w->pos = 0;
     w->stream_error = EXR_SUCCESS;
-    w->scomp = comp;
+    w->scomp = w_comp(comp);
     w->smultipart = (w->num_parts > 1);
 
     w->st = WR_ALLOC(wr_part_state, &w->alloc, w->num_parts);

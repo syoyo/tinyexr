@@ -196,6 +196,7 @@ import Exr.Deflate
 import Exr.HeaderValidate
 import Exr.ImageBudget
 import Exr.TileGeom
+import Exr.Spectral
 import Exr.TypedEmit
 
 import Exr.Chunk

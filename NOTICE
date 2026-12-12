@@ -54,3 +54,35 @@ that do not understand them. No code is taken; it is a header of macros.
     Part of the LLVM Project, under the Apache License v2.0 with LLVM
     Exceptions. See https://llvm.org/LICENSE.txt for license information.
     SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+--------------------------------------------------------------------------------
+4. spectral-compress (JCGT 2025 supplemental code) - https://jcgt.org/published/0014/01/04/
+--------------------------------------------------------------------------------
+The Fourier-moment transform in src/exr_spectral_fourier.c (wavelength-to-phase
+mapping, piecewise-linear moment integration, signal<->moment basis, DC
+normalisation of AC moments and per-frequency min/max rescaling) is ported
+from lib/common/moments.cpp and lib/common/moments_image.cpp of the reference
+implementation of A. Fichet and C. Peters, "Compression of Spectral Images
+using Spectral JPEG XL", Journal of Computer Graphics Techniques 14(1), 2025.
+
+    Copyright (c) 2022, Alban Fichet. All rights reserved.
+    Licensed under the BSD 3-Clause License.
+
+--------------------------------------------------------------------------------
+5. tinydng lossless JPEG codec (sandbox only) - https://github.com/syoyo/tinydng
+--------------------------------------------------------------------------------
+sandbox/spectral_lj92/tiny_dng_ljpeg92_v2.{c,h} are copied unchanged from
+tinydng for the spectral LJ92 experiment; they are not part of libtinyexr3.
+
+    Copyright (c) 2016-Present Syoyo Fujita and many contributors.
+    Licensed under the MIT License.
+
+--------------------------------------------------------------------------------
+6. jxldec (parts of deps/nanojpxl, optional) - https://github.com/kjk/jxldec
+--------------------------------------------------------------------------------
+The bit reader, entropy decoder and Modular core of deps/nanojpxl are cut from
+jxldec (commit 664a760) and built only with EXR_ENABLE_JXL_DECODE=1 or
+EXR_ENABLE_JXL_ENCODE=1. MIT License, Copyright (c) 2026 Krzysztof Kowalczyk;
+a port of jxl-oxide (MIT OR Apache-2.0) containing tables from libjxl
+(BSD-3-Clause, Copyright (c) the JPEG XL Project Authors). The full license
+texts are in deps/nanojpxl/LICENSE.

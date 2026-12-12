@@ -121,22 +121,57 @@ __unsafe static exr_result dp_zip_compress(const exr_allocator *a,
     return exr_zip_compress(a, src, n, out);
 }
 #ifndef EXR_NO_ZSTD
-__unsafe static exr_result dp_zstd_compress(const exr_allocator *a,
-    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out) {
-    return exr_zstd_compress(a, src, n, out);
-}
 __unsafe static exr_result dp_zstd_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, uint8_t *__counted_by(m) dst, size_t m) {
     return exr_zstd_decompress(a, src, n, dst, m);
 }
+__unsafe static exr_result dp_zstd_exr_compress(const exr_allocator *a,
+    exr_zstd_layout l, const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out) {
+    return exr_zstd_exr_compress(a, &l, src, n, out);
+}
+__unsafe static exr_result dp_zstd_exr_decompress(const exr_allocator *a,
+    exr_zstd_layout l, const uint8_t *__counted_by(n) src, size_t n,
+    uint8_t *__counted_by(m) dst, size_t m) {
+    return exr_zstd_exr_decompress(a, &l, src, n, dst, m);
+}
 #endif
+
+/* Row layouts for the ZSTD chunk format: the sample-count table, or sample
+ * data with counts taken from a per-pixel array or the cumulative table. */
+static exr_zstd_layout dp_layout_table(int width, int lines) {
+    exr_zstd_layout l = {0};
+    l.width = width;
+    l.num_lines = lines;
+    return l;
+}
+__unsafe static exr_zstd_layout dp_layout_counts(const exr_header *h, int width,
+                                                 int lines, const int32_t *counts,
+                                                 size_t first, size_t stride) {
+    exr_zstd_layout l = dp_layout_table(width, lines);
+    l.channels = exr_sc_channels(h, exr_sc_num_channels(h));
+    l.num_channels = h->num_channels;
+    l.counts = counts;
+    l.first = first; /* the rectangle's first pixel */
+    l.stride = stride;
+    return l;
+}
+__unsafe static exr_zstd_layout dp_layout_cum(const exr_header *h, int width,
+                                              int lines, const uint8_t *cum) {
+    exr_zstd_layout l = dp_layout_table(width, lines);
+    l.channels = exr_sc_channels(h, exr_sc_num_channels(h));
+    l.num_channels = h->num_channels;
+    l.cum = cum;
+    return l;
+}
 
 /* Decompress deep payload (offset table or sample data) into dst[unpacked]. */
 static exr_result deep_decompress(const exr_allocator *a, exr_compression comp,
+                                  exr_zstd_layout layout,
                                   const uint8_t *__counted_by(src_size) src,
                                   size_t src_size,
                                   uint8_t *__counted_by(unpacked) dst,
                                   size_t unpacked) {
+    (void)layout; /* unused without zstd */
     if (unpacked == 0) return EXR_SUCCESS;
     if (src_size == unpacked) { /* stored uncompressed */
         memcpy(dst, src, unpacked);
@@ -156,6 +191,12 @@ static exr_result deep_decompress(const exr_allocator *a, exr_compression comp,
 #ifdef EXR_NO_ZSTD
         return EXR_ERROR_UNSUPPORTED;
 #else
+        return dp_zstd_exr_decompress(a, layout, src, src_size, dst, unpacked);
+#endif
+    case EXR_COMPRESSION_ZSTD_LEGACY:
+#ifdef EXR_NO_ZSTD
+        return EXR_ERROR_UNSUPPORTED;
+#else
         return dp_zstd_decompress(a, src, src_size, dst, unpacked);
 #endif
     default:
@@ -170,6 +211,7 @@ static exr_result deep_decompress(const exr_allocator *a, exr_compression comp,
  * Counts for real pixels are packed first; the unused tail is padding. */
 static exr_result deep_decompress_counts(const exr_allocator *a,
                                          const exr_header *h, int tiled,
+                                         int width, int lines,
                                          const uint8_t *__counted_by(src_size) src,
                                          size_t src_size,
                                          uint8_t *__counted_by(unpacked) dst,
@@ -184,7 +226,8 @@ static exr_result deep_decompress_counts(const exr_allocator *a,
             return EXR_SUCCESS;
         }
     }
-    return deep_decompress(a, h->compression, src, src_size, dst, unpacked);
+    return deep_decompress(a, h->compression, dp_layout_table(width, lines), src,
+                           src_size, dst, unpacked);
 }
 
 /* Pass-2 (sample data) decompress + scatter for one deep scanline chunk. Each
@@ -228,13 +271,22 @@ __unsafe static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     psds = dp_rd_u64(hdr + 12);
     usds = dp_rd_u64(hdr + 20);
     if (usds != total * c->sample_size) { rcs[ci] = EXR_ERROR_CORRUPT; return; }
+    /* The chunk's lines, for the row layout (pass 1 validated y). */
+    int width = out->width, lines = exr_lines_per_block(h->compression);
+    int y = dp_rd_i32(hdr) - h->data_window.min_y;
+    if (width <= 0 || y < 0 || y >= out->height) { rcs[ci] = EXR_ERROR_CORRUPT; return; }
+    if (lines > out->height - y) lines = out->height - y;
+    const int32_t *counts = dp_counts(out, (size_t)width * (size_t)out->height);
     uint8_t *_Owned _Nullable sbuf = exr_safec_malloc_u8(a, (size_t)usds ? (size_t)usds : 1);
     if (!sbuf) { rcs[ci] = EXR_ERROR_OUT_OF_MEMORY; return; }
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
     if (rc == EXR_SUCCESS)
-        rc = deep_decompress(a, h->compression, packed, (size_t)psds, sbuf,
-                             (size_t)usds);
+        rc = deep_decompress(a, h->compression,
+                             dp_layout_counts(h, width, lines, counts,
+                                 (size_t)y * (size_t)width,
+                                 (size_t)width),
+                             packed, (size_t)psds, sbuf, (size_t)usds);
     if (rc == EXR_SUCCESS) {
         for (cc = 0; cc < c->nch; ++cc) {
             size_t ps = exr_pixel_size(chs[cc].pixel_type);
@@ -353,7 +405,8 @@ __unsafe exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
         pos = off + hsz;
         const uint8_t *packed = dp_fetch(r, pos, (size_t)pots, &rc);
         if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
-        rc = deep_decompress(a, h->compression, packed, (size_t)pots,
+        rc = deep_decompress(a, h->compression, dp_layout_table(width, nlines),
+                             packed, (size_t)pots,
                              dp_head(otab, otab_cap * sizeof(int32_t), otab_bytes),
                              otab_bytes);
         if (rc != EXR_SUCCESS) goto done;
@@ -500,7 +553,8 @@ exr_result exr_deep_decode_counts(exr_reader *r, exr_int_part *p,
         exr_safec_free(a, otab);
         return rc != EXR_SUCCESS ? rc : EXR_ERROR_IO;
     }
-    rc = deep_decompress_counts(a, h, is_tiled, packed, (size_t)pots, otab, bytes);
+    rc = deep_decompress_counts(a, h, is_tiled, bw, bh, packed, (size_t)pots,
+                                otab, bytes);
     if (rc != EXR_SUCCESS) { exr_safec_free(a, otab); return rc; }
     /* Offset table is cumulative per row (resets each row); for scanline blocks
      * bh == 1 so this is identical to a flat cumulative scan. */
@@ -576,8 +630,8 @@ exr_result exr_deep_decode_samples(exr_reader *r, exr_int_part *p,
     {
         const uint8_t *packed = dp_fetch(r, packed_pos, (size_t)pots, &rc);
         if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
-        rc = deep_decompress_counts(a, h, is_tiled, packed, (size_t)pots, otab,
-                                    otab_bytes);
+        rc = deep_decompress_counts(a, h, is_tiled, bw, bh, packed, (size_t)pots,
+                                    otab, otab_bytes);
         if (rc != EXR_SUCCESS) goto done;
     }
     if (bw > 0) {
@@ -621,7 +675,9 @@ exr_result exr_deep_decode_samples(exr_reader *r, exr_int_part *p,
     {
         const uint8_t *packed = dp_fetch(r, packed_pos + pots, (size_t)psds, &rc);
         if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
-        rc = deep_decompress(a, h->compression, packed, (size_t)psds,
+        rc = deep_decompress(a, h->compression,
+                             dp_layout_cum(h, bw, bh, otab), packed,
+                             (size_t)psds,
                              dp_head(sbuf, (size_t)usds ? (size_t)usds : 1, (size_t)usds),
                              (size_t)usds);
         if (rc != EXR_SUCCESS) goto done;
@@ -668,8 +724,10 @@ done:
 /* ---- deep scanline write -------------------------------------------------- */
 
 static exr_result deep_compress(const exr_allocator *a, exr_compression comp,
+                                exr_zstd_layout layout,
                                 const uint8_t *__counted_by(n) src, size_t n,
                                 exr_out_buf *out) {
+    (void)layout; /* unused without zstd */
     switch (comp) {
     case EXR_COMPRESSION_NONE:
     case EXR_COMPRESSION_HTJ2K32:
@@ -691,7 +749,7 @@ static exr_result deep_compress(const exr_allocator *a, exr_compression comp,
 #ifdef EXR_NO_ZSTD
         return EXR_ERROR_UNSUPPORTED;
 #else
-        return dp_zstd_compress(a, src, n, out);
+        return dp_zstd_exr_compress(a, layout, src, n, out);
 #endif
     default:
         return EXR_ERROR_UNSUPPORTED;
@@ -778,7 +836,7 @@ exr_result exr_deep_encode_block_ob(const exr_allocator *a, exr_compression comp
         }
     }
     *unpacked_off_size = (uint64_t)usamp;
-    rc = deep_compress(a, comp, otab, usamp, off);
+    rc = deep_compress(a, comp, dp_layout_table(width, nlines), otab, usamp, off);
     exr_safec_free(a, otab);
     if (rc != EXR_SUCCESS) return rc;
 
@@ -791,7 +849,11 @@ exr_result exr_deep_encode_block_ob(const exr_allocator *a, exr_compression comp
         deep_gather(a, part, pfx, counts, npix, 0, y0 - ymin, width, nlines, usamp, &rc);
     if (sd) {
         *unpacked_samp_size = usamp;
-        rc = deep_compress(a, comp, sd, usamp, samp);
+        rc = deep_compress(a, comp,
+                           dp_layout_counts(h, width, nlines, counts,
+                               (size_t)(y0 - ymin) * (size_t)width,
+                               (size_t)width),
+                           sd, usamp, samp);
     }
     exr_safec_free(a, sd);
     if (rc != EXR_SUCCESS) exr_safec_free(a, _Take(off->data));
@@ -859,7 +921,12 @@ __unsafe static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
     if (rc == EXR_SUCCESS)
-        rc = deep_decompress(a, h->compression, packed, (size_t)psds,
+        rc = deep_decompress(a, h->compression,
+                             dp_layout_counts(h, tw, th, counts,
+                                 (size_t)(tyi * c->ty) * (size_t)c->width +
+                                     (size_t)(txi * c->tx),
+                                 (size_t)c->width),
+                             packed, (size_t)psds,
                              dp_head(sbuf, (size_t)usds ? (size_t)usds : 1, (size_t)usds),
                              (size_t)usds);
     if (rc == EXR_SUCCESS) {
@@ -977,7 +1044,7 @@ __unsafe exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
             }
             const uint8_t *packed = dp_fetch(r, off + hsz, (size_t)pots, &rc);
             if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
-            rc = deep_decompress_counts(a, h, 1, packed, (size_t)pots,
+            rc = deep_decompress_counts(a, h, 1, tw, th, packed, (size_t)pots,
                                         dp_head(otab, otab_cap * sizeof(int32_t), otab_bytes),
                                         otab_bytes);
             if (rc != EXR_SUCCESS) goto done;
@@ -1113,7 +1180,7 @@ exr_result exr_deep_encode_tile_ob(const exr_allocator *a, exr_compression comp,
         }
     }
     *unpacked_off_size = (uint64_t)usamp;
-    rc = deep_compress(a, comp, otab, usamp, off);
+    rc = deep_compress(a, comp, dp_layout_table(tile_w, tile_h), otab, usamp, off);
     exr_safec_free(a, otab);
     if (rc != EXR_SUCCESS) return rc;
     if (off->size == usamp) {
@@ -1148,7 +1215,11 @@ exr_result exr_deep_encode_tile_ob(const exr_allocator *a, exr_compression comp,
         deep_gather(a, part, pfx, counts, npix, x0, y0, tile_w, tile_h, usamp, &rc);
     if (sd) {
         *unpacked_samp_size = usamp;
-        rc = deep_compress(a, comp, sd, usamp, samp);
+        rc = deep_compress(a, comp,
+                           dp_layout_counts(h, tile_w, tile_h, counts,
+                               (size_t)y0 * (size_t)width + (size_t)x0,
+                               (size_t)width),
+                           sd, usamp, samp);
     }
     exr_safec_free(a, sd);
     if (rc != EXR_SUCCESS) exr_safec_free(a, _Take(off->data));

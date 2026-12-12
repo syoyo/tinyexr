@@ -289,7 +289,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     /* 5. Spectral loader: first spectral part and an input-chosen part.
      * Only inputs naming the spectral layout attribute can take this path,
      * so skip the extra decode for everything else. */
-    if (size > 1 && fuzz_has(data, size, "spectralLayoutVersion")) {
+    if (size > 1 && (fuzz_has(data, size, "spectralLayoutVersion") ||
+                     fuzz_has(data, size, "spectralFourierVersion"))) {
         exr_spectral_image spec;
         if (EXR_OK(exr_spectral_load_from_memory(data, size, &alloc, &spec)))
             exr_spectral_image_free(&spec);

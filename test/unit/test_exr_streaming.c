@@ -990,7 +990,7 @@ static void multipart_spectral(void) {
     CHECK(exr_spectral_sample(&cube, 0, 2, 1, 1) == 12.0f);
     exr_spectral_image_free(&cube);
     CHECK(exr_spectral_load_part_from_memory(data, size, 2, NULL, &cube) == EXR_SUCCESS);
-    CHECK(cube.type == EXR_SPECTRUM_REFLECTIVE && strcmp(cube.units, "test-units") == 0);
+    CHECK(cube.type == EXR_SPECTRUM_REFLECTIVE && cube.units[0] == 0 /* reflective: no units attribute */);
     CHECK(exr_spectral_sample(&cube, 0, 0, 0, 0) == 20.0f);
     exr_spectral_image_free(&cube);
     CHECK(exr_spectral_load_part_from_memory(data, size, 0, NULL, &cube) == EXR_ERROR_UNSUPPORTED);
