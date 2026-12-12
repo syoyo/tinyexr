@@ -1,0 +1,219 @@
+/*
+ * nanozstd - internal shared declarations.
+ *
+ * Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Independent implementation of the Zstandard frame format (RFC 8878).
+ * No libc is required: byte helpers are local loops and all state lives in
+ * caller-provided workspaces.
+ */
+
+#ifndef NANOZSTD_INTERNAL_H_
+#define NANOZSTD_INTERNAL_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nanozstd.h"
+
+#define NZ_MAGIC 0xFD2FB528u
+#define NZ_MAX_BLOCK_SIZE (128u * 1024u)
+
+#define NZ_MAX_LL_LOG 9
+#define NZ_MAX_ML_LOG 9
+#define NZ_MAX_OF_LOG 8
+#define NZ_MAX_FSE_LOG NZ_MAX_LL_LOG
+#define NZ_HUF_MAX_BITS 11
+#define NZ_HUF_TABLE_SIZE (1u << NZ_HUF_MAX_BITS)
+#define NZ_MAX_LL_SYMBOLS 36
+#define NZ_MAX_ML_SYMBOLS 53
+#define NZ_MAX_OF_SYMBOLS 32
+#define NZ_MINMATCH 3
+
+#define NZ_ENC_BLOCK_SIZE 16384u
+#define NZ_ENC_HASH_LOG 12
+#define NZ_ENC_HASH_SIZE (1u << NZ_ENC_HASH_LOG)
+#define NZ_ENC_MAX_SEQS 2048
+
+/* Internal status codes. */
+#define NZ_OK 0
+#define NZ_ERR_CORRUPT (-1)
+#define NZ_ERR_DST_TOO_SMALL (-2)
+#define NZ_ERR_UNSUPPORTED (-3)
+
+/* ---- byte helpers (no libc) ---- */
+
+static inline void nz_copy(uint8_t *dst, const uint8_t *src, size_t n) {
+  size_t i;
+  for (i = 0; i < n; ++i) dst[i] = src[i];
+}
+
+/* memmove semantics. */
+static inline void nz_move(uint8_t *dst, const uint8_t *src, size_t n) {
+  size_t i;
+  if (dst == src || n == 0) return;
+  if (dst < src) {
+    for (i = 0; i < n; ++i) dst[i] = src[i];
+  } else {
+    for (i = n; i-- > 0;) dst[i] = src[i];
+  }
+}
+
+static inline void nz_fill(uint8_t *dst, uint8_t v, size_t n) {
+  size_t i;
+  for (i = 0; i < n; ++i) dst[i] = v;
+}
+
+static inline uint32_t nz_rd32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+}
+
+static inline uint64_t nz_rd64(const uint8_t *p) {
+  return (uint64_t)nz_rd32(p) | ((uint64_t)nz_rd32(p + 4) << 32);
+}
+
+static inline void nz_wr32(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)v;
+  p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16);
+  p[3] = (uint8_t)(v >> 24);
+}
+
+static inline void nz_wr64(uint8_t *p, uint64_t v) {
+  nz_wr32(p, (uint32_t)v);
+  nz_wr32(p + 4, (uint32_t)(v >> 32));
+}
+
+/* Index of the highest set bit; v must be nonzero. */
+static inline unsigned nz_highbit32(uint32_t v) {
+  unsigned r = 0;
+  while (v >>= 1) r++;
+  return r;
+}
+
+/* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` bits,
+ * LSB first.  Bits past the end of the span read as zero. */
+static inline uint64_t nz_bits_get(const uint8_t *src, size_t bitpos,
+                                   unsigned n) {
+  uint64_t v = 0;
+  unsigned k = 0;
+  while (k < n) {
+    size_t bp = bitpos + k;
+    unsigned shift = (unsigned)(bp & 7u);
+    unsigned take = 8u - shift;
+    if (take > n - k) take = n - k;
+    v |= (uint64_t)((src[bp >> 3] >> shift) & (uint8_t)((1u << take) - 1u)) << k;
+    k += take;
+  }
+  return v;
+}
+
+/* ---- reverse bit reader (zstd bitstreams are read from the end) ---- */
+
+typedef struct nz_rbits {
+  const uint8_t *src;
+  size_t remaining; /* bits not yet consumed, counted from the stream start */
+  int overflow;     /* a read needed bits that were not there */
+} nz_rbits;
+
+static inline int nz_rbits_init(nz_rbits *b, const uint8_t *src, size_t size) {
+  uint8_t last;
+  unsigned h = 7;
+  if (size == 0) return NZ_ERR_CORRUPT;
+  last = src[size - 1];
+  if (last == 0) return NZ_ERR_CORRUPT;
+  while (!((last >> h) & 1u)) h--;
+  b->src = src;
+  b->remaining = 8 * (size - 1) + h;
+  b->overflow = 0;
+  return NZ_OK;
+}
+
+/* Peek n bits (n <= 56) without consuming; missing bits read as zero. */
+static inline uint64_t nz_rbits_peek(const nz_rbits *b, unsigned n) {
+  if (n == 0) return 0;
+  if (b->remaining >= n) return nz_bits_get(b->src, b->remaining - n, n);
+  return nz_bits_get(b->src, 0, (unsigned)b->remaining) << (n - b->remaining);
+}
+
+static inline uint64_t nz_rbits_read(nz_rbits *b, unsigned n) {
+  uint64_t v = nz_rbits_peek(b, n);
+  if (n > b->remaining) {
+    b->overflow = 1;
+    b->remaining = 0;
+  } else {
+    b->remaining -= n;
+  }
+  return v;
+}
+
+static inline int nz_rbits_skip(nz_rbits *b, unsigned n) {
+  if (n > b->remaining) {
+    b->overflow = 1;
+    b->remaining = 0;
+    return NZ_ERR_CORRUPT;
+  }
+  b->remaining -= n;
+  return NZ_OK;
+}
+
+/* ---- forward bit reader (FSE table descriptions) ---- */
+
+typedef struct nz_fbits {
+  const uint8_t *src;
+  size_t size; /* bytes */
+  size_t bitpos;
+} nz_fbits;
+
+static inline uint64_t nz_fbits_peek(const nz_fbits *b, unsigned n) {
+  if (b->bitpos >= b->size * 8) return 0;
+  return nz_bits_get(b->src, b->bitpos, n);
+}
+
+static inline void nz_fbits_skip(nz_fbits *b, unsigned n) { b->bitpos += n; }
+
+/* ---- FSE decoding table ---- */
+
+typedef struct nz_fse_entry {
+  uint8_t symbol;
+  uint8_t nb_bits;  /* bits of the state transition */
+  uint16_t new_state; /* baseline added to the read bits */
+} nz_fse_entry;
+
+/* ---- persistent decoder state ---- */
+
+struct nanozstd_dctx_s {
+  nz_fse_entry ll[1u << NZ_MAX_LL_LOG];
+  nz_fse_entry of[1u << NZ_MAX_OF_LOG];
+  nz_fse_entry ml[1u << NZ_MAX_ML_LOG];
+  unsigned ll_log, of_log, ml_log;
+  uint16_t huf[NZ_HUF_TABLE_SIZE]; /* symbol | nb_bits << 8 */
+  unsigned huf_max_bits;
+  int huf_valid;
+  uint32_t rep[3];
+};
+
+/* ---- encoder context ---- */
+
+typedef struct nz_seq {
+  uint32_t litlen;
+  uint32_t matchlen;
+  uint32_t offset_value; /* offset + 3 (never a repeat code) */
+} nz_seq;
+
+struct nanozstd_cctx_s {
+  uint32_t hash[NZ_ENC_HASH_SIZE];
+  nz_seq seqs[NZ_ENC_MAX_SEQS];
+};
+
+/* Shared codec helpers. */
+int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
+                        const int16_t *norm, unsigned max_symbol);
+int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
+                   unsigned *max_symbol, unsigned *table_log,
+                   unsigned max_table_log);
+uint64_t nz_xxh64(const void *src, size_t len, uint64_t seed);
+
+#endif /* NANOZSTD_INTERNAL_H_ */
