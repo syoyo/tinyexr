@@ -40,7 +40,7 @@ Mathlib. Only the Lean core library is used.
 
 - `NzCheck.lean` - the checker run by `make lean-diff`: decodes every vector
   with the Lean model and compares it byte for byte with the expected output
-  (159 vectors, 0 failures).
+  (160 vectors, 0 failures).
 
 ## Boundaries
 

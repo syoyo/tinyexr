@@ -526,6 +526,27 @@ static uint32_t nz_resolve_offset(uint32_t rep[3], unsigned of_code,
   return offset;
 }
 
+/* Room for n more bytes of a block that has produced `done`: a block may not
+ * exceed block_max (the frame is corrupt) nor the destination. Every write is
+ * preceded by this check, so `done` never passes either limit. */
+static int nz_room(size_t n, size_t done, size_t block_max, size_t dst_cap) {
+  if (n > block_max - done) return NZ_ERR_CORRUPT;
+  if (n > dst_cap - done) return NZ_ERR_DST_TOO_SMALL;
+  return NZ_OK;
+}
+
+/* The literals after the last sequence. */
+static int nz_lit_rest(nz_lit_src *ls, uint8_t *dst, size_t *done,
+                       size_t block_max, size_t dst_cap) {
+  size_t rem = ls->size - ls->pos;
+  int rc = nz_room(rem, *done, block_max, dst_cap);
+  if (rc != NZ_OK) return rc;
+  rc = nz_lit_take(ls, dst + *done, rem);
+  if (rc != NZ_OK) return rc;
+  *done += rem;
+  return nz_lit_finish(ls);
+}
+
 static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
                            const uint8_t *src, size_t src_size,
                            size_t block_max, size_t prefix, size_t window,
@@ -681,15 +702,10 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
 
   /* sequences section */
   if (ip >= iend) {
-    {
-      size_t rem = ls.size - ls.pos;
-      rc = nz_lit_take(&ls, op, rem);
-      if (rc != NZ_OK) return rc;
-      op += rem;
-    }
-    if (nz_lit_finish(&ls) != NZ_OK) return NZ_ERR_CORRUPT;
-    if ((size_t)(op - dst) > block_max) return NZ_ERR_CORRUPT;
-    *out_size = (size_t)(op - dst);
+    size_t done = 0;
+    rc = nz_lit_rest(&ls, dst, &done, block_max, dst_cap);
+    if (rc != NZ_OK) return rc;
+    *out_size = done;
     return NZ_OK;
   }
   {
@@ -697,16 +713,11 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
     unsigned modes;
     unsigned b0 = *ip++;
     if (b0 == 0) {
+      size_t done = 0;
       if (ip != iend) return NZ_ERR_CORRUPT;
-      {
-        size_t rem = ls.size - ls.pos;
-        rc = nz_lit_take(&ls, op, rem);
-        if (rc != NZ_OK) return rc;
-        op += rem;
-      }
-      if (nz_lit_finish(&ls) != NZ_OK) return NZ_ERR_CORRUPT;
-      if ((size_t)(op - dst) > block_max) return NZ_ERR_CORRUPT;
-      *out_size = (size_t)(op - dst);
+      rc = nz_lit_rest(&ls, dst, &done, block_max, dst_cap);
+      if (rc != NZ_OK) return rc;
+      *out_size = done;
       return NZ_OK;
     } else if (b0 < 128) {
       nb_seq = b0;
@@ -762,13 +773,16 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
                                      ll_code == 0);
         }
         if (br.overflow) return NZ_ERR_CORRUPT;
+        rc = nz_room(ll, (size_t)(op - dst), block_max, dst_cap);
+        if (rc != NZ_OK) return rc;
         rc = nz_lit_take(&ls, op, ll);
         if (rc != NZ_OK) return rc;
         op += ll;
         if (offset == 0 || offset > prefix + (size_t)(op - dst) ||
             offset > window)
           return NZ_ERR_CORRUPT;
-        if (ml > (size_t)(dst + dst_cap - op)) return NZ_ERR_DST_TOO_SMALL;
+        rc = nz_room(ml, (size_t)(op - dst), block_max, dst_cap);
+        if (rc != NZ_OK) return rc;
         {
           uint32_t k;
           for (k = 0; k < ml; ++k) op[k] = op[(ptrdiff_t)k - (ptrdiff_t)offset];
@@ -786,16 +800,13 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
       }
       if (br.overflow || br.remaining != 0) return NZ_ERR_CORRUPT;
     }
-    {
-      size_t rem = ls.size - ls.pos;
-      rc = nz_lit_take(&ls, op, rem);
-      if (rc != NZ_OK) return rc;
-      op += rem;
-    }
-    if (nz_lit_finish(&ls) != NZ_OK) return NZ_ERR_CORRUPT;
   }
-  if ((size_t)(op - dst) > block_max) return NZ_ERR_CORRUPT;
-  *out_size = (size_t)(op - dst);
+  {
+    size_t done = (size_t)(op - dst);
+    rc = nz_lit_rest(&ls, dst, &done, block_max, dst_cap);
+    if (rc != NZ_OK) return rc;
+    *out_size = done;
+  }
   return NZ_OK;
 }
 
@@ -936,9 +947,10 @@ static int nz_decompress_frame(nanozstd_dctx *ctx, uint8_t *dst,
 }
 
 static void nz_dctx_reset(nanozstd_dctx *ctx) {
-  ctx->ll_log = 0;
-  ctx->of_log = 0;
-  ctx->ml_log = 0;
+  /* no table yet: a block asking to repeat one is rejected */
+  ctx->ll_log = NZ_NO_TABLE;
+  ctx->of_log = NZ_NO_TABLE;
+  ctx->ml_log = NZ_NO_TABLE;
   ctx->huf_valid = 0;
   ctx->huf_max_bits = 0;
   ctx->rep[0] = 1;

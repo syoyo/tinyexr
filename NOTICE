@@ -80,8 +80,8 @@ tinydng for the spectral LJ92 experiment; they are not part of libtinyexr3.
 --------------------------------------------------------------------------------
 6. jxldec (parts of deps/nanojpxl, optional) - https://github.com/kjk/jxldec
 --------------------------------------------------------------------------------
-The bit reader, entropy decoder and Modular core of deps/nanojpxl are cut from
-jxldec (commit 664a760) and built only with EXR_ENABLE_JXL_DECODE=1 or
+The bit reader, entropy decoder, Modular core and lossy (VarDCT) decoder of
+deps/nanojpxl are cut from jxldec (commit 664a760) and built only with EXR_ENABLE_JXL_DECODE=1 or
 EXR_ENABLE_JXL_ENCODE=1. MIT License, Copyright (c) 2026 Krzysztof Kowalczyk;
 a port of jxl-oxide (MIT OR Apache-2.0) containing tables from libjxl
 (BSD-3-Clause, Copyright (c) the JPEG XL Project Authors). The full license

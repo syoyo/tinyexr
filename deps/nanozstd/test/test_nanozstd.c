@@ -59,11 +59,13 @@ static void gen(uint8_t *p, size_t n, int kind) {
         while (run-- && i < n) p[i++] = v;
       }
       break;
-    case 5: /* text-ish */
+    case 5: { /* text-ish */
+      static const char text[] =
+          "the quick brown fox jumps over the lazy dog [0123456789] ";
       for (i = 0; i < n; ++i)
-        p[i] = (uint8_t)("the quick brown fox jumps over the lazy dog "
-                        "[0123456789] "[rng() % 68]);
+        p[i] = (uint8_t)text[rng() % (sizeof(text) - 1)];
       break;
+    }
     case 6: /* 16-bit half-float-like image rows */
       for (i = 0; i + 1 < n; i += 2) {
         uint16_t v = (uint16_t)(0x3c00 + (rng() % 64));
@@ -78,6 +80,10 @@ static void gen(uint8_t *p, size_t n, int kind) {
         else
           p[i] = (uint8_t)(i & 0x3f);
       }
+      break;
+    case 8: /* skewed over all 256 values: FSE-coded Huffman weights */
+      for (i = 0; i < n; ++i)
+        p[i] = (uint8_t)(255 - ((rng() % 256) * (rng() % 256)) / 255);
       break;
     default: /* long-range repeats */
       for (i = 0; i < n; ++i)
@@ -94,7 +100,7 @@ static void test_one(const uint8_t *data, size_t n, int level) {
   size_t ref_size, mine_size, got;
   int kind;
 
-  for (kind = 0; kind < 9; ++kind) {
+  for (kind = 0; kind < 10; ++kind) {
     int before = failures;
     gen((uint8_t *)data, n, kind);
     ref_size = ZSTD_compress(ref, bound, data, n, level);
@@ -131,6 +137,46 @@ static void test_one(const uint8_t *data, size_t n, int level) {
   free(out);
 }
 
+/* A destination smaller than the content, in frames that declare no size: the
+ * decoder must say so and write nothing past it. The buffers are exact, so
+ * that the sanitizer sees a byte too many. */
+static void test_small_destination(void) {
+  static uint8_t data[40000], frame[60000];
+  ZSTD_CCtx *cctx = ZSTD_createCCtx();
+  int kind;
+  size_t cap, k;
+  ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 0);
+  for (kind = 0; kind < 10; ++kind) {
+    size_t n;
+    gen(data, sizeof(data), kind);
+    n = ZSTD_compress2(cctx, frame, sizeof(frame), data, sizeof(data));
+    CHECK(!ZSTD_isError(n), "compress without size kind=%d", kind);
+    for (k = 0; k < 6; ++k) {
+      uint8_t *out;
+      size_t got;
+      cap = k == 5 ? sizeof(data) - 1 : (k * k * k * 100 + 1);
+      out = (uint8_t *)malloc(cap);
+      got = nanozstd_decompress(out, cap, frame, n);
+      CHECK(got == NANOZSTD_ERROR_DST_TOO_SMALL, "kind=%d cap=%zu: %s", kind,
+            cap, nanozstd_is_error(got) ? nanozstd_error_string(got) : "ok");
+      free(out);
+    }
+  }
+  ZSTD_freeCCtx(cctx);
+}
+
+/* Sequence tables in "repeat" mode in the first block: there is none. */
+static void test_repeat_without_table(void) {
+  /* magic, no content size, 1 KB window; a last, compressed block of 4 bytes:
+   * no literals, one sequence, all three modes "repeat", a bitstream byte */
+  static const uint8_t frame[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x25,
+                                  0x00, 0x00, 0x00, 0x01, 0xfc, 0x01};
+  uint8_t out[64];
+  size_t got = nanozstd_decompress(out, sizeof(out), frame, sizeof(frame));
+  CHECK(got == NANOZSTD_ERROR_CORRUPT, "repeat without a table: %s",
+        nanozstd_is_error(got) ? nanozstd_error_string(got) : "accepted");
+}
+
 int main(void) {
   static const size_t sizes[] = {0,    1,     2,     3,      4,      5,
                                  7,    8,     15,    16,     31,     63,
@@ -146,6 +192,8 @@ int main(void) {
     }
   }
   free(data);
+  test_small_destination();
+  test_repeat_without_table();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

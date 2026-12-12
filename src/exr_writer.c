@@ -570,6 +570,24 @@ __unsafe static void wr_cx_init(exr_codec_ctx *cx, const exr_allocator *a,
     cx->y = y;
     cx->width = w;
     cx->num_lines = nl;
+    cx->jxl_mantissa_bits = 0; /* see wr_cx_options */
+    cx->jxl_distance = 0.0f;
+}
+
+/* The codec options a part's header carries. */
+__unsafe static void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
+    int32_t bits = 0;
+    if (cx->compression == EXR_COMPRESSION_JXL &&
+        exr_header_get_int_attribute(h, EXR_ATTR_JXL_MANTISSA_BITS, &bits) ==
+            EXR_SUCCESS)
+        cx->jxl_mantissa_bits = bits;
+    if (cx->compression == EXR_COMPRESSION_JXL) {
+        float distance = 0.0f;
+        if (exr_header_get_float_attribute(h, EXR_ATTR_JXL_DISTANCE,
+                                           &distance) == EXR_SUCCESS &&
+            distance > 0.0f)
+            cx->jxl_distance = distance;
+    }
 }
 
 /* Allocate an n-byte scratch block. */
@@ -793,6 +811,7 @@ __unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
                           nlines, wr_bytes(block, blk_size), blk_size);
     wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
                c->h->num_channels, c->xmin, y0, c->width, nlines);
+    wr_cx_options(&cx, c->h);
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
                      &WR_SPAN(wr_blob, c->payloads, c->n)[ci]);
     exr_free(c->a, block);
@@ -842,6 +861,7 @@ __unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
                       blk_size);
     wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
                c->h->num_channels, abs_x0, abs_y0, tile_w, tile_h);
+    wr_cx_options(&cx, c->h);
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
                      &WR_SPAN(wr_blob, c->payloads, c->n)[idx]);
     exr_free(c->a, block);
@@ -1237,6 +1257,7 @@ __unsafe static exr_result wr_encode_flat(exr_context *context,
                               wr_bytes(block, blk_size), blk_size);
     wr_cx_init(&cx, a, context, comp, st->sorted,
                h->num_channels, x, y, bw, bh);
+    wr_cx_options(&cx, h);
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, pl);
     exr_free(a, block);
     return rc;
@@ -2370,6 +2391,7 @@ __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
                        wr_bytes(block, blk_size), blk_size);
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
                h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+    wr_cx_options(&cx, h);
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, &pl);
     exr_free(a, block);
     if (!EXR_OK(rc)) return rc;
@@ -2423,6 +2445,7 @@ __unsafe exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t
         blk_size > exr_context_max_image_bytes(w->context)) return EXR_ERROR_LIMIT_EXCEEDED;
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
                h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+    wr_cx_options(&cx, h);
     rc = EXR_ERROR_UNSUPPORTED;
 #ifndef EXR_NO_JPH
     if (w->gpu_jph_fn &&
@@ -2506,6 +2529,7 @@ __unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t t
                        blk_size);
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
                h->num_channels, abs_x0, abs_y0, tw, th);
+    wr_cx_options(&cx, h);
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, &pl);
     exr_free(a, block);
     if (!EXR_OK(rc)) return rc;

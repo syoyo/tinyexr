@@ -11,7 +11,8 @@ namespace NanoJpxl
 structure Image where
   width : Nat
   height : Nat
-  pixels : Array Nat  -- row major, 16-bit
+  pixels : Array Nat  -- row major; for floats the bit patterns
+  type : SampleType := .uint16
   deriving Inhabited
 
 def divUp (a b : Nat) : Nat := (a + b - 1) / b
@@ -29,6 +30,7 @@ def decodeImage (maxPixels : Nat) : R Image := do
   let size ← readImageHeader
   require (size.width * size.height ≤ maxPixels) "image too large"
   zeroPadToByte
+  let depth := if size.type == .float32 then 24 else 16
   let groupShift ← readFrameHeader
   let dim := 128 * 2 ^ groupShift
   let groups := divUp size.width dim * divUp size.height dim
@@ -65,7 +67,7 @@ def decodeImage (maxPixels : Nat) : R Image := do
       if tiles.isEmpty then continue
       let (gh, gtree, gchans) ← readStreamSetup global sampleCount tiles
       let decoded ← decodeChannels gtree gh.wp (1 + 3 * lfGroups + 17 + g) gchans
-      let out := invertTransforms gh decoded
+      let out := invertTransforms gh depth decoded
       let mut t := 0
       for i in [split:full.size] do
         let c := full[i]!
@@ -77,10 +79,14 @@ def decodeImage (maxPixels : Nat) : R Image := do
               data := data.set! ((y0 + y) * c.w + x0 + x) tile.data[y * tile.w + x]!
           full := full.set! i { c with data }
           t := t + 1
-  let result := (invertTransforms header full)[0]!
+  let result := (invertTransforms header depth full)[0]!
   require (result.w == size.width && result.h == size.height) "bad channel layout"
-  return { width := size.width, height := size.height,
-           pixels := result.data.map fun v => (min (max v 0) 65535).toNat }
+  let sample (v : Int) : Nat := match size.type with
+    | .uint16 => (min (max v 0) 65535).toNat
+    | .float16 => (v % 65536).toNat
+    | .float32 => (v % 4294967296).toNat
+  return { width := size.width, height := size.height, type := size.type,
+           pixels := result.data.map sample }
 
 /-- Decode a JPEG XL file of the TinyEXR profile. -/
 def decode (file : ByteArray) (maxPixels : Nat := 2 ^ 24) : Except String Image := do

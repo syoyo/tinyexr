@@ -24,17 +24,36 @@ $(BUILD)/%.o: src/%.c $(HEADERS) | $(BUILD)
 $(BUILD)/libnanozstd.a: $(LIB_OBJS)
 	$(AR) rcs $@ $^
 
-$(BUILD)/test_nanozstd: test/test_nanozstd.c $(BUILD)/libnanozstd.a | $(BUILD)
-	$(CC) $(CFLAGS) -I. $< $(BUILD)/libnanozstd.a -lzstd -o $@
+# The tests are built with ASan and UBSan.
+SAN = -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+      -fno-sanitize-recover=all
 
-$(BUILD)/test_exr: test/test_exr.c $(BUILD)/libnanozstd.a | $(BUILD)
-	$(CC) $(CFLAGS) -I. $< $(BUILD)/libnanozstd.a -lzstd -o $@
-
-test: $(BUILD)/test_nanozstd
+test: | $(BUILD)
+	$(CC) $(SAN) -I. -Isrc test/test_nanozstd.c $(LIB_SRCS) -lzstd -o $(BUILD)/test_nanozstd
 	./$(BUILD)/test_nanozstd
 
-test-exr: $(BUILD)/test_exr
+test-exr: | $(BUILD)
+	$(CC) $(SAN) -I. -Isrc test/test_exr.c $(LIB_SRCS) -lzstd -o $(BUILD)/test_exr
 	./$(BUILD)/test_exr
+
+# libFuzzer with ASan and UBSan (needs clang and libzstd).
+CLANG ?= clang
+FUZZ_SECONDS ?= 60
+FUZZ_SAN = -O1 -g -std=c11 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
+
+fuzz: | $(BUILD)
+	$(CC) $(CFLAGS) test/fuzz_seeds.c -lzstd -o $(BUILD)/fuzz_seeds
+	$(CLANG) -O2 -g -w -DHUF_DISABLE_FAST_DECODE=1 -DHUF_FORCE_DECOMPRESS_X1 -fsanitize=address \
+	  -c ../zstd/tinyexr_zstd.c -o $(BUILD)/reference_zstd.o
+	$(CLANG) $(FUZZ_SAN) -I. -Isrc -I../zstd test/fuzz_decode.c $(LIB_SRCS) $(BUILD)/reference_zstd.o -o $(BUILD)/fuzz_decode
+	mkdir -p $(BUILD)/decode-corpus
+	./$(BUILD)/fuzz_seeds $(BUILD)/decode-corpus
+	./$(BUILD)/fuzz_decode -max_total_time=$(FUZZ_SECONDS) -max_len=20000 -artifact_prefix=$(BUILD)/ $(BUILD)/decode-corpus
+
+fuzz-roundtrip: | $(BUILD)
+	$(CLANG) $(FUZZ_SAN) -I. -Isrc test/fuzz_roundtrip.c $(LIB_SRCS) -lzstd -o $(BUILD)/fuzz_roundtrip
+	mkdir -p $(BUILD)/roundtrip-corpus
+	./$(BUILD)/fuzz_roundtrip -max_total_time=$(FUZZ_SECONDS) -max_len=70000 -artifact_prefix=$(BUILD)/ $(BUILD)/roundtrip-corpus
 
 # Strict C11 syntax gate over the library sources.
 c11-gate:
@@ -76,4 +95,4 @@ lean-vectors: $(BUILD)/gen_vectors
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-exr c11-gate freestanding-gate lean-check lean-diff lean-vectors clean
+.PHONY: all test test-exr fuzz fuzz-roundtrip c11-gate freestanding-gate lean-check lean-diff lean-vectors clean

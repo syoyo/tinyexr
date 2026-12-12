@@ -12,9 +12,12 @@ FUZZ_SECONDS ?= 600
 
 BUILD := build
 LIB_SRCS := src/nanojpxl_bits.c src/nanojpxl_entropy.c src/nanojpxl_modular.c \
-            src/nanojpxl_decode.c src/nanojpxl_encode.c src/nanojpxl_exr.c
+            src/nanojpxl_decode.c src/nanojpxl_encode.c src/nanojpxl_exr.c \
+            src/nanojpxl_lossy.c src/nanojpxl_vardct.c src/nanojpxl_dct.c \
+            src/nanojpxl_filter.c
 LIB_OBJS := $(LIB_SRCS:src/%.c=$(BUILD)/%.o)
-HEADERS := nanojpxl.h nanojpxl_exr.h src/nanojpxl_internal.h
+HEADERS := nanojpxl.h nanojpxl_exr.h src/nanojpxl_internal.h \
+           src/nanojpxl_vardct.h src/nanojpxl_math.h
 
 all: $(BUILD)/libnanojpxl.a
 
@@ -35,6 +38,12 @@ test: | $(BUILD)
 test-exr: | $(BUILD)
 	$(CC) $(SAN) -I. -Isrc test/test_exr.c $(LIB_SRCS) -o $(BUILD)/test_exr
 	./$(BUILD)/test_exr
+
+# Lossy (VarDCT) images against libjxl, within a tolerance. LOSSY_FILES adds
+# 16-bit planes named name_WxH.raw, such as `make bench-corpus` writes.
+test-lossy: | $(BUILD)
+	$(CC) $(SAN) -I. -Isrc test/test_lossy.c $(LIB_SRCS) -ljxl -o $(BUILD)/test_lossy
+	./$(BUILD)/test_lossy $(LOSSY_FILES)
 
 # Strict C11 syntax gate over the library sources.
 c11-gate:
@@ -63,13 +72,37 @@ fuzz: | $(BUILD)
 	mkdir -p $(BUILD)/corpus
 	./$(BUILD)/fuzz_decode -max_total_time=$(FUZZ_SECONDS) -max_len=65536 $(BUILD)/corpus
 
+# The fast decoding paths against the generic loop alone, on mutated streams.
+# Put .jxl files into build/diff-corpus to seed it.
+fuzz-lossy: | $(BUILD)
+	$(CLANG) $(SAN) -fsanitize=fuzzer -I. -Isrc test/fuzz_lossy.c $(LIB_SRCS) -o $(BUILD)/fuzz_lossy
+	mkdir -p $(BUILD)/lossy-corpus
+	./$(BUILD)/fuzz_lossy -max_total_time=$(FUZZ_SECONDS) -max_len=65536 $(BUILD)/lossy-corpus
+
+fuzz-diff: | $(BUILD)
+	mkdir -p $(BUILD)/ref $(BUILD)/diff-corpus
+	for f in bits entropy modular decode; do \
+	  $(CLANG) $(SAN) -fsanitize=fuzzer-no-link -DNJ_NO_FAST_PATHS -I. -Isrc \
+	    -c src/nanojpxl_$$f.c -o $(BUILD)/ref/$$f.o || exit 1; done
+	ld -r $(BUILD)/ref/*.o -o $(BUILD)/ref.o
+	objcopy $(foreach t,gray16 float16 float32,\
+	  --redefine-sym nanojpxl_decode_$(t)=ref_decode_$(t) \
+	  --keep-global-symbol=ref_decode_$(t)) $(BUILD)/ref.o
+	$(CLANG) $(SAN) -fsanitize=fuzzer -I. -Isrc test/fuzz_diff.c \
+	  $(LIB_SRCS) $(BUILD)/ref.o -o $(BUILD)/fuzz_diff
+	./$(BUILD)/fuzz_diff -max_total_time=$(FUZZ_SECONDS) -max_len=65536 $(BUILD)/diff-corpus
+
 # Lean 4 model (standalone package, no Mathlib).
 lean-check:
 	cd lean && lake build
 
 # Differential vectors: Lean decoder and encoder model vs libjxl and the C codec.
+# A lossy chunk that TinyEXR wrote, when the parent tree is there.
+LOSSY_FIXTURE := $(wildcard ../../test/unit/regression/jxl_lossy.exr)
+
 lean-diff:
 	cd lean && lake exe njcheck
+	$(if $(LOSSY_FIXTURE),cd lean && lake exe njcheck --chunk ../$(LOSSY_FIXTURE))
 
 $(BUILD)/gen_vectors: test/gen_vectors.c $(BUILD)/libnanojpxl.a | $(BUILD)
 	$(CC) $(CFLAGS) -I. $< $(BUILD)/libnanojpxl.a -ljxl -o $@
@@ -78,7 +111,40 @@ $(BUILD)/gen_vectors: test/gen_vectors.c $(BUILD)/libnanojpxl.a | $(BUILD)
 lean-vectors: $(BUILD)/gen_vectors
 	./$(BUILD)/gen_vectors lean/NanoJpxl/Vectors.lean
 
+# ---- benchmark against libjxl (and jxldec when JXLDEC_DIR points at its dist/)
+BENCH_FLAGS ?= -O2 -g
+BENCH_ARGS ?= -r 5
+JXLDEC_DIR ?=
+OPENEXR_IMAGES ?= $(HOME)/work/openexr-images
+BENCH_EXR = $(wildcard $(addprefix $(OPENEXR_IMAGES)/ScanLines/,$(addsuffix .exr,Desk Blobbies Cannon MtTamWest PrismsLenses StillLife Tree))) \
+  $(wildcard $(addprefix $(OPENEXR_IMAGES)/TestImages/,$(addsuffix .exr,AllHalfValues BrightRingsNanInf GrayRampsHorizontal WideColorGamut))) \
+  ../../data/asakusa.exr
+ROOT_LIB = ../../build/libtinyexr3.a
+
+$(ROOT_LIB):
+	$(MAKE) -C ../.. lib
+
+$(BUILD)/bench-corpus/.stamp: bench/mkcorpus.c $(ROOT_LIB) | $(BUILD)
+	mkdir -p $(BUILD)/bench-corpus
+	$(CC) -O2 -I../../include $< $(ROOT_LIB) -lm -o $(BUILD)/mkcorpus
+	./$(BUILD)/mkcorpus $(BUILD)/bench-corpus $(BENCH_EXR)
+	@touch $@
+
+bench-corpus: $(BUILD)/bench-corpus/.stamp
+
+$(BUILD)/jxldec.o: $(JXLDEC_DIR)/jxl.c | $(BUILD)
+	$(CC) -std=c11 $(BENCH_FLAGS) -w -c $< -o $@
+
+$(BUILD)/bench: bench/bench.c $(LIB_SRCS) $(HEADERS) $(if $(JXLDEC_DIR),$(BUILD)/jxldec.o) FORCE | $(BUILD)
+	$(CC) -std=c11 $(BENCH_FLAGS) -I. -Isrc $(if $(JXLDEC_DIR),-DBENCH_JXLDEC -isystem $(JXLDEC_DIR)) \
+	  bench/bench.c $(LIB_SRCS) $(if $(JXLDEC_DIR),$(BUILD)/jxldec.o -lm) -ljxl -o $@
+
+bench: $(BUILD)/bench $(BUILD)/bench-corpus/.stamp
+	./$(BUILD)/bench $(BENCH_ARGS) $(BUILD)/bench-corpus/*.raw
+
+FORCE:
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-exr c11-gate freestanding-gate fuzz lean-check lean-diff lean-vectors clean
+.PHONY: all test test-exr test-lossy fuzz-lossy c11-gate freestanding-gate fuzz fuzz-diff lean-check lean-diff lean-vectors clean bench bench-corpus FORCE

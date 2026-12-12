@@ -21,35 +21,68 @@ typedef struct {
     uint8_t *out;
     size_t cap;
     uint64_t bits; /* bits written */
+    uint64_t acc;  /* bits not yet stored, fewer than 32 */
+    unsigned nacc;
 } wr;
 
-static void put(wr *w, uint32_t v, unsigned n) {
-    if (!w->out) {
-        w->bits += n;
-        return;
+static void wr_init(wr *w, uint8_t *out, size_t cap) {
+    w->out = out;
+    w->cap = cap;
+    w->bits = 0;
+    w->acc = 0;
+    w->nacc = 0;
+}
+
+/* Store the low four bytes of the accumulator; the caller checks the total
+ * size, so bytes past the capacity are just dropped. */
+static void store32(wr *w) {
+    const size_t at = (size_t)((w->bits - w->nacc) >> 3);
+    if (w->cap >= 4 && at <= w->cap - 4) {
+        const uint32_t v = (uint32_t)w->acc;
+        w->out[at] = (uint8_t)v;
+        w->out[at + 1] = (uint8_t)(v >> 8);
+        w->out[at + 2] = (uint8_t)(v >> 16);
+        w->out[at + 3] = (uint8_t)(v >> 24);
+    } else {
+        unsigned i;
+        for (i = 0; i < 4 && at + i < w->cap; ++i)
+            w->out[at + i] = (uint8_t)(w->acc >> (8 * i));
     }
-    while (n) {
-        const size_t byte = (size_t)(w->bits >> 3);
-        const unsigned bit = (unsigned)(w->bits & 7u);
-        const unsigned take = n < 8u - bit ? n : 8u - bit;
-        if (byte < w->cap) { /* the caller checks the total size */
-            if (bit == 0) w->out[byte] = 0;
-            w->out[byte] |= (uint8_t)((v & ((1u << take) - 1u)) << bit);
-        }
-        v >>= take;
-        n -= take;
-        w->bits += take;
-    }
+    w->acc >>= 32;
+    w->nacc -= 32;
+}
+
+/* n <= 32 bits of v; the bits of v above n must be zero. */
+static NJ_INLINE_HINT void put(wr *w, uint32_t v, unsigned n) {
+    w->bits += n;
+    if (!w->out) return;
+    w->acc |= (uint64_t)v << w->nacc;
+    w->nacc += n;
+    if (w->nacc >= 32) store32(w);
 }
 
 static void pad(wr *w) {
     if (w->bits & 7u) put(w, 0, 8u - (unsigned)(w->bits & 7u));
 }
 
-static unsigned log2_floor(uint32_t v) {
+/* Store what is left; only at a byte boundary. */
+static void flush(wr *w) {
+    while (w->out && w->nacc) {
+        const size_t at = (size_t)((w->bits - w->nacc) >> 3);
+        if (at < w->cap) w->out[at] = (uint8_t)w->acc;
+        w->acc >>= 8;
+        w->nacc -= 8;
+    }
+}
+
+static NJ_INLINE_HINT unsigned log2_floor(uint32_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    return 31u - (unsigned)__builtin_clz(v | 1u);
+#else
     unsigned n = 0;
     while (v >>= 1) ++n;
     return n;
+#endif
 }
 
 /* ---- tokens ---- */
@@ -175,12 +208,8 @@ static void huff_build(huff *h, const uint32_t *count) {
         h->only = i;
         h->used++;
     }
-    code_lengths(count, NSYM, h->len);
+    code_lengths(count, NSYM, h->len); /* all zero for a single symbol */
     canonical(h->len, NSYM, h->code);
-}
-
-static void put_symbol(wr *w, const huff *h, uint32_t s) {
-    if (h->used > 1) put(w, h->code[s], h->len[s]);
 }
 
 static void put_alphabet_size(wr *w, uint32_t n) {
@@ -221,79 +250,106 @@ static void put_prefix_code(wr *w, const huff *h) {
 
 /* ---- residual stream ---- */
 
-/* The sample values that occur, for ranking them. */
+/* The sample values that occur, for ranking them: one bit per value and the
+ * number of values below each group of 16. */
 typedef struct {
-    uint64_t used[1024];
-    uint16_t before[1024]; /* values below each word */
+    uint16_t used[4096];
+    uint16_t before[4096];
     uint32_t colours;
 } palette;
 
-static unsigned ones(uint64_t v) {
-    v -= (v >> 1) & 0x5555555555555555u;
-    v = (v & 0x3333333333333333u) + ((v >> 2) & 0x3333333333333333u);
-    v = (v + (v >> 4)) & 0x0f0f0f0f0f0f0f0fu;
-    return (unsigned)((v * 0x0101010101010101u) >> 56);
+#define ONES2(n) (n), (n) + 1, (n) + 1, (n) + 2
+#define ONES4(n) ONES2(n), ONES2((n) + 1), ONES2((n) + 1), ONES2((n) + 2)
+#define ONES6(n) ONES4(n), ONES4((n) + 1), ONES4((n) + 1), ONES4((n) + 2)
+static const uint8_t ones8[256] = {ONES6(0), ONES6(1), ONES6(1), ONES6(2)};
+
+static NJ_INLINE_HINT uint32_t ones16(uint32_t v) {
+    return (uint32_t)ones8[v & 255u] + ones8[v >> 8];
 }
 
 static void palette_build(palette *p, const uint16_t *src, size_t stride,
                           uint32_t width, uint32_t height) {
     uint32_t x, y, i, n = 0;
-    for (i = 0; i < 1024; ++i) p->used[i] = 0;
+    for (i = 0; i < 4096; ++i) p->used[i] = 0;
     for (y = 0; y < height; ++y)
         for (x = 0; x < width; ++x) {
             const uint16_t v = src[(size_t)y * stride + x];
-            p->used[v >> 6] |= (uint64_t)1 << (v & 63u);
+            p->used[v >> 4] |= (uint16_t)(1u << (v & 15u));
         }
-    for (i = 0; i < 1024; ++i) {
-        p->before[i] = (uint16_t)n;
-        n += ones(p->used[i]);
+    for (i = 0; i < 4096; ++i) {
+        p->before[i] = (uint16_t)n; /* at most 65520 */
+        n += ones16(p->used[i]);
     }
     p->colours = n;
 }
 
 typedef struct {
-    const uint16_t *src;
+    const uint16_t *src; /* 16-bit samples, or NULL */
+    const float *wide;   /* 32-bit float samples, or NULL */
     size_t stride;
     uint32_t w, h;      /* of the tile */
     const palette *pal; /* code ranks instead of values when set */
+    unsigned shift;     /* log2 of the leaf multiplier */
 } tile;
 
-static int32_t sample(const tile *t, uint32_t x, uint32_t y) {
-    const uint16_t v = t->src[(size_t)y * t->stride + x];
+static NJ_INLINE_HINT uint32_t pack_signed(int32_t d) {
+    return ((uint32_t)d << 1) ^ (0u - (uint32_t)(d < 0));
+}
+
+/* The values of one row of a tile: the samples, or their ranks. */
+static const uint16_t *load_row(const tile *t, uint32_t y, uint16_t *buf) {
+    const uint16_t *src = t->src + (size_t)y * t->stride;
     const palette *p = t->pal;
-    if (!p) return v;
-    return (int32_t)(p->before[v >> 6] +
-                     ones(p->used[v >> 6] &
-                          (((uint64_t)1 << (v & 63u)) - 1u)));
+    uint32_t x;
+    if (!p) return src;
+    for (x = 0; x < t->w; ++x) {
+        const uint16_t v = src[x];
+        buf[x] = (uint16_t)(p->before[v >> 4] +
+                            ones16(p->used[v >> 4] &
+                                   ((1u << (v & 15u)) - 1u)));
+    }
+    return buf;
 }
 
-static uint32_t pack_signed(int32_t d) {
-    return d >= 0 ? 2u * (uint32_t)d : 2u * (uint32_t)(-d) - 1u;
-}
-
-static uint32_t residual(const tile *t, uint32_t i) {
-    const uint32_t x = i % t->w, y = i / t->w;
-    int32_t W, N, NW, lo, hi, p;
-    W = x > 0 ? sample(t, x - 1, y) : y > 0 ? sample(t, 0, y - 1) : 0;
-    N = y > 0 ? sample(t, x, y - 1) : W;
-    NW = x > 0 && y > 0 ? sample(t, x - 1, y - 1) : W;
-    lo = N < W ? N : W;
-    hi = N < W ? W : N;
-    p = N + W - NW;
-    p = p < lo ? lo : p > hi ? hi : p;
-    return pack_signed(sample(t, x, y) - p);
+/* Packed gradient residuals of a row; `up` is NULL for the first. */
+static NJ_INLINE_HINT void row_residuals(const uint16_t *cur,
+                                         const uint16_t *up, uint32_t w,
+                                         uint32_t *res) {
+    uint32_t x;
+    if (!up) {
+        res[0] = pack_signed(cur[0]);
+        for (x = 1; x < w; ++x)
+            res[x] = pack_signed((int32_t)cur[x] - cur[x - 1]);
+        return;
+    }
+    res[0] = pack_signed((int32_t)cur[0] - up[0]);
+    for (x = 1; x < w; ++x) {
+        const int32_t W = cur[x - 1], N = up[x], NW = up[x - 1];
+        const int32_t lo = N < W ? N : W, hi = N < W ? W : N;
+        int32_t p = N + W - NW;
+        p = p < lo ? lo : p;
+        p = p > hi ? hi : p;
+        res[x] = pack_signed((int32_t)cur[x] - p);
+    }
 }
 
 /* Count symbols when `count` is given, else emit one literal. */
-static void code_literal(uint32_t v, uint32_t *count, wr *w, const huff *h) {
+static NJ_INLINE_HINT void code_literal(uint32_t v, uint32_t *count, wr *w,
+                                        const huff *h) {
     unsigned nbits;
     uint32_t extra;
     const uint32_t token = literal_token(v, &nbits, &extra);
     if (count) {
         count[token]++;
     } else {
-        put_symbol(w, h, token);
-        put(w, extra, nbits);
+        /* a one-symbol code has length zero */
+        if (h->len[token] + nbits <= 32u) {
+            put(w, h->code[token] | (extra << h->len[token]),
+                h->len[token] + nbits);
+        } else { /* only 32-bit samples get here */
+            put(w, h->code[token], h->len[token]);
+            put(w, extra, nbits);
+        }
     }
 }
 
@@ -303,42 +359,104 @@ static void code_table(const palette *p, uint32_t *count, wr *w,
                        const huff *h) {
     uint32_t v, prev = 0;
     for (v = 0; v < 65536u; ++v) {
-        if (!(p->used[v >> 6] >> (v & 63u) & 1u)) continue;
+        if (!(p->used[v >> 4] >> (v & 15u) & 1u)) continue;
         code_literal(pack_signed((int32_t)(v - prev)), count, w, h);
         prev = v;
     }
 }
 
+/* A finished run of `run` repeats of v: one copy, or literals when short. */
+static void code_run(uint32_t v, uint32_t run, uint32_t *count, wr *w,
+                     const huff *h) {
+    if (run >= MIN_RUN) {
+        unsigned nbits;
+        uint32_t extra;
+        const uint32_t token =
+            LZ_SYMBOL + length_token(run - LZ_MIN, &nbits, &extra);
+        if (count) {
+            count[token]++;
+        } else {
+            put(w, h->code[token] | (extra << h->len[token]),
+                h->len[token] + nbits);
+            /* a copy is followed by its distance, a zero-bit symbol */
+        }
+    } else {
+        while (run--) code_literal(v, count, w, h);
+    }
+}
+
+/* The same for rows of 32-bit patterns, with the decoder's wraparound. */
+static void row_residuals32(const uint32_t *cur, const uint32_t *up,
+                            uint32_t w, uint32_t *res) {
+    uint32_t x;
+    if (!up) {
+        res[0] = pack_signed((int32_t)cur[0]);
+        for (x = 1; x < w; ++x)
+            res[x] = pack_signed((int32_t)(cur[x] - cur[x - 1]));
+        return;
+    }
+    res[0] = pack_signed((int32_t)(cur[0] - up[0]));
+    for (x = 1; x < w; ++x) {
+        const int32_t p = nj_gradient((int32_t)up[x], (int32_t)cur[x - 1],
+                                      (int32_t)up[x - 1]);
+        res[x] = pack_signed((int32_t)(cur[x] - (uint32_t)p));
+    }
+}
+
+/* The packed residuals of a row, one row at a time. */
+typedef struct {
+    union {
+        uint16_t u16[2][GROUP];
+        uint32_t u32[2][GROUP];
+    } buf;
+    const uint16_t *up; /* the previous 16-bit row */
+} rows;
+
+/* Every difference d is a multiple of 1 << shift, and then the packed form of
+ * d / (1 << shift) is the packed form of d shifted down: 2d >> s for d >= 0,
+ * (-2d - 1) >> s for d < 0. */
+static void divide_residuals(uint32_t *res, uint32_t w, unsigned shift) {
+    uint32_t x;
+    for (x = 0; x < w; ++x) res[x] >>= shift;
+}
+
+static void next_residuals(const tile *t, uint32_t y, rows *r, uint32_t *res) {
+    if (t->wide) {
+        uint32_t *cur = r->buf.u32[y & 1u];
+        nj_memcpy(cur, t->wide + (size_t)y * t->stride, (size_t)t->w * 4);
+        row_residuals32(cur, y ? r->buf.u32[(y - 1u) & 1u] : NULL, t->w, res);
+    } else {
+        const uint16_t *cur = load_row(t, y, r->buf.u16[y & 1u]);
+        row_residuals(cur, y ? r->up : NULL, t->w, res);
+        r->up = cur;
+    }
+    if (t->shift) divide_residuals(res, t->w, t->shift);
+}
+
 /* Walk one tile's residuals with run-length copies. */
 static void code_tile(const tile *t, uint32_t *count, wr *w, const huff *h) {
-    const uint32_t n = t->w * t->h;
-    uint32_t i = 0, prev = 0;
-    while (i < n) {
-        const uint32_t v = residual(t, i);
-        uint32_t run = 0;
-        if (i > 0 && v == prev) {
-            run = 1;
-            while (i + run < n && residual(t, i + run) == prev) ++run;
-        }
-        if (run >= MIN_RUN) {
-            unsigned nbits;
-            uint32_t extra;
-            const uint32_t token =
-                LZ_SYMBOL + length_token(run - LZ_MIN, &nbits, &extra);
-            i += run;
-            if (count) {
-                count[token]++;
-            } else {
-                put_symbol(w, h, token);
-                put(w, extra, nbits);
-                /* a copy is followed by its distance, a zero-bit symbol */
+    rows r;
+    uint32_t res[GROUP];
+    uint32_t x, y, run = 0;
+    uint64_t prev = UINT64_MAX; /* any 32-bit value can be a residual */
+    r.up = NULL;
+    for (y = 0; y < t->h; ++y) {
+        next_residuals(t, y, &r, res);
+        for (x = 0; x < t->w; ++x) {
+            const uint32_t v = res[x];
+            if (v == prev) {
+                ++run;
+                continue;
             }
-        } else {
+            if (run) {
+                code_run((uint32_t)prev, run, count, w, h);
+                run = 0;
+            }
             code_literal(v, count, w, h);
             prev = v;
-            ++i;
         }
     }
+    if (run) code_run((uint32_t)prev, run, count, w, h);
 }
 
 /* ---- headers ---- */
@@ -357,7 +475,8 @@ static void put_u32_size(wr *w, uint32_t v) { /* U32 of a SizeHeader */
     }
 }
 
-static void put_headers(wr *w, uint32_t width, uint32_t height) {
+static void put_headers(wr *w, uint32_t width, uint32_t height,
+                        nanojpxl_sample_type type) {
     put(w, 0x0aff, 16);
     put(w, 0, 1); /* div8 */
     put_u32_size(w, height);
@@ -365,9 +484,15 @@ static void put_headers(wr *w, uint32_t width, uint32_t height) {
     put_u32_size(w, width);
     put(w, 0, 1);  /* metadata not default */
     put(w, 0, 1);  /* no extra fields */
-    put(w, 0, 1);  /* integer samples */
-    put(w, 3, 2);  /* bits per sample: 1 + u(6) */
-    put(w, 15, 6);
+    if (type == NANOJPXL_UINT16) {
+        put(w, 0, 1);  /* integer samples */
+        put(w, 3, 2);  /* bits per sample: 1 + u(6) */
+        put(w, 15, 6);
+    } else {
+        put(w, 1, 1);  /* float samples */
+        put(w, type == NANOJPXL_FLOAT16 ? 1u : 0u, 2); /* 16 or 32 bits */
+        put(w, type == NANOJPXL_FLOAT16 ? 4u : 7u, 4); /* exponent bits - 1 */
+    }
     put(w, 0, 1);  /* 32-bit buffers */
     put(w, 0, 2);  /* no extra channels */
     put(w, 0, 1);  /* not XYB */
@@ -434,10 +559,12 @@ static void put_stream_header(wr *w, const palette *pal) {
 }
 
 /* The global section up to the pixels of a single-group image. */
-static void put_global(wr *w, const palette *pal, const huff *h) {
-    put(w, 1, 1); /* default LF dequantisation */
-    put(w, 1, 1); /* global tree */
-    /* code for the tree: one cluster, symbols 0 and 5 */
+/* The tree and its code: one leaf with the gradient predictor, offset 0 and
+ * multiplier 1 << shift. */
+static void put_tree(wr *w, unsigned shift) {
+    const unsigned top = shift > 5 ? shift : 5;
+    const unsigned width = log2_floor(top) + 1; /* bits per listed symbol */
+    const int extra = shift != 0 && shift != 5; /* a third symbol */
     put(w, 0, 1);  /* no LZ77 */
     put(w, 1, 1);  /* simple context map */
     put(w, 0, 2);  /* all cluster 0 */
@@ -445,15 +572,33 @@ static void put_global(wr *w, const palette *pal, const huff *h) {
     put(w, 4, 4);  /* split exponent */
     put(w, 0, 3);  /* msb */
     put(w, 0, 3);  /* lsb */
-    put_alphabet_size(w, 6);
+    put_alphabet_size(w, top + 1);
     put(w, 1, 2);  /* simple code */
-    put(w, 1, 2);  /* two symbols */
-    put(w, 0, 3);
-    put(w, 5, 3);
-    /* leaf: property 0, predictor 5, offset 0, multiplier 1 */
+    put(w, extra ? 2u : 1u, 2); /* number of symbols - 1 */
+    put(w, 0, width);
+    put(w, 5, width);
+    if (extra) put(w, shift, width);
+    /* property 0 (a leaf), then predictor 5, offset 0, log2 multiplier and
+     * multiplier bits 0. With three symbols, 0 has the one-bit code and the
+     * other two are 10 and 11 in ascending order. */
     put(w, 0, 1);
-    put(w, 1, 1);
-    put(w, 0, 3);
+    if (!extra) {
+        put(w, 1, 1); /* 5 */
+        put(w, 0, 1); /* offset */
+        put(w, shift == 5 ? 1u : 0u, 1);
+    } else {
+        put(w, shift < 5 ? 3u : 1u, 2); /* 5 */
+        put(w, 0, 1);                   /* offset */
+        put(w, shift < 5 ? 1u : 3u, 2); /* the shift */
+    }
+    put(w, 0, 1); /* multiplier bits */
+}
+
+static void put_global(wr *w, const palette *pal, unsigned shift,
+                       const huff *h) {
+    put(w, 1, 1); /* default LF dequantisation */
+    put(w, 1, 1); /* global tree */
+    put_tree(w, pal ? 0 : shift);
     /* code for the residuals */
     put(w, 1, 1);  /* LZ77 */
     put(w, 0, 2);  /* first run token: 224 */
@@ -479,7 +624,6 @@ static void put_global(wr *w, const palette *pal, const huff *h) {
     put(w, 0, 2);  /* one symbol */
     put(w, 1, 1);  /* symbol 1: the previous value */
     put_stream_header(w, pal);
-    if (pal) code_table(pal, NULL, w, h);
 }
 
 static void put_toc_size(wr *w, uint32_t v) {
@@ -501,19 +645,24 @@ static void put_toc_size(wr *w, uint32_t v) {
 /* ---- frame ---- */
 
 typedef struct {
-    const uint16_t *src;
+    const uint16_t *src; /* as in tile */
+    const float *wide;
+    nanojpxl_sample_type type;
     size_t stride;
     uint32_t width, height, nx, ny, lf_groups;
+    unsigned shift; /* of all samples; not used with a palette */
 } frame;
 
 static tile group_tile(const frame *f, uint32_t g, const palette *pal) {
     const uint32_t x0 = (g % f->nx) * GROUP, y0 = (g / f->nx) * GROUP;
     tile t;
-    t.src = f->src + (size_t)y0 * f->stride + x0;
+    t.src = f->src ? f->src + (size_t)y0 * f->stride + x0 : NULL;
+    t.wide = f->wide ? f->wide + (size_t)y0 * f->stride + x0 : NULL;
     t.stride = f->stride;
     t.w = f->width - x0 < GROUP ? f->width - x0 : GROUP;
     t.h = f->height - y0 < GROUP ? f->height - y0 : GROUP;
     t.pal = pal;
+    t.shift = pal ? 0 : f->shift;
     return t;
 }
 
@@ -528,7 +677,8 @@ static void put_group(wr *w, const frame *f, uint32_t g, const palette *pal,
 
 static void put_global_section(wr *w, const frame *f, const palette *pal,
                                const huff *h) {
-    put_global(w, pal, h);
+    put_global(w, pal, f->shift, h);
+    if (pal) code_table(pal, NULL, w, h);
     if (f->nx * f->ny == 1) {
         const tile t = group_tile(f, 0, pal);
         code_tile(&t, NULL, w, h);
@@ -536,41 +686,133 @@ static void put_global_section(wr *w, const frame *f, const palette *pal,
     pad(w);
 }
 
-/* The codestream, with or without the palette; `w` may only count. */
-static void put_codestream(wr *w, const frame *f, const palette *pal) {
-    const uint32_t groups = f->nx * f->ny;
-    uint32_t count[NSYM];
-    huff h;
-    uint32_t g, i;
+/* Raw bits that follow a token. */
+static uint32_t extra_bits(uint32_t token) {
+    if (token < 16) return 0;
+    if (token < LZ_SYMBOL) return (token - 16) / 4 + 2;
+    return token - LZ_SYMBOL < 16 ? 0 : token - LZ_SYMBOL - 12;
+}
 
+/* The code of the image: count every symbol once. */
+static void build_code(const frame *f, const palette *pal, uint32_t *count,
+                       huff *h) {
+    const uint32_t groups = f->nx * f->ny;
+    uint32_t g, i;
     for (i = 0; i < NSYM; ++i) count[i] = 0;
     if (pal) code_table(pal, count, NULL, NULL);
     for (g = 0; g < groups; ++g) {
         const tile t = group_tile(f, g, pal);
         code_tile(&t, count, NULL, NULL);
     }
-    huff_build(&h, count);
+    huff_build(h, count);
+}
 
-    put_headers(w, f->width, f->height);
-    put(w, 0, 1); /* TOC not permuted */
-    pad(w);
-    {
-        wr size = {NULL, 0, 0};
-        put_global_section(&size, f, pal, &h);
-        put_toc_size(w, (uint32_t)(size.bits / 8));
+/* Size in bits of the codestream, without writing it. */
+static uint64_t codestream_bits(const frame *f, const palette *pal,
+                                const uint32_t *count, const huff *h) {
+    const uint32_t groups = f->nx * f->ny;
+    uint64_t sections = 0;
+    uint32_t global, g, i;
+    wr w, size;
+
+    wr_init(&w, NULL, 0);
+    put_headers(&w, f->width, f->height, f->type);
+    put(&w, 0, 1);
+    pad(&w);
+    wr_init(&size, NULL, 0);
+    put_global(&size, pal, f->shift, h);
+    if (groups == 1) { /* the one section holds every symbol */
+        for (i = 0; i < NSYM; ++i)
+            size.bits += (uint64_t)count[i] * (h->len[i] + extra_bits(i));
+    } else if (pal) {
+        code_table(pal, NULL, &size, h);
     }
+    pad(&size);
+    global = (uint32_t)(size.bits / 8);
+    put_toc_size(&w, global);
     if (groups > 1) {
-        for (i = 0; i < f->lf_groups + 1; ++i) put_toc_size(w, 0);
+        for (i = 0; i < f->lf_groups + 1; ++i) put_toc_size(&w, 0);
         for (g = 0; g < groups; ++g) {
-            wr size = {NULL, 0, 0};
-            put_group(&size, f, g, pal, &h);
-            put_toc_size(w, (uint32_t)(size.bits / 8));
+            wr section;
+            wr_init(&section, NULL, 0);
+            put_group(&section, f, g, pal, h);
+            put_toc_size(&w, (uint32_t)(section.bits / 8));
+            sections += section.bits;
         }
     }
-    pad(w);
-    put_global_section(w, f, pal, &h);
-    if (groups > 1)
-        for (g = 0; g < groups; ++g) put_group(w, f, g, pal, &h);
+    pad(&w);
+    return w.bits + (uint64_t)global * 8u + sections;
+}
+
+/* Section g of the frame: the global one, or group g - 1. */
+static void put_section(wr *w, const frame *f, uint32_t g, const palette *pal,
+                        const huff *h) {
+    if (g == 0)
+        put_global_section(w, f, pal, h);
+    else
+        put_group(w, f, g - 1, pal, h);
+}
+
+/* Write the codestream into out[0, cap) and return its size, or 0 when it does
+ * not fit.
+ *
+ * The table of contents comes first but holds the section sizes. The sections
+ * are written once, behind the room the largest table could take, and then
+ * moved down. When that room is not there, they are measured first. */
+static uint64_t put_codestream(uint8_t *out, size_t cap, const frame *f,
+                               const palette *pal, const huff *h) {
+    const uint32_t groups = f->nx * f->ny;
+    const uint32_t sections = groups > 1 ? groups + 1 : 1;
+    const uint32_t entries = groups > 1 ? sections + f->lf_groups + 1 : 1;
+    uint32_t g, i;
+    size_t room, start, total = 0;
+    int direct;
+    wr w;
+
+    wr_init(&w, out, cap);
+    put_headers(&w, f->width, f->height, f->type);
+    put(&w, 0, 1); /* TOC not permuted */
+    pad(&w);
+    room = (size_t)(w.bits / 8) + (size_t)entries * 4u;
+    direct = room <= cap;
+
+    for (g = 0; g < sections; ++g) {
+        size_t bytes;
+        wr section;
+        if (direct) {
+            wr_init(&section, out + room + total, cap - room - total);
+            put_section(&section, f, g, pal, h);
+            flush(&section);
+            bytes = (size_t)(section.bits / 8);
+            if (bytes > section.cap) direct = 0;
+        }
+        if (!direct) {
+            wr_init(&section, NULL, 0);
+            put_section(&section, f, g, pal, h);
+            bytes = (size_t)(section.bits / 8);
+        }
+        total += bytes;
+        put_toc_size(&w, (uint32_t)bytes);
+        if (g == 0 && groups > 1)
+            for (i = 0; i < f->lf_groups + 1; ++i) put_toc_size(&w, 0);
+    }
+    pad(&w);
+    flush(&w);
+    start = (size_t)(w.bits / 8); /* where the sections belong, <= room */
+    if (start > cap || total > cap - start) return 0;
+    if (direct) {
+        nj_memmove(out + start, out + room, total);
+    } else {
+        size_t at = start;
+        for (g = 0; g < sections; ++g) {
+            wr section;
+            wr_init(&section, out + at, cap - at);
+            put_section(&section, f, g, pal, h);
+            flush(&section);
+            at += (size_t)(section.bits / 8);
+        }
+    }
+    return (uint64_t)start + total;
 }
 
 static const uint8_t file_head[41] = {
@@ -586,23 +828,58 @@ size_t nanojpxl_encode_bound(uint32_t width, uint32_t height) {
     return 4096 + n * 4;
 }
 
-nanojpxl_result nanojpxl_encode_gray16(void *dst, size_t dst_capacity,
-                                       size_t *dst_size, const uint16_t *src,
-                                       uint32_t width, uint32_t height,
-                                       size_t stride) {
+size_t nanojpxl_encode_bound_float32(uint32_t width, uint32_t height) {
+    size_t n;
+    if (!nj_size_mul(width, height, &n) || n > (SIZE_MAX - 65536) / 8) return 0;
+    /* a value costs at most 15 + 29 bits */
+    return 4096 + n * 6;
+}
+
+/* The number of low zero bits all samples share, at most 15: the largest a
+ * three-symbol tree code writes directly. */
+static unsigned common_shift(const uint16_t *src, const float *wide,
+                             size_t stride, uint32_t width, uint32_t height) {
+    uint32_t x, y, all = 0;
+    unsigned shift = 0;
+    for (y = 0; y < height; ++y) {
+        if (wide) {
+            for (x = 0; x < width; ++x) {
+                uint32_t v;
+                nj_memcpy(&v, wide + (size_t)y * stride + x, 4);
+                all |= v;
+            }
+        } else {
+            for (x = 0; x < width; ++x) all |= src[(size_t)y * stride + x];
+        }
+        if (all & 1u) return 0;
+    }
+    if (!all) return 0;
+    while (shift < 15 && !(all >> shift & 1u)) ++shift;
+    return shift;
+}
+
+/* One of src and wide is NULL. */
+static nanojpxl_result encode(void *dst, size_t dst_capacity, size_t *dst_size,
+                              const uint16_t *src, const float *wide,
+                              nanojpxl_sample_type type, uint32_t width,
+                              uint32_t height, size_t stride) {
     palette pal;
     const palette *use = NULL;
     frame f;
-    wr w;
+    uint32_t count[NSYM];
+    huff h;
     uint32_t i;
     size_t head, total;
 
-    if (!dst || !dst_size || !src || !width || !height || stride < width ||
+    if (!dst || !dst_size || (!src && !wide) || !width || !height || stride < width ||
         width > (1u << 18) || height > (1u << 18) ||
         (uint64_t)width * height > (1u << 28))
         return NANOJPXL_ERROR_INVALID_ARGUMENT;
     f.src = src;
+    f.wide = wide;
+    f.type = type;
     f.stride = stride;
+    f.shift = common_shift(src, wide, stride, width, height);
     f.width = width;
     f.height = height;
     f.nx = (width + GROUP - 1) / GROUP;
@@ -616,23 +893,23 @@ nanojpxl_result nanojpxl_encode_gray16(void *dst, size_t dst_capacity,
     if (dst_capacity < head) return NANOJPXL_ERROR_DST_TOO_SMALL;
 
     /* Try the palette when the table is small against the image. */
-    palette_build(&pal, src, stride, width, height);
-    if (pal.colours <= MAX_COLOURS &&
+    build_code(&f, NULL, count, &h);
+    if (src) palette_build(&pal, src, stride, width, height);
+    if (src && pal.colours <= MAX_COLOURS &&
         (uint64_t)pal.colours * 4 <= (uint64_t)width * height) {
-        wr plain = {NULL, 0, 0}, ranked = {NULL, 0, 0};
-        put_codestream(&plain, &f, NULL);
-        put_codestream(&ranked, &f, &pal);
-        if (ranked.bits < plain.bits) use = &pal;
+        const uint64_t plain = codestream_bits(&f, NULL, count, &h);
+        uint32_t ranked_count[NSYM];
+        huff ranked;
+        build_code(&f, &pal, ranked_count, &ranked);
+        if (codestream_bits(&f, &pal, ranked_count, &ranked) < plain) {
+            use = &pal;
+            h = ranked;
+        }
     }
 
-    w.out = (uint8_t *)dst + head;
-    w.cap = dst_capacity - head;
-    w.bits = 0;
-    put_codestream(&w, &f, use);
-
-    total = (size_t)(w.bits / 8);
-    if (total > w.cap || total > 0xfffffff0u)
-        return NANOJPXL_ERROR_DST_TOO_SMALL;
+    total = (size_t)put_codestream((uint8_t *)dst + head, dst_capacity - head,
+                                   &f, use, &h);
+    if (!total || total > 0xfffffff0u) return NANOJPXL_ERROR_DST_TOO_SMALL;
     nj_memcpy(dst, file_head, sizeof(file_head));
     for (i = 0; i < 4; ++i)
         ((uint8_t *)dst)[sizeof(file_head) + i] =
@@ -640,4 +917,28 @@ nanojpxl_result nanojpxl_encode_gray16(void *dst, size_t dst_capacity,
     nj_memcpy((uint8_t *)dst + sizeof(file_head) + 4, "jxlc", 4);
     *dst_size = head + total;
     return NANOJPXL_OK;
+}
+
+nanojpxl_result nanojpxl_encode_gray16(void *dst, size_t dst_capacity,
+                                        size_t *dst_size, const uint16_t *src,
+                                        uint32_t width, uint32_t height,
+                                        size_t stride) {
+    return encode(dst, dst_capacity, dst_size, src, NULL, NANOJPXL_UINT16,
+                  width, height, stride);
+}
+
+nanojpxl_result nanojpxl_encode_float16(void *dst, size_t dst_capacity,
+                                        size_t *dst_size, const uint16_t *src,
+                                        uint32_t width, uint32_t height,
+                                        size_t stride) {
+    return encode(dst, dst_capacity, dst_size, src, NULL, NANOJPXL_FLOAT16,
+                  width, height, stride);
+}
+
+nanojpxl_result nanojpxl_encode_float32(void *dst, size_t dst_capacity,
+                                        size_t *dst_size, const float *src,
+                                        uint32_t width, uint32_t height,
+                                        size_t stride) {
+    return encode(dst, dst_capacity, dst_size, NULL, src, NANOJPXL_FLOAT32,
+                  width, height, stride);
 }

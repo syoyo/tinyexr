@@ -30,6 +30,7 @@
 #define NZ_MAX_ML_SYMBOLS 53
 #define NZ_MAX_OF_SYMBOLS 32
 #define NZ_MINMATCH 3
+#define NZ_NO_TABLE 255u /* larger than any table log */
 
 #define NZ_ENC_BLOCK_SIZE 16384u
 #define NZ_ENC_HASH_LOG 12
@@ -94,7 +95,7 @@ static inline unsigned nz_highbit32(uint32_t v) {
 }
 
 /* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` bits,
- * LSB first.  Bits past the end of the span read as zero. */
+ * LSB first.  All of them must lie inside the span. */
 static inline uint64_t nz_bits_get(const uint8_t *src, size_t bitpos,
                                    unsigned n) {
   uint64_t v = 0;
@@ -167,8 +168,10 @@ typedef struct nz_fbits {
   size_t bitpos;
 } nz_fbits;
 
+/* Bits past the end read as zero. */
 static inline uint64_t nz_fbits_peek(const nz_fbits *b, unsigned n) {
   if (b->bitpos >= b->size * 8) return 0;
+  if (n > b->size * 8 - b->bitpos) n = (unsigned)(b->size * 8 - b->bitpos);
   return nz_bits_get(b->src, b->bitpos, n);
 }
 

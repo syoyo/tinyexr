@@ -148,7 +148,7 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
     return 0;
 }
 
-static uint32_t pfx_read(const nj_pfx_hist *h, nj_br *br) {
+static NJ_INLINE_HINT uint32_t pfx_read(const nj_pfx_hist *h, nj_br *br) {
     uint32_t peeked = nj_br_peek(br, NJ_PFX_MAX_BITS);
     uint32_t e = h->root[peeked & h->root_mask].bits;
     if (e >> 24) {
@@ -568,26 +568,6 @@ static int ans_parse(nj_ctx *ctx, nj_br *br, nj_ans_hist *h,
     return 0;
 }
 
-static NJ_INLINE_HINT uint32_t nj_ans_read_symbol(const nj_ans_hist *h,
-                                                    nj_br *br,
-                                                    uint32_t *state) {
-    uint32_t idx = *state & 0xfff;
-    uint32_t i = idx >> h->log_bucket_size;
-    uint32_t pos = idx & h->bucket_mask;
-    const nj_ans_bucket *b = &h->buckets[i];
-    int map_to_alias = pos >= b->alias_cutoff;
-    uint32_t symbol = map_to_alias ? b->alias_symbol : i;
-    uint32_t offset = (map_to_alias ? b->alias_offset : 0) + pos;
-    uint32_t dist = b->dist ^ (map_to_alias ? b->alias_dist_xor : 0);
-    uint32_t next_state = (*state >> 12) * dist + offset;
-
-    if (next_state < (1u << 16)) {
-        next_state = (next_state << 16) | nj_br_peek(br, 16);
-        nj_br_consume(br, 16);
-    }
-    *state = next_state;
-    return symbol;
-}
 
 static const int8_t lz77_special_distances[120][2] = {
     {0,1},{1,0},{1,1},{-1,1},{0,2},{2,0},{1,2},{-1,2},{2,1},{-2,1},
@@ -607,7 +587,6 @@ static const int8_t lz77_special_distances[120][2] = {
 #define NJ_LZ77_WINDOW_SIZE (1u << 20)
 #define NJ_LZ77_WINDOW_MASK (NJ_LZ77_WINDOW_SIZE - 1)
 
-static uint32_t read_uint(nj_br *br, const nj_int_config *cfg, uint32_t token);
 static int dec_parse_inner(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t num_dist);
 
 static int int_config_parse(nj_br *br, nj_int_config *cfg,
@@ -630,23 +609,6 @@ static int int_config_parse(nj_br *br, nj_int_config *cfg,
     return 0;
 }
 
-static uint32_t read_uint(nj_br *br, const nj_int_config *cfg,
-                          uint32_t token) {
-    uint32_t n, low_bits, msb, lsb;
-    uint64_t rest, result;
-
-    if (token < cfg->split) return token;
-    msb = cfg->msb_in_token;
-    lsb = cfg->lsb_in_token;
-    n = (cfg->split_exponent - (msb + lsb) + ((token - cfg->split) >> (msb + lsb))) & 31;
-    rest = nj_br_read(br, (int)n);
-    low_bits = token & ((1u << lsb) - 1);
-    token >>= lsb;
-    token &= (1u << msb) - 1;
-    token |= 1u << msb;
-    result = (((uint64_t)token << n) | rest) << lsb | low_bits;
-    return (uint32_t)result;
-}
 
 int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
                       uint8_t *clusters, uint32_t *num_clusters_out) {
@@ -838,7 +800,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
 
     if (!dec->lz77_enabled) {
         uint32_t token = dec_read_symbol(dec, br, cluster);
-        return read_uint(br, &dec->configs[cluster], token);
+        return nj_read_uint(br, &dec->configs[cluster], token);
     }
 
     if (lz77_ensure_window(dec) != 0) { dec->err = 1; return 0; }
@@ -857,7 +819,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
                 dec->err = 1;
                 return 0;
             }
-            num_to_copy = read_uint(br, &dec->lz_len_conf, token - dec->min_symbol);
+            num_to_copy = nj_read_uint(br, &dec->lz_len_conf, token - dec->min_symbol);
             if (num_to_copy > 0xffffffffu - dec->min_length) {
                 dec->err = 1;
                 return 0;
@@ -865,7 +827,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
             dec->num_to_copy = num_to_copy + dec->min_length;
 
             token = dec_read_symbol(dec, br, lz_cluster);
-            distance = read_uint(br, &dec->configs[lz_cluster], token);
+            distance = nj_read_uint(br, &dec->configs[lz_cluster], token);
             if (dist_multiplier == 0) {
 
             } else if (distance < 120) {
@@ -885,7 +847,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
             dec->copy_pos++;
             dec->num_to_copy--;
         } else {
-            r = read_uint(br, &dec->configs[cluster], token);
+            r = nj_read_uint(br, &dec->configs[cluster], token);
         }
     }
     dec->window[dec->num_decoded & NJ_LZ77_WINDOW_MASK] = r;
@@ -997,3 +959,71 @@ done:
 
 /* Allocate the LZ77 window before any scoped allocation of the caller. */
 int nj_dec_prepare(nj_dec *dec) { return lz77_ensure_window(dec); }
+
+/* ---- gradient-only channels ---- */
+
+int nj_dec_is_rle(const nj_dec *dec, uint32_t dist_multiplier) {
+    uint32_t c;
+    if (!dec->use_prefix) return 0;
+    if (!dec->lz77_enabled) return 1;
+    c = dec->clusters[dec->num_dist - 1];
+    /* special distance 1 is (1, 0): the previous value */
+    return dist_multiplier != 0 && dec->pfx[c].single_symbol == 1 &&
+           dec->configs[c].split > 1;
+}
+
+int nj_dec_gradient(nj_dec *dec, nj_br *br_in, uint32_t cluster,
+                    uint32_t multiplier, nj_rle *state, nj_mchan *ch) {
+    const nj_pfx_hist *hist;
+    const nj_int_config cfg = dec->configs[cluster];
+    const uint32_t min_symbol =
+        dec->lz77_enabled ? dec->min_symbol : 0xffffffffu;
+    nj_br br = *br_in; /* a local copy stays in registers */
+    nj_rle s = *state;
+    const uint32_t w = ch->w;
+    uint32_t x, y;
+
+    if (cluster >= dec->num_clusters) return -1;
+    hist = &dec->pfx[cluster];
+    for (y = 0; y < ch->h; ++y) {
+        int32_t *row = ch->data + (size_t)y * ch->stride;
+        const int32_t *up = y ? row - ch->stride : NULL;
+        int32_t west = 0, nw = 0;
+        for (x = 0; x < w; ++x) {
+            int32_t n, pred;
+            if (s.copy) {
+                --s.copy;
+            } else {
+                const uint32_t token = pfx_read(hist, &br);
+                if (token >= min_symbol) {
+                    uint32_t len;
+                    if (s.decoded == 0) return -1;
+                    len = nj_read_uint(&br, &dec->lz_len_conf, token - min_symbol);
+                    if (len > 0xffffffffu - dec->min_length) return -1;
+                    len += dec->min_length;
+                    if (len == 0) return -1;
+                    s.copy = len - 1;
+                } else {
+                    s.last = nj_read_uint(&br, &cfg, token);
+                }
+            }
+            ++s.decoded;
+            if (up) {
+                n = up[x];
+                if (x == 0) west = nw = n;
+            } else {
+                n = x ? west : 0;
+                nw = n;
+            }
+            pred = nj_gradient(n, west, nw);
+            west = (int32_t)((uint32_t)nj_unpack_signed(s.last) * multiplier +
+                             (uint32_t)pred);
+            row[x] = west;
+            nw = n;
+        }
+        if (br.err) return -1;
+    }
+    *br_in = br;
+    *state = s;
+    return 0;
+}

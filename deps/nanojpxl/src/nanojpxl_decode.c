@@ -33,13 +33,6 @@ static uint64_t be(const uint8_t *p, unsigned n) {
     return v;
 }
 
-typedef struct {
-    const uint8_t *data; /* the codestream */
-    size_t size;
-    uint32_t boxes;      /* codestream boxes seen */
-    size_t total;        /* their payload bytes */
-} nj_stream;
-
 /* Walk the codestream boxes; copy their payloads to `out` when given. */
 static nanojpxl_result walk_boxes(const uint8_t *d, size_t len, nj_stream *s,
                                   uint8_t *out) {
@@ -79,7 +72,7 @@ static nanojpxl_result walk_boxes(const uint8_t *d, size_t len, nj_stream *s,
 }
 
 /* Find the codestream; joining several boxes needs the arena. */
-static nanojpxl_result open_stream(const uint8_t *d, size_t len, nj_ctx *ctx,
+nanojpxl_result nj_open_stream(const uint8_t *d, size_t len, nj_ctx *ctx,
                                    nj_stream *s) {
     static const uint8_t signature[12] = {0,    0,    0,    0x0c, 0x4a, 0x58,
                                           0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a};
@@ -105,7 +98,7 @@ static nanojpxl_result open_stream(const uint8_t *d, size_t len, nj_ctx *ctx,
 
 /* ---- headers ---- */
 
-static void read_size(nj_br *br, uint32_t *width, uint32_t *height) {
+void nj_read_size(nj_br *br, uint32_t *width, uint32_t *height) {
     const int div8 = nj_br_bool(br);
     uint32_t ratio, w, h;
     h = div8 ? 8u * (nj_br_read(br, 5) + 1u)
@@ -128,7 +121,7 @@ static void read_size(nj_br *br, uint32_t *width, uint32_t *height) {
     *height = h;
 }
 
-static void read_extensions(nj_br *br) {
+void nj_read_extensions(nj_br *br) {
     const uint64_t mask = nj_br_u64(br);
     uint64_t total = 0, n;
     unsigned i;
@@ -149,18 +142,27 @@ static void read_extensions(nj_br *br) {
 }
 
 static nanojpxl_result read_image_header(nj_br *br, uint32_t *width,
-                                         uint32_t *height) {
+                                         uint32_t *height,
+                                         nanojpxl_sample_type *type) {
     uint32_t white;
     int i;
     WELL_FORMED(nj_br_read(br, 16) == 0x0aff);
-    read_size(br, width, height);
+    nj_read_size(br, width, height);
     WELL_FORMED(!br->err && *width != 0 && *height != 0);
     OUT_OF_PROFILE(!nj_br_bool(br)); /* default metadata */
     if (nj_br_bool(br)) {            /* extra fields */
         OUT_OF_PROFILE(0);           /* orientation, preview, animation */
     }
-    OUT_OF_PROFILE(!nj_br_bool(br)); /* float samples */
-    OUT_OF_PROFILE(nj_br_u32(br, 8, 0, 10, 0, 12, 0, 1, 6) == 16);
+    if (nj_br_bool(br)) {            /* float samples */
+        const uint32_t bits = nj_br_u32(br, 32, 0, 16, 0, 24, 0, 1, 6);
+        const uint32_t exponent_bits = nj_br_read(br, 4) + 1u;
+        OUT_OF_PROFILE((bits == 16 && exponent_bits == 5) ||
+                       (bits == 32 && exponent_bits == 8));
+        *type = bits == 16 ? NANOJPXL_FLOAT16 : NANOJPXL_FLOAT32;
+    } else {
+        OUT_OF_PROFILE(nj_br_u32(br, 8, 0, 10, 0, 12, 0, 1, 6) == 16);
+        *type = NANOJPXL_UINT16;
+    }
     (void)nj_br_bool(br);            /* 16-bit buffers suffice */
     OUT_OF_PROFILE(nj_br_u32(br, 0, 0, 1, 0, 2, 4, 1, 12) == 0); /* extra */
     OUT_OF_PROFILE(!nj_br_bool(br)); /* XYB */
@@ -176,7 +178,7 @@ static nanojpxl_result read_image_header(nj_br *br, uint32_t *width,
     else
         (void)nj_br_enum(br);
     (void)nj_br_enum(br); /* rendering intent */
-    read_extensions(br);
+    nj_read_extensions(br);
     if (!nj_br_bool(br)) OUT_OF_PROFILE(nj_br_read(br, 3) == 0);
     WELL_FORMED(!br->err);
     return NANOJPXL_OK;
@@ -200,32 +202,35 @@ static nanojpxl_result read_frame_header(nj_br *br, uint32_t *group_shift) {
     OUT_OF_PROFILE(!nj_br_bool(br));            /* default filters */
     OUT_OF_PROFILE(!nj_br_bool(br));            /* gaborish */
     OUT_OF_PROFILE(nj_br_read(br, 2) == 0);     /* edge-preserving filter */
-    read_extensions(br);
-    read_extensions(br);
+    nj_read_extensions(br);
+    nj_read_extensions(br);
     WELL_FORMED(!br->err);
     return NANOJPXL_OK;
 }
 
-nanojpxl_result nanojpxl_info(const void *src, size_t src_size,
-                              uint32_t *width, uint32_t *height) {
+nanojpxl_result nanojpxl_info_type(const void *src, size_t src_size,
+                                   uint32_t *width, uint32_t *height,
+                                   nanojpxl_sample_type *type) {
     nj_stream s;
     nj_br br;
     nanojpxl_result r;
-    NJ_REQUIRE(src && width && height, NANOJPXL_ERROR_INVALID_ARGUMENT);
-    r = open_stream((const uint8_t *)src, src_size, NULL, &s);
+    NJ_REQUIRE(src && width && height && type,
+               NANOJPXL_ERROR_INVALID_ARGUMENT);
+    r = nj_open_stream((const uint8_t *)src, src_size, NULL, &s);
     if (r != NANOJPXL_OK) return r;
     nj_br_init(&br, s.data, s.size);
-    return read_image_header(&br, width, height);
+    return read_image_header(&br, width, height, type);
+}
+
+nanojpxl_result nanojpxl_info(const void *src, size_t src_size,
+                              uint32_t *width, uint32_t *height) {
+    nanojpxl_sample_type type;
+    return nanojpxl_info_type(src, src_size, width, height, &type);
 }
 
 /* ---- frame ---- */
 
-typedef struct {
-    size_t *off, *len;
-    uint32_t count; /* 1: the frame is read straight through */
-} nj_toc;
-
-static nanojpxl_result read_toc(nj_ctx *ctx, nj_br *br, uint32_t count,
+nanojpxl_result nj_read_toc(nj_ctx *ctx, nj_br *br, uint32_t count,
                                 nj_toc *toc) {
     uint32_t *perm, *sizes;
     size_t *offs, acc;
@@ -271,7 +276,7 @@ static nanojpxl_result read_toc(nj_ctx *ctx, nj_br *br, uint32_t count,
 }
 
 /* Point `br` at section i. */
-static nanojpxl_result enter_section(nj_br *br, const nj_stream *s,
+nanojpxl_result nj_enter_section(nj_br *br, const nj_stream *s,
                                      const nj_toc *toc, uint32_t i) {
     if (toc->count <= 1) return NANOJPXL_OK;
     WELL_FORMED(i < toc->count && toc->off[i] <= s->size &&
@@ -293,10 +298,11 @@ static uint32_t div_up(uint32_t a, uint32_t b) {
     return (uint32_t)(((uint64_t)a + b - 1) / b);
 }
 
-static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
-                                     uint32_t width, uint32_t height,
-                                     size_t stride, const void *src,
-                                     size_t src_size) {
+/* dst holds uint16_t, or float for NANOJPXL_FLOAT32. */
+static nanojpxl_result decode_image(nj_ctx *arena, void *dst,
+                                    nanojpxl_sample_type want, uint32_t width,
+                                    uint32_t height, size_t stride,
+                                    const void *src, size_t src_size) {
     nj_ctx ctx = *arena;
     nj_stream s;
     nj_br br;
@@ -306,19 +312,23 @@ static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
     nj_channels cl;
     nj_ma_config *tree;
     nj_mchan *image, result;
-    uint32_t w, h, shift, dim, nx, ny, groups, lf_groups, split, g, i, x, y;
+    uint32_t w, h, shift, dim, nx, ny, groups, lf_groups, split, g, x, y;
     nanojpxl_result r;
     size_t pixels, mark;
+    nanojpxl_sample_type type;
+    uint32_t depth;
 
     NJ_REQUIRE(nj_size_mul(width, height, &pixels) && pixels <= (1u << 28),
                NANOJPXL_ERROR_UNSUPPORTED);
 
-    r = open_stream((const uint8_t *)src, src_size, &ctx, &s);
+    r = nj_open_stream((const uint8_t *)src, src_size, &ctx, &s);
     if (r != NANOJPXL_OK) return r;
     nj_br_init(&br, s.data, s.size);
-    r = read_image_header(&br, &w, &h);
+    r = read_image_header(&br, &w, &h, &type);
     if (r != NANOJPXL_OK) return r;
+    OUT_OF_PROFILE(type == want);
     WELL_FORMED(w == width && h == height);
+    depth = type == NANOJPXL_FLOAT32 ? 24u : 16u; /* for palettes */
     nj_br_zero_pad_to_byte(&br);
     r = read_frame_header(&br, &shift);
     if (r != NANOJPXL_OK) return r;
@@ -329,9 +339,9 @@ static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
     WELL_FORMED((uint64_t)nx * ny <= 65536);
     groups = nx * ny;
     lf_groups = div_up(div_up(w, 8), dim) * div_up(div_up(h, 8), dim);
-    r = read_toc(&ctx, &br, groups == 1 ? 1u : 2u + lf_groups + groups, &toc);
+    r = nj_read_toc(&ctx, &br, groups == 1 ? 1u : 2u + lf_groups + groups, &toc);
     if (r != NANOJPXL_OK) return r;
-    r = enter_section(&br, &s, &toc, 0);
+    r = nj_enter_section(&br, &s, &toc, 0);
     if (r != NANOJPXL_OK) return r;
 
     if (!nj_br_bool(&br)) nj_br_skip(&br, 48); /* LF dequantisation */
@@ -376,7 +386,7 @@ static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
             nj_mchan out;
 
             nj_release(&ctx, mark);
-            r = enter_section(&br, &s, &toc, 2u + lf_groups + g);
+            r = nj_enter_section(&br, &s, &toc, 2u + lf_groups + g);
             if (r != NANOJPXL_OK) return r;
             nj_memset(&tile, 0, sizeof(tile));
             tile.n = 1;
@@ -396,7 +406,7 @@ static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
                                    1u + 3u * lf_groups + 17u + g, tile.chans,
                                    tile.n);
             if (r != NANOJPXL_OK) return r;
-            r = nj_invert_transforms(&ctx, &th, &tile, &out);
+            r = nj_invert_transforms(&ctx, &th, &tile, depth, &out);
             if (r != NANOJPXL_OK) return r;
             for (y = 0; y < out.h; ++y)
                 for (x = 0; x < out.w; ++x)
@@ -404,23 +414,33 @@ static nanojpxl_result decode_gray16(nj_ctx *arena, uint16_t *dst,
                         out.data[(size_t)y * out.stride + x];
         }
     }
-    r = nj_invert_transforms(&ctx, &header, &cl, &result);
+    r = nj_invert_transforms(&ctx, &header, &cl, depth, &result);
     if (r != NANOJPXL_OK) return r;
     WELL_FORMED(result.w == w && result.h == h);
-    for (i = 0, y = 0; y < h; ++y)
-        for (x = 0; x < w; ++x, ++i) {
-            const int32_t v = result.data[i];
-            dst[(size_t)y * stride + x] =
-                (uint16_t)(v < 0 ? 0 : v > 65535 ? 65535 : v);
+    for (y = 0; y < h; ++y) {
+        const int32_t *in = result.data + (size_t)y * w;
+        if (type == NANOJPXL_FLOAT32) { /* the value is the bit pattern */
+            float *out = (float *)dst + (size_t)y * stride;
+            for (x = 0; x < w; ++x) nj_memcpy(out + x, in + x, 4);
+        } else {
+            uint16_t *out = (uint16_t *)dst + (size_t)y * stride;
+            if (type == NANOJPXL_FLOAT16)
+                for (x = 0; x < w; ++x) out[x] = (uint16_t)in[x];
+            else
+                for (x = 0; x < w; ++x)
+                    out[x] = (uint16_t)(in[x] < 0       ? 0
+                                        : in[x] > 65535 ? 65535
+                                                        : in[x]);
         }
+    }
     return NANOJPXL_OK;
 }
 
-nanojpxl_result nanojpxl_decode_gray16(uint16_t *dst, uint32_t width,
-                                       uint32_t height, size_t stride,
-                                       const void *src, size_t src_size,
-                                       void *workspace,
-                                       size_t workspace_size) {
+static nanojpxl_result decode_any(void *dst, nanojpxl_sample_type want,
+                                  uint32_t width, uint32_t height,
+                                  size_t stride, const void *src,
+                                  size_t src_size, void *workspace,
+                                  size_t workspace_size) {
     nj_ctx ctx;
     nanojpxl_result r;
     size_t misalign;
@@ -434,7 +454,31 @@ nanojpxl_result nanojpxl_decode_gray16(uint16_t *dst, uint32_t width,
     ctx.used = 0;
     ctx.out_of_memory = 0;
     NJ_POISON(ctx.base, ctx.cap);
-    r = decode_gray16(&ctx, dst, width, height, stride, src, src_size);
+    r = decode_image(&ctx, dst, want, width, height, stride, src, src_size);
     NJ_UNPOISON(ctx.base, ctx.cap);
     return r;
+}
+
+nanojpxl_result nanojpxl_decode_gray16(uint16_t *dst, uint32_t width,
+                                        uint32_t height, size_t stride,
+                                        const void *src, size_t src_size,
+                                        void *workspace, size_t workspace_size) {
+    return decode_any(dst, NANOJPXL_UINT16, width, height, stride, src, src_size,
+                      workspace, workspace_size);
+}
+
+nanojpxl_result nanojpxl_decode_float16(uint16_t *dst, uint32_t width,
+                                        uint32_t height, size_t stride,
+                                        const void *src, size_t src_size,
+                                        void *workspace, size_t workspace_size) {
+    return decode_any(dst, NANOJPXL_FLOAT16, width, height, stride, src, src_size,
+                      workspace, workspace_size);
+}
+
+nanojpxl_result nanojpxl_decode_float32(float *dst, uint32_t width,
+                                        uint32_t height, size_t stride,
+                                        const void *src, size_t src_size,
+                                        void *workspace, size_t workspace_size) {
+    return decode_any(dst, NANOJPXL_FLOAT32, width, height, stride, src, src_size,
+                      workspace, workspace_size);
 }

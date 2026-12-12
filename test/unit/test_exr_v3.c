@@ -1080,6 +1080,241 @@ static void zstd_layout_tests(void) {
     exr_image_free(&b);
 }
 
+#if defined(EXR_ENABLE_JXL_ENCODE) && defined(EXR_ENABLE_JXL_DECODE)
+/* EXR_ATTR_JXL_MANTISSA_BITS: every HALF and FLOAT sample of `got` is `src`'s
+ * rounded to `bits` mantissa bits. */
+static int jxl_within_bound(const exr_image *src, const exr_image *got,
+                            int bits) {
+    const exr_part *a = &src->parts[0], *b = &got->parts[0];
+    size_t n = (size_t)a->width * (size_t)a->height, i;
+    int c, changed = 0;
+    for (c = 0; c < a->header.num_channels; ++c) {
+        int type = (int)a->header.channels[c].pixel_type;
+        int half = type == EXR_PIXEL_HALF, mant = half ? 10 : 23;
+        uint32_t sign = half ? 0x8000u : 0x80000000u;
+        uint32_t inf = half ? 0x7c00u : 0x7f800000u;
+        for (i = 0; i < n; ++i) {
+            uint32_t x, y, xm, ym, step;
+            if (half) {
+                x = ((const uint16_t *)a->images[c])[i];
+                y = ((const uint16_t *)b->images[c])[i];
+            } else {
+                x = ((const uint32_t *)a->images[c])[i];
+                y = ((const uint32_t *)b->images[c])[i];
+            }
+            changed |= x != y;
+            xm = x & ~sign;
+            ym = y & ~sign;
+            if (type == EXR_PIXEL_UINT || bits >= mant || xm >= inf) {
+                if (x != y) return 0;
+                continue;
+            }
+            step = 1u << (mant - bits);
+            if ((x & sign) != (y & sign) || ym >= inf || (ym & (step - 1u)) ||
+                (xm > ym ? xm - ym >= step : ym - xm > step / 2u))
+                return 0;
+        }
+    }
+    return changed;
+}
+
+/* Saves `src` losslessly and with `bits`, and checks the second is smaller and
+ * within the bound. */
+static void jxl_quantised(exr_image *src, int bits, const char *what) {
+    void *full = NULL, *small = NULL;
+    size_t full_size = 0, small_size = 0;
+    exr_image got;
+    memset(&got, 0, sizeof(got));
+    CHECK(EXR_OK(exr_save_to_memory(&full, &full_size, NULL, src,
+                                    EXR_COMPRESSION_JXL)) &&
+              EXR_OK(exr_header_set_int_attribute(
+                  NULL, &src->parts[0].header, EXR_ATTR_JXL_MANTISSA_BITS,
+                  bits)) &&
+              EXR_OK(exr_save_to_memory(&small, &small_size, NULL, src,
+                                        EXR_COMPRESSION_JXL)) &&
+              small_size < full_size &&
+              EXR_OK(exr_load_from_memory(small, small_size, NULL, &got)) &&
+              jxl_within_bound(src, &got, bits),
+          what);
+    printf("  %s: %zu -> %zu bytes at %d bits\n", what, full_size, small_size,
+           bits);
+    free(full);
+    free(small);
+    exr_image_free(&got);
+}
+#endif
+
+#define JXL_LOSSY_W 96
+#define JXL_LOSSY_H 64
+
+/* FLOAT channels B, G, R (smooth) and Z, what jxl_lossy.exr holds. */
+static int jxl_lossy_source(exr_image *img) {
+    static float px[JXL_LOSSY_W * JXL_LOSSY_H * 4];
+    static const float wl[4] = {450.0f, 550.0f, 650.0f, 750.0f};
+    static const char *const names[4] = {"B", "G", "R", "Z"};
+    size_t x, y, c;
+    for (y = 0; y < JXL_LOSSY_H; ++y)
+        for (x = 0; x < JXL_LOSSY_W; ++x)
+            for (c = 0; c < 4; ++c)
+                px[(y * JXL_LOSSY_W + x) * 4 + c] =
+                    0.05f + (float)(x * (c + 1) + y * 2) / 600.0f +
+                    (float)((x * 7 + y * 13 + c * 5) % 17) / 2000.0f;
+    memset(img, 0, sizeof(*img));
+    if (!EXR_OK(exr_spectral_setup_emissive(NULL, JXL_LOSSY_W, JXL_LOSSY_H, 4,
+                                            wl, px, NULL, img)) ||
+        img->parts[0].header.num_channels != 4)
+        return 0;
+    for (c = 0; c < 4; ++c) {
+        char *to = img->parts[0].header.channels[c].name;
+        memset(to, 0, EXR_MAX_NAME);
+        memcpy(to, names[c], 1);
+    }
+    return 1;
+}
+
+/* The colour channels of `got` are close to `src`'s but not all equal, and
+ * the others are equal. */
+static int jxl_close(const exr_image *src, const exr_image *got) {
+    const exr_part *a = &src->parts[0], *b = &got->parts[0];
+    size_t n = (size_t)a->width * (size_t)a->height, i, coded = 0;
+    double sum = 0.0;
+    int c, changed = 0;
+    if (b->width != a->width || b->height != a->height ||
+        b->header.num_channels != a->header.num_channels)
+        return 0;
+    for (c = 0; c < a->header.num_channels; ++c) {
+        const char *name = a->header.channels[c].name;
+        int half = a->header.channels[c].pixel_type == EXR_PIXEL_HALF;
+        if (strcmp(name, "R") && strcmp(name, "G") && strcmp(name, "B") &&
+            strcmp(name, "Y")) {
+            if (memcmp(a->images[c], b->images[c], n * (half ? 2u : 4u)))
+                return 0;
+            continue;
+        }
+        for (i = 0; i < n; ++i) {
+            float x, y;
+            double d;
+            if (half) {
+                exr_half_to_float((const uint16_t *)a->images[c] + i, &x, 1);
+                exr_half_to_float((const uint16_t *)b->images[c] + i, &y, 1);
+            } else {
+                x = ((const float *)a->images[c])[i];
+                y = ((const float *)b->images[c])[i];
+            }
+            d = x > y ? (double)x - y : (double)y - x;
+            d /= (x < 0 ? -(double)x : (double)x) + 1.0;
+            if (!(d < 0.25)) return 0;
+            sum += d;
+            changed |= x != y;
+            ++coded;
+        }
+    }
+    return coded && changed && sum / (double)coded < 0.02;
+}
+
+/* EXR_ATTR_JXL_DISTANCE */
+static void jxl_lossy_tests(void) {
+    const char *fixture = "test/unit/regression/jxl_lossy.exr";
+    exr_image src, got;
+    memset(&got, 0, sizeof(got));
+    CHECK(jxl_lossy_source(&src), "lossy JXL source image");
+#ifdef EXR_ENABLE_JXL_DECODE
+    CHECK(EXR_OK(exr_load_from_file(fixture, NULL, &got)) &&
+              jxl_close(&src, &got),
+          "lossy JXL fixture decodes within tolerance");
+    exr_image_free(&got);
+#else
+    CHECK(exr_load_from_file(fixture, NULL, &got) == EXR_ERROR_UNSUPPORTED,
+          "lossy JXL read without decoder");
+#endif
+#ifdef EXR_ENABLE_JXL_ENCODE
+    CHECK(EXR_OK(exr_header_set_float_attribute(
+              NULL, &src.parts[0].header, EXR_ATTR_JXL_DISTANCE, 1.0f)),
+          "set JXL distance");
+#ifndef EXR_JXL_ENCODE_LIBJXL
+    {
+        void *buf = NULL;
+        size_t sz = 0;
+        CHECK(exr_save_to_memory(&buf, &sz, NULL, &src, EXR_COMPRESSION_JXL) ==
+                  EXR_ERROR_UNSUPPORTED,
+              "lossy JXL needs the libjxl backend");
+        free(buf);
+    }
+#elif defined(EXR_ENABLE_JXL_DECODE)
+    {
+        void *buf = NULL, *full = NULL;
+        size_t sz = 0, full_size = 0, payload = 0, i, n;
+        unsigned payload_size = 0;
+        exr_image plain, img;
+        CHECK(jxl_lossy_source(&plain) &&
+                  EXR_OK(exr_save_to_memory(&full, &full_size, NULL, &plain,
+                                            EXR_COMPRESSION_JXL)) &&
+                  EXR_OK(exr_save_to_memory(&buf, &sz, NULL, &src,
+                                            EXR_COMPRESSION_JXL)) &&
+                  sz < full_size &&
+                  EXR_OK(exr_load_from_memory(buf, sz, NULL, &got)) &&
+                  jxl_close(&src, &got),
+              "lossy JXL FLOAT RGB with a lossless Z");
+        printf("  lossy JXL: %zu -> %zu bytes at distance 1\n", full_size, sz);
+        exr_image_free(&got);
+        if (getenv("EXR_TEST_WRITE_FIXTURES"))
+            CHECK(EXR_OK(exr_save_to_file(fixture, &src, EXR_COMPRESSION_JXL)),
+                  "write lossy JXL fixture");
+        /* damaged version, channel count, channel index and stream length */
+        if (buf && first_scanline_payload(buf, sz, &payload, &payload_size) &&
+            payload_size > 64) {
+            static const size_t at[] = {0, 4, 8, 12, 16, 20, 31};
+            for (i = 0; i < sizeof(at) / sizeof(at[0]); ++i) {
+                unsigned char *q = (unsigned char *)buf + payload + at[i];
+                *q ^= 0x5au;
+                CHECK(!EXR_OK(exr_load_from_memory(buf, sz, NULL, &got)),
+                      "damaged lossy JXL chunk rejected");
+                exr_image_free(&got);
+                *q ^= 0x5au;
+            }
+        } else {
+            g_fail++;
+            printf("  FAIL: no lossy JXL chunk to damage\n");
+        }
+        /* a NaN keeps its chunk lossless */
+        n = 4u * JXL_LOSSY_W;
+        {
+            const uint32_t nan_bits = 0x7fc00123u;
+            memcpy(src.parts[0].images[2], &nan_bits, 4);
+        }
+        free(buf);
+        buf = NULL;
+        CHECK(EXR_OK(exr_save_to_memory(&buf, &sz, NULL, &src,
+                                        EXR_COMPRESSION_JXL)) &&
+                  EXR_OK(exr_load_from_memory(buf, sz, NULL, &got)) &&
+                  !memcmp(src.parts[0].images[2], got.parts[0].images[2], n),
+              "lossy JXL keeps a NaN chunk lossless");
+        exr_image_free(&got);
+        free(buf);
+        free(full);
+        buf = full = NULL;
+        exr_image_free(&plain);
+        /* HALF, with alpha kept, scanline and tiled */
+        memset(&img, 0, sizeof(img));
+        CHECK(EXR_OK(exr_load_from_file("data/asakusa.exr", NULL, &img)) &&
+                  EXR_OK(exr_header_set_float_attribute(
+                      NULL, &img.parts[0].header, EXR_ATTR_JXL_DISTANCE,
+                      1.0f)) &&
+                  EXR_OK(exr_save_to_memory(&buf, &sz, NULL, &img,
+                                            EXR_COMPRESSION_JXL)) &&
+                  EXR_OK(exr_load_from_memory(buf, sz, NULL, &got)) &&
+                  jxl_close(&img, &got),
+              "lossy JXL HALF");
+        printf("  lossy JXL asakusa: %zu bytes\n", sz);
+        exr_image_free(&got);
+        exr_image_free(&img);
+        free(buf);
+    }
+#endif
+#endif
+    exr_image_free(&src);
+}
+
 /* EXR_COMPRESSION_JXL: needs EXR_ENABLE_JXL_DECODE to read and
  * EXR_ENABLE_JXL_ENCODE to write. */
 static void jxl_tests(void) {
@@ -1100,6 +1335,12 @@ static void jxl_tests(void) {
                                         NULL, &src)) &&
               images_equal(&src, &back),
           "JXL fixture decodes bit-exactly");
+    exr_image_free(&back);
+    /* the same pixels as version 2 chunks, with float streams */
+    CHECK(EXR_OK(exr_load_from_file("test/unit/regression/jxl_mixed_v2.exr",
+                                    NULL, &back)) &&
+              images_equal(&src, &back),
+          "JXL version 2 fixture decodes bit-exactly");
     exr_image_free(&back);
 #else
     CHECK(rc == EXR_ERROR_UNSUPPORTED, "JXL read without decoder");
@@ -1123,6 +1364,26 @@ static void jxl_tests(void) {
                   "JXL-8ch");
         roundtrip("data/asakusa.exr", EXR_COMPRESSION_JXL, "JXL");
         tiled_roundtrip("data/asakusa.exr", EXR_COMPRESSION_JXL, "JXL");
+        { /* quantised: HALF, then FLOAT */
+            static float px[200 * 120 * 3];
+            const float wl[3] = {450.0f, 550.0f, 650.0f};
+            exr_image img;
+            uint32_t seed = 1;
+            memset(&img, 0, sizeof(img));
+            CHECK(EXR_OK(exr_load_from_file("data/asakusa.exr", NULL, &img)),
+                  "load asakusa");
+            jxl_quantised(&img, 6, "JXL quantised HALF");
+            exr_image_free(&img);
+            for (i = 0; i < sizeof(px) / sizeof(px[0]); ++i) {
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+                px[i] = (float)(i % 601) * 0.25f + (float)(seed % 97) * 1e-4f;
+            }
+            CHECK(EXR_OK(exr_spectral_setup_emissive(NULL, 200, 120, 3, wl, px,
+                                                     NULL, &img)),
+                  "float test image");
+            jxl_quantised(&img, 9, "JXL quantised FLOAT");
+            exr_image_free(&img);
+        }
         /* Incompressible 256-wide data (random floats, 64 stacked rows):
          * libjxl's effort 1 wrote past its buffer on this. */
         {
@@ -1171,6 +1432,7 @@ static void jxl_tests(void) {
         }
     }
 #endif
+    jxl_lossy_tests();
     printf("  ok: JXL\n");
     free(buf);
     exr_image_free(&src);

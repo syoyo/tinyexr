@@ -133,9 +133,31 @@ typedef enum exr_compression {
     /* Lossless JPEG XL, 256 scanlines/block. A TinyEXR extension: OpenEXR
      * cannot read it. Not for deep parts. Reading needs a build with
      * EXR_ENABLE_JXL_DECODE, writing one with EXR_ENABLE_JXL_ENCODE;
-     * otherwise EXR_ERROR_UNSUPPORTED. */
+     * otherwise EXR_ERROR_UNSUPPORTED. See
+     * EXR_ATTR_JXL_MANTISSA_BITS for the lossy (quantised) variant. */
     EXR_COMPRESSION_JXL = 128
 } exr_compression;
+
+/* "int" header attribute read by the writer for EXR_COMPRESSION_JXL. Absent or
+ * below 1: lossless. n >= 1: HALF and FLOAT samples are rounded to n mantissa
+ * bits (HALF has 10, FLOAT 23) before lossless coding, so a normal value moves
+ * by at most 2^-(n+1) of its magnitude. Infinities, NaN and UINT channels are
+ * kept, finite values stay finite, and a chunk that does not shrink is stored
+ * unrounded. Set it with exr_header_set_int_attribute; it stays in the file,
+ * and any TinyEXR with JPEG XL reads the result. */
+#define EXR_ATTR_JXL_MANTISSA_BITS "tinyexrJxlMantissaBits"
+
+/* "float" header attribute read by the writer for EXR_COMPRESSION_JXL: true
+ * lossy coding (JPEG XL VarDCT) of the colour channels at this libjxl
+ * "distance" (1 is visually near lossless; values are kept within 0.01..15).
+ * The colour channels are R, G and B together, or else Y, where HALF or FLOAT
+ * and not subsampled; every other channel stays lossless (and is subject to
+ * EXR_ATTR_JXL_MANTISSA_BITS). There is no per-sample error bound. A chunk
+ * with infinities or NaN in its colour channels is written lossless. Writing
+ * needs the libjxl backend (EXR_JXL_ENCODER=libjxl), else
+ * EXR_ERROR_UNSUPPORTED; reading needs only EXR_ENABLE_JXL_DECODE. Values are
+ * treated as linear light with BT.709 primaries. */
+#define EXR_ATTR_JXL_DISTANCE "tinyexrJxlDistance"
 
 typedef enum exr_line_order {
     EXR_LINEORDER_INCREASING_Y = 0,

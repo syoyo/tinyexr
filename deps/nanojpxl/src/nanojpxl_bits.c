@@ -25,7 +25,11 @@ void nj_br_refill(nj_br *br) {
         uint64_t bits;
         int read_bytes;
         const uint8_t *p = br->data + br->byte_pos;
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_memcpy(&bits, p, sizeof(bits)); /* one load, no call */
+#else
         nj_memcpy(&bits, p, sizeof(bits));
+#endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
         bits = __builtin_bswap64(bits);
 #endif
@@ -121,4 +125,23 @@ void nj_br_skip(nj_br *br, size_t n) {
     }
     br->nbits -= (int)n;
     br->buf >>= n;
+}
+
+/* A half float; infinities and NaN are invalid in headers. */
+float nj_br_f16(nj_br *br) {
+    const uint32_t v = nj_br_read(br, 16);
+    const uint32_t sign = (v >> 15) << 31, e = (v >> 10) & 31, m = v & 1023;
+    uint32_t bits;
+    float f;
+    if (e == 31) {
+        br->err = 1;
+        return 0;
+    }
+    if (e == 0) {
+        f = (float)m * (1.0f / 16777216.0f);
+        return sign ? -f : f;
+    }
+    bits = sign | (e + 112) << 23 | m << 13;
+    nj_memcpy(&f, &bits, 4);
+    return f;
 }

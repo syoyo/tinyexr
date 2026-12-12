@@ -77,10 +77,19 @@ Keep first-party code out of the allowlist.
 ## deps/nanojpxl (JPEG XL codec)
 
 First-party codec behind `EXR_ENABLE_JXL_DECODE` / `EXR_ENABLE_JXL_ENCODE`.
-Gates: `make -C deps/nanojpxl test test-exr c11-gate freestanding-gate
-lean-check lean-diff`. An encoder change must be mirrored in
+Gates: `make -C deps/nanojpxl test test-exr test-lossy c11-gate
+freestanding-gate lean-check lean-diff`. An encoder change must be mirrored in
 `lean/NanoJpxl/Encode.lean` (`lean-diff` compares bytes; regenerate with
 `lean-vectors`). See its README.
+
+## deps/nanozstd (Zstandard codec)
+
+First-party codec, built into TinyEXR with `EXR_ZSTD=nanozstd`
+(`tinyexr_nanozstd.c`; the default stays the vendored libzstd). Gates:
+`make -C deps/nanozstd test test-exr c11-gate freestanding-gate lean-check
+lean-diff`, and `fuzz` / `fuzz-roundtrip` after codec changes. Every decoder
+write must be bounds-checked against both the destination and the block limit.
+After an encoder change regenerate the vectors (`make lean-vectors`).
 
 ## lean/ — Lean 4 formalization of the OpenEXR format
 

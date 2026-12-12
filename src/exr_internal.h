@@ -954,6 +954,8 @@ typedef struct exr_codec_ctx {
     int32_t y; /* first scanline of this block (data window coords) */
     int32_t width;
     int32_t num_lines; /* scanlines in this block */
+    int32_t jxl_mantissa_bits; /* JPEG XL compression only; 0: lossless */
+    float jxl_distance;        /* JPEG XL compression only; > 0: lossy */
 } exr_codec_ctx;
 
 /* Core of exr_reader_block_raw (exr_reader_api.c). */
@@ -1064,15 +1066,31 @@ exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
                               uint8_t *__counted_by(dst_size) dst,
                               size_t dst_size);
 /* Adapters over nanojpxl (or libjxl to encode) in exr_jxl_api.c: one
- * 16-bit grayscale image. They return EXR_ERROR_UNSUPPORTED when the library
- * was built without them. */
+ * grayscale image of a sample type below. px holds uint16_t, float16 bit
+ * patterns in uint16_t, or float, in host order. They return
+ * EXR_ERROR_UNSUPPORTED when the library was built without them. */
+#define EXR_JXL_UINT16 0
+#define EXR_JXL_FLOAT16 1
+#define EXR_JXL_FLOAT32 2
 int exr_jxl_has_encoder(void);
-exr_result exr_jxl_encode_gray16(const exr_allocator *a, const uint16_t *px,
-                                 uint32_t w, uint32_t h, int effort,
-                                 exr_out_buf *out);
-exr_result exr_jxl_decode_gray16(const exr_allocator *a, const uint8_t *data,
-                                 size_t size, uint16_t *px, uint32_t w,
-                                 uint32_t h);
+/* The chunk version the encoder can write: 2 has float streams, 1 (the libjxl
+ * backend, whose float paths are not bit-exact) integer streams only. */
+uint32_t exr_jxl_chunk_version(void);
+exr_result exr_jxl_encode_image(const exr_allocator *a, int type,
+                                const void *px, uint32_t w, uint32_t h,
+                                int effort, exr_out_buf *out);
+/* Lossy colour: an image of nc (1 or 3) interleaved linear floats. Encoding
+ * needs the libjxl backend. */
+int exr_jxl_has_lossy_encoder(void);
+exr_result exr_jxl_encode_lossy(const exr_allocator *a, const float *px,
+                                uint32_t w, uint32_t h, uint32_t nc,
+                                float distance, exr_out_buf *out);
+exr_result exr_jxl_decode_lossy(const exr_allocator *a, const uint8_t *data,
+                                size_t size, float *px, uint32_t w, uint32_t h,
+                                uint32_t nc);
+exr_result exr_jxl_decode_image(const exr_allocator *a, int type,
+                                const uint8_t *data, size_t size, void *px,
+                                uint32_t w, uint32_t h);
 
 /* OpenEXR ZSTD chunk layout (exr_zstd_exr.c). `channels` NULL describes a
  * deep sample-count table. Deep sample data sets `counts` (per pixel, `stride`

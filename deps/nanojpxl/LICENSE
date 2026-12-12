@@ -3,8 +3,10 @@ nanojpxl has two kinds of files; each says which it is in its SPDX line.
 - BSD-3-Clause (Copyright (c) 2026 Syoyo Fujita and TinyEXR authors): the
   codec's own files, under the terms of the TinyEXR LICENSE.
 - MIT (Copyright (c) 2026 Krzysztof Kowalczyk, jxldec): src/nanojpxl_bits.c,
-  src/nanojpxl_entropy.c, src/nanojpxl_modular.c and
-  src/nanojpxl_internal.h, which are cut from jxldec
+  src/nanojpxl_entropy.c, src/nanojpxl_modular.c,
+  src/nanojpxl_internal.h, src/nanojpxl_vardct.c, src/nanojpxl_vardct.h,
+  src/nanojpxl_dct.c, src/nanojpxl_filter.c and src/nanojpxl_lossy.c, which are
+  cut from or follow jxldec
   (https://github.com/kjk/jxldec, commit 664a760). Text below, with the
   notices of the projects jxldec ports and takes tables from.
 

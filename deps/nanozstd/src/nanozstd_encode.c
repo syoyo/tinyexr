@@ -244,44 +244,33 @@ typedef struct nz_huf_enc {
   unsigned max_bits;
 } nz_huf_enc;
 
-/* Build code lengths (max 11 bits) and canonical codes from frequencies.
- * The code assignment matches the decoder's table construction. */
-static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
+/* Huffman code lengths of `k` >= 2 weights; returns the longest. */
+static unsigned nz_huf_lengths(const uint32_t *freq, unsigned k,
+                               uint8_t *length) {
   uint32_t w[512];
   int parent[512];
-  unsigned present[256];
-  unsigned k = 0, s, i, maxlen = 0;
+  unsigned i, next = k, maxlen = 0;
 
-  for (s = 0; s < 256; ++s) {
-    h->len[s] = 0;
-    h->code[s] = 0;
-    if (freq[s]) present[k++] = s;
-  }
-  if (k < 2) return 0;
   for (i = 0; i < k; ++i) {
-    w[i] = freq[present[i]];
+    w[i] = freq[i];
     parent[i] = -1;
   }
-  {
-    unsigned next = k;
-    while (next < 2 * k - 1) {
-      int a = -1, b = -1;
-      for (i = 0; i < next; ++i) {
-        if (parent[i] != -1) continue;
-        if (a < 0 || w[i] < w[a]) {
-          b = a;
-          a = (int)i;
-        } else if (b < 0 || w[i] < w[b]) {
-          b = (int)i;
-        }
+  while (next < 2 * k - 1) {
+    int a = -1, b = -1;
+    for (i = 0; i < next; ++i) {
+      if (parent[i] != -1) continue;
+      if (a < 0 || w[i] < w[a]) {
+        b = a;
+        a = (int)i;
+      } else if (b < 0 || w[i] < w[b]) {
+        b = (int)i;
       }
-      if (b < 0) return 0;
-      w[next] = w[a] + w[b];
-      parent[a] = (int)next;
-      parent[b] = (int)next;
-      parent[next] = -1;
-      next++;
     }
+    w[next] = w[a] + w[b];
+    parent[a] = (int)next;
+    parent[b] = (int)next;
+    parent[next] = -1;
+    next++;
   }
   for (i = 0; i < k; ++i) {
     unsigned len = 0;
@@ -290,13 +279,35 @@ static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
       j = parent[j];
       len++;
     }
-    h->len[present[i]] = (uint8_t)len;
+    length[i] = (uint8_t)len;
     if (len > maxlen) maxlen = len;
   }
-  if (maxlen > 11) return 0;
+  return maxlen;
+}
+
+/* Build code lengths (max 11 bits) and canonical codes from frequencies.
+ * The code assignment matches the decoder's table construction. */
+static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
+  uint32_t w[256];
+  uint8_t length[256];
+  unsigned present[256];
+  unsigned k = 0, s, i, maxlen;
+
+  for (s = 0; s < 256; ++s) {
+    h->len[s] = 0;
+    h->code[s] = 0;
+    if (freq[s]) {
+      w[k] = freq[s];
+      present[k++] = s;
+    }
+  }
+  if (k < 2) return 0;
+  /* too deep a tree: flatten the frequencies until it fits */
+  while ((maxlen = nz_huf_lengths(w, k, length)) > NZ_HUF_MAX_BITS)
+    for (i = 0; i < k; ++i) w[i] = (w[i] >> 1) | 1u;
+  for (i = 0; i < k; ++i) h->len[present[i]] = length[i];
   h->max_bits = maxlen;
   h->last = present[k - 1];
-  if (h->last > 128) return 0; /* tree description would need FSE weights */
   {
     uint32_t cnt[13] = {0}, next_code[13], code = 0;
     for (s = 0; s < 256; ++s)
@@ -311,21 +322,140 @@ static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
   return 1;
 }
 
-/* Direct-weight tree description; returns bytes written or 0. */
+static uint8_t nz_huf_weight(const nz_huf_enc *h, unsigned symbol) {
+  return h->len[symbol] ? (uint8_t)(h->max_bits + 1 - h->len[symbol]) : 0;
+}
+
+/* Scale the counts of the weight values to a table of 64. No value gets more
+ * than half of it, so that every state transition reads a bit: the decoder
+ * finds the end of the stream by running out of them. */
+static int nz_normalize_weights(const uint32_t *count, uint32_t total,
+                                int16_t *norm) {
+  unsigned v, present = 0;
+  int sum = 0;
+  for (v = 0; v <= NZ_HUF_MAX_BITS; ++v) {
+    uint32_t c = 0;
+    if (count[v]) {
+      c = (count[v] * 64u + total / 2u) / total;
+      if (c < 1) c = 1;
+      if (c > 32) c = 32;
+      present++;
+    }
+    norm[v] = (int16_t)c;
+    sum += (int)c;
+  }
+  if (present < 2) return 0;
+  while (sum != 64) {
+    int best = -1;
+    for (v = 0; v <= NZ_HUF_MAX_BITS; ++v) {
+      if (sum > 64 ? norm[v] <= 1 : (!count[v] || norm[v] >= 32)) continue;
+      if (best < 0 || count[v] > count[best]) best = (int)v;
+    }
+    if (best < 0) return 0;
+    norm[best] = (int16_t)(norm[best] + (sum > 64 ? -1 : 1));
+    sum += sum > 64 ? -1 : 1;
+  }
+  return 1;
+}
+
+/* The normalised counts in zstd's table description format. */
+static size_t nz_write_ncount(uint8_t *dst, size_t cap, const int16_t *norm,
+                              unsigned table_log) {
+  nz_wbits w;
+  unsigned symbol = 0, nb_bits = table_log + 1;
+  int remaining = (1 << table_log) + 1, threshold = 1 << table_log;
+  int previous0 = 0;
+
+  nz_wbits_init(&w, dst, cap);
+  nz_wbits_add(&w, table_log - 5, 4);
+  while (remaining > 1) {
+    int count, max;
+    if (previous0) {
+      unsigned run = 0;
+      while (!norm[symbol + run]) run++;
+      symbol += run;
+      for (; run >= 3; run -= 3) nz_wbits_add(&w, 3, 2);
+      nz_wbits_add(&w, run, 2);
+    }
+    count = norm[symbol++];
+    max = 2 * threshold - 1 - remaining;
+    remaining -= count;
+    previous0 = count == 0;
+    count++;
+    if (count >= threshold) count += max;
+    nz_wbits_add(&w, (uint64_t)count, nb_bits - (count < max ? 1u : 0u));
+    while (remaining < threshold) {
+      nb_bits--;
+      threshold >>= 1;
+    }
+  }
+  if (w.bitpos > 0) { /* no end marker: pad with zeros */
+    if (w.ptr >= w.end) return 0;
+    *w.ptr++ = (uint8_t)w.container;
+  }
+  return w.overflow ? 0 : (size_t)(w.ptr - dst);
+}
+
+/* The weights, FSE coded with two interleaved states; 0 when they cannot be. */
+static size_t nz_huf_write_tree_fse(uint8_t *dst, size_t cap,
+                                    const nz_huf_enc *h) {
+  const unsigned n = h->last; /* weights for symbols 0..n-1 */
+  uint32_t count[NZ_HUF_MAX_BITS + 1];
+  int16_t norm[NZ_HUF_MAX_BITS + 1];
+  nz_fse_ctable ct;
+  nz_fse_cstate s1, s2;
+  nz_wbits w;
+  unsigned i, k;
+  size_t header, total;
+
+  if (n < 3 || cap < 2) return 0;
+  for (i = 0; i <= NZ_HUF_MAX_BITS; ++i) count[i] = 0;
+  for (i = 0; i < n; ++i) count[nz_huf_weight(h, i)]++;
+  if (!nz_normalize_weights(count, n, norm)) return 0;
+  header = nz_write_ncount(dst + 1, cap - 1, norm, 6);
+  if (!header ||
+      nz_fse_build_ctable(&ct, 6, norm, NZ_HUF_MAX_BITS) != NZ_OK)
+    return 0;
+  nz_wbits_init(&w, dst + 1 + header, cap - 1 - header);
+  /* backward, so that the first state the decoder uses holds weight 0 */
+  k = n;
+  if (n & 1u) {
+    nz_fse_init_cstate2(&s1, &ct, nz_huf_weight(h, --k));
+    nz_fse_init_cstate2(&s2, &ct, nz_huf_weight(h, --k));
+    nz_fse_encode_symbol(&w, &s1, nz_huf_weight(h, --k));
+  } else {
+    nz_fse_init_cstate2(&s2, &ct, nz_huf_weight(h, --k));
+    nz_fse_init_cstate2(&s1, &ct, nz_huf_weight(h, --k));
+  }
+  while (k > 0) {
+    nz_fse_encode_symbol(&w, &s2, nz_huf_weight(h, --k));
+    nz_fse_encode_symbol(&w, &s1, nz_huf_weight(h, --k));
+  }
+  nz_fse_flush_cstate(&w, &s2);
+  nz_fse_flush_cstate(&w, &s1);
+  if (nz_wbits_close(&w) != NZ_OK) return 0;
+  total = (size_t)(w.ptr - (dst + 1));
+  if (total > 127) return 0; /* the header byte holds the size */
+  dst[0] = (uint8_t)total;
+  return 1 + total;
+}
+
+/* The tree description, direct or FSE coded, whichever is smaller; returns
+ * bytes written or 0. */
 static size_t nz_huf_write_tree(uint8_t *dst, size_t cap, const nz_huf_enc *h) {
-  unsigned o_size = h->last; /* weights for symbols 0..o_size-1 */
-  size_t bytes = (o_size + 1) / 2;
+  const unsigned o_size = h->last; /* weights for symbols 0..o_size-1 */
+  const size_t direct = o_size <= 128 ? 1 + (o_size + 1) / 2 : 0;
+  const size_t fse = nz_huf_write_tree_fse(dst, cap, h);
   unsigned n;
-  if (o_size > 128 || cap < 1 + bytes) return 0;
+  if (fse && (!direct || fse < direct)) return fse;
+  if (!direct || cap < direct) return 0;
   dst[0] = (uint8_t)(127 + o_size);
   for (n = 0; n < o_size; n += 2) {
-    unsigned w0 = h->len[n] ? h->max_bits + 1 - h->len[n] : 0;
-    unsigned w1 = (n + 1 < o_size && h->len[n + 1])
-                      ? h->max_bits + 1 - h->len[n + 1]
-                      : 0;
+    const unsigned w0 = nz_huf_weight(h, n);
+    const unsigned w1 = n + 1 < o_size ? nz_huf_weight(h, n + 1) : 0;
     dst[1 + n / 2] = (uint8_t)((w0 << 4) | w1);
   }
-  return 1 + bytes;
+  return direct;
 }
 
 /* Encode literal indices [from, to) of the block into one bitstream.
@@ -518,6 +648,12 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
               }
             }
           }
+          /* keep it only if it beats the raw literals */
+          if (done && (size_t)(op - hdrp) >=
+                          lit_total + (lit_total < 32     ? 1u
+                                       : lit_total < 4096 ? 2u
+                                                          : 3u))
+            done = 0;
           if (!done) op = hdrp;
         }
       }

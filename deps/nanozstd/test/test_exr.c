@@ -127,10 +127,9 @@ static void test_layout(unsigned width, unsigned rows2, unsigned rows4,
                         unsigned elems2, unsigned elems4, int delta,
                         int randomize) {
   nanozstd_exr_row rows[32];
-  size_t num_rows = 0, packed = 0, i, j;
+  size_t num_rows = 0, packed = 0, i;
   uint8_t *src, *chunk, *out, *scratch;
   size_t chunk_size, got, bound, scratch_size;
-  unsigned w = 0;
 
   for (i = 0; i < rows2; ++i) {
     rows[num_rows].elem_size = 2;
@@ -188,7 +187,6 @@ static void test_layout(unsigned width, unsigned rows2, unsigned rows4,
                                   scratch, scratch_size, out, packed);
     CHECK(nanozstd_is_error(got), "truncated frame accepted");
   }
-  (void)w;
 done:
   free(src);
   free(chunk);

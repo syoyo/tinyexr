@@ -13,14 +13,21 @@
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     uint32_t w = 0, h = 0;
-    if (nanojpxl_info(data, size, &w, &h) == NANOJPXL_OK &&
+    nanojpxl_sample_type type = NANOJPXL_UINT16;
+    if (nanojpxl_info_type(data, size, &w, &h, &type) == NANOJPXL_OK &&
         (uint64_t)w * h <= MAX_PIXELS) {
         /* exact allocations, so ASan sees any overrun */
         const size_t wsz = nanojpxl_decode_workspace_size(w, h);
-        uint16_t *px = malloc((size_t)w * h * 2);
+        void *px = malloc((size_t)w * h * (type == NANOJPXL_FLOAT32 ? 4 : 2));
         void *ws = malloc(wsz);
-        if (px && ws)
-            (void)nanojpxl_decode_gray16(px, w, h, w, data, size, ws, wsz);
+        if (px && ws) {
+            if (type == NANOJPXL_FLOAT32)
+                (void)nanojpxl_decode_float32(px, w, h, w, data, size, ws, wsz);
+            else if (type == NANOJPXL_FLOAT16)
+                (void)nanojpxl_decode_float16(px, w, h, w, data, size, ws, wsz);
+            else
+                (void)nanojpxl_decode_gray16(px, w, h, w, data, size, ws, wsz);
+        }
         free(px);
         free(ws);
     }

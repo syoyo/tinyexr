@@ -14,6 +14,22 @@ def wrap32 (x : Int) : Int := (x + 2147483648) % 4294967296 - 2147483648
 
 def absWrap (x : Int) : Int := wrap32 x.natAbs
 
+/-- Clamp to the signed 32-bit range. -/
+def saturate32 (x : Int) : Int := max (-2147483648) (min x 2147483647)
+
+theorem wrap32_of_fits {x : Int} (h : -2147483648 ≤ x) (h' : x < 2147483648) :
+    wrap32 x = x := by
+  unfold wrap32
+  omega
+
+/-- Saturating and wrapping agree unless a sum overflows, so the gradient lookup
+    below changes nothing for 16-bit samples. -/
+theorem saturate32_eq_wrap32 {x : Int} (h : -2147483648 ≤ x) (h' : x < 2147483648) :
+    saturate32 x = wrap32 x := by
+  rw [wrap32_of_fits h h']
+  unfold saturate32
+  omega
+
 structure Channel where
   w : Nat
   h : Nat
@@ -289,11 +305,35 @@ def property (nb : Neighbours) (channel stream x y : Nat) (prevGrad : Int)
       | 2 => wrap32 (v - g).natAbs
       | _ => wrap32 (v - g)
 
+/-! ## libjxl's gradient lookup
+
+When, for a channel and stream, every remaining split is on property 9 with a
+value in -8193 .. 8190 and every leaf is a plain gradient leaf, libjxl takes
+property 9 from the exact sum, clamped, and not wrapped to 32 bits. -/
+
+def gradientLookup (tree : MaTree) (channel stream : Nat) : Bool := Id.run do
+  let mut reach := Array.replicate tree.nodes.size false
+  reach := reach.set! 0 true
+  for i in [0:tree.nodes.size] do
+    if !reach[i]! then continue
+    match tree.nodes[i]! with
+    | .leaf l =>
+      if !(l.predictor == 5 && l.offset == 0 && l.multiplier == 1) then return false
+    | .split property value child =>
+      if property < 2 then
+        let v : Int := if property == 0 then channel else stream
+        reach := reach.set! (if v > value then child else child + 1) true
+      else
+        if !(property == 9 && -8193 ≤ value && value ≤ 8190) then return false
+        reach := (reach.set! child true).set! (child + 1) true
+  return true
+
 /-! ## Channel decoding -/
 
 def decodeChannel (tree : MaTree) (par : WpParams) (channel stream width : Nat)
     (prev : Array Channel) (ch : Channel) (s : Sym) : R (Channel × Sym) := do
   let weighted := tree.usesWeighted
+  let saturating := gradientLookup tree channel stream
   let mut wp := Wp.init ch.w
   let mut data : Array Int := Array.replicate (ch.w * ch.h) 0
   let mut s := s
@@ -302,7 +342,9 @@ def decodeChannel (tree : MaTree) (par : WpParams) (channel stream width : Nat)
     for x in [0:ch.w] do
       let nb := neighbours data ch.w x y
       let r := if weighted then wp.predict par nb.n nb.nw nb.ne nb.w nb.nn else {}
-      let prop := property nb channel stream x y prevGrad r.maxError prev
+      let wrapped := property nb channel stream x y prevGrad r.maxError prev
+      let prop : Nat → Int := fun p =>
+        if saturating && p == 9 then saturate32 (nb.w - nb.nw + nb.n) else wrapped p
       let leaf := tree.lookup prop
       let (token, s') ← tree.code.read leaf.ctx width s
       s := s'
@@ -372,7 +414,8 @@ def implicitColour (index : Int) (size depth : Nat) : Int :=
       (((idx % 4) * (2 ^ depth - 1) / 4 + 2 ^ (depth - 3) : Nat) : Int)
     else ((((idx - 64) % 5) * (2 ^ depth - 1) / 4 : Nat) : Int)
 
-def Palette.invert (p : Palette) (par : WpParams) (table index : Channel) : Channel := Id.run do
+def Palette.invert (p : Palette) (par : WpParams) (depth : Nat)
+    (table index : Channel) : Channel := Id.run do
   let size := p.colours + p.deltas
   if p.deltas == 0 && p.predictor == 0 && table.w > 0 then
     let last : Int := table.w - 1
@@ -384,7 +427,7 @@ def Palette.invert (p : Palette) (par : WpParams) (table index : Channel) : Chan
     for x in [0:index.w] do
       let i := index.data[y * index.w + x]!
       let mut v := if 0 ≤ i && i < size then table.data[i.toNat]!
-                   else implicitColour i size 16
+                   else implicitColour i size depth
       let nb := neighbours data index.w x y
       let r := if weighted then wp.predict par nb.n nb.nw nb.ne nb.w nb.nn else {}
       if i < p.deltas then v := wrap32 (v + predict nb r.prediction p.predictor)
@@ -418,12 +461,14 @@ def applyTransforms (h : Header) (chans : Array Channel) : R (Array Channel) := 
     cs := #[{ w := p.colours + p.deltas, h := 1, isTable := true }] ++ cs
   return cs
 
-def invertTransforms (h : Header) (chans : Array Channel) : Array Channel := Id.run do
+/-- `depth`: the bits per sample, at most 24 (as libjxl caps it). -/
+def invertTransforms (h : Header) (depth : Nat) (chans : Array Channel) :
+    Array Channel := Id.run do
   let mut cs := chans
   for p in h.transforms.reverse do
     let table := cs[0]!
     cs := cs.extract 1 cs.size
-    cs := cs.set! 0 (p.invert h.wp table cs[0]!)
+    cs := cs.set! 0 (p.invert h.wp depth table cs[0]!)
   return cs
 
 /-- Header plus the tree to use, reading a local tree if the stream has one. -/

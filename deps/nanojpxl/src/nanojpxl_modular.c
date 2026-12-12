@@ -39,15 +39,6 @@ static const uint32_t nj_div_lookup[65] = {
     279620u, 275036u, 270600u, 266305u, 262144u
 };
 
-static NJ_INLINE_HINT int32_t grad_clamped(int32_t n, int32_t w, int32_t nw) {
-    int32_t lo = n < w ? n : w;
-    int32_t hi = n < w ? w : n;
-    int32_t grad =
-        (int32_t)((uint32_t)n + (uint32_t)w - (uint32_t)nw);
-    int32_t grad_hi = nw < lo ? hi : grad;
-    return nw > hi ? lo : grad_hi;
-}
-
 static int ma_flat_grow(nj_ctx *ctx, nj_ma_flat **flat, uint32_t **bnode,
                         uint32_t *cap, uint32_t need) {
     uint32_t ncap = *cap ? *cap : 16;
@@ -407,7 +398,7 @@ static NJ_INLINE_HINT uint32_t sc_weight_one(uint32_t err_sum, uint32_t wn,
     return 4 + ((wn * dl[idx]) >> shift);
 }
 
-static void sc_predict(const nj_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
+static NJ_INLINE_HINT void sc_predict(const nj_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
                        int32_t w, int32_t nn, nj_sc_result *out) {
     const uint32_t *dl = nj_div_lookup;
     int64_t te_w = sc->true_err_w, te_nw = sc->true_err_nw;
@@ -520,7 +511,7 @@ static void sc_predict(const nj_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
     }
 }
 
-static void sc_record(nj_sc_pred *sc, const nj_sc_result *pred, int32_t sample) {
+static NJ_INLINE_HINT void sc_record(nj_sc_pred *sc, const nj_sc_result *pred, int32_t sample) {
     int64_t s = (int64_t)sample * 8;
     int64_t true_err = pred->prediction - s;
     uint32_t subpred_err[4];
@@ -632,7 +623,7 @@ static int32_t props_get_extra(const nj_pred_state *ps, uint32_t prop_extra) {
         int32_t nw = chan_get(ch, x - 1, y - 1);
         int32_t n = chan_get(ch, x, y - 1);
         int32_t w = chan_get(ch, x - 1, y);
-        g = grad_clamped(n, w, nw);
+        g = nj_gradient(n, w, nw);
     }
     if (sub == 2) {
         int64_t d = (int64_t)c - g;
@@ -655,7 +646,7 @@ static int32_t predict_sample(const nj_pred_state *ps, const nj_props *pr,
             uint64_t dw = (uint64_t)(w > nw ? (int64_t)w - nw : (int64_t)nw - w);
             return dn < dw ? w : n;
         }
-        case NJ_PRED_GRADIENT: return grad_clamped(ps->n, ps->w, ps->nw);
+        case NJ_PRED_GRADIENT: return nj_gradient(ps->n, ps->w, ps->nw);
         case NJ_PRED_SELF_CORRECTING:
             return (int32_t)((pr->sc.prediction + 3) >> 3);
         case NJ_PRED_NORTH_EAST: return pred_ne(ps);
@@ -793,6 +784,33 @@ nanojpxl_result nj_stream_setup(nj_ctx *ctx, nj_br *br, nj_ma_config *global,
     return NANOJPXL_OK;
 }
 
+nanojpxl_result nj_decode_plain(nj_ctx *ctx, nj_br *br, nj_ma_config *global,
+                                uint32_t stream, nj_mchan *chans, uint32_t n) {
+    nj_header h;
+    nj_ma_config local, *tree = global;
+    uint64_t samples = 0;
+    uint32_t i;
+    nanojpxl_result r;
+    if (n > NJ_MAX_TRANSFORMS + 1u) return NANOJPXL_ERROR_UNSUPPORTED;
+    for (i = 0; i < n; ++i)
+        samples += (uint64_t)chans[i].w * chans[i].h;
+    if (samples == 0) return NANOJPXL_OK; /* nothing is coded */
+    r = read_header(br, &h);
+    if (r != NANOJPXL_OK) return r;
+    if (h.ntransforms) return NANOJPXL_ERROR_UNSUPPORTED;
+    if (h.use_global_tree) {
+        if (!global || !global->valid) return NANOJPXL_ERROR_CORRUPT;
+    } else {
+        nj_memset(&local, 0, sizeof(local));
+        if (nj_ma_config_read(ctx, br, &local,
+                              (size_t)NJ_MIN(1024 + samples,
+                                             (uint64_t)1 << 20)) != 0)
+            return status(ctx);
+        tree = &local;
+    }
+    return nj_decode_channels(ctx, br, tree, &h.wp, stream, chans, n);
+}
+
 /* ---- channel decoding ---- */
 static int uses_weighted(const nj_ma_config *ma) {
     uint32_t i;
@@ -817,6 +835,238 @@ static int uses_neighbour_properties(const nj_ma_config *ma) {
     return 0;
 }
 
+/* ---- libjxl's gradient lookup ----
+ *
+ * When, for a channel and stream, every remaining split is on property 9
+ * (W + N - NW, values within +-8192) and every leaf is a plain gradient leaf,
+ * libjxl looks the context up from the property computed in 64 bits and
+ * clamped, not wrapped to 32 bits like everywhere else. Sample differences
+ * only overflow with 32-bit floats. Returns 1, 0 or -1 (no workspace). */
+static int ma_gradient_lookup(nj_ctx *ctx, const nj_ma_config *ma,
+                              int32_t channel, int32_t stream) {
+    const size_t mark = ctx->used;
+    uint8_t *reach = (uint8_t *)nj_calloc(ctx, ma->nraw ? ma->nraw : 1, 1);
+    uint32_t i;
+    int ok = 1;
+    if (!reach) return -1;
+    if (ma->root < ma->nraw) reach[ma->root] = 1;
+    for (i = ma->root; ok && i < ma->nraw; ++i) { /* children come later */
+        const nj_ma_node *n = &ma->raw[i];
+        if (!reach[i]) continue;
+        if (n->property < 0) {
+            const nj_ma_leaf *l = &ma->leaves[n->child];
+            ok = l->predictor == NJ_PRED_GRADIENT && l->offset == 0 &&
+                 l->multiplier == 1;
+        } else if (n->property < 2) {
+            const int32_t v = n->property == 0 ? channel : stream;
+            reach[n->child + (v > n->value ? 0u : 1u)] = 1;
+        } else {
+            ok = n->property == 9 && n->value >= -8193 && n->value <= 8190;
+            reach[n->child] = reach[n->child + 1u] = 1;
+        }
+    }
+    nj_release(ctx, mark);
+    return ok;
+}
+
+static NJ_INLINE_HINT int32_t saturated_gradient(int32_t n, int32_t w,
+                                                 int32_t nw) {
+    const int64_t v = (int64_t)n + w - nw;
+    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
+}
+
+/* ---- weighted-predictor fast path ----
+ *
+ * libjxl uses ANS, no LZ77 and only the gradient and weighted predictors from
+ * effort 3 up. Such channels need no predictor state beyond the rows. When the
+ * tree also splits only on the channel, the stream and the weighted
+ * predictor's error (efforts 3 and 4), it is a table from the error to a leaf;
+ * otherwise (higher efforts) it is walked with the properties filled in. */
+
+#define WP_MAX_RANGE (1 << 15)
+
+/* NJ_NO_FAST_PATHS leaves only the generic loop, as the reference that
+ * test/fuzz_diff.c compares the fast paths with. */
+#ifdef NJ_NO_FAST_PATHS
+#define NJ_FAST_PATHS 0
+#else
+#define NJ_FAST_PATHS 1
+#endif
+
+typedef struct {
+    int32_t lo, hi; /* errors outside behave like the nearest end */
+} wp_range;
+
+static int wp_fast_range(const nj_ma_config *ma, wp_range *r) {
+    int32_t lo = 0, hi = 0;
+    uint32_t i;
+    int seen = 0;
+    if (ma->nraw == 0 || ma->nraw > 0xffffu) return 0;
+    for (i = 0; i < ma->nraw; ++i) {
+        const nj_ma_node *n = &ma->raw[i];
+        if (n->property < 0) {
+            const uint8_t p = ma->leaves[n->child].predictor;
+            if (p != NJ_PRED_GRADIENT && p != NJ_PRED_SELF_CORRECTING)
+                return 0;
+        } else if (n->property == 15) {
+            if (n->value < -WP_MAX_RANGE || n->value > WP_MAX_RANGE) return 0;
+            if (!seen || n->value < lo) lo = n->value;
+            if (!seen || n->value + 1 > hi) hi = n->value + 1;
+            seen = 1;
+        } else if (n->property != 0 && n->property != 1) {
+            return 0;
+        }
+    }
+    r->lo = lo;
+    r->hi = hi;
+    return hi - lo < WP_MAX_RANGE;
+}
+
+typedef struct {
+    uint32_t node;
+    int32_t lo, hi;
+} wp_item;
+
+/* lut[e - r.lo] = node index of the leaf for error e. */
+static void wp_fill(const nj_ma_config *ma, wp_range r, int32_t channel,
+                    int32_t stream, wp_item *stack, uint16_t *lut) {
+    uint32_t top = 0;
+    stack[top].node = ma->root;
+    stack[top].lo = r.lo;
+    stack[top].hi = r.hi;
+    ++top;
+    while (top) {
+        const wp_item it = stack[--top];
+        const nj_ma_node *n = &ma->raw[it.node];
+        int32_t e;
+        if (n->property < 0) {
+            for (e = it.lo; e <= it.hi; ++e)
+                lut[e - r.lo] = (uint16_t)it.node;
+        } else if (n->property != 15) {
+            const int32_t v = n->property == 0 ? channel : stream;
+            stack[top].node = n->child + (v > n->value ? 0u : 1u);
+            stack[top].lo = it.lo;
+            stack[top].hi = it.hi;
+            ++top;
+        } else {
+            /* above the split: child; the rest: child + 1 */
+            if (it.hi > n->value) {
+                stack[top].node = n->child;
+                stack[top].lo = it.lo > n->value ? it.lo : n->value + 1;
+                stack[top].hi = it.hi;
+                ++top;
+            }
+            if (it.lo <= n->value) {
+                stack[top].node = n->child + 1u;
+                stack[top].lo = it.lo;
+                stack[top].hi = it.hi < n->value ? it.hi : n->value;
+                ++top;
+            }
+        }
+    }
+}
+
+/* Gradient and weighted predictors only, and no properties of other
+ * channels. */
+static int wp_fast_tree(const nj_ma_config *ma) {
+    uint32_t i;
+    for (i = 0; i < ma->nraw; ++i) {
+        const nj_ma_node *n = &ma->raw[i];
+        if (n->property >= 16) return 0;
+        if (n->property < 0) {
+            const uint8_t p = ma->leaves[n->child].predictor;
+            if (p != NJ_PRED_GRADIENT && p != NJ_PRED_SELF_CORRECTING)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static uint32_t magnitude(int32_t v) {
+    return v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
+}
+
+/* `lut` selects the table form; NULL walks the tree. Always inlined, so each
+ * call site gets its own loop. */
+static NJ_INLINE_HINT nanojpxl_result wp_channel(
+    nj_br *br_in, nj_ma_config *ma, const nj_sc_pred *initial,
+    const uint16_t *lut, wp_range r, int32_t channel, int32_t stream,
+    int saturate, nj_mchan *ch) {
+    nj_dec *dec = &ma->dec;
+    nj_br br = *br_in;
+    nj_sc_pred sc = *initial;
+    uint32_t state = dec->state;
+    const uint32_t width = ch->w;
+    uint32_t x, y;
+    nj_props pr;
+
+    nj_memset(&pr, 0, sizeof(pr));
+    pr.cache[0] = channel;
+    pr.cache[1] = stream;
+    for (y = 0; y < ch->h; ++y) {
+        int32_t *row = ch->data + (size_t)y * ch->stride;
+        const int32_t *up = y ? row - ch->stride : NULL;
+        const int32_t *up2 = y > 1 ? up - ch->stride : NULL;
+        int32_t west = up ? up[0] : 0, nw = west, prev_grad = 0;
+        for (x = 0; x < width; ++x) {
+            const int32_t n = up ? up[x] : west;
+            const int32_t ne = up && x + 1 < width ? up[x + 1] : n;
+            const int32_t nn = up2 ? up2[x] : n;
+            nj_sc_result res;
+            const nj_ma_leaf *leaf;
+            int32_t e, pred, value;
+            uint32_t token, diff;
+
+            sc_predict(&sc, n, nw, ne, west, nn, &res);
+            if (lut) {
+                e = res.max_error;
+                e = e < r.lo ? r.lo : e > r.hi ? r.hi : e;
+                leaf = &ma->leaves[ma->raw[lut[e - r.lo]].child];
+            } else {
+                const int32_t ww = x > 1 ? row[x - 2] : west;
+                const int32_t grad = (int32_t)((uint32_t)west - (uint32_t)nw +
+                                               (uint32_t)n);
+                pr.cache[2] = (int32_t)y;
+                pr.cache[3] = (int32_t)x;
+                pr.cache[4] = (int32_t)magnitude(n);
+                pr.cache[5] = (int32_t)magnitude(west);
+                pr.cache[6] = n;
+                pr.cache[7] = west;
+                pr.cache[8] = (int32_t)((uint32_t)west - (uint32_t)prev_grad);
+                pr.cache[9] = grad;
+                pr.cache[10] = (int32_t)((uint32_t)west - (uint32_t)nw);
+                pr.cache[11] = (int32_t)((uint32_t)nw - (uint32_t)n);
+                pr.cache[12] = (int32_t)((uint32_t)n - (uint32_t)ne);
+                pr.cache[13] = (int32_t)((uint32_t)n - (uint32_t)nn);
+                pr.cache[14] = (int32_t)((uint32_t)west - (uint32_t)ww);
+                pr.cache[15] = res.max_error;
+                prev_grad = grad;
+                if (saturate) pr.cache[9] = saturated_gradient(n, west, nw);
+                leaf = ma_get_leaf(ma, NULL, &pr);
+            }
+            if (leaf->cluster >= dec->num_clusters)
+                return NANOJPXL_ERROR_CORRUPT;
+            token = nj_ans_read_symbol(&dec->ans[leaf->cluster], &br, &state);
+            diff = (uint32_t)nj_unpack_signed(nj_read_uint(
+                       &br, &dec->configs[leaf->cluster], token)) *
+                       leaf->multiplier +
+                   (uint32_t)leaf->offset;
+            pred = leaf->predictor == NJ_PRED_GRADIENT
+                       ? nj_gradient(n, west, nw)
+                       : (int32_t)((res.prediction + 3) >> 3);
+            value = (int32_t)(diff + (uint32_t)pred);
+            row[x] = value;
+            sc_record(&sc, &res, value);
+            west = value;
+            nw = up ? n : value; /* the first row has no row above */
+        }
+        if (br.err) return NANOJPXL_ERROR_CORRUPT;
+    }
+    dec->state = state;
+    *br_in = br;
+    return NANOJPXL_OK;
+}
+
 nanojpxl_result nj_decode_channels(nj_ctx *ctx, nj_br *br, nj_ma_config *ma,
                                    const nj_wp_header *wp, uint32_t stream,
                                    nj_mchan *chans, uint32_t n) {
@@ -831,13 +1081,72 @@ nanojpxl_result nj_decode_channels(nj_ctx *ctx, nj_br *br, nj_ma_config *ma,
     for (ci = 0; ci < n; ++ci)
         if (chans[ci].w > width) width = chans[ci].w;
     nj_dec_begin(dec, br);
+
+    /* one gradient leaf and only previous-value copies: no predictor state */
+    if (NJ_FAST_PATHS && ma->nraw == 1 && ma->raw[0].property < 0) {
+        const nj_ma_leaf *leaf = &ma->leaves[ma->raw[0].child];
+        if (leaf->predictor == NJ_PRED_GRADIENT && leaf->offset == 0 &&
+            nj_dec_is_rle(dec, width)) {
+            nj_rle state = {0, 0, 0};
+            for (ci = 0; ci < n; ++ci)
+                if (chans[ci].w && chans[ci].h &&
+                    nj_dec_gradient(dec, br, leaf->cluster, leaf->multiplier,
+                                    &state, &chans[ci]) != 0)
+                    return status(ctx);
+            return nj_dec_finalize(dec) == 0 ? NANOJPXL_OK
+                                             : NANOJPXL_ERROR_CORRUPT;
+        }
+    }
     nj_memset(&ps, 0, sizeof(ps));
+
+    if (NJ_FAST_PATHS && !dec->use_prefix && !dec->lz77_enabled && weighted &&
+        wp_fast_tree(ma)) {
+        wp_range r = {0, 0};
+        const int table = wp_fast_range(ma, &r);
+        const size_t mark = ctx->used;
+        wp_item *stack = NULL;
+        uint16_t *lut = NULL;
+        if (table) {
+            stack = (wp_item *)nj_malloc(ctx,
+                                         (size_t)ma->nraw * sizeof(*stack));
+            lut = (uint16_t *)nj_malloc(
+                ctx, (size_t)(r.hi - r.lo + 1) * sizeof(*lut));
+            if (!stack || !lut) return NANOJPXL_ERROR_WORKSPACE;
+        }
+        for (ci = 0; ci < n; ++ci) {
+            nj_mchan *ch = &chans[ci];
+            const size_t row_mark = ctx->used;
+            nanojpxl_result res;
+            int sat;
+            if (ch->w == 0 || ch->h == 0) continue;
+            if (pred_state_reset(ctx, &ps, ch->w, 1, wp, NULL, 0) != 0)
+                return NANOJPXL_ERROR_WORKSPACE;
+            sat = ma_gradient_lookup(ctx, ma, (int32_t)ci, (int32_t)stream);
+            if (sat < 0) return NANOJPXL_ERROR_WORKSPACE;
+            if (table) {
+                wp_fill(ma, r, (int32_t)ci, (int32_t)stream, stack, lut);
+                res = wp_channel(br, ma, &ps.sc, lut, r, (int32_t)ci,
+                                 (int32_t)stream, sat, ch);
+            } else {
+                res = wp_channel(br, ma, &ps.sc, NULL, r, (int32_t)ci,
+                                 (int32_t)stream, sat, ch);
+            }
+            if (res != NANOJPXL_OK) return res;
+            nj_release(ctx, row_mark);
+        }
+        nj_release(ctx, mark);
+        return nj_dec_finalize(dec) == 0 ? NANOJPXL_OK
+                                         : NANOJPXL_ERROR_CORRUPT;
+    }
     for (ci = 0; ci < n; ++ci) {
         nj_mchan *ch = &chans[ci];
         const nj_mchan *prev[NJ_MAX_TRANSFORMS + 1u];
         uint32_t nprev = 0, k;
         size_t row_mark;
+        int sat;
         if (ch->w == 0 || ch->h == 0) continue;
+        sat = ma_gradient_lookup(ctx, ma, (int32_t)ci, (int32_t)stream);
+        if (sat < 0) return NANOJPXL_ERROR_WORKSPACE;
         for (k = ci; k > 0; --k)
             if (chans[k - 1].w == ch->w && chans[k - 1].h == ch->h)
                 prev[nprev++] = &chans[k - 1];
@@ -857,6 +1166,8 @@ nanojpxl_result nj_decode_channels(nj_ctx *ctx, nj_br *br, nj_ma_config *ma,
                 int32_t value;
                 if (full) {
                     props_compute(&ps, &pr, (int32_t)ci, (int32_t)stream);
+                    if (sat)
+                        pr.cache[9] = saturated_gradient(ps.n, ps.w, ps.nw);
                 } else {
                     if (ps.use_sc) {
                         sc_predict(&ps.sc, ps.n, ps.nw, pred_ne(&ps), ps.w,
@@ -897,25 +1208,27 @@ static const int16_t delta_palette[72] = {
     26,  44,  -36, -25, -13, -27, -25, -48, -23, -35, -44, -42,
     -41, -20, 57,  -31, -52, -46, 0,   -32, -37, -35, -37, -37};
 
-/* Value of an index outside the stored table, 16-bit samples. */
-static int32_t implicit_colour(int32_t index, uint32_t size) {
-    const uint32_t max = 65535u;
+/* Value of an index outside the stored table, for samples of `depth` bits
+ * (16 or 24; libjxl caps the depth at 24). */
+static int32_t implicit_colour(int32_t index, uint32_t size, uint32_t depth) {
+    const uint64_t max = ((uint64_t)1 << depth) - 1u;
     uint32_t idx;
     if (index < 0) {
         uint32_t di = (uint32_t)(-(index + 1)) % 143u;
         int32_t v = delta_palette[(di + 1u) >> 1];
         if ((di & 1u) == 0) v = -v;
-        return (int32_t)((uint32_t)v << 8);
+        return (int32_t)((uint32_t)v << (depth - 8));
     }
     idx = (uint32_t)index - size;
-    if (idx < 64u) return (int32_t)((idx % 4u) * max / 4u + (1u << 13));
+    if (idx < 64u)
+        return (int32_t)((idx % 4u) * max / 4u + (1u << (depth - 3)));
     return (int32_t)(((idx - 64u) % 5u) * max / 4u);
 }
 
 static nanojpxl_result palette_inverse(nj_ctx *ctx, const nj_palette *p,
                                        const nj_wp_header *wp,
                                        const nj_mchan *table,
-                                       nj_mchan *index) {
+                                       nj_mchan *index, uint32_t depth) {
     const int32_t size = (int32_t)(p->colours + p->deltas);
     const size_t mark = ctx->used;
     uint32_t x, y;
@@ -943,7 +1256,7 @@ static nanojpxl_result palette_inverse(nj_ctx *ctx, const nj_palette *p,
         for (x = 0; x < index->w; ++x) {
             const int32_t i = row[x];
             int32_t v = i >= 0 && i < size ? table->data[i]
-                                           : implicit_colour(i, (uint32_t)size);
+                                           : implicit_colour(i, (uint32_t)size, depth);
             props_compute(&ps, &pr, 0, 0);
             if (i < (int32_t)p->deltas)
                 v = (int32_t)((uint32_t)v + (uint32_t)predict_sample(
@@ -958,13 +1271,14 @@ static nanojpxl_result palette_inverse(nj_ctx *ctx, const nj_palette *p,
 }
 
 nanojpxl_result nj_invert_transforms(nj_ctx *ctx, const nj_header *h,
-                                     nj_channels *cl, nj_mchan *out) {
+                                     nj_channels *cl, uint32_t depth,
+                                     nj_mchan *out) {
     uint32_t i = h->ntransforms, first = 0;
     while (i > 0) {
         nanojpxl_result r;
         --i;
         r = palette_inverse(ctx, &h->transforms[i], &h->wp, &cl->chans[first],
-                            &cl->chans[first + 1]);
+                            &cl->chans[first + 1], depth);
         if (r != NANOJPXL_OK) return r;
         ++first;
     }

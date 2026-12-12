@@ -53,6 +53,15 @@ typedef struct {
 
 #define NJ_ERR(ctx, ...) ((void)(ctx))
 
+static NJ_INLINE_HINT int32_t nj_gradient(int32_t n, int32_t w, int32_t nw) {
+    const int32_t lo = n < w ? n : w;
+    const int32_t hi = n < w ? w : n;
+    const int32_t grad =
+        (int32_t)((uint32_t)n + (uint32_t)w - (uint32_t)nw);
+    const int32_t grad_hi = nw < lo ? hi : grad;
+    return nw > hi ? lo : grad_hi;
+}
+
 static inline void nj_memset(void *d, int v, size_t n) {
     uint8_t *p = (uint8_t *)d;
     while (n--) *p++ = (uint8_t)v;
@@ -317,6 +326,7 @@ uint32_t nj_br_u32(nj_br *br, uint32_t c0, int n0, uint32_t c1, int n1,
 uint64_t nj_br_u64(nj_br *br);
 uint32_t nj_br_enum(nj_br *br);
 void nj_br_zero_pad_to_byte(nj_br *br);
+float nj_br_f16(nj_br *br);
 static NJ_INLINE_HINT uint32_t nj_br_peek(nj_br *br, int n) {
     if (br->nbits < n) nj_br_refill(br);
     if (n == 0) return 0;
@@ -341,6 +351,47 @@ static NJ_INLINE_HINT uint32_t nj_br_read(nj_br *br, int n) {
 }
 
 /* ---- entropy ---- */
+/* One symbol of an ANS histogram (12-bit tables). */
+static NJ_INLINE_HINT uint32_t nj_ans_read_symbol(const nj_ans_hist *h,
+                                                    nj_br *br,
+                                                    uint32_t *state) {
+    uint32_t idx = *state & 0xfff;
+    uint32_t i = idx >> h->log_bucket_size;
+    uint32_t pos = idx & h->bucket_mask;
+    const nj_ans_bucket *b = &h->buckets[i];
+    int map_to_alias = pos >= b->alias_cutoff;
+    uint32_t symbol = map_to_alias ? b->alias_symbol : i;
+    uint32_t offset = (map_to_alias ? b->alias_offset : 0) + pos;
+    uint32_t dist = b->dist ^ (map_to_alias ? b->alias_dist_xor : 0);
+    uint32_t next_state = (*state >> 12) * dist + offset;
+
+    if (next_state < (1u << 16)) {
+        next_state = (next_state << 16) | nj_br_peek(br, 16);
+        nj_br_consume(br, 16);
+    }
+    *state = next_state;
+    return symbol;
+}
+
+/* The integer behind a token: the token itself or token plus raw bits. */
+static NJ_INLINE_HINT uint32_t nj_read_uint(nj_br *br, const nj_int_config *cfg,
+                          uint32_t token) {
+    uint32_t n, low_bits, msb, lsb;
+    uint64_t rest, result;
+
+    if (token < cfg->split) return token;
+    msb = cfg->msb_in_token;
+    lsb = cfg->lsb_in_token;
+    n = (cfg->split_exponent - (msb + lsb) + ((token - cfg->split) >> (msb + lsb))) & 31;
+    rest = nj_br_read(br, (int)n);
+    low_bits = token & ((1u << lsb) - 1);
+    token >>= lsb;
+    token &= (1u << msb) - 1;
+    token |= 1u << msb;
+    result = (((uint64_t)token << n) | rest) << lsb | low_bits;
+    return (uint32_t)result;
+}
+
 uint32_t nj_bitlen(uint32_t x);
 int nj_dec_init(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t num_dist);
 void nj_dec_begin(nj_dec *dec, nj_br *br);
@@ -349,10 +400,43 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
                                uint32_t dist_multiplier);
 int nj_dec_finalize(nj_dec *dec);
 int nj_dec_prepare(nj_dec *dec);
+
+/* State of the gradient-only loop, carried across the channels of a stream. */
+typedef struct {
+    uint32_t last, copy, decoded;
+} nj_rle;
+/* True when a stream can be decoded by nj_dec_gradient: prefix codes and no
+ * copy except of the previous value. */
+int nj_dec_is_rle(const nj_dec *dec, uint32_t dist_multiplier);
+/* A channel coded with the gradient predictor and offset 0. */
+int nj_dec_gradient(nj_dec *dec, nj_br *br, uint32_t cluster,
+                    uint32_t multiplier, nj_rle *state, nj_mchan *ch);
 int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
                      uint8_t *clusters, uint32_t *num_clusters_out);
 int nj_read_permutation(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t size,
                         uint32_t skip, uint32_t *out);
+
+/* ---- container, headers, sections (nanojpxl_decode.c) ---- */
+typedef struct {
+    const uint8_t *data; /* the codestream */
+    size_t size;
+    uint32_t boxes;      /* codestream boxes seen */
+    size_t total;        /* their payload bytes */
+} nj_stream;
+typedef struct {
+    size_t *off, *len;
+    uint32_t count; /* 1: the frame is read straight through */
+} nj_toc;
+/* Find the codestream; joining several boxes needs the arena. */
+nanojpxl_result nj_open_stream(const uint8_t *d, size_t len, nj_ctx *ctx,
+                               nj_stream *s);
+void nj_read_size(nj_br *br, uint32_t *width, uint32_t *height);
+void nj_read_extensions(nj_br *br);
+nanojpxl_result nj_read_toc(nj_ctx *ctx, nj_br *br, uint32_t count,
+                            nj_toc *toc);
+/* Point `br` at section i. */
+nanojpxl_result nj_enter_section(nj_br *br, const nj_stream *s,
+                                 const nj_toc *toc, uint32_t i);
 
 /* ---- Modular ---- */
 typedef struct {
@@ -383,9 +467,15 @@ nanojpxl_result nj_stream_setup(nj_ctx *ctx, nj_br *br, nj_ma_config *global,
 nanojpxl_result nj_decode_channels(nj_ctx *ctx, nj_br *br, nj_ma_config *ma,
                                    const nj_wp_header *wp, uint32_t stream,
                                    nj_mchan *chans, uint32_t n);
+/* Read a whole stream of channels that may not use transforms, as VarDCT's
+ * side streams are. `global` may be NULL. The arena must not be released
+ * between streams that share the global tree: its window is kept. */
+nanojpxl_result nj_decode_plain(nj_ctx *ctx, nj_br *br, nj_ma_config *global,
+                                uint32_t stream, nj_mchan *chans, uint32_t n);
 /* Undo the palettes of h on a decoded channel list; returns the image. */
 nanojpxl_result nj_invert_transforms(nj_ctx *ctx, const nj_header *h,
-                                     nj_channels *cl, nj_mchan *out);
+                                     nj_channels *cl, uint32_t depth,
+                                     nj_mchan *out);
 int nj_ma_config_read(nj_ctx *ctx, nj_br *br, nj_ma_config *ma,
                       size_t node_limit);
 

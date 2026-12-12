@@ -54,9 +54,22 @@ def codestream (d : ByteArray) : Except String ByteArray := do
 
 /-! ## Image header -/
 
+/-- What a sample is: a 16-bit integer, or the bit pattern of a half or of a
+    float. -/
+inductive SampleType where
+  | uint16
+  | float16
+  | float32
+  deriving Repr, DecidableEq, Inhabited
+
+def SampleType.bytes : SampleType → Nat
+  | .float32 => 4
+  | _ => 2
+
 structure Size where
   width : Nat
   height : Nat
+  type : SampleType := .uint16
   deriving Repr, Inhabited
 
 def readSize : R Size := do
@@ -97,8 +110,15 @@ def readImageHeader : R Size := do
     require (!(← bool)) "unsupported: preview"
     require (!(← bool)) "unsupported: animation"
     fail "unsupported: tone mapping"
-  require (!(← bool)) "unsupported: float samples"
-  require ((← u32 8 0 10 0 12 0 1 6) == 16) "unsupported: not 16-bit"
+  let type ← if ← bool then
+      let width ← u32 32 0 16 0 24 0 1 6
+      let exponent := (← bits 4) + 1
+      require (width == 16 && exponent == 5 || width == 32 && exponent == 8)
+        "unsupported: float format"
+      pure (if width == 16 then SampleType.float16 else SampleType.float32)
+    else
+      require ((← u32 8 0 10 0 12 0 1 6) == 16) "unsupported: not 16-bit"
+      pure SampleType.uint16
   let _ ← bool  -- 16-bit buffers suffice
   require ((← u32 0 0 1 0 2 4 1 12) == 0) "unsupported: extra channels"
   require (!(← bool)) "unsupported: XYB"
@@ -115,7 +135,7 @@ def readImageHeader : R Size := do
   let _ ← enumU32  -- rendering intent
   readExtensions
   if !(← bool) then require ((← bits 3) == 0) "unsupported: custom upsampling"
-  return size
+  return { size with type }
 
 /-! ## Frame header and table of contents -/
 

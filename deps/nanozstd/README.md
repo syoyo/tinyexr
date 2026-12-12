@@ -24,14 +24,36 @@ The frame codec is an independent implementation written from RFC 8878. The
 OpenEXR container layout follows `src/lib/OpenEXRCore/internal_zstd.c` from
 OpenEXR 3.5; no source code is copied from either project.
 
+## In TinyEXR
+
+`make lib EXR_ZSTD=nanozstd` (and every other target) builds
+`tinyexr_nanozstd.c` in place of the vendored libzstd; freestanding builds with
+`EXR_FREESTANDING_ZSTD=1` can use it too. Either library reads the other's
+files. nanozstd writes larger ones and takes longer about it. Whole files with
+`EXR_COMPRESSION_ZSTD` (HALF images):
+
+| Image | libzstd level 3 | nanozstd |
+|---|---|---|
+| asakusa | 1,203,098 | 1,322,073 |
+| Desk | 2,544,412 | 2,733,402 |
+| Cannon | 1,584,562 | 1,782,799 |
+| MtTamWest | 3,789,794 | 4,185,519 |
+| StillLife | 4,227,492 | 4,495,866 |
+| PrismsLenses | 4,765,485 | 5,073,948 |
+
+In single runs on a loaded machine, saving these took about 4 to 5 times as
+long with nanozstd.
+
 ## Build and test
 
 ```sh
 make                 # libnanozstd.a
 make c11-gate        # strict C11 syntax check
 make freestanding-gate # no libc/libm symbols in the codec
-make test            # decoder/encoder differential vs upstream libzstd
-make test-exr        # OpenEXR container differential
+make test            # decoder/encoder differential vs upstream libzstd (ASan, UBSan)
+make test-exr        # OpenEXR container differential (ASan, UBSan)
+make fuzz            # libFuzzer: decoder vs strict libzstd (FUZZ_SECONDS)
+make fuzz-roundtrip  # libFuzzer: encoder frames read back by both
 make lean-check      # Lean 4 model (standalone package, no Mathlib)
 make lean-diff       # Lean decoder model vs vectors from libzstd / the C encoder
 ```
@@ -50,11 +72,11 @@ validated against.
 | Area | State |
 | --- | --- |
 | zstd decoder | full frame profile used by OpenEXR, differential-tested |
-| zstd encoder | LZ77 + predefined FSE, raw/RLE literals |
-| Huffman literal encoder | 1- and 4-stream, direct-weight trees (FSE weight trees fall back to raw) |
+| zstd encoder | greedy LZ77 in 16 KB blocks, predefined FSE sequence tables, one level |
+| Huffman literal encoder | 1- and 4-stream, direct or FSE-coded weights, codes limited to 11 bits; used only when smaller than raw |
 | dictionaries | unsupported (rejected) |
 | concatenated / skippable frames | unsupported (rejected) |
-| Lean model | executable frame decoder checked on 159 differential vectors; bitstream, container-delta, byte-plane split and raw-block inverses proved; see `lean/README.md` |
+| Lean model | executable frame decoder checked on 160 differential vectors; bitstream, container-delta, byte-plane split and raw-block inverses proved; see `lean/README.md` |
 
 ## License
 

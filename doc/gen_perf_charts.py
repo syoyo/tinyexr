@@ -197,7 +197,29 @@ def arm_chart(path, title, subtitle, cats, series, ymax=350, ytick=70):
     print("wrote", path)
 
 
+def jxl_charts():
+    """doc/jxl-bench.md. PLACEHOLDER values: measured on a loaded machine."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    note = "16-bit planes, 1 thread; placeholder values, not settled"
+    nano, libjxl, jxldec = "#2563eb", "#f59e0b", "#7c3aed"
+    chart(
+        os.path.join(here, "perf-jxl-decode.svg"),
+        "JPEG XL lossless decode (higher is better)", note,
+        ["own files", "libjxl e3", "libjxl e4", "libjxl e7"],
+        [("nanojpxl", nano, [45.2, 13.5, 11.7, 8.0]),
+         ("libjxl", libjxl, [33.4, 11.5, 9.2, 7.6]),
+         ("jxldec", jxldec, [33.3, 12.4, 10.1, 9.7])],
+        ymax=50, ytick=10)
+    chart(
+        os.path.join(here, "perf-jxl-encode.svg"),
+        "JPEG XL lossless encode (higher is better)", note,
+        ["nanojpxl", "libjxl e3", "libjxl e4", "libjxl e7"],
+        [("encode", nano, [22.0, 9.5, 3.1, 0.85])],
+        ymax=25, ytick=5)
+
+
 def main():
+    jxl_charts()
     here = os.path.dirname(os.path.abspath(__file__))
 
     # Decode throughput, in-tree vs libdeflate, openexr-images natural corpus.

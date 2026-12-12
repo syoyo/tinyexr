@@ -81,8 +81,24 @@ V3_OBJ   = $(patsubst src/%.c,build/%.o,$(V3_SRC))
 # live in optional hosted adapters.
 V3_CORE_SRC = $(filter-out src/exr_stdio.c src/exr_freestanding.c src/exr_gpu_cuda.c src/exr_vk_vulkan.c \
     src/exr_gpu_api.c src/exr_vk_api.c,$(V3_SRC))
-ZSTD_SRC = deps/zstd/tinyexr_zstd.c
-ZSTD_OBJ = build/tinyexr_zstd.o
+# EXR_ZSTD=nanozstd builds the small codec of deps/nanozstd in place of the
+# vendored libzstd: same frames to read, somewhat larger ones to write.
+EXR_ZSTD ?= libzstd
+ifeq ($(EXR_ZSTD),nanozstd)
+  ZSTD_NAME = tinyexr_nanozstd
+  ZSTD_SRC  = deps/nanozstd/tinyexr_nanozstd.c
+  ZSTD_DEPS = deps/nanozstd/nanozstd.h $(wildcard deps/nanozstd/src/nanozstd_*.c) \
+              deps/nanozstd/src/nanozstd_internal.h
+  V3_INC   += -Ideps/nanozstd
+else ifeq ($(EXR_ZSTD),libzstd)
+  ZSTD_NAME = tinyexr_zstd
+  ZSTD_SRC  = deps/zstd/tinyexr_zstd.c
+  ZSTD_DEPS =
+else
+  $(error EXR_ZSTD must be libzstd or nanozstd)
+endif
+ZSTD_OBJ      = build/$(ZSTD_NAME).o
+ZSTD_TEST_OBJ = build/test-$(ZSTD_NAME).o
 V3_TEST_OBJ = $(patsubst src/%.c,build/test-%.o,$(V3_SRC))
 # float-cast-overflow is spelled out: GCC's "undefined" group omits it, so
 # out-of-range float->int casts (e.g. NaN pixels indexing a table) went unseen.
@@ -142,9 +158,10 @@ endif
 EXR_ENABLE_JXL_DECODE ?= 0
 EXR_ENABLE_JXL_ENCODE ?= 0
 EXR_JXL_ENCODER ?= nanojpxl
-NANOJPXL_PARTS = bits entropy modular decode encode
+NANOJPXL_PARTS = bits entropy modular decode encode lossy vardct dct filter
 NANOJPXL_SRC = $(NANOJPXL_PARTS:%=deps/nanojpxl/src/nanojpxl_%.c)
-NANOJPXL_HDR = deps/nanojpxl/nanojpxl.h deps/nanojpxl/src/nanojpxl_internal.h
+NANOJPXL_HDR = deps/nanojpxl/nanojpxl.h deps/nanojpxl/src/nanojpxl_internal.h \
+               deps/nanojpxl/src/nanojpxl_vardct.h deps/nanojpxl/src/nanojpxl_math.h
 ifneq (,$(filter 1,$(EXR_ENABLE_JXL_DECODE) $(EXR_ENABLE_JXL_ENCODE)))
   V3_INC      += -Ideps/nanojpxl
   LD_OBJ      += $(NANOJPXL_PARTS:%=build/nanojpxl_%.o)
@@ -262,7 +279,7 @@ build/test-exr_jph.o: src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_sc
 build/exr_gpu_cuda.o build/test-exr_gpu_cuda.o: src/exr_jph_block.h src/exr_jph_plan.h
 $(V3_OBJ) $(V3_TEST_OBJ): src/exr_jph_plan.h
 
-build/tinyexr_zstd.o: $(ZSTD_SRC) deps/zstd/tinyexr_zstd.h | build
+$(ZSTD_OBJ): $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_INC) -O2 -g -w -c $< -o $@
 
 # nanojpxl, the JPEG XL codec.
@@ -290,7 +307,13 @@ build/test-libdeflate/%.o: deps/libdeflate/%.c build/.v3-test-flags | build
 
 lib: build/libtinyexr3.a
 
-build/libtinyexr3.a: $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) | build
+build/.zstd-flags: FORCE | build
+	@echo '$(EXR_ZSTD)' > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@
+	@rm -f $@.tmp
+
+build/libtinyexr3.a: $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags | build
+	rm -f $@
 	$(AR) rcs $@ $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ)
 
 # GPU backend test (requires CUDA=1; skips at runtime with exit 77 if no device).
@@ -458,8 +481,13 @@ $(SAFEC_V3_DIR)/plain-%.o: src/%.c | $(SAFEC_V3_DIR)
 	$(SAFECLANG) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) \
 	  -O2 -g -c $< -o $@
 
-build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) | build
-	$(AR) rcs $@ $^
+# as for the plain library: the JPEG XL object follows its flags, and the
+# archive keeps no member from another choice of codec
+$(SAFEC_V3_DIR)/plain-exr_jxl_api.o: build/.jxl-flags
+
+build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags build/.jxl-flags | build
+	rm -f $@
+	$(AR) rcs $@ $(filter %.o,$^)
 
 safe-c-lib: build/libtinyexr3-safec.a
 	@echo "built build/libtinyexr3-safec.a"
@@ -1363,9 +1391,9 @@ lean-validation-test: $(CODEC_DIFF) $(PARSE_HARNESS) build/rewrite_harness lean-
 	python3 test/v3/test_lean_validation.py
 
 .PHONY: lean-validation-sanitize
-lean-validation-sanitize: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(PARSE_HARNESS) build/rewrite_harness lean-tools
+lean-validation-sanitize: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(PARSE_HARNESS) build/rewrite_harness lean-tools
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
-	  test/v3/codec_diff.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/codec_diff_sanitize
+	  test/v3/codec_diff.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/codec_diff_sanitize
 	@set -e; for seed in $(CODEC_SEEDS); do \
 	  $(LEAN_CODECGEN) build/codec-vectors-sanitize.bin $$seed >/dev/null; \
 	  ./build/codec_diff_sanitize build/codec-vectors-sanitize.bin; \
@@ -1460,16 +1488,16 @@ build/test-exr_math.o: src/exr_math.c deps/math/exr_math.h deps/math/exr_math_im
                        src/exr_internal.h include/exr.h build/.v3-test-flags | build
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) -ffp-contract=off -c $< -o $@
 
-build/test-tinyexr_zstd.o: $(ZSTD_SRC) deps/zstd/tinyexr_zstd.h build/.v3-test-flags | build
+$(ZSTD_TEST_OBJ): $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h build/.v3-test-flags | build
 	$(CC) $(V3_CSTD) $(V3_INC) -O1 -g $(SAN) -w -c $< -o $@
 
-test-c: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/unit/test_exr_v3.c | build
+test-c: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
-	  test/unit/test_exr_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_v3
+	  test/unit/test_exr_v3.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_v3
 	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
-	  -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_streaming
+	  -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_streaming
 	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_streaming
 
 # ---- tools/texcomp: pure-C11 BC/ETC/ASTC texture compression --------------
@@ -2048,10 +2076,10 @@ regen-jph-corpus: lib
 	  cp "$$output"/generated-jph* test/fuzzer/corpus_jph/
 
 # Deterministic corpus replay under ASan+UBSan (no libFuzzer needed; CI gate).
-fuzz-corpus: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
+fuzz-corpus: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_INC) -O1 -g $(SAN) -DEXR_FUZZ_STANDALONE \
-	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
+	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
 	  -o build/fuzz_replay
 	@for f in data/asakusa.exr data/deepscanline.exr; do \
 	  test -f "$$f" || { echo "FATAL: missing corpus entry $$f"; exit 1; }; \
@@ -2061,10 +2089,10 @@ fuzz-corpus: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer
 # Some local sandboxes/debug wrappers use ptrace. LeakSanitizer cannot run
 # under ptrace, so this target preserves ASan+UBSan corpus coverage there while
 # keeping fuzz-corpus as the strict LSan gate for CI/native hosts.
-fuzz-corpus-asan: $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
+fuzz-corpus-asan: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_INC) -O1 -g $(SAN) -DEXR_FUZZ_STANDALONE \
-	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) build/test-tinyexr_zstd.o $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
+	  test/fuzzer/fuzz_v3.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm \
 	  -o build/fuzz_replay
 	@for f in data/asakusa.exr data/deepscanline.exr; do \
 	  test -f "$$f" || { echo "FATAL: missing corpus entry $$f"; exit 1; }; \
@@ -2149,12 +2177,12 @@ host-smoke: test/v3/neon_smoke.c | build
 # Opt-in Zstandard uses its one-shot static workspaces with caller allocation.
 EXR_FREESTANDING_ZSTD ?= 0
 FS_SAFEC ?= 0
-FS_VARIANT = $(if $(filter 1,$(EXR_FREESTANDING_ZSTD)),-zstd)$(if $(filter 1,$(FS_SAFEC)),-safec)
+FS_VARIANT = $(if $(filter 1,$(EXR_FREESTANDING_ZSTD)),-zstd$(if $(filter nanozstd,$(EXR_ZSTD)),-nano))$(if $(filter 1,$(FS_SAFEC)),-safec)
 FS_DIR = build/freestanding$(FS_VARIANT)
 FS_ARCHIVE = build/libtinyexr3-freestanding$(FS_VARIANT).a
 
 ifeq ($(EXR_FREESTANDING_ZSTD),1)
-  FS_ZSTD_OBJ = $(FS_DIR)/tinyexr_zstd.o
+  FS_ZSTD_OBJ = $(FS_DIR)/$(ZSTD_NAME).o
   FS_SMOKE_CFG = -DEXR_FREESTANDING_ZSTD
 else
   FS_ZSTD_CFG = -DEXR_NO_ZSTD
@@ -2192,6 +2220,10 @@ $(FS_DIR)/exr_math.o: deps/math/exr_math.h deps/math/exr_math_impl.h
 
 $(FS_DIR)/%.o: src/%.c $(FS_HEADERS) $(FS_DIR)/.flags | $(FS_DIR)
 	$(FS_COMPILER) $(FS_FLAGS) -c $< -o $@
+
+# nanozstd is freestanding as it stands.
+$(FS_DIR)/tinyexr_nanozstd.o: $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h $(FS_DIR)/.flags | $(FS_DIR)
+	$(CC) $(FS_FLAGS) -c $< -o $@
 
 # The vendored Zstandard build uses no libc allocator.
 $(FS_DIR)/tinyexr_zstd.o: deps/zstd/tinyexr_zstd.c src/freestanding/string.h Makefile $(FS_DIR)/.flags | $(FS_DIR)

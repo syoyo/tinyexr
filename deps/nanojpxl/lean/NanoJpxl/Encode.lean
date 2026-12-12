@@ -3,7 +3,8 @@
   gradient predictor, one-leaf MA tree, prefix codes, run-length LZ77 and, when
   it is smaller, a palette over the sample values.
 
-  Proved: the residual transform is undone for any causal predictor, run
+  Proved: the residual transform is undone for any causal predictor, also with
+  32-bit wraparound, every 32-bit pattern survives its signed reading, run
   expansion undoes the run-length tokens, and a prefix-free code decodes what
   it encodes. Not proved: that the canonical code built from the lengths is
   prefix-free (the checker tests it on every vector), nor
@@ -39,6 +40,53 @@ theorem reconstruct_residuals (p : List Int → Int) (hist vs : List Int) :
   | cons v vs ih =>
     have h : p hist + (v - p hist) = v := by omega
     simp only [residuals, reconstruct, unpackSigned_packSigned, h, ih]
+
+/-! ## Residuals of 32-bit patterns
+
+Float samples are their bit patterns, read as signed 32-bit integers. The
+differences wrap. -/
+
+def residuals32 (p : List Int → Int) (hist : List Int) : List Int → List Nat
+  | [] => []
+  | v :: vs => packSigned (wrap32 (v - p hist)) :: residuals32 p (hist ++ [v]) vs
+
+def reconstruct32 (p : List Int → Int) (hist : List Int) : List Nat → List Int
+  | [] => []
+  | r :: rs =>
+    let v := wrap32 (p hist + unpackSigned r)
+    v :: reconstruct32 p (hist ++ [v]) rs
+
+def Fits32 (v : Int) : Prop := -2147483648 ≤ v ∧ v < 2147483648
+
+theorem wrap32_add_wrap32_sub {p v : Int} (h : Fits32 v) :
+    wrap32 (p + wrap32 (v - p)) = v := by
+  unfold Fits32 at h
+  unfold wrap32
+  omega
+
+theorem reconstruct32_residuals32 (p : List Int → Int) (hist vs : List Int)
+    (hv : ∀ v ∈ vs, Fits32 v) :
+    reconstruct32 p hist (residuals32 p hist vs) = vs := by
+  induction vs generalizing hist with
+  | nil => rfl
+  | cons v vs ih =>
+    have h := wrap32_add_wrap32_sub (p := p hist) (hv v (by simp))
+    simp only [residuals32, reconstruct32, unpackSigned_packSigned, h,
+      ih _ fun w hw => hv w (by simp [hw])]
+
+/-- A bit pattern as the signed integer the codec works on. -/
+def toSigned32 (u : Nat) : Int := wrap32 (Int.ofNat u)
+
+theorem toSigned32_fits (u : Nat) : Fits32 (toSigned32 u) := by
+  unfold Fits32 toSigned32 wrap32
+  omega
+
+/-- Every pattern comes back, whatever float it stands for. -/
+theorem toSigned32_emod {u : Nat} (h : u < 4294967296) :
+    (toSigned32 u % 4294967296).toNat = u := by
+  unfold toSigned32 wrap32
+  simp only [Int.ofNat_eq_natCast]
+  omega
 
 /-! ## Run-length tokens -/
 
@@ -294,11 +342,11 @@ structure Tile where
   data : Array Int
   width : Nat
 
-/-- Packed gradient residuals of a tile, in scan order. -/
-def tileResiduals (t : Tile) : List Nat :=
+/-- Packed gradient residuals of a tile divided by `2 ^ shift`, in scan order. -/
+def tileResiduals (shift : Nat) (t : Tile) : List Nat :=
   (List.range t.data.size).map fun i =>
     let nb := neighbours t.data t.width (i % t.width) (i / t.width)
-    packSigned (t.data[i]! - gradient nb.n nb.w nb.nw)
+    packSigned (wrap32 (t.data[i]! - gradient nb.n nb.w nb.nw)) / 2 ^ shift
 
 /-- Entropy symbol, raw bit count and raw bits of a token. -/
 def symbol : Tok → Nat × Nat × Nat
@@ -307,8 +355,47 @@ def symbol : Tok → Nat × Nat × Nat
     let (t, nbits, extra) := lengthToken (n - lzMin)
     (lzSymbol + t, nbits, extra)
 
-def tileSymbols (t : Tile) : List (Nat × Nat × Nat) :=
-  (rle none (tileResiduals t)).map symbol
+def tileSymbols (shift : Nat) (t : Tile) : List (Nat × Nat × Nat) :=
+  (rle none (tileResiduals shift t)).map symbol
+
+/-- The number of low zero bits all samples share, at most 15. -/
+def commonShift (px : Array Nat) : Nat :=
+  let all := px.foldl (· ||| ·) 0
+  if all == 0 then 0
+  else ((List.range 15).find? fun s => all / 2 ^ s % 2 == 1).getD 15
+
+/-- Shifting a packed residual divides the residual, when it is a multiple. -/
+theorem packSigned_mul_div (e : Int) (s : Nat) :
+    packSigned (e * 2 ^ s) / 2 ^ s = packSigned e := by
+  have hn : 0 < 2 ^ s := Nat.two_pow_pos s
+  have hc : (2 : Int) ^ s = ((2 ^ s : Nat) : Int) := by simp
+  rw [hc]
+  unfold packSigned
+  cases e with
+  | ofNat n =>
+    have h : (Int.ofNat n * ((2 ^ s : Nat) : Int)) = ((n * 2 ^ s : Nat) : Int) := by
+      simp
+    have hz : (0 : Int) ≤ Int.ofNat n := Int.natCast_nonneg n
+    have hm : (0 : Int) ≤ ((n * 2 ^ s : Nat) : Int) := Int.natCast_nonneg _
+    rw [h, ite_eq_left hm, ite_eq_left hz, Int.toNat_natCast,
+      show (Int.ofNat n).toNat = n from rfl, ← Nat.mul_assoc, Nat.mul_div_cancel _ hn]
+  | negSucc n =>
+    have h : (Int.negSucc n * ((2 ^ s : Nat) : Int)) = -(((n + 1) * 2 ^ s : Nat) : Int) := by
+      rw [Int.negSucc_eq]
+      simp [Int.neg_mul]
+    have hpos : 0 < (n + 1) * 2 ^ s := Nat.mul_pos (by omega) hn
+    have hm : ¬ (0 : Int) ≤ -(((n + 1) * 2 ^ s : Nat) : Int) := by omega
+    have hz : ¬ (0 : Int) ≤ Int.negSucc n := by omega
+    have hz2 : (-(Int.negSucc n)).toNat = n + 1 := by omega
+    rw [h, ite_eq_right hm, ite_eq_right hz, Int.neg_neg, Int.toNat_natCast, hz2]
+    have e1 : 2 * ((n + 1) * 2 ^ s) - 1 = (2 ^ s - 1) + (2 * (n + 1) - 1) * 2 ^ s := by
+      have h1 : (2 * (n + 1) - 1) * 2 ^ s = 2 * (n + 1) * 2 ^ s - 2 ^ s := by
+        rw [Nat.sub_mul, Nat.one_mul]
+      have h2 : 2 ^ s ≤ 2 * (n + 1) * 2 ^ s := Nat.le_mul_of_pos_left _ (by omega)
+      rw [h1, ← Nat.mul_assoc]
+      omega
+    rw [e1, Nat.add_mul_div_right _ _ hn, Nat.div_eq_of_lt (Nat.sub_lt hn (by omega)),
+      Nat.zero_add]
 
 def putTile (w : Writer) (h : Huff) (syms : List (Nat × Nat × Nat)) : Writer :=
   syms.foldl (init := w) fun w (s, nbits, extra) => put (putSymbol w h s) extra nbits
@@ -323,12 +410,17 @@ def putU32Size (w : Writer) (v : Nat) : Writer :=
 def putFields (w : Writer) (fs : List (Nat × Nat)) : Writer :=
   fs.foldl (init := w) fun w (v, n) => put w v n
 
-def putHeaders (w : Writer) (width height : Nat) : Writer :=
+def putHeaders (w : Writer) (width height : Nat) (type : SampleType) : Writer :=
   let w := putFields w [(0x0aff, 16), (0, 1)]
   let w := putU32Size w height
   let w := putU32Size (put w 0 3) width
-  -- image metadata: 16-bit integer gray, D65, linear
-  let w := putFields w [(0, 1), (0, 1), (0, 1), (3, 2), (15, 6), (0, 1), (0, 2), (0, 1),
+  -- image metadata: gray, D65, linear
+  let w := putFields w [(0, 1), (0, 1)]
+  let w := match type with
+    | .uint16 => putFields w [(0, 1), (3, 2), (15, 6)]
+    | .float16 => putFields w [(1, 1), (1, 2), (4, 4)]
+    | .float32 => putFields w [(1, 1), (0, 2), (7, 4)]
+  let w := putFields w [(0, 1), (0, 2), (0, 1),
     (0, 1), (0, 1), (1, 2), (1, 2), (0, 1), (2, 2), (6, 4), (1, 2), (0, 2), (1, 1)]
   -- frame header: one Modular frame, groups of 256, no filters
   putFields (pad w) [(0, 1), (0, 2), (1, 1), (0, 2), (0, 1), (0, 2), (1, 2), (0, 2), (0, 1),
@@ -349,12 +441,24 @@ def putStreamHeader (w : Writer) (colours : Option Nat) : Writer :=
       else putFields w [(3, 2), (n - 5376, 16)]
     putFields w [(0, 2), (0, 4)]
 
-def putGlobal (w : Writer) (h : Huff) (colours : Option Nat) : Writer :=
-  let w := putFields w [(1, 1), (1, 1),
-    -- code of the tree, then its one leaf
-    (0, 1), (1, 1), (0, 2), (1, 1), (4, 4), (0, 3), (0, 3)]
-  let w := putAlphabetSize w 6
-  let w := putFields w [(1, 2), (1, 2), (0, 3), (5, 3), (0, 1), (1, 1), (0, 3),
+/-- The code of the tree and its one leaf: gradient predictor, offset 0,
+    multiplier `2 ^ shift`. -/
+def putTree (w : Writer) (shift : Nat) : Writer :=
+  let top := max shift 5
+  let width := top.log2 + 1
+  let extra := shift != 0 && shift != 5
+  let w := putFields w [(0, 1), (1, 1), (0, 2), (1, 1), (4, 4), (0, 3), (0, 3)]
+  let w := putAlphabetSize w (top + 1)
+  let w := putFields w [(1, 2), (if extra then 2 else 1, 2), (0, width), (5, width)]
+  if extra then
+    putFields w [(shift, width), (0, 1), (if shift < 5 then 3 else 1, 2), (0, 1),
+      (if shift < 5 then 1 else 3, 2), (0, 1)]
+  else
+    putFields w [(0, 1), (1, 1), (0, 1), (if shift == 5 then 1 else 0, 1), (0, 1)]
+
+def putGlobal (w : Writer) (h : Huff) (colours : Option Nat) (shift : Nat) : Writer :=
+  let w := putTree (putFields w [(1, 1), (1, 1)]) shift
+  let w := putFields w [
     -- code of the residuals: LZ77 and two clusters
     (1, 1), (0, 2), (0, 2), (4, 4), (0, 3), (0, 3), (1, 1), (1, 2), (0, 1), (1, 1),
     (1, 1), (4, 4), (2, 3), (0, 2), (4, 4), (0, 3), (0, 3)]
@@ -370,6 +474,7 @@ def putTocSize (w : Writer) (v : Nat) : Writer :=
   else put (put w 3 2) (v - 4211712) 30
 
 def tileAt (px : Array Nat) (width height nx g : Nat) : Tile := Id.run do
+  -- the patterns of 32-bit floats are signed; smaller ones are unchanged
   let x0 := (g % nx) * group
   let y0 := (g / nx) * group
   let w := min (width - x0) group
@@ -377,7 +482,7 @@ def tileAt (px : Array Nat) (width height nx g : Nat) : Tile := Id.run do
   let mut data := Array.mkEmpty (w * h)
   for y in [0:h] do
     for x in [0:w] do
-      data := data.push (Int.ofNat px[(y0 + y) * width + x0 + x]!)
+      data := data.push (toSigned32 px[(y0 + y) * width + x0 + x]!)
   return { data, width := w }
 
 /-! ### Palette -/
@@ -418,14 +523,17 @@ structure Encoded where
   code : Huff
 
 /-- The codestream; with a `table` the samples are already ranks. -/
-def codestream (width height : Nat) (px : Array Nat) (table : Option (Array Nat)) :
+def codestream (type : SampleType) (width height : Nat) (px : Array Nat)
+    (table : Option (Array Nat)) :
     List UInt8 × Huff := Id.run do
   let nx := (width + group - 1) / group
   let ny := (height + group - 1) / group
   let lfGroups := (((width + 7) / 8 + group - 1) / group) *
     (((height + 7) / 8 + group - 1) / group)
   let groups := nx * ny
-  let tiles := (Array.range groups).map fun g => tileSymbols (tileAt px width height nx g)
+  let shift := if table.isSome then 0 else commonShift px
+  let tiles := (Array.range groups).map fun g =>
+    tileSymbols shift (tileAt px width height nx g)
   let head := (table.map tableSymbols).getD []
   let mut count := Array.replicate nsym 0
   for (s, _, _) in head do
@@ -435,11 +543,11 @@ def codestream (width height : Nat) (px : Array Nat) (table : Option (Array Nat)
       count := count.modify s (· + 1)
   let h := Huff.build count
   let single := groups == 1
-  let global := putTile (putGlobal #[] h (table.map (·.size))) h head
+  let global := putTile (putGlobal #[] h (table.map (·.size)) shift) h head
   let global := pad (if single then putTile global h tiles[0]! else global)
   let sections := if single then #[] else
     tiles.map fun t => pad (putTile (putStreamHeader #[] none) h t)
-  let mut w := pad (put (putHeaders #[] width height) 0 1)
+  let mut w := pad (put (putHeaders #[] width height type) 0 1)
   w := putTocSize w (global.size / 8)
   if !single then
     for _ in [0:lfGroups + 1] do
@@ -451,19 +559,22 @@ def codestream (width height : Nat) (px : Array Nat) (table : Option (Array Nat)
     w := w ++ s
   return (packBytes w.toList, h)
 
-/-- Encode `width` × `height` samples (row major). -/
-def encodeWith (width height : Nat) (px : Array Nat) : Encoded := Id.run do
-  let table := colourTable px
-  let mut best := codestream width height px none
-  if table.size ≤ maxColours && table.size * 4 ≤ width * height then
-    let ranked := codestream width height (ranks table px) (some table)
+/-- Encode `width` × `height` samples (row major); floats as bit patterns.
+    Only 16-bit samples can use a palette. -/
+def encodeWith (width height : Nat) (px : Array Nat)
+    (type : SampleType := .uint16) : Encoded := Id.run do
+  let table := if type == .float32 then #[] else colourTable px
+  let mut best := codestream type width height px none
+  if type != .float32 && table.size ≤ maxColours && table.size * 4 ≤ width * height then
+    let ranked := codestream type width height (ranks table px) (some table)
     if ranked.1.length < best.1.length then best := ranked
   let (stream, h) := best
   let file := fileHead ++ be32 (stream.length + 8) ++ [0x6a, 0x78, 0x6c, 0x63] ++ stream
   return { file := ⟨file.toArray⟩, code := h }
 
-def encode (width height : Nat) (px : Array Nat) : ByteArray :=
-  (encodeWith width height px).file
+def encode (width height : Nat) (px : Array Nat) (type : SampleType := .uint16) :
+    ByteArray :=
+  (encodeWith width height px type).file
 
 /-- Is the generated code prefix-free? (Tested per vector, not proved.) -/
 def Huff.check (h : Huff) : Bool :=

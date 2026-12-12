@@ -4,11 +4,17 @@
  * Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Chunk payload (little-endian): u32 "TJXL", u32 version 1, then per stream
- * u32 length + a JPEG XL file. The streams hold one 16-bit image as wide as
- * the chunk whose rows are the channel planes (FLOAT/UINT as a high and a low
- * half), cut every max(1, 2^22 / width) rows. A chunk that would not shrink
- * is the raw block, recognised by its size.
+ * Chunk payload (little-endian): u32 "TJXL", u32 version, then per stream
+ * u32 length + a JPEG XL file. The streams hold images as wide as the chunk
+ * whose rows are channel planes in channel order, each image cut every
+ * max(1, 2^22 / width) rows. A chunk that would not shrink is the raw block,
+ * recognised by its size.
+ *
+ * Version 2, which nanojpxl_exr_compress writes, has up to three images in
+ * this order: the UINT channels as 16-bit integers (a high and a low plane
+ * each), the HALF channels as float16 and the FLOAT channels as float32.
+ * Version 1, still read, has one 16-bit integer image: a HALF channel is one
+ * plane of bit patterns, FLOAT and UINT are a high and a low plane.
  */
 #ifndef NANOJPXL_EXR_H_
 #define NANOJPXL_EXR_H_
@@ -19,8 +25,13 @@
 extern "C" {
 #endif
 
+/* The values of EXR's pixel types. */
+#define NANOJPXL_EXR_UINT 0
+#define NANOJPXL_EXR_HALF 1
+#define NANOJPXL_EXR_FLOAT 2
+
 typedef struct nanojpxl_exr_channel {
-    int wide; /* 0: HALF, 1: FLOAT or UINT */
+    int type; /* NANOJPXL_EXR_UINT, _HALF or _FLOAT */
     int32_t x_sampling, y_sampling;
 } nanojpxl_exr_channel;
 
@@ -29,6 +40,12 @@ typedef struct nanojpxl_exr_block {
     int32_t num_channels;
     int32_t x, y; /* data-window position of the block */
     int32_t width, num_lines;
+    /* Compression only. 0: lossless. n > 0: keep n mantissa bits of HALF and
+     * FLOAT samples, rounding to nearest (ties away from zero), so that a
+     * normal value moves by at most 2^-(n+1) of its magnitude. Values never
+     * round to infinity; infinities, NaN and UINT are kept. A block stored
+     * raw is left as it was. */
+    int32_t mantissa_bits;
 } nanojpxl_exr_block;
 
 /* Workspace for a block whose packed size is n; 0 if the geometry does not
