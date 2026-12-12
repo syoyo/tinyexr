@@ -54,7 +54,7 @@ validated against.
 | Huffman literal encoder | 1- and 4-stream, direct-weight trees (FSE weight trees fall back to raw) |
 | dictionaries | unsupported (rejected) |
 | concatenated / skippable frames | unsupported (rejected) |
-| Lean model | executable frame decoder checked on 159 differential vectors; bitstream and container-delta inverses proved; see `lean/README.md` |
+| Lean model | executable frame decoder checked on 159 differential vectors; bitstream, container-delta and byte-plane split inverses proved; see `lean/README.md` |
 
 ## License
 

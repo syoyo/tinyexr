@@ -65,4 +65,61 @@ theorem deltaDec_deltaEnc (mod : Nat) (vs : List Nat)
     rw [undoStep_deltaStep mod v p hv hp]
     rw [ih v hv htail]
 
+/-! ## Byte-plane split -/
+
+/-- Byte-plane split of one segment: plane `b` holds byte `b` of every
+    element.  `es = 0` is the identity (zero-width elements do not exist in
+    the format; it keeps the induction total). -/
+def splitPlanes : Nat → List Nat → List (List Nat)
+  | 0, vs => [vs]
+  | es + 1, vs =>
+      vs.map (fun v => v % 256) :: splitPlanes es (vs.map (fun v => v / 256))
+
+/-- Recombine one plane with the already joined higher planes. -/
+def zipAdd : List Nat → List Nat → List Nat
+  | a :: as, r :: rs => (a + 256 * r) :: zipAdd as rs
+  | a :: as, [] => a :: zipAdd as []
+  | [], _ => []
+
+/-- Inverse of `splitPlanes`: lowest plane first. -/
+def joinPlanes : List (List Nat) → List Nat
+  | [] => []
+  | p :: ps => zipAdd p (joinPlanes ps)
+
+theorem splitPlanes_ne_nil (es : Nat) (vs : List Nat) :
+    splitPlanes es vs ≠ [] := by
+  cases es <;> simp [splitPlanes]
+
+theorem zipAdd_nil (xs : List Nat) : zipAdd xs [] = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [zipAdd, ih]
+
+theorem zipAdd_map_map (xs : List Nat) (f g : Nat → Nat) :
+    zipAdd (xs.map f) (xs.map g) = xs.map (fun v => f v + 256 * g v) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [zipAdd, ih]
+
+/-- Splitting a segment into byte planes and joining them back is the
+    identity (elements narrower than `256 ^ es`). -/
+theorem joinPlanes_splitPlanes (es : Nat) (vs : List Nat)
+    (h : ∀ v ∈ vs, v < 256 ^ es) :
+    joinPlanes (splitPlanes es vs) = vs := by
+  induction es generalizing vs with
+  | zero => simp [splitPlanes, joinPlanes, zipAdd_nil]
+  | succ es ih =>
+    cases vs with
+    | nil => simp [splitPlanes, joinPlanes, zipAdd]
+    | cons v vs =>
+      have h' : ∀ x ∈ (v :: vs).map (fun v => v / 256), x < 256 ^ es := by
+        intro x hx
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+        have hyv : y < 256 ^ (es + 1) := h y hy
+        rw [Nat.pow_succ] at hyv
+        exact Nat.div_lt_of_lt_mul (by rwa [Nat.mul_comm] at hyv)
+      simp only [splitPlanes, joinPlanes]
+      rw [ih _ h', zipAdd_map_map]
+      simp [Nat.mod_add_div]
+
 end NanoZstd
