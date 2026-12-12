@@ -31,16 +31,47 @@ static const uint8_t nz_ml_bits[53] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
     2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
-static const int16_t nz_ll_default[36] = {
-    4,  3,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  1,  1,  1,  2,  2,
-    2,  2,  2,  2,  2,  2,  2,  3,  2,  1,  1,  1,  1,  1,  -1, -1, -1, -1};
-static const int16_t nz_ml_default[53] = {
-    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    -1, -1, -1, -1, -1, -1, -1};
-static const int16_t nz_of_default[29] = {
-    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1};
+/* Decoding tables of the predefined distributions of RFC 8878, as built by
+ * nz_fse_build_dtable(); test/test_tables.c checks them against it. */
+static const nz_fse_entry nz_ll_table[64] = {
+    {0, 4, 0}, {0, 4, 16}, {1, 5, 32}, {3, 5, 0}, {4, 5, 0},
+    {6, 5, 0}, {7, 5, 0}, {9, 5, 0}, {10, 5, 0}, {12, 5, 0},
+    {14, 6, 0}, {16, 5, 0}, {18, 5, 0}, {19, 5, 0}, {21, 5, 0},
+    {22, 5, 0}, {24, 5, 0}, {25, 5, 32}, {26, 5, 0}, {27, 6, 0},
+    {29, 6, 0}, {31, 6, 0}, {0, 4, 32}, {1, 4, 0}, {2, 5, 0},
+    {4, 5, 32}, {5, 5, 0}, {7, 5, 32}, {8, 5, 0}, {10, 5, 32},
+    {11, 5, 0}, {13, 6, 0}, {16, 5, 32}, {17, 5, 0}, {19, 5, 32},
+    {20, 5, 0}, {22, 5, 32}, {23, 5, 0}, {25, 4, 0}, {25, 4, 16},
+    {26, 5, 32}, {28, 6, 0}, {30, 6, 0}, {0, 4, 48}, {1, 4, 16},
+    {2, 5, 32}, {3, 5, 32}, {5, 5, 32}, {6, 5, 32}, {8, 5, 32},
+    {9, 5, 32}, {11, 5, 32}, {12, 5, 32}, {15, 6, 0}, {17, 5, 32},
+    {18, 5, 32}, {20, 5, 32}, {21, 5, 32}, {23, 5, 32}, {24, 5, 32},
+    {35, 6, 0}, {34, 6, 0}, {33, 6, 0}, {32, 6, 0},
+};
+static const nz_fse_entry nz_of_table[32] = {
+    {0, 5, 0}, {6, 4, 0}, {9, 5, 0}, {15, 5, 0}, {21, 5, 0},
+    {3, 5, 0}, {7, 4, 0}, {12, 5, 0}, {18, 5, 0}, {23, 5, 0},
+    {5, 5, 0}, {8, 4, 0}, {14, 5, 0}, {20, 5, 0}, {2, 5, 0},
+    {7, 4, 16}, {11, 5, 0}, {17, 5, 0}, {22, 5, 0}, {4, 5, 0},
+    {8, 4, 16}, {13, 5, 0}, {19, 5, 0}, {1, 5, 0}, {6, 4, 16},
+    {10, 5, 0}, {16, 5, 0}, {28, 5, 0}, {27, 5, 0}, {26, 5, 0},
+    {25, 5, 0}, {24, 5, 0},
+};
+static const nz_fse_entry nz_ml_table[64] = {
+    {0, 6, 0}, {1, 4, 0}, {2, 5, 32}, {3, 5, 0}, {5, 5, 0},
+    {6, 5, 0}, {8, 5, 0}, {10, 6, 0}, {13, 6, 0}, {16, 6, 0},
+    {19, 6, 0}, {22, 6, 0}, {25, 6, 0}, {28, 6, 0}, {31, 6, 0},
+    {33, 6, 0}, {35, 6, 0}, {37, 6, 0}, {39, 6, 0}, {41, 6, 0},
+    {43, 6, 0}, {45, 6, 0}, {1, 4, 16}, {2, 4, 0}, {3, 5, 32},
+    {4, 5, 0}, {6, 5, 32}, {7, 5, 0}, {9, 6, 0}, {12, 6, 0},
+    {15, 6, 0}, {18, 6, 0}, {21, 6, 0}, {24, 6, 0}, {27, 6, 0},
+    {30, 6, 0}, {32, 6, 0}, {34, 6, 0}, {36, 6, 0}, {38, 6, 0},
+    {40, 6, 0}, {42, 6, 0}, {44, 6, 0}, {1, 4, 32}, {1, 4, 48},
+    {2, 4, 16}, {4, 5, 32}, {5, 5, 32}, {7, 5, 32}, {8, 5, 32},
+    {11, 6, 0}, {14, 6, 0}, {17, 6, 0}, {20, 6, 0}, {23, 6, 0},
+    {26, 6, 0}, {29, 6, 0}, {52, 6, 0}, {51, 6, 0}, {50, 6, 0},
+    {49, 6, 0}, {48, 6, 0}, {47, 6, 0}, {46, 6, 0},
+};
 
 /* ---- FSE table construction ---- */
 
@@ -166,20 +197,12 @@ int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
 
 /* ---- Huffman table ---- */
 
-typedef struct nz_hnode {
-  int16_t child[2];
-  int16_t symbol; /* >= 0 for a leaf */
-  uint8_t depth;
-} nz_hnode;
-
 static int nz_huf_build(uint16_t *table, unsigned *max_bits_out,
                         const uint8_t *weights, unsigned nb_symbols) {
-  nz_hnode nodes[2 * 256];
   uint32_t weight_total = 0, table_log, rest, last_weight, total;
   uint32_t count[NZ_HUF_MAX_BITS + 2];
-  uint32_t next_code[NZ_HUF_MAX_BITS + 2];
-  uint32_t code_of[256];
-  unsigned n, len, nodes_used = 1, i;
+  uint32_t start[NZ_HUF_MAX_BITS + 2];
+  unsigned n, i;
 
   if (nb_symbols > 255) return NZ_ERR_CORRUPT;
   for (n = 0; n < nb_symbols; ++n) {
@@ -200,77 +223,29 @@ static int nz_huf_build(uint16_t *table, unsigned *max_bits_out,
   if (count[1] < 2 || (count[1] & 1)) return NZ_ERR_CORRUPT;
   for (i = table_log + 1; i <= NZ_HUF_MAX_BITS; ++i)
     if (count[i]) return NZ_ERR_CORRUPT;
+
+  /* A symbol of weight w has a code of table_log + 1 - w bits, so it owns
+   * 2^(w-1) entries of the flat table (indexed with the first bit read on
+   * top). Canonical order is lowest weight first, then symbol; the weights add
+   * up to `total`, so the entries are covered exactly once. */
   {
-    /* Code lengths are table_log + 1 - weight; canonical assignment. */
-    uint32_t code = 0;
-    for (i = 0; i < sizeof(count) / sizeof(count[0]); ++i) count[i] = 0;
-    for (n = 0; n < nb_symbols; ++n)
-      if (weights[n]) count[table_log + 1 - weights[n]]++;
-    count[table_log + 1 - last_weight]++;
-    for (len = table_log; len >= 1; --len) {
-      next_code[len] = code;
-      code = (code + count[len]) >> 1;
+    uint32_t at = 0;
+    for (i = 1; i <= table_log; ++i) {
+      start[i] = at;
+      at += count[i] << (i - 1);
     }
+    if (at != total) return NZ_ERR_CORRUPT;
   }
-  for (n = 0; n < nb_symbols; ++n) {
-    unsigned w = weights[n];
-    if (w == 0) {
-      code_of[n] = 0;
-      continue;
-    }
-    len = table_log + 1 - w;
-    code_of[n] = next_code[len]++;
-  }
-  code_of[nb_symbols] = next_code[table_log + 1 - last_weight]++;
-
-  /* Binary tree over MSB-first code bits. */
-  nodes[0].child[0] = nodes[0].child[1] = -1;
-  nodes[0].symbol = -1;
-  nodes[0].depth = 0;
   for (n = 0; n <= nb_symbols; ++n) {
-    uint32_t c;
-    unsigned l;
-    int node = 0;
-    if (n < nb_symbols) {
-      if (weights[n] == 0) continue;
-      c = code_of[n];
-      l = table_log + 1 - weights[n];
-    } else {
-      c = code_of[nb_symbols];
-      l = table_log + 1 - last_weight;
-    }
-    for (i = 0; i < l; ++i) {
-      unsigned bit = (unsigned)((c >> (l - 1 - i)) & 1u);
-      if (nodes[node].child[bit] < 0) {
-        int nn;
-        if (nodes_used >= 2 * 256) return NZ_ERR_CORRUPT;
-        nn = (int)nodes_used++;
-        nodes[nn].child[0] = nodes[nn].child[1] = -1;
-        nodes[nn].symbol = -1;
-        nodes[nn].depth = (uint8_t)(i + 1);
-        nodes[node].child[bit] = (int16_t)nn;
-      }
-      node = nodes[node].child[bit];
-    }
-    if (nodes[node].symbol >= 0) return NZ_ERR_CORRUPT;
-    nodes[node].symbol = (int16_t)n;
-    nodes[node].depth = (uint8_t)l;
-  }
-
-  /* Flat lookup: the first bit consumed from the stream is the MSB of the
-   * lookup index (BIT_readBits reverses the little-endian written value). */
-  for (i = 0; i < (1u << table_log); ++i) {
-    int node = 0;
-    unsigned d;
-    for (d = 1; d <= table_log; ++d) {
-      unsigned bit = (i >> (table_log - d)) & 1u;
-      node = nodes[node].child[bit];
-      if (node < 0) return NZ_ERR_CORRUPT;
-      if (nodes[node].symbol >= 0) break;
-    }
-    if (nodes[node].symbol < 0) return NZ_ERR_CORRUPT;
-    table[i] = (uint16_t)((unsigned)nodes[node].symbol |
-                         ((unsigned)nodes[node].depth << 8));
+    const uint32_t w = n < nb_symbols ? weights[n] : last_weight;
+    uint32_t k, end;
+    uint16_t entry;
+    if (w == 0) continue;
+    entry = (uint16_t)(n | ((table_log + 1 - w) << 8));
+    k = start[w];
+    end = k + (1u << (w - 1));
+    start[w] = end;
+    for (; k < end; ++k) table[k] = entry;
   }
   *max_bits_out = table_log;
   return NZ_OK;
@@ -370,36 +345,146 @@ typedef struct nz_lit_src {
   const uint16_t *table;
   unsigned max_bits;
   size_t seg;
+  size_t next;    /* first literal of the stream after `which` */
+  unsigned which; /* stream of the literal at `pos` */
   size_t counts[4];
   nz_huf_stream_state st[4];
   unsigned nstreams;
 } nz_lit_src;
 
-static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
-  size_t i;
-  if (n > ls->size - ls->pos) return NZ_ERR_CORRUPT;
-  if (ls->type == 0) {
-    nz_copy(dst, ls->raw, n);
-    ls->raw += n;
-  } else if (ls->type == 1) {
-    nz_fill(dst, ls->rle, n);
-  } else {
-    for (i = 0; i < n; ++i) {
-      size_t idx = ls->pos + i;
-      unsigned which = ls->nstreams == 1 ? 0 : (unsigned)(idx / ls->seg);
-      nz_huf_stream_state *st;
-      uint16_t e;
-      unsigned nb;
-      if (which > 3) which = 3;
-      st = &ls->st[which];
-      e = ls->table[(unsigned)nz_rbits_peek(&st->br, ls->max_bits)];
-      nb = e >> 8;
-      if (nb == 0) return NZ_ERR_CORRUPT;
+/* n symbols from one stream. While 64 bits or more remain, up to four symbols
+ * (at most 44 bits) come from one load; the end of the stream goes bit by
+ * bit. */
+static int nz_huf_run(nz_rbits *br, const uint16_t *table, unsigned max_bits,
+                      uint8_t *dst, size_t n) {
+  const uint32_t mask = (1u << max_bits) - 1u;
+  size_t remaining = br->remaining;
+  while (n && remaining >= 64) {
+    const size_t base = (((remaining - 1) >> 3) - 7) * 8;
+    const uint64_t word = nz_rd64(br->src + base / 8);
+    unsigned left = (unsigned)(remaining - base); /* 57..64 bits */
+    const unsigned take = n < 4 ? (unsigned)n : 4u;
+    unsigned i;
+    for (i = 0; i < take; ++i) {
+      const uint16_t e = table[(word >> (left - max_bits)) & mask];
       dst[i] = (uint8_t)e;
-      if (nz_rbits_skip(&st->br, nb) != NZ_OK) return NZ_ERR_CORRUPT;
+      left -= e >> 8;
+    }
+    remaining = base + left;
+    dst += take;
+    n -= take;
+  }
+  br->remaining = remaining;
+  while (n--) {
+    const uint16_t e = table[(unsigned)nz_rbits_peek(br, max_bits)];
+    const unsigned nb = e >> 8;
+    if (nb == 0) return NZ_ERR_CORRUPT;
+    *dst++ = (uint8_t)e;
+    if (nz_rbits_skip(br, nb) != NZ_OK) return NZ_ERR_CORRUPT;
+  }
+  return NZ_OK;
+}
+
+/* Decode every literal of a block into out. The four streams advance together,
+ * so their table lookups overlap instead of waiting for each other. */
+static int nz_huf_all(nz_lit_src *ls, uint8_t *out) {
+  const uint16_t *const table = ls->table;
+  const unsigned mb = ls->max_bits;
+  const uint32_t mask = (1u << mb) - 1u;
+  size_t done = 0; /* symbols decoded from each stream */
+  unsigned s;
+
+  if (ls->nstreams == 4) {
+    const size_t least = ls->counts[3]; /* the shortest stream */
+    nz_rbits *const b0 = &ls->st[0].br, *const b1 = &ls->st[1].br;
+    nz_rbits *const b2 = &ls->st[2].br, *const b3 = &ls->st[3].br;
+    uint8_t *const o0 = out, *const o1 = out + ls->seg;
+    uint8_t *const o2 = out + 2 * ls->seg, *const o3 = out + 3 * ls->seg;
+    size_t r0, r1, r2, r3;
+    if (least >= 4) { /* all four streams exist */
+      r0 = b0->remaining;
+      r1 = b1->remaining;
+      r2 = b2->remaining;
+      r3 = b3->remaining;
+      while (done + 4 <= least && r0 >= 64 && r1 >= 64 && r2 >= 64 &&
+             r3 >= 64) {
+#define NZ_LOAD(k)                                                        \
+  const size_t base##k = (((r##k - 1) >> 3) - 7) * 8;                     \
+  const uint64_t word##k = nz_rd64(b##k->src + base##k / 8);              \
+  unsigned left##k = (unsigned)(r##k - base##k)
+#define NZ_SYMBOL(k)                                                      \
+  do {                                                                    \
+    const uint16_t e = table[(word##k >> (left##k - mb)) & mask];         \
+    o##k[done + i] = (uint8_t)e;                                          \
+    left##k -= e >> 8;                                                    \
+  } while (0)
+        NZ_LOAD(0);
+        NZ_LOAD(1);
+        NZ_LOAD(2);
+        NZ_LOAD(3);
+        unsigned i;
+        for (i = 0; i < 4; ++i) {
+          NZ_SYMBOL(0);
+          NZ_SYMBOL(1);
+          NZ_SYMBOL(2);
+          NZ_SYMBOL(3);
+        }
+        r0 = base0 + left0;
+        r1 = base1 + left1;
+        r2 = base2 + left2;
+        r3 = base3 + left3;
+        done += 4;
+#undef NZ_LOAD
+#undef NZ_SYMBOL
+      }
+      b0->remaining = r0;
+      b1->remaining = r1;
+      b2->remaining = r2;
+      b3->remaining = r3;
     }
   }
-  ls->pos += n;
+  for (s = 0; s < ls->nstreams; ++s) { /* each stream's tail */
+    int rc;
+    if (ls->counts[s] == done) continue;
+    rc = nz_huf_run(&ls->st[s].br, table, mb, out + s * ls->seg + done,
+                    ls->counts[s] - done);
+    if (rc != NZ_OK) return rc;
+  }
+  for (s = 0; s < ls->nstreams; ++s) /* each must be used up exactly */
+    if (ls->counts[s] != 0 && ls->st[s].br.remaining != 0)
+      return NZ_ERR_CORRUPT;
+  return NZ_OK;
+}
+
+static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
+  if (n > ls->size - ls->pos) return NZ_ERR_CORRUPT;
+  if (ls->type == 0) {
+    nz_copy_words(dst, ls->raw, n);
+    ls->raw += n;
+    ls->pos += n;
+  } else if (ls->type == 1) {
+    nz_fill(dst, ls->rle, n);
+    ls->pos += n;
+  } else {
+    while (n) {
+      const int last = ls->nstreams == 1 || ls->which == 3;
+      size_t run = n;
+      int rc;
+      if (!last) { /* up to where the next stream takes over */
+        if (ls->pos >= ls->next) {
+          ls->which++;
+          ls->next += ls->seg;
+          continue;
+        }
+        if (run > ls->next - ls->pos) run = ls->next - ls->pos;
+      }
+      rc = nz_huf_run(&ls->st[ls->which].br, ls->table, ls->max_bits, dst, run);
+      if (rc != NZ_OK) return rc;
+      dst += run;
+      ls->pos += run;
+      n -= run;
+    }
+  }
   return NZ_OK;
 }
 
@@ -445,26 +530,12 @@ static int nz_build_seq_table(nanozstd_dctx *ctx, unsigned which,
       break;
   }
   if (mode == 0) { /* predefined */
-    unsigned tl, s, total = 0, def_max;
-    const int16_t *def;
-    if (which == 0) {
-      def = nz_ll_default;
-      tl = 6;
-      def_max = 35;
-    } else if (which == 1) {
-      def = nz_of_default;
-      tl = 5;
-      def_max = 28;
-    } else {
-      def = nz_ml_default;
-      tl = 6;
-      def_max = 52;
-    }
-    for (s = 0; s <= def_max; ++s)
-      total += (unsigned)(def[s] == -1 ? 1 : (def[s] > 0 ? def[s] : 0));
-    if (total != (1u << tl)) return NZ_ERR_CORRUPT;
-    if (nz_fse_build_dtable(table, tl, def, def_max) != NZ_OK)
-      return NZ_ERR_CORRUPT;
+    const nz_fse_entry *def = which == 0   ? nz_ll_table
+                              : which == 1 ? nz_of_table
+                                           : nz_ml_table;
+    const unsigned tl = which == 1 ? 5 : 6;
+    unsigned u;
+    for (u = 0; u < (1u << tl); ++u) table[u] = def[u];
     *logp = tl;
     return NZ_OK;
   }
@@ -566,6 +637,8 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
   ls.table = NULL;
   ls.max_bits = 0;
   ls.seg = 1;
+  ls.next = 0;
+  ls.which = 0;
   ls.nstreams = 0;
   {
     unsigned j;
@@ -677,6 +750,7 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         ls.counts[1] = seg;
         ls.counts[2] = seg;
         ls.counts[3] = rest;
+        ls.next = ls.seg;
         {
           const uint8_t *sp = ip + 6;
           size_t ss[4];
@@ -697,6 +771,12 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         }
       }
       ip += lit_csize;
+      if (ls.size <= NZ_DEC_LITBUF) {
+        rc = nz_huf_all(&ls, ctx->lit_buf);
+        if (rc != NZ_OK) return rc;
+        ls.type = 0; /* from here on they are raw literals */
+        ls.raw = ctx->lit_buf;
+      }
     }
   }
 
@@ -759,20 +839,55 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         unsigned ll_code = le->symbol, ml_code = me->symbol,
                  of_code = oe->symbol;
         uint32_t ll, ml, offset;
+        unsigned next_ll = 0, next_ml = 0, next_of = 0;
         int last = (i + 1 == nb_seq);
         if (ll_code >= NZ_MAX_LL_SYMBOLS || ml_code >= NZ_MAX_ML_SYMBOLS ||
             of_code >= NZ_MAX_OF_SYMBOLS)
           return NZ_ERR_CORRUPT;
         {
-          uint32_t of_extra = (uint32_t)nz_rbits_read(&br, of_code);
-          ml = nz_ml_base[ml_code] +
-               (uint32_t)nz_rbits_read(&br, nz_ml_bits[ml_code]);
-          ll = nz_ll_base[ll_code] +
-               (uint32_t)nz_rbits_read(&br, nz_ll_bits[ll_code]);
+          const unsigned ml_n = nz_ml_bits[ml_code], ll_n = nz_ll_bits[ll_code];
+          const unsigned need = of_code + ml_n + ll_n +
+                                (last ? 0u
+                                      : (unsigned)le->nb_bits + me->nb_bits +
+                                            oe->nb_bits);
+          uint32_t of_extra;
+          if (need <= 56 && br.remaining >= 64) {
+            /* the extra bits and the next states, all from one load */
+            const size_t base = (((br.remaining - 1) >> 3) - 7) * 8;
+            const uint64_t word = nz_rd64(br.src + base / 8);
+            unsigned left = (unsigned)(br.remaining - base);
+/* (left is 64 only when nothing has been taken and n is 0) */
+#define NZ_TAKE(n) \
+  (left -= (n),    \
+   (uint32_t)((word >> (left & 63u)) & (((uint64_t)1 << (n)) - 1)))
+            of_extra = NZ_TAKE(of_code);
+            ml = nz_ml_base[ml_code] + NZ_TAKE(ml_n);
+            ll = nz_ll_base[ll_code] + NZ_TAKE(ll_n);
+            if (!last) {
+              next_ll = le->new_state + NZ_TAKE(le->nb_bits);
+              next_ml = me->new_state + NZ_TAKE(me->nb_bits);
+              next_of = oe->new_state + NZ_TAKE(oe->nb_bits);
+            }
+#undef NZ_TAKE
+            br.remaining = base + left;
+          } else {
+            of_extra = (uint32_t)nz_rbits_read(&br, of_code);
+            ml = nz_ml_base[ml_code] + (uint32_t)nz_rbits_read(&br, ml_n);
+            ll = nz_ll_base[ll_code] + (uint32_t)nz_rbits_read(&br, ll_n);
+            if (br.overflow) return NZ_ERR_CORRUPT;
+            if (!last) {
+              next_ll = le->new_state +
+                        (unsigned)nz_rbits_read(&br, le->nb_bits);
+              next_ml = me->new_state +
+                        (unsigned)nz_rbits_read(&br, me->nb_bits);
+              next_of = oe->new_state +
+                        (unsigned)nz_rbits_read(&br, oe->nb_bits);
+              /* running out here is noticed after this sequence's output */
+            }
+          }
           offset = nz_resolve_offset(ctx->rep, of_code, of_extra,
                                      ll_code == 0);
         }
-        if (br.overflow) return NZ_ERR_CORRUPT;
         rc = nz_room(ll, (size_t)(op - dst), block_max, dst_cap);
         if (rc != NZ_OK) return rc;
         rc = nz_lit_take(&ls, op, ll);
@@ -783,19 +898,23 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
           return NZ_ERR_CORRUPT;
         rc = nz_room(ml, (size_t)(op - dst), block_max, dst_cap);
         if (rc != NZ_OK) return rc;
-        {
+        if (offset >= 8) {
+          nz_copy_words(op, op - offset, ml);
+        } else if (offset == 1) {
+          nz_fill(op, op[-1], ml);
+        } else {
           uint32_t k;
           for (k = 0; k < ml; ++k) op[k] = op[(ptrdiff_t)k - (ptrdiff_t)offset];
         }
         op += ml;
         if (!last) {
-          state_ll = le->new_state + (unsigned)nz_rbits_read(&br, le->nb_bits);
-          state_ml = me->new_state + (unsigned)nz_rbits_read(&br, me->nb_bits);
-          state_of = oe->new_state + (unsigned)nz_rbits_read(&br, oe->nb_bits);
-          if (state_ll >= (1u << ctx->ll_log) ||
-              state_ml >= (1u << ctx->ml_log) ||
-              state_of >= (1u << ctx->of_log))
+          if (br.overflow || next_ll >= (1u << ctx->ll_log) ||
+              next_ml >= (1u << ctx->ml_log) ||
+              next_of >= (1u << ctx->of_log))
             return NZ_ERR_CORRUPT;
+          state_ll = next_ll;
+          state_ml = next_ml;
+          state_of = next_of;
         }
       }
       if (br.overflow || br.remaining != 0) return NZ_ERR_CORRUPT;

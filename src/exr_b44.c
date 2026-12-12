@@ -374,6 +374,23 @@ static int b44_pack(uint8_t *__counted_by(14) out,
         else t[i] = (uint16_t)(blk[i] | 0x8000);
     }
     for (i = 0; i < 16; ++i) if (tMax < t[i]) tMax = t[i];
+    /* Skip the shifts that cannot work. With D the largest difference between
+     * two values that get differenced, a shift s with D >= 34 << s leaves some
+     * |d[a] - d[b]| > D / 2^s - 1 >= 33, outside the 6-bit range. */
+    {
+        int widest = 0;
+        for (i = 0; i < 12; ++i) { /* rows: three neighbours in each */
+            int k = i + i / 3, delta = (int)t[k] - (int)t[k + 1];
+            if (delta < 0) delta = -delta;
+            if (widest < delta) widest = delta;
+        }
+        for (i = 0; i < 12; i += 4) { /* and down the first column */
+            int delta = (int)t[i] - (int)t[i + 4];
+            if (delta < 0) delta = -delta;
+            if (widest < delta) widest = delta;
+        }
+        while ((widest >> (shift + 1)) >= 34) shift++;
+    }
     do {
         shift += 1;
         for (i = 0; i < 16; ++i) d[i] = b44_shift_round(tMax - t[i], shift);

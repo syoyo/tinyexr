@@ -73,6 +73,49 @@ __unsafe _No_bounds_checks exr_result exr_rle_decompress(const exr_allocator *a,
 /* OpenEXR RLE encode of an already split+predicted buffer. */
 #define RLE_MIN_RUN 3
 #define RLE_MAX_RUN 127
+static int rle_first_byte(uint64_t x) { /* index of the lowest set byte */
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(x) >> 3;
+#else
+    int i = 0;
+    while (!(x & 0xffu)) { x >>= 8; i++; }
+    return i;
+#endif
+}
+
+/* A little-endian word; compilers turn this into one load. */
+__unsafe _No_bounds_checks static uint64_t rle_load(
+    const uint8_t *__unsafe_indexable p) {
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) |
+           ((uint64_t)p[3] << 24) | ((uint64_t)p[4] << 32) |
+           ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48) |
+           ((uint64_t)p[7] << 56);
+}
+
+/* How many of the first `limit` bytes of p come before three equal bytes (all
+ * of them when there are none). p has `avail` >= limit bytes. */
+__unsafe _No_bounds_checks static size_t rle_find_run(
+    const uint8_t *__unsafe_indexable p, size_t limit, size_t avail) {
+    size_t i = 0;
+    while (i < limit && avail - i >= 10) {
+        const uint64_t a = rle_load(p + i), b = rle_load(p + i + 1);
+        const uint64_t c = rle_load(p + i + 2);
+        /* a byte of d is zero exactly where p[i], p[i+1], p[i+2] agree */
+        const uint64_t d = (a ^ b) | (b ^ c);
+        const uint64_t z = (d - 0x0101010101010101u) & ~d & 0x8080808080808080u;
+        if (z) {
+            i += (size_t)rle_first_byte(z);
+            return i < limit ? i : limit;
+        }
+        i += 8;
+    }
+    if (i > limit) return limit;
+    while (i < limit &&
+           !(avail - i > 2 && p[i] == p[i + 1] && p[i + 1] == p[i + 2]))
+        ++i;
+    return i;
+}
+
 __unsafe _No_bounds_checks static size_t rle_encode(const uint8_t *__unsafe_indexable in, size_t n, uint8_t *__unsafe_indexable out) {
     const uint8_t *__unsafe_indexable in_end = in + n;
     const uint8_t *__unsafe_indexable run_start = in;
@@ -89,13 +132,12 @@ __unsafe _No_bounds_checks static size_t rle_encode(const uint8_t *__unsafe_inde
         } else {
             const uint8_t *__unsafe_indexable literal_start = run_start;
             /* Stop before a compressible run; leave it for the next loop. */
-            run_end = run_start;
-            while (run_end < in_end &&
-                   (size_t)(run_end - literal_start) < RLE_MAX_RUN) {
-                if (run_end + 2 < in_end && run_end[0] == run_end[1] &&
-                    run_end[1] == run_end[2])
-                    break;
-                ++run_end;
+            {
+                const size_t avail = (size_t)(in_end - run_start);
+                run_end = run_start +
+                          rle_find_run(run_start, avail < RLE_MAX_RUN
+                                                      ? avail : RLE_MAX_RUN,
+                                       avail);
             }
             *w++ = (uint8_t)(signed char)(literal_start - run_end);
             while (literal_start < run_end) *w++ = *literal_start++;

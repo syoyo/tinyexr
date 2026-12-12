@@ -31,6 +31,10 @@ SAN = -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
 test: | $(BUILD)
 	$(CC) $(SAN) -I. -Isrc test/test_nanozstd.c $(LIB_SRCS) -lzstd -o $(BUILD)/test_nanozstd
 	./$(BUILD)/test_nanozstd
+	$(CC) $(SAN) -I. -Isrc test/test_tables.c src/nanozstd_encode.c -o $(BUILD)/test_tables
+	./$(BUILD)/test_tables
+	$(CC) $(SAN) -I. -Isrc test/test_etables.c src/nanozstd_decode.c -o $(BUILD)/test_etables
+	./$(BUILD)/test_etables
 
 test-exr: | $(BUILD)
 	$(CC) $(SAN) -I. -Isrc test/test_exr.c $(LIB_SRCS) -lzstd -o $(BUILD)/test_exr

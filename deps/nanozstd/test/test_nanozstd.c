@@ -85,6 +85,39 @@ static void gen(uint8_t *p, size_t n, int kind) {
       for (i = 0; i < n; ++i)
         p[i] = (uint8_t)(255 - ((rng() % 256) * (rng() % 256)) / 255);
       break;
+    case 9: { /* Fibonacci frequencies: a Huffman tree far past 11 bits */
+      uint32_t fib[20], total = 0, r;
+      unsigned s;
+      for (s = 0; s < 20; ++s) {
+        fib[s] = s < 2 ? 1u : fib[s - 1] + fib[s - 2];
+        total += fib[s];
+      }
+      for (i = 0; i < n; ++i) {
+        r = rng() % total;
+        for (s = 0; r >= fib[s]; ++s) r -= fib[s];
+        p[i] = (uint8_t)(s * 11);
+      }
+      break;
+    }
+    case 10: /* compressible and random stretches: compressed and raw blocks
+              * alternate, and matches reach back over both */
+      for (i = 0; i < n; ++i)
+        p[i] = ((i / 20000) & 1u) ? (uint8_t)rng()
+                                  : (uint8_t)((i % 97) ^ (i / 5000));
+      break;
+    case 11: /* sixteen equally likely values: every code is 4 bits, so the
+              * tree description is the direct one */
+      for (i = 0; i < n; ++i) p[i] = (uint8_t)(rng() % 16);
+      break;
+    case 12: /* a repeat, a long stretch with none (so the parser skips), then
+              * another, found late and extended backward */
+      for (i = 0; i < n; ++i) {
+        const size_t q = i % 1600;
+        p[i] = (q >= 100 && q < 200) || (q >= 1300 && i >= 100)
+                   ? p[i - 100]
+                   : (uint8_t)rng();
+      }
+      break;
     default: /* long-range repeats */
       for (i = 0; i < n; ++i)
         p[i] = (uint8_t)((i % 997) < 500 ? (i % 13) : (rng() & 0xff));
@@ -100,7 +133,7 @@ static void test_one(const uint8_t *data, size_t n, int level) {
   size_t ref_size, mine_size, got;
   int kind;
 
-  for (kind = 0; kind < 10; ++kind) {
+  for (kind = 0; kind < 14; ++kind) {
     int before = failures;
     gen((uint8_t *)data, n, kind);
     ref_size = ZSTD_compress(ref, bound, data, n, level);
@@ -146,7 +179,7 @@ static void test_small_destination(void) {
   int kind;
   size_t cap, k;
   ZSTD_CCtx_setParameter(cctx, ZSTD_c_contentSizeFlag, 0);
-  for (kind = 0; kind < 10; ++kind) {
+  for (kind = 0; kind < 14; ++kind) {
     size_t n;
     gen(data, sizeof(data), kind);
     n = ZSTD_compress2(cctx, frame, sizeof(frame), data, sizeof(data));

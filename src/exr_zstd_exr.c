@@ -109,6 +109,68 @@ __unsafe static exr_result zx_split(const exr_zstd_layout *l, size_t n,
     return EXR_SUCCESS;
 }
 
+/* One row of 16-bit or 32-bit samples to or from its byte planes (plane b holds
+ * byte b of every sample), optionally as differences modulo the sample width. */
+__unsafe static void zx_split16(const uint8_t *__counted_by(2 * count) src,
+                       uint8_t *__counted_by(count) p0,
+                       uint8_t *__counted_by(count) p1, size_t count,
+                       int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = exr_rd_u16(src + 2 * i), w = v - (prev & mask);
+        prev = v;
+        p0[i] = (uint8_t)w;
+        p1[i] = (uint8_t)(w >> 8);
+    }
+}
+__unsafe static void zx_split32(const uint8_t *__counted_by(4 * count) src,
+                       uint8_t *__counted_by(count) p0,
+                       uint8_t *__counted_by(count) p1,
+                       uint8_t *__counted_by(count) p2,
+                       uint8_t *__counted_by(count) p3, size_t count,
+                       int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = exr_rd_u32(src + 4 * i), w = v - (prev & mask);
+        prev = v;
+        p0[i] = (uint8_t)w;
+        p1[i] = (uint8_t)(w >> 8);
+        p2[i] = (uint8_t)(w >> 16);
+        p3[i] = (uint8_t)(w >> 24);
+    }
+}
+__unsafe static void zx_join16(uint8_t *__counted_by(2 * count) dst,
+                      const uint8_t *__counted_by(count) p0,
+                      const uint8_t *__counted_by(count) p1, size_t count,
+                      int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8);
+        v += prev & mask;
+        prev = v;
+        exr_wr_u16(dst + 2 * i, (uint16_t)v);
+    }
+}
+__unsafe static void zx_join32(uint8_t *__counted_by(4 * count) dst,
+                      const uint8_t *__counted_by(count) p0,
+                      const uint8_t *__counted_by(count) p1,
+                      const uint8_t *__counted_by(count) p2,
+                      const uint8_t *__counted_by(count) p3, size_t count,
+                      int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8) |
+                     ((uint32_t)p2[i] << 16) | ((uint32_t)p3[i] << 24);
+        v += prev & mask;
+        prev = v;
+        exr_wr_u32(dst + 4 * i, v);
+    }
+}
+
 /* Move every row between the packed chunk and the inner stream. `seg[k]` is
  * where the byte planes of the 16-bit (k = 0) or 32-bit (k = 1) rows start in
  * `inner`, and `elems[k]` their element count. */
@@ -128,32 +190,33 @@ __unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
         exr_result rc = zx_line_total(l, line, &deep);
         if (rc != EXR_SUCCESS) return rc;
         for (c = 0; c < nch; ++c) {
-            size_t count, i;
-            unsigned es, b;
-            uint32_t prev = 0;
+            size_t count, e, step;
+            unsigned es;
             int k;
             rc = zx_row(l, line, c, deep, &count, &es);
             if (rc != EXR_SUCCESS) return rc;
+            if (!count) continue;
             k = es == 4;
-            for (i = 0; i < count; ++i, off += es) {
-                size_t e = seg[k] + at[k] + i;
-                uint32_t v = 0, w;
-                if (encode) {
-                    for (b = 0; b < es; ++b)
-                        v |= (uint32_t)packed[off + b] << (8u * b);
-                    w = delta ? v - prev : v; /* modulo the element width */
-                    prev = v;
-                    for (b = 0; b < es; ++b)
-                        inner[e + b * elems[k]] = (uint8_t)(w >> (8u * b));
-                } else {
-                    for (b = 0; b < es; ++b)
-                        v |= (uint32_t)inner[e + b * elems[k]] << (8u * b);
-                    if (delta) v += prev;
-                    prev = v;
-                    for (b = 0; b < es; ++b)
-                        packed[off + b] = (uint8_t)(v >> (8u * b));
-                }
+            e = seg[k] + at[k];
+            step = elems[k];
+            if (es == 2) {
+                if (encode)
+                    zx_split16(packed + off, inner + e, inner + e + step,
+                               count, delta);
+                else
+                    zx_join16(packed + off, inner + e, inner + e + step, count,
+                              delta);
+            } else {
+                if (encode)
+                    zx_split32(packed + off, inner + e, inner + e + step,
+                               inner + e + 2 * step, inner + e + 3 * step,
+                               count, delta);
+                else
+                    zx_join32(packed + off, inner + e, inner + e + step,
+                              inner + e + 2 * step, inner + e + 3 * step,
+                              count, delta);
             }
+            off += count * es;
             at[k] += count;
         }
     }

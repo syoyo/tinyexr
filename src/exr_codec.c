@@ -224,12 +224,34 @@ __unsafe void exr_interleave_decode(const uint8_t *src, uint8_t *dst, size_t n) 
     exr_simd.interleave(src, dst, n);
 }
 
+/* The four even-position bytes of a little-endian word, packed together. */
+static uint32_t even_bytes(uint64_t x) {
+    x &= 0x00ff00ff00ff00ffu;
+    x = (x | (x >> 8)) & 0x0000ffff0000ffffu;
+    return (uint32_t)(x | (x >> 16));
+}
+
+/* Split the leading whole groups of 4 pairs; returns the pairs done. */
+__unsafe static size_t interleave_words(const uint8_t *__counted_by(2 * pairs) src,
+                                        uint8_t *__counted_by(pairs) even,
+                                        uint8_t *__counted_by(pairs) odd,
+                                        size_t pairs) {
+    size_t i;
+    for (i = 0; i + 4 <= pairs; i += 4) {
+        const uint64_t x = exr_rd_u64(src + 2 * i);
+        exr_wr_u32(even + i, even_bytes(x));
+        exr_wr_u32(odd + i, even_bytes(x >> 8));
+    }
+    return i;
+}
+
 /* Forward byte split: even-position bytes into the first half, odd into the
  * second. Inverse of exr_interleave_decode. */
 void exr_interleave_encode(const uint8_t *__counted_by(n) src,
                            uint8_t *__counted_by(n) dst, size_t n) {
     size_t odd = n / 2 + n % 2;
-    for (size_t i = 0; i < n / 2; ++i) {
+    size_t i = interleave_words(src, dst, dst + odd, n / 2);
+    for (; i < n / 2; ++i) {
         dst[i] = src[2 * i];
         dst[odd + i] = src[2 * i + 1];
     }

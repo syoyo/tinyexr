@@ -1669,6 +1669,25 @@ __unsafe static exr_result serialize(exr_context *context, const exr_allocator *
     }
     if (b.err) { rc = b.err; goto done; }
 
+    /* Uncompressed chunks have a known size: take the whole output at once
+     * rather than copying it again at every doubling. */
+    {
+        size_t need = image_bytes;
+        for (p = 0; p < num_parts; ++p) {
+            const exr_compression comp = w_comp(comp_override >= 0
+                ? (exr_compression)comp_override : parts[p].header.compression);
+            if (comp != EXR_COMPRESSION_NONE || parts[p].is_deep ||
+                parts[p].header.tiled ||
+                exr_add_ovf(need, (size_t)st[p].chunks * 12u, &need))
+                break;
+        }
+        if (p == num_parts &&
+            (!b.limit || (uint64_t)b.len + (uint64_t)need <= b.limit)) {
+            ob_reserve(&b, need);
+            if (b.err) { rc = b.err; goto done; }
+        }
+    }
+
     /* chunks */
     for (p = 0; p < num_parts; ++p) {
         const exr_part *pt = &parts[p];

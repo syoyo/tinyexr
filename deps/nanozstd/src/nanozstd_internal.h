@@ -31,11 +31,14 @@
 #define NZ_MAX_OF_SYMBOLS 32
 #define NZ_MINMATCH 3
 #define NZ_NO_TABLE 255u /* larger than any table log */
+/* Huffman literals up to this size are decoded ahead, four streams at once. */
+#define NZ_DEC_LITBUF (16u * 1024u)
 
 #define NZ_ENC_BLOCK_SIZE 16384u
-#define NZ_ENC_HASH_LOG 12
+#define NZ_ENC_HASH_LOG 13 /* at most; small inputs use less */
 #define NZ_ENC_HASH_SIZE (1u << NZ_ENC_HASH_LOG)
 #define NZ_ENC_MAX_SEQS 2048
+#define NZ_ENC_WINDOW (128u * 1024u) /* as declared in the frame header */
 
 /* Internal status codes. */
 #define NZ_OK 0
@@ -87,6 +90,18 @@ static inline void nz_wr64(uint8_t *p, uint64_t v) {
   nz_wr32(p + 4, (uint32_t)(v >> 32));
 }
 
+/* Forward copy of exactly n bytes, eight at a time: right for spans that do not
+ * overlap and for a destination at least 8 bytes above the source. */
+static inline void nz_copy_words(uint8_t *dst, const uint8_t *src, size_t n) {
+  while (n >= 8) {
+    nz_wr64(dst, nz_rd64(src));
+    dst += 8;
+    src += 8;
+    n -= 8;
+  }
+  while (n--) *dst++ = *src++;
+}
+
 /* Index of the highest set bit; v must be nonzero. */
 static inline unsigned nz_highbit32(uint32_t v) {
   unsigned r = 0;
@@ -94,13 +109,21 @@ static inline unsigned nz_highbit32(uint32_t v) {
   return r;
 }
 
-/* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` bits,
- * LSB first.  All of them must lie inside the span. */
+/* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` <= 57
+ * bits, LSB first.  All of them must lie inside the span. */
 static inline uint64_t nz_bits_get(const uint8_t *src, size_t bitpos,
                                    unsigned n) {
   uint64_t v = 0;
   unsigned k = 0;
-  while (k < n) {
+  if (n != 0) {
+    /* one load of the eight bytes that end where the last wanted bit is */
+    const size_t top = (bitpos + n - 1) >> 3;
+    if (top >= 7) {
+      v = nz_rd64(src + top - 7) >> (bitpos - 8 * (top - 7));
+      return v & (((uint64_t)1 << n) - 1);
+    }
+  }
+  while (k < n) { /* within the first seven bytes of the span */
     size_t bp = bitpos + k;
     unsigned shift = (unsigned)(bp & 7u);
     unsigned take = 8u - shift;
@@ -196,19 +219,23 @@ struct nanozstd_dctx_s {
   unsigned huf_max_bits;
   int huf_valid;
   uint32_t rep[3];
+  uint8_t lit_buf[NZ_DEC_LITBUF];
 };
 
 /* ---- encoder context ---- */
 
 typedef struct nz_seq {
-  uint32_t litlen;
-  uint32_t matchlen;
-  uint32_t offset_value; /* offset + 3 (never a repeat code) */
+  uint16_t litlen;       /* both lengths fit: a block is 16 KB */
+  uint16_t matchlen;
+  uint32_t offset_value; /* offset + 3, or 1..3 for a repeated offset */
 } nz_seq;
 
 struct nanozstd_cctx_s {
-  uint32_t hash[NZ_ENC_HASH_SIZE];
+  uint32_t hash[NZ_ENC_HASH_SIZE]; /* position in the frame's input, plus 1 */
   nz_seq seqs[NZ_ENC_MAX_SEQS];
+  uint8_t lits[NZ_ENC_BLOCK_SIZE + 16]; /* the block's literals, in order */
+  uint32_t rep[3];    /* the decoder's repeated offsets */
+  unsigned hash_log;
 };
 
 /* Shared codec helpers. */

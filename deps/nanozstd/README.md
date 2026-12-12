@@ -10,8 +10,10 @@ written for the OpenEXR `ZSTD` codec (compression IDs 12 and 13).
   multi-block frames, matches across block boundaries and the optional XXH64
   content checksum. Dictionaries and concatenated frames are rejected with an
   explicit unsupported error.
-- **Encoder**: valid zstd frames using a greedy LZ77 parser, Huffman (1- or
-  4-stream), raw or RLE literals and the predefined FSE sequence tables.
+- **Encoder**: valid zstd frames using a greedy one-hash-table LZ77 parser with
+  repeat offsets, Huffman (1- or 4-stream), raw or RLE literals and the
+  predefined FSE sequence tables. It works in 16 KB blocks with matches across
+  them; the context is about 64 KB and `nanozstd_compress` puts it on the stack.
   Output is accepted by upstream libzstd (tested) and therefore by OpenEXR.
 - **No allocation, no libc**: every codec call works on caller-provided output
   and workspace, so the library is usable from the freestanding TinyEXR build
@@ -29,20 +31,25 @@ OpenEXR 3.5; no source code is copied from either project.
 `make lib EXR_ZSTD=nanozstd` (and every other target) builds
 `tinyexr_nanozstd.c` in place of the vendored libzstd; freestanding builds with
 `EXR_FREESTANDING_ZSTD=1` can use it too. Either library reads the other's
-files. nanozstd writes larger ones and takes longer about it. Whole files with
+files. nanozstd writes files a few percent larger and saves them somewhat
+faster than libzstd level 3; it decompresses more slowly. Whole files with
 `EXR_COMPRESSION_ZSTD` (HALF images):
 
-| Image | libzstd level 3 | nanozstd |
-|---|---|---|
-| asakusa | 1,203,098 | 1,322,073 |
-| Desk | 2,544,412 | 2,733,402 |
-| Cannon | 1,584,562 | 1,782,799 |
-| MtTamWest | 3,789,794 | 4,185,519 |
-| StillLife | 4,227,492 | 4,495,866 |
-| PrismsLenses | 4,765,485 | 5,073,948 |
+| Image | libzstd bytes | nanozstd bytes | save: libzstd / nanozstd | load: libzstd / nanozstd |
+|---|---|---|---|---|
+| asakusa | 1,203,098 | 1,237,369 | 25 / 20 ms | 10 / 12 ms |
+| Desk | 2,544,412 | 2,649,734 | 47 / 39 ms | 17 / 23 ms |
+| Cannon | 1,584,562 | 1,684,190 | 34 / 27 ms | 13 / 16 ms |
+| MtTamWest | 3,789,794 | 4,022,836 | 64 / 50 ms | 20 / 29 ms |
+| StillLife | 4,227,492 | 4,362,285 | 92 / 73 ms | 32 / 40 ms |
+| PrismsLenses | 4,765,485 | 4,873,923 | 94 / 57 ms | 32 / 33 ms |
 
-In single runs on a loaded machine, saving these took about 4 to 5 times as
-long with nanozstd.
+Times are the best of 25, single thread, on a loaded 16-core x86-64. On the zstd
+inputs alone (33 MB of captured scanline blocks) nanozstd compresses at about
+170 MB/s and libzstd at 110 MB/s; it decompresses at about 275 MB/s against
+375 MB/s. The decoder reaches that by decoding up to 16 KB of Huffman literals
+into its context before running the sequences; larger blocks decode them one
+stream at a time and are slower.
 
 ## Build and test
 
@@ -72,7 +79,7 @@ validated against.
 | Area | State |
 | --- | --- |
 | zstd decoder | full frame profile used by OpenEXR, differential-tested |
-| zstd encoder | greedy LZ77 in 16 KB blocks, predefined FSE sequence tables, one level |
+| zstd encoder | greedy LZ77 with repeat offsets in 16 KB blocks, predefined FSE sequence tables, one level |
 | Huffman literal encoder | 1- and 4-stream, direct or FSE-coded weights, codes limited to 11 bits; used only when smaller than raw |
 | dictionaries | unsupported (rejected) |
 | concatenated / skippable frames | unsupported (rejected) |

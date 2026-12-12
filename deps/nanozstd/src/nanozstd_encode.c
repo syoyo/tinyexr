@@ -4,8 +4,8 @@
  * Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * A greedy LZ77 parser inside each block, predefined FSE tables for the
- * sequences and raw/RLE literals.  The output is a standard zstd frame that
+ * A greedy LZ77 parser with one hash table and repeated offsets, predefined
+ * FSE tables for the sequences and Huffman, raw or RLE literals.  The output is a standard zstd frame that
  * any decoder (including this library's) accepts.  Every block is emitted as
  * whichever of compressed/raw/RLE is smallest, so the encoder never expands
  * data by more than the block headers.
@@ -32,17 +32,6 @@ static const uint8_t nz_e_ml_bits[53] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1,
     2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
 
-static const int16_t nz_e_ll_default[36] = {
-    4,  3,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  1,  1,  1,  2,  2,
-    2,  2,  2,  2,  2,  2,  2,  3,  2,  1,  1,  1,  1,  1,  -1, -1, -1, -1};
-static const int16_t nz_e_ml_default[53] = {
-    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    -1, -1, -1, -1, -1, -1, -1};
-static const int16_t nz_e_of_default[29] = {
-    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1};
-
 /* ---- FSE encoder ---- */
 
 typedef struct nz_fse_ct {
@@ -50,8 +39,10 @@ typedef struct nz_fse_ct {
   int32_t delta_find_state;
 } nz_fse_ct;
 
+#define NZ_ENC_MAX_FSE_LOG 6 /* the predefined and the weight tables */
+
 typedef struct nz_fse_ctable {
-  uint16_t state_table[1u << NZ_MAX_FSE_LOG];
+  uint16_t state_table[1u << NZ_ENC_MAX_FSE_LOG];
   nz_fse_ct symbol_tt[64];
   unsigned table_log;
 } nz_fse_ctable;
@@ -63,12 +54,12 @@ typedef struct nz_fse_cstate {
 
 static int nz_fse_build_ctable(nz_fse_ctable *ct, unsigned table_log,
                                const int16_t *norm, unsigned max_symbol) {
-  uint8_t symbols[1u << NZ_MAX_FSE_LOG];
+  uint8_t symbols[1u << NZ_ENC_MAX_FSE_LOG];
   uint16_t cumul[65];
   uint32_t total = 0;
   unsigned table_size, high, pos, step, mask, s, u;
 
-  if (table_log > NZ_MAX_FSE_LOG || table_log < 1) return NZ_ERR_CORRUPT;
+  if (table_log > NZ_ENC_MAX_FSE_LOG || table_log < 1) return NZ_ERR_CORRUPT;
   table_size = 1u << table_log;
   high = table_size - 1;
   {
@@ -122,6 +113,70 @@ static int nz_fse_build_ctable(nz_fse_ctable *ct, unsigned table_log,
   return NZ_OK;
 }
 
+/* The coding tables of the three predefined distributions, as built by
+ * nz_fse_build_ctable(); test/test_tables.c checks them against it. */
+static const nz_fse_ctable nz_ll_ctable = {
+    {64, 65, 86, 107, 66, 87, 108, 88, 109, 67, 110,
+     68, 89, 90, 111, 69, 112, 70, 91, 92, 113, 71,
+     114, 72, 93, 94, 115, 73, 116, 95, 74, 117, 75,
+     96, 97, 118, 76, 119, 77, 98, 99, 120, 78, 121,
+     79, 100, 101, 122, 80, 123, 81, 102, 103, 82, 104,
+     83, 105, 84, 106, 85, 127, 126, 125, 124},
+    {{327552u, -4}, {327584u, 1}, {393088u, 5},
+     {393088u, 7}, {393088u, 9}, {393088u, 11},
+     {393088u, 13}, {393088u, 15}, {393088u, 17},
+     {393088u, 19}, {393088u, 21}, {393088u, 23},
+     {393088u, 25}, {393152u, 28}, {393152u, 29},
+     {393152u, 30}, {393088u, 30}, {393088u, 32},
+     {393088u, 34}, {393088u, 36}, {393088u, 38},
+     {393088u, 40}, {393088u, 42}, {393088u, 44},
+     {393088u, 46}, {327584u, 47}, {393088u, 51},
+     {393152u, 54}, {393152u, 55}, {393152u, 56},
+     {393152u, 57}, {393152u, 58}, {393152u, 59},
+     {393152u, 60}, {393152u, 61}, {393152u, 62}},
+    6};
+static const nz_fse_ctable nz_of_ctable = {
+    {32, 55, 46, 37, 51, 42, 33, 56, 38, 47, 43,
+     52, 34, 57, 48, 39, 53, 44, 35, 58, 49, 40,
+     54, 45, 36, 50, 41, 63, 62, 61, 60, 59},
+    {{327648u, -1}, {327648u, 0}, {327648u, 1},
+     {327648u, 2}, {327648u, 3}, {327648u, 4},
+     {327616u, 4}, {327616u, 6}, {327616u, 8},
+     {327648u, 11}, {327648u, 12}, {327648u, 13},
+     {327648u, 14}, {327648u, 15}, {327648u, 16},
+     {327648u, 17}, {327648u, 18}, {327648u, 19},
+     {327648u, 20}, {327648u, 21}, {327648u, 22},
+     {327648u, 23}, {327648u, 24}, {327648u, 25},
+     {327648u, 26}, {327648u, 27}, {327648u, 28},
+     {327648u, 29}, {327648u, 30}},
+    5};
+static const nz_fse_ctable nz_ml_ctable = {
+    {64, 65, 86, 107, 108, 66, 87, 109, 67, 88, 89,
+     110, 68, 111, 69, 90, 91, 112, 70, 113, 92, 71,
+     114, 93, 72, 115, 94, 73, 116, 95, 74, 117, 96,
+     75, 118, 97, 76, 119, 98, 77, 120, 99, 78, 100,
+     79, 101, 80, 102, 81, 103, 82, 104, 83, 105, 84,
+     106, 85, 127, 126, 125, 124, 123, 122, 121},
+    {{393152u, -1}, {327552u, -3}, {327584u, 2},
+     {393088u, 6}, {393088u, 8}, {393088u, 10},
+     {393088u, 12}, {393088u, 14}, {393088u, 16},
+     {393152u, 19}, {393152u, 20}, {393152u, 21},
+     {393152u, 22}, {393152u, 23}, {393152u, 24},
+     {393152u, 25}, {393152u, 26}, {393152u, 27},
+     {393152u, 28}, {393152u, 29}, {393152u, 30},
+     {393152u, 31}, {393152u, 32}, {393152u, 33},
+     {393152u, 34}, {393152u, 35}, {393152u, 36},
+     {393152u, 37}, {393152u, 38}, {393152u, 39},
+     {393152u, 40}, {393152u, 41}, {393152u, 42},
+     {393152u, 43}, {393152u, 44}, {393152u, 45},
+     {393152u, 46}, {393152u, 47}, {393152u, 48},
+     {393152u, 49}, {393152u, 50}, {393152u, 51},
+     {393152u, 52}, {393152u, 53}, {393152u, 54},
+     {393152u, 55}, {393152u, 56}, {393152u, 57},
+     {393152u, 58}, {393152u, 59}, {393152u, 60},
+     {393152u, 61}, {393152u, 62}},
+    6};
+
 static void nz_fse_init_cstate(nz_fse_cstate *st, const nz_fse_ctable *ct) {
   st->ct = ct;
   st->value = 1u << ct->table_log;
@@ -155,19 +210,48 @@ static void nz_wbits_init(nz_wbits *w, uint8_t *dst, size_t cap) {
   w->overflow = 0;
 }
 
+/* Move every whole byte out of the container, in one store while there is
+ * room for it. */
+static void nz_wbits_flush(nz_wbits *w) {
+  const unsigned bytes = w->bitpos >> 3;
+  if ((size_t)(w->end - w->ptr) >= 8) {
+    nz_wr64(w->ptr, w->container);
+    w->ptr += bytes;
+  } else {
+    unsigned i;
+    for (i = 0; i < bytes; ++i) {
+      if (w->ptr < w->end)
+        *w->ptr++ = (uint8_t)(w->container >> (8 * i));
+      else
+        w->overflow = 1;
+    }
+  }
+  w->container = bytes < 8 ? w->container >> (8 * bytes) : 0;
+  w->bitpos &= 7u;
+}
+
+/* Append the low n <= 56 bits of value. */
 static void nz_wbits_add(nz_wbits *w, uint64_t value, unsigned n) {
   if (n == 0) return;
-  w->container |= (value & ((n >= 64) ? ~(uint64_t)0 : (((uint64_t)1 << n) - 1)))
-                  << w->bitpos;
+  if (w->bitpos + n > 64) nz_wbits_flush(w);
+  w->container |= (value & (((uint64_t)1 << n) - 1)) << w->bitpos;
   w->bitpos += n;
-  while (w->bitpos >= 8) {
-    if (w->ptr < w->end)
-      *w->ptr++ = (uint8_t)w->container;
-    else
-      w->overflow = 1;
-    w->container >>= 8;
-    w->bitpos -= 8;
-  }
+}
+
+/* Append n bits of a value that has no others set, with room in the container
+ * guaranteed by the caller. */
+static inline void nz_wbits_put(nz_wbits *w, uint64_t value, unsigned n) {
+  w->container |= value << w->bitpos;
+  w->bitpos += n;
+}
+
+static inline void nz_fse_put_symbol(nz_wbits *w, nz_fse_cstate *st,
+                                     unsigned symbol) {
+  const nz_fse_ct *tt = &st->ct->symbol_tt[symbol];
+  const uint32_t nb = (st->value + tt->delta_nb_bits) >> 16;
+  nz_wbits_put(w, st->value & ((1u << nb) - 1u), nb);
+  st->value = st->ct->state_table[(st->value >> nb) +
+                                  (uint32_t)tt->delta_find_state];
 }
 
 static void nz_fse_encode_symbol(nz_wbits *w, nz_fse_cstate *st,
@@ -186,6 +270,7 @@ static void nz_fse_flush_cstate(nz_wbits *w, const nz_fse_cstate *st) {
 /* Close the stream: append the 1-bit end marker and pad to a byte. */
 static int nz_wbits_close(nz_wbits *w) {
   nz_wbits_add(w, 1, 1);
+  nz_wbits_flush(w);
   if (w->bitpos > 0) {
     if (w->ptr < w->end)
       *w->ptr++ = (uint8_t)w->container;
@@ -200,15 +285,27 @@ static int nz_wbits_close(nz_wbits *w) {
 /* ---- block encoder ---- */
 
 static unsigned nz_ll_code(uint32_t ll) {
-  unsigned c = 0;
-  while (c + 1 < NZ_MAX_LL_SYMBOLS && nz_e_ll_base[c + 1] <= ll) c++;
-  return c;
+  static const uint8_t code[64] = {
+      0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+      16, 16, 17, 17, 18, 18, 19, 19, 20, 20, 20, 20, 21, 21, 21, 21,
+      22, 22, 22, 22, 22, 22, 22, 22, 23, 23, 23, 23, 23, 23, 23, 23,
+      24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24, 24};
+  return ll < 64 ? code[ll] : nz_highbit32(ll) + 19;
 }
 
+/* Of the match length less 3, the minimum. */
 static unsigned nz_ml_code(uint32_t ml) {
-  unsigned c = 0;
-  while (c + 1 < NZ_MAX_ML_SYMBOLS && nz_e_ml_base[c + 1] <= ml) c++;
-  return c;
+  static const uint8_t code[128] = {
+      0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+      32, 32, 33, 33, 34, 34, 35, 35, 36, 36, 36, 36, 37, 37, 37, 37,
+      38, 38, 38, 38, 38, 38, 38, 38, 39, 39, 39, 39, 39, 39, 39, 39,
+      40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40,
+      41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41,
+      42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42,
+      42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42};
+  const uint32_t base = ml - 3;
+  return base < 128 ? code[base] : nz_highbit32(base) + 36;
 }
 
 /* Emit a raw/RLE literals section header; returns bytes written or 0. */
@@ -238,54 +335,91 @@ static size_t nz_write_lit_header(uint8_t *dst, size_t cap, unsigned type,
 /* ---- Huffman literal encoder ---- */
 
 typedef struct nz_huf_enc {
-  uint32_t code[256];
+  uint32_t entry[256]; /* code | len << 16 */
   uint8_t len[256];
   unsigned last;     /* highest present symbol */
   unsigned max_bits;
 } nz_huf_enc;
 
-/* Huffman code lengths of `k` >= 2 weights; returns the longest. */
+/* Huffman code lengths, at most 11 bits, of 2 <= k <= 256 weights below 2^16;
+ * returns the longest. The leaves are radix sorted once and merged with the
+ * internal nodes, which are born in order; ties go to the leaf, then to the
+ * lower symbol. */
 static unsigned nz_huf_lengths(const uint32_t *freq, unsigned k,
                                uint8_t *length) {
-  uint32_t w[512];
-  int parent[512];
-  unsigned i, next = k, maxlen = 0;
+  uint16_t leaf[256], tmp[256], parent[511];
+  uint32_t w[511];
+  uint8_t depth[511];
+  unsigned count[NZ_HUF_MAX_BITS + 1], high_count[256], low_count[256];
+  unsigned i, g, next, at_leaf = 0, at_node = k, maxlen = 0, over = 0, sum1 = 0,
+                       sum2 = 0;
 
+  for (i = 0; i < 256; ++i) low_count[i] = high_count[i] = 0;
   for (i = 0; i < k; ++i) {
     w[i] = freq[i];
-    parent[i] = -1;
+    low_count[freq[i] & 255u]++;
+    high_count[freq[i] >> 8]++;
   }
-  while (next < 2 * k - 1) {
-    int a = -1, b = -1;
-    for (i = 0; i < next; ++i) {
-      if (parent[i] != -1) continue;
-      if (a < 0 || w[i] < w[a]) {
-        b = a;
-        a = (int)i;
-      } else if (b < 0 || w[i] < w[b]) {
-        b = (int)i;
-      }
+  for (i = 0; i < 256; ++i) {
+    const unsigned lo = low_count[i], hi = high_count[i];
+    low_count[i] = sum1;
+    high_count[i] = sum2;
+    sum1 += lo;
+    sum2 += hi;
+  }
+  for (i = 0; i < k; ++i) tmp[low_count[w[i] & 255u]++] = (uint16_t)i;
+  for (i = 0; i < k; ++i) leaf[high_count[w[tmp[i]] >> 8]++] = tmp[i];
+  for (next = k; next < 2 * k - 1; ++next) {
+    uint32_t sum = 0;
+    for (g = 0; g < 2; ++g) {
+      unsigned n;
+      if (at_leaf < k && (at_node >= next || w[leaf[at_leaf]] <= w[at_node]))
+        n = leaf[at_leaf++];
+      else
+        n = at_node++;
+      parent[n] = (uint16_t)next;
+      sum += w[n];
     }
-    w[next] = w[a] + w[b];
-    parent[a] = (int)next;
-    parent[b] = (int)next;
-    parent[next] = -1;
-    next++;
+    w[next] = sum;
   }
+  depth[2 * k - 2] = 0;
+  for (i = 2 * k - 2; i-- > 0;) depth[i] = (uint8_t)(depth[parent[i]] + 1);
+
+  /* Cut the tree off at 11 bits, then make the lengths a full code again: each
+   * step moves a shorter leaf one level down, which frees room for two of the
+   * ones that were cut. */
+  for (i = 0; i <= NZ_HUF_MAX_BITS; ++i) count[i] = 0;
   for (i = 0; i < k; ++i) {
-    unsigned len = 0;
-    int j = (int)i;
-    while (parent[j] != -1) {
-      j = parent[j];
-      len++;
+    unsigned d = depth[i];
+    if (d > NZ_HUF_MAX_BITS) {
+      d = NZ_HUF_MAX_BITS;
+      over = 1;
     }
-    length[i] = (uint8_t)len;
-    if (len > maxlen) maxlen = len;
+    count[d]++;
+  }
+  if (over) {
+    uint32_t kraft = 0;
+    for (i = 1; i <= NZ_HUF_MAX_BITS; ++i)
+      kraft += (uint32_t)count[i] << (NZ_HUF_MAX_BITS - i);
+    while (kraft > (1u << NZ_HUF_MAX_BITS)) {
+      unsigned bits = NZ_HUF_MAX_BITS - 1;
+      while (!count[bits]) bits--;
+      count[bits]--;
+      count[bits + 1] += 2;
+      count[NZ_HUF_MAX_BITS]--;
+      kraft--;
+    }
+  }
+  /* the rarest symbols get the longest codes */
+  at_leaf = 0;
+  for (i = NZ_HUF_MAX_BITS; i >= 1; --i) {
+    for (g = 0; g < count[i]; ++g) length[leaf[at_leaf++]] = (uint8_t)i;
+    if (count[i] && i > maxlen) maxlen = i;
   }
   return maxlen;
 }
 
-/* Build code lengths (max 11 bits) and canonical codes from frequencies.
+/* Build code lengths and canonical codes from frequencies.
  * The code assignment matches the decoder's table construction. */
 static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
   uint32_t w[256];
@@ -295,16 +429,14 @@ static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
 
   for (s = 0; s < 256; ++s) {
     h->len[s] = 0;
-    h->code[s] = 0;
+    h->entry[s] = 0;
     if (freq[s]) {
       w[k] = freq[s];
       present[k++] = s;
     }
   }
   if (k < 2) return 0;
-  /* too deep a tree: flatten the frequencies until it fits */
-  while ((maxlen = nz_huf_lengths(w, k, length)) > NZ_HUF_MAX_BITS)
-    for (i = 0; i < k; ++i) w[i] = (w[i] >> 1) | 1u;
+  maxlen = nz_huf_lengths(w, k, length);
   for (i = 0; i < k; ++i) h->len[present[i]] = length[i];
   h->max_bits = maxlen;
   h->last = present[k - 1];
@@ -317,7 +449,8 @@ static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
       code = (code + cnt[i]) >> 1;
     }
     for (s = 0; s < 256; ++s)
-      if (h->len[s]) h->code[s] = next_code[h->len[s]]++;
+      if (h->len[s])
+        h->entry[s] = next_code[h->len[s]]++ | ((uint32_t)h->len[s] << 16);
   }
   return 1;
 }
@@ -389,6 +522,7 @@ static size_t nz_write_ncount(uint8_t *dst, size_t cap, const int16_t *norm,
       threshold >>= 1;
     }
   }
+  nz_wbits_flush(&w);
   if (w.bitpos > 0) { /* no end marker: pad with zeros */
     if (w.ptr >= w.end) return 0;
     *w.ptr++ = (uint8_t)w.container;
@@ -458,36 +592,55 @@ static size_t nz_huf_write_tree(uint8_t *dst, size_t cap, const nz_huf_enc *h) {
   return direct;
 }
 
-/* Encode literal indices [from, to) of the block into one bitstream.
- * The decoder reads the stream backward, so symbols are written from the
- * last literal to the first. */
-static size_t nz_huf_encode_range(uint8_t *dst, size_t cap, const uint8_t *src,
-                                  const nz_seq *seqs, size_t nseq,
-                                  size_t tail_start, size_t n,
-                                  size_t lit_total, size_t from, size_t to,
-                                  const nz_huf_enc *h) {
+/* One Huffman bitstream of n literals. The decoder reads it backward, so the
+ * last literal is written first. */
+static size_t nz_huf_encode(uint8_t *dst, size_t cap, const uint8_t *lit,
+                            size_t n, const nz_huf_enc *h) {
   nz_wbits w;
-  size_t idx = lit_total;
-  size_t k, j, next;
+  size_t k = n;
   nz_wbits_init(&w, dst, cap);
-  for (k = n; k-- > tail_start;) {
-    idx--;
-    if (idx >= from && idx < to)
-      nz_wbits_add(&w, h->code[src[k]], h->len[src[k]]);
+#define NZ_PUT(c)                                                         \
+  do {                                                                    \
+    const uint32_t e = h->entry[c];                                       \
+    w.container |= (uint64_t)(e & 0xffffu) << w.bitpos;                   \
+    w.bitpos += e >> 16;                                                  \
+  } while (0)
+  while (k % 5u) {
+    --k;
+    NZ_PUT(lit[k]);
   }
-  next = tail_start;
-  for (k = nseq; k-- > 0;) {
-    size_t l = seqs[k].litlen;
-    size_t m = seqs[k].matchlen;
-    size_t start = next - l - m;
-    for (j = l; j-- > 0;) {
-      idx--;
-      if (idx >= from && idx < to)
-        nz_wbits_add(&w, h->code[src[start + j]], h->len[src[start + j]]);
+  nz_wbits_flush(&w);
+  /* Five codes of at most 11 bits, and at most 7 bits left over. The room for
+   * all of them is checked once. */
+  if ((size_t)(w.end - w.ptr) >= k * NZ_HUF_MAX_BITS / 8 + 16) {
+    uint64_t bits = w.container;
+    unsigned count = w.bitpos;
+    uint8_t *out = w.ptr;
+    while (k > 0) {
+      unsigned i;
+      k -= 5;
+      for (i = 5; i-- > 0;) {
+        const uint32_t e = h->entry[lit[k + i]];
+        bits |= (uint64_t)(e & 0xffffu) << count;
+        count += e >> 16;
+      }
+      nz_wr64(out, bits);
+      out += count >> 3;
+      bits >>= count & ~7u;
+      count &= 7u;
     }
-    next = start;
+    w.container = bits;
+    w.bitpos = count;
+    w.ptr = out;
+  } else {
+    while (k > 0) {
+      unsigned i;
+      k -= 5;
+      for (i = 5; i-- > 0;) NZ_PUT(lit[k + i]);
+      nz_wbits_flush(&w);
+    }
   }
-  if (idx != 0) return 0;
+#undef NZ_PUT
   if (nz_wbits_close(&w) != NZ_OK) return 0;
   return (size_t)(w.ptr - dst);
 }
@@ -514,236 +667,268 @@ static int nz_write_huf_header4(uint8_t *dst, size_t lit_size,
   return 1;
 }
 
-static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
-                                size_t n, uint8_t *dst, size_t cap) {
-  nz_seq *seqs = ctx->seqs;
-  size_t nseq = 0, pos = 0, lit_start = 0, lit_total, i;
-  size_t match_bytes = 0;
-  uint8_t *op;
-  uint8_t *limit;
+static unsigned nz_lowest_byte(uint64_t x) { /* x != 0 */
+#if defined(__GNUC__) || defined(__clang__)
+  return (unsigned)__builtin_ctzll(x) >> 3;
+#else
+  unsigned i = 0;
+  while (!(x & 0xffu)) {
+    x >>= 8;
+    i++;
+  }
+  return i;
+#endif
+}
 
-  for (i = 0; i < NZ_ENC_HASH_SIZE; ++i) ctx->hash[i] = 0;
-  while (pos + 4 <= n) {
-    uint32_t v = nz_rd32(src + pos);
-    uint32_t h = (v * 2654435761u) >> (32 - NZ_ENC_HASH_LOG);
-    uint32_t cand = ctx->hash[h];
-    ctx->hash[h] = (uint32_t)(pos + 1);
-    if (cand != 0) {
-      size_t c = (size_t)cand - 1;
-      size_t offset = pos - c;
-      size_t maxlen = n - pos;
-      size_t len = 0;
-      if (maxlen > 131074) maxlen = 131074;
-      while (len < maxlen && src[c + len] == src[pos + len]) len++;
-      if (len >= 4 && nseq < NZ_ENC_MAX_SEQS) {
-        seqs[nseq].litlen = (uint32_t)(pos - lit_start);
-        seqs[nseq].matchlen = (uint32_t)len;
-        seqs[nseq].offset_value = (uint32_t)(offset + 3);
-        nseq++;
-        match_bytes += len;
-        {
-          size_t k;
-          for (k = pos + 1; k < pos + len; ++k) {
-            if (k + 4 <= n) {
-              uint32_t v2 = nz_rd32(src + k);
-              ctx->hash[(v2 * 2654435761u) >> (32 - NZ_ENC_HASH_LOG)] =
-                  (uint32_t)(k + 1);
-            }
-          }
-        }
-        pos += len;
-        lit_start = pos;
+/* How far p and q < p agree, looking no further than end. */
+static size_t nz_count(const uint8_t *p, const uint8_t *q, const uint8_t *end) {
+  const uint8_t *const start = p;
+  while ((size_t)(end - p) >= 8) {
+    const uint64_t x = nz_rd64(p) ^ nz_rd64(q);
+    if (x) return (size_t)(p - start) + nz_lowest_byte(x);
+    p += 8;
+    q += 8;
+  }
+  while (p < end && *p == *q) {
+    p++;
+    q++;
+  }
+  return (size_t)(p - start);
+}
+
+/* Hash of the seven bytes at p. Matches are still accepted from four bytes on:
+ * the longer key only picks better candidates. */
+static uint32_t nz_hash(const uint8_t *p, unsigned log) {
+  return (uint32_t)(((nz_rd64(p) << 8) * 58295818150454627ull) >> (64 - log));
+}
+
+/* Append literals [from, to). Eight bytes at a time, so up to seven bytes past
+ * `to` are read; `end` bounds that. */
+static void nz_push_literals(uint8_t *out, const uint8_t *from, size_t len,
+                             const uint8_t *end) {
+  if ((size_t)(end - from) >= len + 8) {
+    size_t i;
+    for (i = 0; i < len; i += 8) nz_wr64(out + i, nz_rd64(from + i));
+  } else {
+    nz_copy(out, from, len);
+  }
+}
+
+/* Find the matches of block [start, start + n) of src, collecting sequences and
+ * literals. Matches may reach into earlier blocks, within the window. */
+static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
+                             size_t start, size_t n, size_t *lit_total) {
+  const uint8_t *const end = src + start + n;
+  const unsigned log = ctx->hash_log;
+  uint32_t rep0 = ctx->rep[0], rep1 = ctx->rep[1], rep2 = ctx->rep[2];
+  size_t pos = start, anchor = start, nseq = 0, lits = 0;
+  const size_t last = n >= 9 ? start + n - 9 : 0; /* 8 bytes readable at +1 */
+
+  while (n >= 9 && pos <= last && nseq < NZ_ENC_MAX_SEQS) {
+    const uint32_t h = nz_hash(src + pos, log);
+    const uint32_t cand = ctx->hash[h];
+    size_t at = pos, len, offset;
+    uint32_t value;
+    ctx->hash[h] = (uint32_t)pos + 1;
+
+    if (rep0 <= pos + 1 && nz_rd32(src + pos + 1) == nz_rd32(src + pos + 1 - rep0)) {
+      /* the previous offset, one byte on: it has a literal before it */
+      at = pos + 1;
+      len = 4 + nz_count(src + at + 4, src + at + 4 - rep0, end);
+      value = 1;
+    } else {
+      /* uint32 positions wrap on huge inputs; the checks keep that harmless */
+      offset = (uint32_t)((uint32_t)pos + 1 - cand);
+      if (!cand || offset == 0 || offset > pos || offset > NZ_ENC_WINDOW ||
+          nz_rd32(src + pos) != nz_rd32(src + pos - offset)) {
+        pos += 1 + ((pos - anchor) >> 6); /* skip through what never matches */
         continue;
       }
+      len = 4 + nz_count(src + pos + 4, src + pos + 4 - offset, end);
+      while (at > anchor && at > offset && src[at - 1] == src[at - 1 - offset]) {
+        at--;
+        len++;
+      }
+      value = (uint32_t)offset + 3; /* the decoder's offsets move along */
+      rep2 = rep1;
+      rep1 = rep0;
+      rep0 = (uint32_t)offset;
     }
-    pos++;
-  }
-  lit_total = n - match_bytes;
 
+    nz_push_literals(ctx->lits + lits, src + anchor, at - anchor, end);
+    lits += at - anchor;
+    ctx->seqs[nseq].litlen = (uint16_t)(at - anchor);
+    ctx->seqs[nseq].matchlen = (uint16_t)len;
+    ctx->seqs[nseq].offset_value = value;
+    nseq++;
+    pos = at + len;
+    anchor = pos;
+
+    if (pos <= last) {
+      ctx->hash[nz_hash(src + at + 2, log)] = (uint32_t)(at + 2) + 1;
+      ctx->hash[nz_hash(src + pos - 2, log)] = (uint32_t)(pos - 2) + 1;
+      /* With no literals, repeat code 1 names the second offset. */
+      while (pos <= last && nseq < NZ_ENC_MAX_SEQS && rep1 <= pos &&
+             nz_rd32(src + pos) == nz_rd32(src + pos - rep1)) {
+        const uint32_t swap = rep1;
+        len = 4 + nz_count(src + pos + 4, src + pos + 4 - rep1, end);
+        rep1 = rep0;
+        rep0 = swap;
+        ctx->hash[nz_hash(src + pos, log)] = (uint32_t)pos + 1;
+        ctx->seqs[nseq].litlen = 0;
+        ctx->seqs[nseq].matchlen = (uint16_t)len;
+        ctx->seqs[nseq].offset_value = 1;
+        nseq++;
+        pos += len;
+        anchor = pos;
+      }
+    }
+  }
+  nz_push_literals(ctx->lits + lits, src + anchor, start + n - anchor, end);
+  lits += start + n - anchor;
+  ctx->rep[0] = rep0;
+  ctx->rep[1] = rep1;
+  ctx->rep[2] = rep2;
+  *lit_total = lits;
+  return nseq;
+}
+
+/* A Huffman literals section, or 0 when it would not beat raw literals. */
+static size_t nz_huf_section(uint8_t *dst, size_t cap, const uint8_t *lit,
+                             size_t n, const uint32_t freq[256]) {
+  const size_t raw = n + (n < 32 ? 1u : n < 4096 ? 2u : 3u);
+  const int single = n <= 1023;
+  const size_t hdr = single ? 3u : 5u;
+  nz_huf_enc h;
+  size_t tree, op, bits = 0;
+  unsigned s;
+
+  if (n < 32 || cap < hdr + 1 || !nz_huf_enc_build(&h, freq)) return 0;
+  for (s = 0; s < 256; ++s) bits += (size_t)freq[s] * h.len[s];
+  if (hdr + bits / 8 >= raw) return 0; /* not worth writing the streams */
+  tree = nz_huf_write_tree(dst + hdr, cap - hdr, &h);
+  if (!tree) return 0;
+  op = hdr + tree;
+  if (single) {
+    const size_t cs = nz_huf_encode(dst + op, cap - op, lit, n, &h);
+    if (!cs || !nz_write_huf_header1(dst, n, tree + cs)) return 0;
+    op += cs;
+  } else {
+    const size_t seg = (n + 3) / 4;
+    const size_t jump = op;
+    unsigned j;
+    if (cap - op < 6) return 0;
+    op += 6;
+    for (j = 0; j < 4; ++j) {
+      const size_t from = j * seg;
+      const size_t to = j == 3 ? n : from + seg;
+      const size_t size =
+          nz_huf_encode(dst + op, cap - op, lit + from, to - from, &h);
+      if (!size || size > 0xffffu) return 0;
+      if (j < 3) {
+        dst[jump + 2 * j] = (uint8_t)size;
+        dst[jump + 2 * j + 1] = (uint8_t)(size >> 8);
+      }
+      op += size;
+    }
+    if (!nz_write_huf_header4(dst, n, op - hdr)) return 0;
+  }
+  return op < raw ? op : 0;
+}
+
+static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
+                                size_t start, size_t n, uint8_t *dst,
+                                size_t cap) {
+  const nz_seq *seqs = ctx->seqs;
+  const uint8_t *lit = ctx->lits;
+  size_t lit_total, nseq, k;
+  uint8_t *op = dst;
+  uint8_t *const limit = dst + cap;
+
+  nseq = nz_parse_block(ctx, src, start, n, &lit_total);
   if (nseq == 0 || lit_total + nseq > cap) {
     /* raw block payload is chosen by the caller */
     return 0;
   }
 
-  op = dst;
-  limit = dst + cap;
   {
-    uint32_t freq[256];
-    uint8_t first = 0;
-    int have_first = 0, same = 1, done = 0;
-    size_t p = 0, k, j;
+    uint32_t freq[4][256];
+    size_t section = 0;
+    for (k = 0; k < 256; ++k)
+      freq[0][k] = freq[1][k] = freq[2][k] = freq[3][k] = 0;
+    for (k = 0; k + 4 <= lit_total; k += 4) {
+      freq[0][lit[k]]++;
+      freq[1][lit[k + 1]]++;
+      freq[2][lit[k + 2]]++;
+      freq[3][lit[k + 3]]++;
+    }
+    for (; k < lit_total; ++k) freq[0][lit[k]]++;
+    for (k = 0; k < 256; ++k)
+      freq[0][k] += freq[1][k] + freq[2][k] + freq[3][k];
 
-    for (k = 0; k < 256; ++k) freq[k] = 0;
-    for (k = 0; k < nseq; ++k) {
-      size_t l = seqs[k].litlen;
-      for (j = 0; j < l; ++j) {
-        uint8_t b = src[p + j];
-        freq[b]++;
-        if (!have_first) {
-          first = b;
-          have_first = 1;
-        } else if (b != first) {
-          same = 0;
-        }
-      }
-      p += l + seqs[k].matchlen;
-    }
-    for (k = lit_start; k < n; ++k) {
-      uint8_t b = src[k];
-      freq[b]++;
-      if (!have_first) {
-        first = b;
-        have_first = 1;
-      } else if (b != first) {
-        same = 0;
+    if (lit_total > 0 && freq[0][lit[0]] == lit_total) {
+      section = nz_write_lit_header(op, (size_t)(limit - op), 1, lit_total);
+      if (section == 0 || section >= (size_t)(limit - op)) return 0;
+      op[section++] = lit[0];
+    } else {
+      section = nz_huf_section(op, (size_t)(limit - op), lit, lit_total,
+                               freq[0]);
+      if (section == 0) {
+        const size_t h =
+            nz_write_lit_header(op, (size_t)(limit - op), 0, lit_total);
+        if (h == 0 || (size_t)(limit - op) - h < lit_total) return 0;
+        nz_copy(op + h, lit, lit_total);
+        section = h + lit_total;
       }
     }
-
-    if (lit_total > 0 && !same) {
-      nz_huf_enc h;
-      if (nz_huf_enc_build(&h, freq)) {
-        int single = lit_total <= 1023;
-        size_t hdr = single ? 3u : 5u;
-        uint8_t *hdrp = op;
-        if ((size_t)(limit - op) >= hdr + 1) {
-          op += hdr;
-          {
-            size_t tree = nz_huf_write_tree(op, (size_t)(limit - op), &h);
-            if (tree) {
-              op += tree;
-              if (single) {
-                size_t cs = nz_huf_encode_range(op, (size_t)(limit - op), src,
-                                                seqs, nseq, lit_start, n,
-                                                lit_total, 0, lit_total, &h);
-                if (cs && nz_write_huf_header1(hdrp, lit_total, tree + cs)) {
-                  op += cs;
-                  done = 1;
-                }
-              } else if ((size_t)(limit - op) >= 6) {
-                uint8_t *jump = op;
-                size_t seg = (lit_total + 3) / 4;
-                size_t sz[4];
-                op += 6;
-                for (j = 0; j < 4; ++j) {
-                  size_t from = j * seg;
-                  size_t to = (j == 3) ? lit_total : (j + 1) * seg;
-                  if (from > lit_total) from = lit_total;
-                  if (to > lit_total) to = lit_total;
-                  sz[j] = nz_huf_encode_range(op, (size_t)(limit - op), src,
-                                              seqs, nseq, lit_start, n,
-                                              lit_total, from, to, &h);
-                  if (sz[j] == 0) break;
-                  op += sz[j];
-                }
-                if (j == 4 && nz_write_huf_header4(hdrp, lit_total,
-                                                   (size_t)(op - hdrp) - hdr)) {
-                  jump[0] = (uint8_t)sz[0];
-                  jump[1] = (uint8_t)(sz[0] >> 8);
-                  jump[2] = (uint8_t)sz[1];
-                  jump[3] = (uint8_t)(sz[1] >> 8);
-                  jump[4] = (uint8_t)sz[2];
-                  jump[5] = (uint8_t)(sz[2] >> 8);
-                  done = 1;
-                }
-              }
-            }
-          }
-          /* keep it only if it beats the raw literals */
-          if (done && (size_t)(op - hdrp) >=
-                          lit_total + (lit_total < 32     ? 1u
-                                       : lit_total < 4096 ? 2u
-                                                          : 3u))
-            done = 0;
-          if (!done) op = hdrp;
-        }
-      }
-    }
-    if (!done) {
-      if (lit_total > 0 && same) {
-        size_t h = nz_write_lit_header(op, (size_t)(limit - op), 1, lit_total);
-        if (h == 0) return 0;
-        op += h;
-        if (op >= limit) return 0;
-        *op++ = first;
-      } else {
-        size_t h = nz_write_lit_header(op, (size_t)(limit - op), 0, lit_total);
-        if (h == 0) return 0;
-        op += h;
-        if ((size_t)(limit - op) < lit_total) return 0;
-        p = 0;
-        for (k = 0; k < nseq; ++k) {
-          nz_copy(op, src + p, seqs[k].litlen);
-          op += seqs[k].litlen;
-          p += seqs[k].litlen + seqs[k].matchlen;
-        }
-        nz_copy(op, src + lit_start, n - lit_start);
-        op += n - lit_start;
-      }
-    }
+    op += section;
   }
 
   /* sequence count */
+  if (limit - op < 4) return 0;
   if (nseq < 128) {
-    if (op >= limit) return 0;
     *op++ = (uint8_t)nseq;
-  } else if (nseq < 0x7F00) {
-    if (limit - op < 2) return 0;
+  } else {
     *op++ = (uint8_t)(128 + (nseq >> 8));
     *op++ = (uint8_t)(nseq & 0xFF);
-  } else {
-    if (limit - op < 3) return 0;
-    *op++ = 255;
-    *op++ = (uint8_t)((nseq - 0x7F00) & 0xFF);
-    *op++ = (uint8_t)((nseq - 0x7F00) >> 8);
   }
-  if (op >= limit) return 0;
   *op++ = 0; /* all three sequence tables predefined */
 
   {
-    nz_fse_ctable ll_ct, of_ct, ml_ct;
+    nz_fse_cstate st_ll, st_of, st_ml;
     nz_wbits w;
-    int rc;
-    rc = nz_fse_build_ctable(&ll_ct, 6, nz_e_ll_default, 35);
-    if (rc != NZ_OK) return 0;
-    rc = nz_fse_build_ctable(&of_ct, 5, nz_e_of_default, 28);
-    if (rc != NZ_OK) return 0;
-    rc = nz_fse_build_ctable(&ml_ct, 6, nz_e_ml_default, 52);
-    if (rc != NZ_OK) return 0;
     nz_wbits_init(&w, op, (size_t)(limit - op));
-    {
-      size_t k = nseq - 1;
-      uint32_t ll = seqs[k].litlen;
-      uint32_t ml = seqs[k].matchlen;
-      uint32_t ov = seqs[k].offset_value;
-      unsigned lc = nz_ll_code(ll), mc = nz_ml_code(ml);
-      unsigned oc = nz_highbit32(ov);
-      nz_fse_cstate st_ll, st_of, st_ml;
-      nz_fse_init_cstate2(&st_ml, &ml_ct, mc);
-      nz_fse_init_cstate2(&st_of, &of_ct, oc);
-      nz_fse_init_cstate2(&st_ll, &ll_ct, lc);
-      nz_wbits_add(&w, ll - nz_e_ll_base[lc], nz_e_ll_bits[lc]);
-      nz_wbits_add(&w, ml - nz_e_ml_base[mc], nz_e_ml_bits[mc]);
-      nz_wbits_add(&w, ov - (1u << oc), oc);
-      for (k = nseq - 1; k-- > 0;) {
-        ll = seqs[k].litlen;
-        ml = seqs[k].matchlen;
-        ov = seqs[k].offset_value;
-        lc = nz_ll_code(ll);
-        mc = nz_ml_code(ml);
-        oc = nz_highbit32(ov);
-        nz_fse_encode_symbol(&w, &st_of, oc);
-        nz_fse_encode_symbol(&w, &st_ml, mc);
-        nz_fse_encode_symbol(&w, &st_ll, lc);
-        nz_wbits_add(&w, ll - nz_e_ll_base[lc], nz_e_ll_bits[lc]);
-        nz_wbits_add(&w, ml - nz_e_ml_base[mc], nz_e_ml_bits[mc]);
-        nz_wbits_add(&w, ov - (1u << oc), oc);
+    /* The last sequence sets the states; each one before it moves them. In the
+     * container: at most 7 bits left over, 17 of states and 28 of lengths,
+     * then 7 left over and 17 of offset. */
+    k = nseq - 1;
+    nz_fse_init_cstate2(&st_ml, &nz_ml_ctable, nz_ml_code(seqs[k].matchlen));
+    nz_fse_init_cstate2(&st_of, &nz_of_ctable,
+                        nz_highbit32(seqs[k].offset_value));
+    nz_fse_init_cstate2(&st_ll, &nz_ll_ctable, nz_ll_code(seqs[k].litlen));
+    for (;;) {
+      const uint32_t ll = seqs[k].litlen;
+      const uint32_t ml = seqs[k].matchlen;
+      const uint32_t ov = seqs[k].offset_value;
+      const unsigned lc = nz_ll_code(ll), mc = nz_ml_code(ml);
+      const unsigned oc = nz_highbit32(ov);
+      if (k != nseq - 1) {
+        nz_fse_put_symbol(&w, &st_of, oc);
+        nz_fse_put_symbol(&w, &st_ml, mc);
+        nz_fse_put_symbol(&w, &st_ll, lc);
       }
-      nz_fse_flush_cstate(&w, &st_ml);
-      nz_fse_flush_cstate(&w, &st_of);
-      nz_fse_flush_cstate(&w, &st_ll);
+      nz_wbits_put(&w, ll - nz_e_ll_base[lc], nz_e_ll_bits[lc]);
+      nz_wbits_put(&w, ml - nz_e_ml_base[mc], nz_e_ml_bits[mc]);
+      nz_wbits_flush(&w);
+      nz_wbits_put(&w, ov - (1u << oc), oc);
+      nz_wbits_flush(&w);
+      if (k == 0) break;
+      --k;
     }
-    rc = nz_wbits_close(&w);
-    if (rc != NZ_OK) return 0;
+    nz_fse_flush_cstate(&w, &st_ml);
+    nz_fse_flush_cstate(&w, &st_of);
+    nz_fse_flush_cstate(&w, &st_ll);
+    if (nz_wbits_close(&w) != NZ_OK) return 0;
     op = w.ptr;
   }
   return (size_t)(op - dst);
@@ -766,21 +951,39 @@ static size_t nz_compress_into(nanozstd_cctx *ctx, uint8_t *dst, size_t cap,
     nz_wr64(dst + 6, (uint64_t)n);
     op = 14;
   }
+  ctx->hash_log = 8; /* no larger a table than the input can fill */
+  while (ctx->hash_log < NZ_ENC_HASH_LOG && ((size_t)1 << ctx->hash_log) < n)
+    ctx->hash_log++;
+  {
+    size_t k;
+    for (k = 0; k < ((size_t)1 << ctx->hash_log); ++k) ctx->hash[k] = 0;
+  }
+  ctx->rep[0] = 1;
+  ctx->rep[1] = 4;
+  ctx->rep[2] = 8;
   while (pos < n || pos == 0) {
     size_t bsize = n - pos;
+    uint32_t rep[3];
     size_t content;
 
     int last;
     if (bsize > NZ_ENC_BLOCK_SIZE) bsize = NZ_ENC_BLOCK_SIZE;
     last = (pos + bsize == n);
     if (cap - op < 3 + bsize) return NANOZSTD_ERROR_DST_TOO_SMALL;
-    content = nz_compress_block(ctx, src + pos, bsize, dst + op + 3, bsize);
+    rep[0] = ctx->rep[0];
+    rep[1] = ctx->rep[1];
+    rep[2] = ctx->rep[2];
+    content = nz_compress_block(ctx, src, pos, bsize, dst + op + 3, bsize);
     if (content > 0 && content < bsize) {
       dst[op] = (uint8_t)((last ? 1u : 0u) | (2u << 1) | (content << 3));
       dst[op + 1] = (uint8_t)((content >> 5) & 0xFF);
       dst[op + 2] = (uint8_t)((content >> 13) & 0xFF);
       op += 3 + content;
     } else {
+      /* the decoder sees no sequences: its offsets do not move */
+      ctx->rep[0] = rep[0];
+      ctx->rep[1] = rep[1];
+      ctx->rep[2] = rep[2];
       int rle = bsize > 1;
       size_t k;
       for (k = 1; k < bsize; ++k) {
