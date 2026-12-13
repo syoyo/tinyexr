@@ -10,6 +10,7 @@
 #include "bench_tx.h"
 #include "exr.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -20,8 +21,9 @@ typedef struct {
     max_align_t alignment;
 } TxAllocHeader;
 
-static size_t g_alloc_live = 0;
-static size_t g_alloc_peak = 0;
+/* Atomic: codec workers allocate concurrently. */
+static _Atomic size_t g_alloc_live = 0;
+static _Atomic size_t g_alloc_peak = 0;
 
 static void *bench_alloc(void *user, size_t size) {
     TxAllocHeader *h;
@@ -29,8 +31,13 @@ static void *bench_alloc(void *user, size_t size) {
     h = (TxAllocHeader *)malloc(sizeof(*h) + (size ? size : 1u));
     if (!h) return NULL;
     h->size = size;
-    g_alloc_live += size;
-    if (g_alloc_live > g_alloc_peak) g_alloc_peak = g_alloc_live;
+    {
+        size_t live = atomic_fetch_add(&g_alloc_live, size) + size;
+        size_t peak = atomic_load(&g_alloc_peak);
+        while (live > peak &&
+               !atomic_compare_exchange_weak(&g_alloc_peak, &peak, live)) {
+        }
+    }
     return (void *)(h + 1);
 }
 
@@ -52,6 +59,12 @@ static double now_sec(void) {
 }
 
 /* Canonical codec list shared with the OpenEXR side (matched by name). */
+/* Time budget per cell, in seconds (EXR_BENCH_MS overrides). */
+static double budget_sec(void) {
+    const char *e = getenv("EXR_BENCH_MS");
+    return e && atoi(e) > 0 ? atoi(e) * 1e-3 : 0.3;
+}
+
 static const struct {
     const char *name;
     exr_compression comp;
@@ -61,6 +74,7 @@ static const struct {
     {"piz", EXR_COMPRESSION_PIZ},     {"pxr24", EXR_COMPRESSION_PXR24},
     {"b44", EXR_COMPRESSION_B44},     {"htj2k256", EXR_COMPRESSION_HTJ2K256},
     {"htj2k32", EXR_COMPRESSION_HTJ2K32},
+    {"b44a", EXR_COMPRESSION_B44A},   {"zstd", EXR_COMPRESSION_ZSTD},
 };
 
 static exr_image g_src;
@@ -113,39 +127,49 @@ bench_tx_result bench_tx_run(int i, double mpix) {
     }
     r.size = sz;
 
+    /* Both loops report the fastest iteration: it is the least disturbed by
+     * other load on the machine. */
     if (!getenv("EXR_BENCH_DECODE_ONLY")) { /* encode */
-        double t0 = now_sec();
+        double budget = budget_sec(), start = now_sec(), best = 0;
         long it = 0;
         do {
             void *o = NULL;
             size_t os = 0;
-            if (EXR_OK(exr_save_to_memory_ctx(g_ctx, &o, &os, &g_allocator,
-                                              &g_src, comp)))
-                bench_free(NULL, o);
+            double t0 = now_sec(), dt;
+            if (!EXR_OK(exr_save_to_memory_ctx(g_ctx, &o, &os, &g_allocator,
+                                               &g_src, comp))) {
+                bench_free(NULL, buf);
+                return r;
+            }
+            dt = now_sec() - t0;
+            bench_free(NULL, o);
+            if (it == 0 || dt < best) best = dt;
             ++it;
-        } while (now_sec() - t0 < 0.3);
-        r.enc_mpix = mpix / ((now_sec() - t0) / (double)it);
+        } while (it < 3 || now_sec() - start < budget);
+        r.enc_mpix = mpix / best;
     }
     if (!getenv("EXR_BENCH_ENCODE_ONLY")) { /* decode */
-        double t0 = now_sec();
+        double budget = budget_sec(), start = now_sec(), best = 0;
         long it = 0;
-        long failures = 0;
-        exr_result last_rc = EXR_SUCCESS;
         do {
             exr_image img;
+            exr_result rc;
+            double t0, dt;
             memset(&img, 0, sizeof(img));
-            last_rc = exr_load_from_memory_ctx(g_ctx, buf, sz, &g_allocator,
-                                               &img);
-            if (EXR_OK(last_rc))
-                exr_image_free(&img);
-            else
-                ++failures;
+            t0 = now_sec();
+            rc = exr_load_from_memory_ctx(g_ctx, buf, sz, &g_allocator, &img);
+            dt = now_sec() - t0;
+            if (!EXR_OK(rc)) {
+                fprintf(stderr, "tinyexr: decode failed (%s)\n",
+                        exr_result_string(rc));
+                bench_free(NULL, buf);
+                return r;
+            }
+            exr_image_free(&img);
+            if (it == 0 || dt < best) best = dt;
             ++it;
-        } while (now_sec() - t0 < 0.3);
-        if (failures)
-            fprintf(stderr, "tinyexr: %ld HTJ2K decode failures (%s)\n",
-                    failures, exr_result_string(last_rc));
-        r.dec_mpix = mpix / ((now_sec() - t0) / (double)it);
+        } while (it < 3 || now_sec() - start < budget);
+        r.dec_mpix = mpix / best;
     }
     bench_free(NULL, buf);
     r.ok = 1;

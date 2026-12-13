@@ -1118,7 +1118,12 @@ exr_result exr_rgba_float_to_part(const exr_allocator *a, const float *rgba,
  * Parallelism applies to the in-memory load/save paths for scanline and
  * single-level tiled parts; deep, mipmap/ripmap, and the streaming reader/writer
  * APIs remain single-threaded. When threads > 1, any custom exr_allocator passed
- * to load/save must be thread-safe. The setting is process-global. */
+ * to load/save must be thread-safe. The setting is process-global.
+ *
+ * Worker threads are started on first use and kept for later calls. Setting 1
+ * stops and joins them (unless a load/save is running at that moment); do that
+ * before unloading a shared library that contains TinyEXR. On Apple platforms
+ * Grand Central Dispatch owns the threads. */
 void exr_set_num_threads(int n);
 int exr_get_num_threads(void);
 

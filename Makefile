@@ -56,7 +56,7 @@ V3_WARN  = -Wall -Wextra -Werror
 # Enable the validated AVX2 four-quad HALF cleanup kernel on x86. The source
 # keeps the scalar path and runtime capability check for baseline portability.
 V3_DEFS  = -DEXR_JPH_ENABLE_AVX2_FOUR_QUAD16=1
-V3_OPT   ?= -O2
+V3_OPT   ?= -O3
 V3_ARCH  ?=
 # Opt-in Ryzen/AVX2 tuning for the HTJ2K translation unit.  The portable
 # default remains baseline code with runtime CPU dispatch; this mode produces
@@ -1981,11 +1981,13 @@ OPENEXR_INC    = -I$(OPENEXR_ROOT)/src/lib/OpenEXR -I$(OPENEXR_ROOT)/src/lib/Ope
                  $(shell pkg-config --cflags Imath 2>/dev/null)
 OPENEXR_LIBDIR = $(OPENEXR_BUILD)/src/lib
 OPENEXR_IMATH_LIBDIR = $(OPENEXR_BUILD)/_deps/imath-build/src/Imath
+# Set OPENEXR_IMATH_LIB=-lImath-3_1 (or similar) for a system Imath.
+OPENEXR_IMATH_LIB ?= -lImath-3_2
 OPENEXR_LIBS   = -L$(OPENEXR_LIBDIR)/OpenEXR -L$(OPENEXR_LIBDIR)/OpenEXRCore \
                  -L$(OPENEXR_LIBDIR)/Iex -L$(OPENEXR_LIBDIR)/IlmThread \
                  -L$(OPENEXR_IMATH_LIBDIR) \
                  -lOpenEXR-4_0 -lOpenEXRCore-4_0 -lIex-4_0 -lIlmThread-4_0 \
-                 -lImath-3_2 -pthread
+                 $(OPENEXR_IMATH_LIB) -pthread
 OPENEXR_LDPATH = $(OPENEXR_LIBDIR)/OpenEXR:$(OPENEXR_LIBDIR)/OpenEXRCore:$(OPENEXR_LIBDIR)/Iex:$(OPENEXR_LIBDIR)/IlmThread
 OPENEXR_LDPATH := $(OPENEXR_LDPATH):$(OPENEXR_IMATH_LIBDIR)
 OPENEXR_RUNPATH = LD_LIBRARY_PATH=$(OPENEXR_LDPATH)

@@ -7,6 +7,7 @@
 
 #include "safec.h"
 #include "exr_internal.h"
+#include <limits.h>
 #define EXR_SC_CORE_TU 1 /* this TU defines exr_part_free / exr_default_allocator */
 #include "exr_safec_part.h"
 
@@ -143,14 +144,46 @@ __unsafe void *exr_malloc(const exr_allocator *a, size_t size) {
     return a->alloc(a->user, size);
 }
 
+/* Zeroing a large block is mostly page faults: spread it over the workers. */
+#define CORE_ZERO_PIECE ((size_t)1u << 20)
+#define CORE_ZERO_PARALLEL_MIN (4u * CORE_ZERO_PIECE)
+
+typedef struct {
+    uint8_t *_Unchecked p;
+    size_t total;
+} core_zero_ctx;
+
+__unsafe static void core_zero_job(void *vc, int i) {
+    const core_zero_ctx *c = (const core_zero_ctx *)vc;
+    size_t off = (size_t)i * CORE_ZERO_PIECE, n = c->total - off;
+    memset(core_bytes(c->p, c->total) + off, 0,
+           n < CORE_ZERO_PIECE ? n : CORE_ZERO_PIECE);
+}
+
 __unsafe void *exr_calloc(const exr_allocator *a, size_t count, size_t size) {
     size_t total;
     void *__single p;
     if (!a || !a->alloc) return NULL;
     if (exr_sc_mul_ovf(count, size, &total)) return NULL;
     if (total == 0) total = 1;
+#ifndef EXR_FREESTANDING
+    /* calloc leaves fresh pages untouched, so a large output is faulted in by
+     * the workers that fill it instead of zeroed serially here. */
+    if (a->alloc == default_alloc) return calloc(total, 1);
+#endif
     p = a->alloc(a->user, total);
-    if (p) memset(core_bytes(p, total), 0, total);
+    if (!p) return p;
+    if (total >= CORE_ZERO_PARALLEL_MIN && exr_get_num_threads() > 1 &&
+        total / CORE_ZERO_PIECE < INT_MAX) {
+        core_zero_ctx c;
+        c.p = core_bytes(p, total);
+        c.total = total;
+        exr_parallel_for(exr_get_num_threads(),
+                         (int)((total - 1u) / CORE_ZERO_PIECE) + 1, core_zero_job,
+                         &c);
+    } else {
+        memset(core_bytes(p, total), 0, total);
+    }
     return p;
 }
 

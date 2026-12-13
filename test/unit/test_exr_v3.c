@@ -4022,6 +4022,241 @@ static void thread_shared_context_check(void) {
     exr_context_destroy(ctx);
 }
 
+/* Outputs over 1 MiB take the writer's parallel chunk assembly. Its bytes must
+ * match the serial writer's for scanline (both line orders), tiled and
+ * multipart files, and the output size limit must still apply. */
+static void thread_assembly_check(void) {
+    enum { W = 1024, H = 768 };
+    static const exr_compression codecs[] = {EXR_COMPRESSION_NONE,
+                                             EXR_COMPRESSION_ZIP};
+    static uint16_t plane[(size_t)W * H];
+    static char name[] = "Y", left[] = "left", right[] = "right";
+    void *images[1];
+    exr_channel ch;
+    exr_part parts[2];
+    exr_image img;
+    uint32_t rng = 7;
+    size_t i, k;
+    int layout, same = 1;
+
+    for (i = 0; i < (size_t)W * H; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        plane[i] = (uint16_t)(rng >> 16); /* noise: stays over 1 MiB */
+    }
+    memset(&ch, 0, sizeof(ch));
+    memcpy(ch.name, name, sizeof(name));
+    ch.pixel_type = EXR_PIXEL_HALF;
+    ch.x_sampling = ch.y_sampling = 1;
+    images[0] = plane;
+    memset(parts, 0, sizeof(parts));
+    for (k = 0; k < 2; ++k) {
+        exr_header *h = &parts[k].header;
+        h->data_window.max_x = h->display_window.max_x = W - 1;
+        h->data_window.max_y = h->display_window.max_y = H - 1;
+        h->channels = &ch;
+        h->num_channels = 1;
+        h->pixel_aspect_ratio = 1.0f;
+        h->screen_window_width = 1.0f;
+        parts[k].width = W;
+        parts[k].height = H;
+        parts[k].images = images;
+    }
+    memcpy(parts[0].header.name, left, sizeof(left));
+    memcpy(parts[1].header.name, right, sizeof(right));
+
+    /* 0 increasing Y, 1 decreasing Y, 2 tiled, 3 two parts */
+    for (layout = 0; layout < 4 && same; ++layout) {
+        exr_header *h = &parts[0].header;
+        h->line_order = layout == 1 ? EXR_LINEORDER_DECREASING_Y
+                                    : EXR_LINEORDER_INCREASING_Y;
+        h->tiled = layout == 2;
+        h->part_type = layout == 2 ? EXR_PART_TILED : EXR_PART_SCANLINE;
+        h->tile_x_size = h->tile_y_size = layout == 2 ? 64 : 0;
+        memset(&img, 0, sizeof(img));
+        img.parts = parts;
+        img.num_parts = layout == 3 ? 2 : 1;
+        for (k = 0; k < sizeof(codecs) / sizeof(codecs[0]) && same; ++k) {
+            void *one = NULL, *many = NULL;
+            size_t none = 0, nmany = 0;
+            thread_save(&img, codecs[k], 1, &one, &none);
+            thread_save(&img, codecs[k], 16, &many, &nmany);
+            same = one && many && none == nmany && none > (1u << 20) &&
+                   memcmp(one, many, none) == 0;
+            free(one);
+            free(many);
+        }
+    }
+    CHECK(same, "threaded assembly matches the serial writer");
+
+    {
+        exr_context *ctx = exr_context_create(NULL, NULL);
+        void *b = NULL;
+        size_t nb = 0;
+        img.num_parts = 1;
+        exr_set_num_threads(16);
+        CHECK(ctx && EXR_OK(exr_context_set_max_file_bytes(ctx, 1u << 20)) &&
+              exr_save_to_memory_ctx(ctx, &b, &nb, NULL, &img,
+                                     EXR_COMPRESSION_NONE) ==
+                  EXR_ERROR_LIMIT_EXCEEDED && !b,
+              "threaded assembly honours the file size limit");
+        CHECK(ctx && EXR_OK(exr_context_set_max_file_bytes(ctx, 1u << 20)) &&
+              exr_save_to_memory_ctx(ctx, &b, &nb, NULL, &img,
+                                     EXR_COMPRESSION_ZIP) ==
+                  EXR_ERROR_LIMIT_EXCEEDED && !b,
+              "threaded assembly honours the limit for compressed chunks");
+        exr_context_destroy(ctx);
+    }
+    if (same) printf("  ok: assembly  scanline/decreasing/tiled/multipart\n");
+    exr_set_num_threads(1);
+}
+
+#if defined(__unix__)
+#include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef struct {
+    exr_image *img;
+    const void *ref;
+    size_t nref;
+    int ok;
+} pool_caller;
+
+static void *pool_caller_run(void *arg) {
+    pool_caller *c = (pool_caller *)arg;
+    int i;
+    c->ok = 1;
+    for (i = 0; i < 25 && c->ok; ++i) {
+        void *b = NULL;
+        size_t n = 0;
+        exr_image got;
+        memset(&got, 0, sizeof(got));
+        c->ok = EXR_OK(exr_save_to_memory(&b, &n, NULL, c->img,
+                                          EXR_COMPRESSION_ZIP)) &&
+                n == c->nref && memcmp(b, c->ref, n) == 0 &&
+                EXR_OK(exr_load_from_memory(b, n, NULL, &got)) &&
+                images_equal(c->img, &got);
+        exr_image_free(&got);
+        free(b);
+    }
+    return NULL;
+}
+
+/* The persistent pool: calls from several user threads at once (all but one find
+ * it busy), release and restart, and use in a forked child. */
+static void thread_pool_check(void) {
+    enum { W = 256, H = 256, N = 4 };
+    static uint16_t plane[(size_t)W * H];
+    static char name[] = "Y";
+    void *images[1];
+    exr_channel ch;
+    exr_part part;
+    exr_image img;
+    pool_caller callers[N];
+    pthread_t threads[N];
+    void *ref = NULL;
+    size_t nref = 0, i;
+    int k, started = 0, ok;
+
+    for (i = 0; i < (size_t)W * H; ++i) plane[i] = (uint16_t)(i * 7u);
+    memset(&ch, 0, sizeof(ch));
+    memcpy(ch.name, name, sizeof(name));
+    ch.pixel_type = EXR_PIXEL_HALF;
+    ch.x_sampling = ch.y_sampling = 1;
+    images[0] = plane;
+    memset(&part, 0, sizeof(part));
+    part.header.data_window.max_x = part.header.display_window.max_x = W - 1;
+    part.header.data_window.max_y = part.header.display_window.max_y = H - 1;
+    part.header.channels = &ch;
+    part.header.num_channels = 1;
+    part.header.pixel_aspect_ratio = 1.0f;
+    part.header.screen_window_width = 1.0f;
+    part.width = W;
+    part.height = H;
+    part.images = images;
+    memset(&img, 0, sizeof(img));
+    img.parts = &part;
+    img.num_parts = 1;
+
+    thread_save(&img, EXR_COMPRESSION_ZIP, 1, &ref, &nref);
+    exr_set_num_threads(8);
+    for (k = 0; k < N; ++k) {
+        callers[k].img = &img;
+        callers[k].ref = ref;
+        callers[k].nref = nref;
+        callers[k].ok = 0;
+        if (pthread_create(&threads[k], NULL, pool_caller_run, &callers[k]))
+            break;
+        ++started;
+    }
+    ok = ref && started == N;
+    for (k = 0; k < started; ++k) {
+        pthread_join(threads[k], NULL);
+        ok = ok && callers[k].ok;
+    }
+    CHECK(ok, "thread pool with concurrent callers");
+
+    for (k = 0, ok = 1; k < 5 && ok; ++k) {
+        exr_set_num_threads(1); /* releases the workers */
+        exr_set_num_threads(2 + k * 3);
+        callers[0].ok = 0;
+        pool_caller_run(&callers[0]);
+        ok = callers[0].ok;
+    }
+    CHECK(ok, "thread pool release and restart");
+
+#if !defined(__SANITIZE_THREAD__) /* TSan refuses threads after fork */
+    {
+        int status = 0;
+        pid_t pid;
+        fflush(NULL);
+        pid = fork();
+        if (pid == 0) {
+            pool_caller_run(&callers[0]);
+            _exit(callers[0].ok ? 0 : 1);
+        }
+        CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+              WEXITSTATUS(status) == 0, "thread pool in a forked child");
+    }
+#endif
+    if (ok) printf("  ok: pool      concurrent callers, restart, fork\n");
+    exr_set_num_threads(1);
+    free(ref);
+}
+#endif /* __unix__ */
+
+/* Large zeroed blocks are cleared by the workers: every byte must still be
+ * zero, including the last partial piece. */
+void *exr_calloc(const exr_allocator *a, size_t count, size_t size);
+
+static void *poison_alloc(void *user, size_t size) {
+    void *p = malloc(size);
+    (void)user;
+    if (p) memset(p, 0xAA, size);
+    return p;
+}
+
+static void poison_free(void *user, void *ptr) {
+    (void)user;
+    free(ptr);
+}
+
+static void thread_zeroing_check(void) {
+    const exr_allocator a = {NULL, poison_alloc, poison_free};
+    static const size_t sizes[] = {(size_t)4u << 20, ((size_t)9u << 20) + 12345u};
+    size_t k, i;
+    int ok = 1;
+    exr_set_num_threads(16);
+    for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]) && ok; ++k) {
+        uint8_t *p = (uint8_t *)exr_calloc(&a, sizes[k], 1);
+        ok = p != NULL;
+        for (i = 0; ok && i < sizes[k]; ++i) ok = p[i] == 0;
+        free(p);
+    }
+    CHECK(ok, "threaded zeroing covers the whole block");
+    exr_set_num_threads(1);
+}
+
 static void thread_tests(const char *path) {
     static const exr_compression codecs[] = {
         EXR_COMPRESSION_NONE, EXR_COMPRESSION_RLE, EXR_COMPRESSION_ZIPS,
@@ -4114,6 +4349,11 @@ static void thread_tests(const char *path) {
     exr_set_num_threads(1);
     exr_image_free(&src);
     thread_shared_context_check();
+    thread_assembly_check();
+    thread_zeroing_check();
+#if defined(__unix__)
+    thread_pool_check();
+#endif
 }
 
 /* Deep encode: the parallel per-block compress must be byte-deterministic, so a

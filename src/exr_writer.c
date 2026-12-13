@@ -903,6 +903,59 @@ __unsafe static void wr_blobs_free(const exr_allocator *a,
     exr_free(a, raw);
 }
 
+/* Writing the compressed chunks into the output. Their sizes are known, so the
+ * output is reserved once and the chunks are copied by the workers, which also
+ * spreads the page faults of a large output across them. */
+#define WR_ASM_PARALLEL_MIN ((size_t)1u << 20)
+
+typedef struct {
+    const exr_allocator *_Unchecked _Nullable a;
+    uint8_t *_Unchecked _Nullable data; /* the reserved output */
+    const uint64_t *_Unchecked _Nullable offsets;
+    wr_blob *_Unchecked _Nullable payloads;
+    int multipart, p;
+    int nxt;       /* tiles per row; 0 for scanline chunks */
+    int ymin, lpb; /* scanline chunks only */
+} wr_asm_ctx;
+
+__unsafe static void wr_asm_job(void *vc, int i) {
+    wr_asm_ctx *c = (wr_asm_ctx *)vc;
+    wr_blob *pl = &c->payloads[i];
+    uint8_t *q = c->data + (size_t)c->offsets[i];
+    if (c->multipart) { exr_wr_i32(q, c->p); q += 4; }
+    if (c->nxt) {
+        exr_wr_i32(q, i % c->nxt);
+        exr_wr_i32(q + 4, i / c->nxt);
+        exr_wr_i32(q + 8, 0); /* level x */
+        exr_wr_i32(q + 12, 0); /* level y */
+        q += 16;
+    } else {
+        exr_wr_i32(q, c->ymin + i * c->lpb);
+        q += 4;
+    }
+    exr_wr_i32(q, (int32_t)pl->size);
+    if (pl->size) memcpy(q + 4, pl->data, pl->size);
+    wr_blob_free(c->a, pl);
+}
+
+/* Reserve b up to `end`, then write the n chunks at their offsets. */
+__unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
+                                       size_t end) {
+    size_t total = end - b->len;
+    uint32_t i;
+    ob_reserve(b, total);
+    if (b->err) return b->err;
+    if (!b->count_only) {
+        c->data = b->data;
+        if (total >= WR_ASM_PARALLEL_MIN)
+            exr_parallel_for(exr_get_num_threads(), (int)n, wr_asm_job, c);
+        else
+            for (i = 0; i < n; ++i) wr_asm_job(c, (int)i);
+    }
+    b->len = end;
+    return EXR_SUCCESS;
+}
+
 /* Two-phase scanline encode: compress all chunks in parallel into per-chunk
  * buffers, then write them to `b` in order (identical bytes to the serial path).
  * Sets *threaded=1 when the parallel path was taken (0 => caller runs serial). */
@@ -949,15 +1002,21 @@ __unsafe static exr_result encode_parallel_scanline(
     for (ci = 0; ci < n; ++ci)
         if (!EXR_OK(rcs[ci])) { rc = rcs[ci]; break; }
     if (EXR_OK(rc)) {
+        size_t end = b->len, hdr = multipart ? 12u : 8u;
         for (ci = 0; ci < n; ++ci) {
             uint32_t bi = wr_scanline_block_index(h->line_order, n, ci);
-            int y0 = ymin + (int)bi * lpb;
-            offsets[bi] = (uint64_t)b->len;
-            if (multipart) ob_i32(b, p);
-            ob_i32(b, y0);
-            ob_i32(b, (int32_t)payloads[bi].size);
-            ob_blob(b, &payloads[bi]);
-            if (b->err) { rc = b->err; break; }
+            offsets[bi] = (uint64_t)end;
+            if (exr_add_ovf(end, hdr, &end) ||
+                exr_add_ovf(end, payloads[bi].size, &end)) {
+                rc = EXR_ERROR_LIMIT_EXCEEDED;
+                break;
+            }
+        }
+        if (EXR_OK(rc)) {
+            wr_asm_ctx ac = {0};
+            ac.a = a; ac.offsets = offsets; ac.payloads = payloads;
+            ac.multipart = multipart; ac.p = p; ac.ymin = ymin; ac.lpb = lpb;
+            rc = wr_assemble(b, &ac, n, end);
         }
     }
     wr_blobs_free(a, payloads, n);
@@ -1006,18 +1065,20 @@ __unsafe static exr_result encode_parallel_tiled(
     for (idx = 0; idx < n; ++idx)
         if (!EXR_OK(rcs[idx])) { rc = rcs[idx]; break; }
     if (EXR_OK(rc)) {
+        size_t end = b->len, hdr = multipart ? 24u : 20u;
         for (idx = 0; idx < n; ++idx) {
-            int txi = (int)(idx % (uint32_t)nxt);
-            int tyi = (int)(idx / (uint32_t)nxt);
-            offsets[idx] = (uint64_t)b->len;
-            if (multipart) ob_i32(b, p);
-            ob_i32(b, txi);
-            ob_i32(b, tyi);
-            ob_i32(b, 0); /* level x */
-            ob_i32(b, 0); /* level y */
-            ob_i32(b, (int32_t)payloads[idx].size);
-            ob_blob(b, &payloads[idx]);
-            if (b->err) { rc = b->err; break; }
+            offsets[idx] = (uint64_t)end;
+            if (exr_add_ovf(end, hdr, &end) ||
+                exr_add_ovf(end, payloads[idx].size, &end)) {
+                rc = EXR_ERROR_LIMIT_EXCEEDED;
+                break;
+            }
+        }
+        if (EXR_OK(rc)) {
+            wr_asm_ctx ac = {0};
+            ac.a = a; ac.offsets = offsets; ac.payloads = payloads;
+            ac.multipart = multipart; ac.p = p; ac.nxt = nxt;
+            rc = wr_assemble(b, &ac, n, end);
         }
     }
     wr_blobs_free(a, payloads, n);

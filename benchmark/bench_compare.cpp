@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 #include <ctime>
@@ -37,7 +38,10 @@
 #include <ImfHeader.h>
 #include <ImfChannelList.h>
 #include <ImfFrameBuffer.h>
-#include <ImfStdIO.h>
+#include <ImfIO.h>
+#include <ImfTiledInputFile.h>
+#include <ImfTiledOutputFile.h>
+#include <ImfTileDescription.h>
 #include <ImfCompression.h>
 #include <ImfThreading.h>
 #include <ImathBox.h>
@@ -48,6 +52,58 @@ static double now_sec(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* Zero-copy in-memory streams, so that neither library pays for copying the
+ * compressed file around. */
+class MemIStream : public IMF::IStream {
+  public:
+    MemIStream(const std::vector<char> &b)
+        : IMF::IStream("mem"), buf_(b), pos_(0) {}
+    bool isMemoryMapped() const override { return true; }
+    char *readMemoryMapped(int n) override {
+        check(n);
+        char *p = const_cast<char *>(buf_.data()) + pos_;
+        pos_ += (size_t)n;
+        return p;
+    }
+    bool read(char c[], int n) override {
+        check(n);
+        std::memcpy(c, buf_.data() + pos_, (size_t)n);
+        pos_ += (size_t)n;
+        return pos_ < buf_.size();
+    }
+    uint64_t tellg() override { return pos_; }
+    void seekg(uint64_t p) override { pos_ = (size_t)p; }
+
+  private:
+    void check(int n) const {
+        if (n < 0 || pos_ > buf_.size() || (size_t)n > buf_.size() - pos_)
+            throw std::runtime_error("read past end");
+    }
+    const std::vector<char> &buf_;
+    size_t pos_;
+};
+
+class MemOStream : public IMF::OStream {
+  public:
+    MemOStream() : IMF::OStream("mem"), pos_(0) {}
+    void write(const char c[], int n) override {
+        if (pos_ + (size_t)n > buf.size()) buf.resize(pos_ + (size_t)n);
+        std::memcpy(buf.data() + pos_, c, (size_t)n);
+        pos_ += (size_t)n;
+    }
+    uint64_t tellp() override { return pos_; }
+    void seekp(uint64_t p) override { pos_ = (size_t)p; }
+    std::vector<char> buf;
+
+  private:
+    size_t pos_;
+};
+
+static double budget_sec(void) {
+    const char *e = getenv("EXR_BENCH_MS");
+    return e && atoi(e) > 0 ? atoi(e) * 1e-3 : 0.3;
 }
 
 /* Map a codec name (from the tinyexr canonical list) to an OpenEXR enum. */
@@ -61,6 +117,8 @@ static bool imf_for(const std::string &name, IMF::Compression *out) {
     if (name == "b44")      { *out = IMF::B44_COMPRESSION;    return true; }
     if (name == "htj2k256") { *out = IMF::HTJ2K256_COMPRESSION; return true; }
     if (name == "htj2k32")  { *out = IMF::HTJ2K32_COMPRESSION;  return true; }
+    if (name == "b44a")     { *out = IMF::B44A_COMPRESSION;     return true; }
+    if (name == "zstd")     { *out = IMF::ZSTD_COMPRESSION;     return true; }
     return false;
 }
 
@@ -118,6 +176,9 @@ static exr_src exr_load_src(const char *path) {
             s.xs.push_back(it.channel().xSampling);
             s.ys.push_back(it.channel().ySampling);
         }
+        if (s.header.hasTileDescription() &&
+            s.header.tileDescription().mode != IMF::ONE_LEVEL)
+            throw std::runtime_error("mip/rip map sources are not benchmarked");
         IMF::FrameBuffer fb = make_fb(s, s.data);
         in.setFrameBuffer(fb);
         in.readPixels(dw.min.y, dw.max.y);
@@ -137,59 +198,92 @@ static IMF::FrameBuffer write_fb(exr_src &s) {
     return fb;
 }
 
+static void oexr_encode(exr_src &s, IMF::Compression comp, MemOStream &os) {
+    IMF::Header h = s.header;
+    h.compression() = comp;
+    if (h.hasTileDescription()) {
+        IMF::TiledOutputFile out(os, h);
+        out.setFrameBuffer(write_fb(s));
+        out.writeTiles(0, out.numXTiles() - 1, 0, out.numYTiles() - 1);
+    } else {
+        IMF::OutputFile out(os, h);
+        out.setFrameBuffer(write_fb(s));
+        out.writePixels(s.height);
+    }
+}
+
+/* Decode into freshly allocated, uninitialised planes, as tinyexr's loader
+ * does, so both sides pay for the output memory. */
+static void oexr_decode(exr_src &s, const std::vector<char> &buf) {
+    IMATH_NAMESPACE::Box2i dw = s.header.dataWindow();
+    std::vector<std::unique_ptr<char[]> > planes(s.names.size());
+    IMF::FrameBuffer fb;
+    for (size_t c = 0; c < s.names.size(); ++c) {
+        size_t n = (size_t)(s.width / s.xs[c]) * (size_t)(s.height / s.ys[c]) *
+                   pixsize(s.types[c]);
+        planes[c].reset(new char[n]);
+        fb.insert(s.names[c], IMF::Slice::Make(s.types[c], planes[c].get(), dw,
+                                               0, 0, s.xs[c], s.ys[c]));
+    }
+    MemIStream is(buf);
+    if (s.header.hasTileDescription()) {
+        IMF::TiledInputFile in(is);
+        in.setFrameBuffer(fb);
+        in.readTiles(0, in.numXTiles() - 1, 0, in.numYTiles() - 1);
+    } else {
+        IMF::InputFile in(is);
+        in.setFrameBuffer(fb);
+        in.readPixels(dw.min.y, dw.max.y);
+    }
+}
+
 static oexr_result exr_bench(exr_src &s, IMF::Compression comp, double mpix) {
     oexr_result r;
     r.enc_mpix = r.dec_mpix = 0;
     r.size = 0;
     r.ok = false;
 
-    std::string buf;
+    std::vector<char> buf;
     try { /* reference encode: capture size + validate support */
-        IMF::Header h = s.header;
-        h.compression() = comp;
-        IMF::StdOSStream oss;
-        IMF::OutputFile out(oss, h);
-        out.setFrameBuffer(write_fb(s));
-        out.writePixels(s.height);
-        buf = oss.str();
+        MemOStream os;
+        oexr_encode(s, comp, os);
+        buf.swap(os.buf);
     } catch (const std::exception &) {
         return r;
     }
     r.size = buf.size();
 
     if (!std::getenv("EXR_BENCH_DECODE_ONLY")) try { /* encode timing */
-        double t0 = now_sec();
+        double budget = budget_sec(), start = now_sec(), best = 0;
         long it = 0;
         do {
-            IMF::Header h = s.header;
-            h.compression() = comp;
-            IMF::StdOSStream oss;
-            IMF::OutputFile out(oss, h);
-            out.setFrameBuffer(write_fb(s));
-            out.writePixels(s.height);
-            (void)oss.str();
+            double t0 = now_sec();
+            {
+                MemOStream os;
+                oexr_encode(s, comp, os);
+            }
+            double dt = now_sec() - t0;
+            if (it == 0 || dt < best) best = dt;
             ++it;
-        } while (now_sec() - t0 < 0.3);
-        r.enc_mpix = mpix / ((now_sec() - t0) / (double)it);
+        } while (it < 3 || now_sec() - start < budget);
+        r.enc_mpix = mpix / best;
     } catch (const std::exception &) {
         return r;
     }
 
     if (!std::getenv("EXR_BENCH_ENCODE_ONLY")) try { /* decode timing */
-        std::vector<std::vector<char> > store;
-        IMATH_NAMESPACE::Box2i dw = s.header.dataWindow();
-        double t0 = now_sec();
+        double budget = budget_sec(), start = now_sec(), best = 0;
         long it = 0;
         do {
-            IMF::StdISStream iss;
-            iss.str(buf);
-            IMF::InputFile in(iss);
-            in.setFrameBuffer(make_fb(s, store));
-            in.readPixels(dw.min.y, dw.max.y);
+            double t0 = now_sec();
+            oexr_decode(s, buf);
+            double dt = now_sec() - t0;
+            if (it == 0 || dt < best) best = dt;
             ++it;
-        } while (now_sec() - t0 < 0.3);
-        r.dec_mpix = mpix / ((now_sec() - t0) / (double)it);
-    } catch (const std::exception &) {
+        } while (it < 3 || now_sec() - start < budget);
+        r.dec_mpix = mpix / best;
+    } catch (const std::exception &e) {
+        fprintf(stderr, "  (OpenEXR decode: %s)\n", e.what());
         return r;
     }
     r.ok = true;
@@ -247,6 +341,21 @@ static void compare(const char *path) {
         if (tr.ok) printf("| %9.0f ", tr.peak_bytes / 1024.0);
         else printf("| %9s ", "-");
         printf("\n");
+        fflush(stdout);
+
+        const char *csv = std::getenv("EXR_BENCH_CSV");
+        if (csv && tr.ok && er.ok) {
+            FILE *f = fopen(csv, "a");
+            if (f) {
+                const char *tag = std::getenv("EXR_BENCH_TAG");
+                const char *th = std::getenv("EXR_THREADS");
+                fprintf(f, "%s,%s,%s,%s,%.2f,%.2f,%.2f,%.2f,%zu,%zu\n",
+                        tag ? tag : "", th ? th : "0", path, name, tr.enc_mpix,
+                        er.enc_mpix, tr.dec_mpix, er.dec_mpix, tr.size,
+                        er.size);
+                fclose(f);
+            }
+        }
     }
 
     if (tx_ok) bench_tx_unload();

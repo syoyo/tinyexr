@@ -1,11 +1,13 @@
 /*
  * TinyEXR - optional C11-threads worker pool for per-block parallel codec work.
  *
- * Gated by EXR_USE_THREADS (default off). When enabled, exr_parallel_for spawns
- * an ephemeral set of workers that pull jobs from a shared, mutex-protected
- * counter; the calling thread participates too. The workers come from C11
- * <threads.h> where available, or Grand Central Dispatch on macOS/Apple
- * platforms (which do not ship <threads.h>). When disabled (the default, and
+ * Gated by EXR_USE_THREADS (default off). When enabled, exr_parallel_for hands
+ * jobs out of a shared atomic counter to the calling thread and to helpers. The
+ * helpers are a pool of C11 <threads.h> (or pthread) workers started on first
+ * use and kept until exr_set_num_threads(1); a call that finds the pool busy
+ * (a concurrent or nested one) starts its own workers for the duration. On
+ * macOS/Apple platforms (which do not ship <threads.h>) the workers come from
+ * Grand Central Dispatch. When disabled (the default, and
  * always for freestanding builds) it runs the jobs serially and pulls in no
  * threading headers.
  *
@@ -22,7 +24,12 @@
 /* Safe C rejects mutable globals; _Atomic makes the setter/getter race-free. */
 static _Atomic int g_num_threads = 1;
 
-void exr_set_num_threads(int n) { g_num_threads = (n < 1) ? 1 : n; }
+static void pool_release(void);
+
+void exr_set_num_threads(int n) {
+    g_num_threads = (n < 1) ? 1 : n;
+    if (n <= 1) pool_release();
+}
 int exr_get_num_threads(void) { return g_num_threads; }
 
 #if defined(EXR_USE_THREADS) && defined(__APPLE__)
@@ -35,6 +42,8 @@ int exr_get_num_threads(void) { return g_num_threads; }
  * like the C11 path below. */
 #include <dispatch/dispatch.h>
 #include <os/lock.h>
+
+static void pool_release(void) {} /* GCD owns its threads */
 
 typedef struct {
     exr_par_fn fn;
@@ -99,16 +108,26 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
 
 #elif defined(EXR_USE_THREADS)
 
-#if defined(EXR_THREADS_PTHREAD)
+#include <stdatomic.h>
+#include <stdlib.h>
+#if defined(__unix__)
 #include <pthread.h>
+#endif
+#if defined(EXR_THREADS_PTHREAD)
 typedef pthread_t exr_thread_t;
 typedef pthread_mutex_t exr_mutex_t;
+typedef pthread_cond_t exr_cond_t;
 typedef void *exr_thread_ret;
 #define EXR_THREAD_RET_OK NULL
 __unsafe static int exr_mutex_init(exr_mutex_t *m) { return pthread_mutex_init(m, NULL) == 0; }
-static void exr_mutex_lock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_lock(m); } }
-static void exr_mutex_unlock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_unlock(m); } }
+__unsafe static void exr_mutex_lock(exr_mutex_t *m) { (void)pthread_mutex_lock(m); }
+__unsafe static void exr_mutex_unlock(exr_mutex_t *m) { (void)pthread_mutex_unlock(m); }
 __unsafe static void exr_mutex_destroy(exr_mutex_t *m) { (void)pthread_mutex_destroy(m); }
+__unsafe static int exr_cond_init(exr_cond_t *c) { return pthread_cond_init(c, NULL) == 0; }
+__unsafe static void exr_cond_wait(exr_cond_t *c, exr_mutex_t *m) { (void)pthread_cond_wait(c, m); }
+__unsafe static void exr_cond_signal(exr_cond_t *c) { (void)pthread_cond_signal(c); }
+__unsafe static void exr_cond_broadcast(exr_cond_t *c) { (void)pthread_cond_broadcast(c); }
+__unsafe static void exr_cond_destroy(exr_cond_t *c) { (void)pthread_cond_destroy(c); }
 __unsafe static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
                              void *arg) {
     return pthread_create(t, NULL, fn, arg) == 0;
@@ -118,12 +137,18 @@ __unsafe static void exr_thread_join(exr_thread_t t) { (void)pthread_join(t, NUL
 #include <threads.h>
 typedef thrd_t exr_thread_t;
 typedef mtx_t exr_mutex_t;
+typedef cnd_t exr_cond_t;
 typedef int exr_thread_ret;
 #define EXR_THREAD_RET_OK 0
 __unsafe static int exr_mutex_init(exr_mutex_t *m) { return mtx_init(m, mtx_plain) == thrd_success; }
 __unsafe static void exr_mutex_lock(exr_mutex_t *m) { (void)mtx_lock(m); }
 __unsafe static void exr_mutex_unlock(exr_mutex_t *m) { (void)mtx_unlock(m); }
 __unsafe static void exr_mutex_destroy(exr_mutex_t *m) { mtx_destroy(m); }
+__unsafe static int exr_cond_init(exr_cond_t *c) { return cnd_init(c) == thrd_success; }
+__unsafe static void exr_cond_wait(exr_cond_t *c, exr_mutex_t *m) { (void)cnd_wait(c, m); }
+__unsafe static void exr_cond_signal(exr_cond_t *c) { (void)cnd_signal(c); }
+__unsafe static void exr_cond_broadcast(exr_cond_t *c) { (void)cnd_broadcast(c); }
+__unsafe static void exr_cond_destroy(exr_cond_t *c) { cnd_destroy(c); }
 __unsafe static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void *),
                              void *arg) {
     return thrd_create(t, (thrd_start_t)fn, arg) == thrd_success;
@@ -131,25 +156,21 @@ __unsafe static int exr_thread_create(exr_thread_t *t, exr_thread_ret (*fn)(void
 __unsafe static void exr_thread_join(exr_thread_t t) { (void)thrd_join(t, NULL); }
 #endif
 
-/* Upper bound on workers, so the thread handle array can live on the stack and
- * a pathological count cannot exhaust resources. */
+/* Upper bound on workers, so the thread handle array can be fixed and a
+ * pathological count cannot exhaust resources. */
 #define EXR_THREAD_CAP 64
 
 typedef struct {
     exr_par_fn fn;
-    void *_Unchecked ctx; /* borrowed until parallel_for_impl joins the workers */
+    void *_Unchecked ctx; /* borrowed until parallel_for_impl has its helpers back */
     int njobs;
-    int next; /* next unclaimed job index, guarded by lock */
-    exr_mutex_t lock;
+    _Atomic int next; /* next unclaimed job index */
 } par_state;
 
 static void par_work(par_state *st) {
     for (;;) {
-        int job;
-        exr_mutex_lock(&st->lock);
-        job = (st->next < st->njobs) ? st->next++ : -1;
-        exr_mutex_unlock(&st->lock);
-        if (job < 0) break;
+        int job = atomic_fetch_add_explicit(&st->next, 1, memory_order_relaxed);
+        if (job >= st->njobs) break;
         __unsafe { st->fn(st->ctx, job); }
     }
 }
@@ -157,6 +178,141 @@ static void par_work(par_state *st) {
 __unsafe static exr_thread_ret par_worker(void *arg) {
     par_work((par_state *)arg);
     return EXR_THREAD_RET_OK;
+}
+
+/* ---- persistent pool ----------------------------------------------------- */
+
+/* Everything below `lock` is guarded by it. The struct is allocated once and
+ * never freed, so a pointer to it stays valid; only its workers come and go. */
+typedef struct {
+    exr_mutex_t lock;
+    exr_cond_t work; /* workers wait here for a call to help with */
+    exr_cond_t done; /* the caller waits here for its helpers */
+    par_state *_Unchecked _Nullable st; /* the call being helped */
+    unsigned long call;                 /* bumped for every new call */
+    int wanted; /* helpers that may still join the current call */
+    int active; /* helpers inside it */
+    int busy;   /* a call (or a release) owns the pool */
+    int quit;
+    int count; /* running workers */
+    exr_thread_t threads[EXR_THREAD_CAP];
+} par_pool;
+
+static _Atomic(par_pool *) g_pool;
+
+__unsafe static exr_thread_ret pool_worker(void *arg) {
+    par_pool *pool = (par_pool *)arg;
+    unsigned long seen = 0;
+    exr_mutex_lock(&pool->lock);
+    for (;;) {
+        par_state *st;
+        while (!pool->quit && (pool->wanted == 0 || pool->call == seen))
+            exr_cond_wait(&pool->work, &pool->lock);
+        if (pool->quit) break;
+        seen = pool->call;
+        st = pool->st;
+        pool->wanted--;
+        pool->active++;
+        exr_mutex_unlock(&pool->lock);
+        par_work(st);
+        exr_mutex_lock(&pool->lock);
+        if (--pool->active == 0) exr_cond_signal(&pool->done);
+    }
+    exr_mutex_unlock(&pool->lock);
+    return EXR_THREAD_RET_OK;
+}
+
+#if defined(__unix__)
+/* A fork leaves the child without the workers and with their waits recorded in
+ * the condition variables: abandon that pool and start afresh on next use. */
+static void pool_forked(void) { atomic_store(&g_pool, NULL); }
+#endif
+
+__unsafe static par_pool *_Nullable pool_get(void) {
+    par_pool *pool = atomic_load(&g_pool);
+    par_pool *expected = NULL;
+    if (pool) return pool;
+    pool = (par_pool *)calloc(1, sizeof(*pool));
+    if (!pool) return NULL;
+    if (!exr_mutex_init(&pool->lock)) { free(pool); return NULL; }
+    if (!exr_cond_init(&pool->work)) {
+        exr_mutex_destroy(&pool->lock);
+        free(pool);
+        return NULL;
+    }
+    if (!exr_cond_init(&pool->done)) {
+        exr_cond_destroy(&pool->work);
+        exr_mutex_destroy(&pool->lock);
+        free(pool);
+        return NULL;
+    }
+    if (!atomic_compare_exchange_strong(&g_pool, &expected, pool)) {
+        exr_cond_destroy(&pool->done);
+        exr_cond_destroy(&pool->work);
+        exr_mutex_destroy(&pool->lock);
+        free(pool);
+        return expected;
+    }
+#if defined(__unix__)
+    (void)pthread_atfork(NULL, NULL, pool_forked);
+#endif
+    return pool;
+}
+
+/* Run st with up to `helpers` pool workers besides the caller. Returns 0, having
+ * run nothing, if the pool is unavailable or already in use. */
+__unsafe static int pool_run(par_state *st, int helpers) {
+    par_pool *pool = pool_get();
+    int i;
+    if (!pool) return 0;
+    exr_mutex_lock(&pool->lock);
+    if (pool->busy) {
+        exr_mutex_unlock(&pool->lock);
+        return 0;
+    }
+    pool->busy = 1;
+    /* If a start fails we simply have fewer helpers. */
+    while (pool->count < helpers &&
+           exr_thread_create(&pool->threads[pool->count], pool_worker, pool))
+        pool->count++;
+    pool->st = st;
+    pool->call++;
+    pool->wanted = helpers < pool->count ? helpers : pool->count;
+    for (i = 0; i < pool->wanted; ++i) exr_cond_signal(&pool->work);
+    exr_mutex_unlock(&pool->lock);
+
+    par_work(st); /* calling thread participates */
+
+    exr_mutex_lock(&pool->lock);
+    pool->wanted = 0; /* the jobs are all claimed: late wakers stay out */
+    while (pool->active > 0) exr_cond_wait(&pool->done, &pool->lock);
+    pool->st = NULL;
+    pool->busy = 0;
+    exr_mutex_unlock(&pool->lock);
+    return 1;
+}
+
+/* Join the pool's workers, unless a call is using them. */
+__unsafe static void pool_release(void) {
+    par_pool *pool = atomic_load(&g_pool);
+    int i, count;
+    if (!pool) return;
+    exr_mutex_lock(&pool->lock);
+    if (pool->busy) {
+        exr_mutex_unlock(&pool->lock);
+        return;
+    }
+    pool->busy = 1;
+    pool->quit = 1;
+    count = pool->count;
+    exr_cond_broadcast(&pool->work);
+    exr_mutex_unlock(&pool->lock);
+    for (i = 0; i < count; ++i) exr_thread_join(pool->threads[i]);
+    exr_mutex_lock(&pool->lock);
+    pool->count = 0;
+    pool->quit = 0;
+    pool->busy = 0;
+    exr_mutex_unlock(&pool->lock);
 }
 
 __unsafe static int par_spawn(exr_thread_t *thread, par_state *st) {
@@ -181,14 +337,15 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
     st.fn = fn;
     st.ctx = ctx;
     st.njobs = njobs;
-    st.next = 0;
-    if (!exr_mutex_init(&st.lock)) {
-        if (caller) caller(ctx);
-        else for (i = 0; i < njobs; ++i) fn(ctx, i); /* fallback: serial */
-        return;
+    atomic_init(&st.next, 0);
+    if (!caller) {
+        int ran;
+        __unsafe { ran = pool_run(&st, nthreads - 1); }
+        if (ran) return;
     }
 
-    /* Spawn up to nthreads-1 helpers; the calling thread is the nth worker.
+    /* Own workers: a caller function runs beside them, or the pool is busy.
+     * Spawn up to nthreads-1 helpers; the calling thread is the nth worker.
      * If a spawn fails we simply have fewer workers - correctness is unaffected
      * because every worker drains the same shared job counter. */
     for (i = 0; i < nthreads - 1; ++i) {
@@ -200,10 +357,11 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
     else par_work(&st); /* calling thread participates */
 
     for (i = 0; i < spawned; ++i) exr_thread_join(threads[i]);
-    exr_mutex_destroy(&st.lock);
 }
 
 #else /* !EXR_USE_THREADS : serial, no <threads.h> (freestanding-safe) */
+
+static void pool_release(void) {}
 
 static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
                                exr_caller_fn caller) {
