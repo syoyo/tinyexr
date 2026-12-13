@@ -1733,7 +1733,8 @@ exr_result jph_forward_53_i32_avx2(const int32_t *__counted_by(n) src, size_t n,
      * src[2i..2i+7] = [ev0, od0, ev1, od1, ev2, od2, ev3, od3].
      * Load 8 int32, permute even lanes (0,2,4,6) to ev and odd (1,3,5,7) to od,
      * then sign-extend to int64. */
-    for (i = 0; i + 4 <= nl; i += 4) {
+    /* Each load takes eight samples, so bound it by n: nl rounds up. */
+    for (i = 0; 2u * i + 8u <= n; i += 4) {
         __m256i v = jph_load256((src + 2u * i));
         __m128i ev32 = _mm256_castsi256_si128(
             _mm256_permutevar8x32_epi32(v,

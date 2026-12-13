@@ -538,9 +538,12 @@ __unsafe static JphContextState *_Owned _Nullable jph_context_take(exr_context *
 }
 
 /* Context and codec allocators can be copies of the same callback pair.
- * Do not cache buffers whose owning allocator differs from the context. */
+ * Do not cache buffers whose owning allocator differs from the context.
+ * Chunk workers share the context and the cache slot is not synchronised, so
+ * only a serial codec may use it (as exr_piz.c does). */
 __unsafe static int jph_context_can_cache(const exr_context *ctx, const exr_allocator *a) {
-    return ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
+    return exr_get_num_threads() <= 1 &&
+           ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
            ctx->alloc.user == a->user;
 }
 

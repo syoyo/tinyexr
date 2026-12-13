@@ -3896,6 +3896,55 @@ static void jph_simd_check(void) {
 #endif
 }
 
+/* HTJ2K widths of the form 8k-1: the forward wavelet's vector deinterleave
+ * once read one sample past the last row. ASan checks the bounds. */
+static void htj2k_odd_width_check(void) {
+    static const int widths[] = {7, 15, 23, 31, 63};
+    size_t k;
+    int ok = 1;
+    for (k = 0; k < sizeof(widths) / sizeof(widths[0]); ++k) {
+        enum { H = 3 };
+        uint16_t plane[63 * H];
+        static char name[] = "Y";
+        void *images[1];
+        exr_channel ch;
+        exr_part part;
+        exr_image img, got;
+        void *buf = NULL;
+        size_t n = 0;
+        int w = widths[k], i;
+
+        for (i = 0; i < w * H; ++i) plane[i] = (uint16_t)(0x3c00 + i);
+        memset(&ch, 0, sizeof(ch));
+        memcpy(ch.name, name, sizeof(name));
+        ch.pixel_type = EXR_PIXEL_HALF;
+        ch.x_sampling = ch.y_sampling = 1;
+        images[0] = plane;
+        memset(&part, 0, sizeof(part));
+        part.header.data_window.max_x = part.header.display_window.max_x = w - 1;
+        part.header.data_window.max_y = part.header.display_window.max_y = H - 1;
+        part.header.channels = &ch;
+        part.header.num_channels = 1;
+        part.header.pixel_aspect_ratio = 1.0f;
+        part.header.screen_window_width = 1.0f;
+        part.width = w;
+        part.height = H;
+        part.images = images;
+        memset(&img, 0, sizeof(img));
+        img.parts = &part;
+        img.num_parts = 1;
+        memset(&got, 0, sizeof(got));
+        ok = ok &&
+             EXR_OK(exr_save_to_memory(&buf, &n, NULL, &img,
+                                       EXR_COMPRESSION_HTJ2K32)) &&
+             EXR_OK(exr_load_from_memory(buf, n, NULL, &got)) &&
+             images_equal(&img, &got);
+        exr_image_free(&got);
+        free(buf);
+    }
+    CHECK(ok, "htj2k odd widths round-trip");
+}
+
 #if defined(EXR_USE_THREADS)
 /* Multithreading: encode must be byte-deterministic and decode bit-identical
  * regardless of thread count. Exercises scanline (all codecs) + single-level
@@ -3906,6 +3955,71 @@ static void thread_save(exr_image *img, exr_compression comp, int nthreads,
     *buf = NULL;
     *sz = 0;
     (void)exr_save_to_memory(buf, sz, NULL, img, comp);
+}
+
+/* HTJ2K through one shared exr_context: the codec keeps scratch buffers on the
+ * context, which chunk workers must not share. Many small chunks (256 of
+ * 128x32) make the workers hit that cache often. */
+static void thread_shared_context_check(void) {
+    enum { W = 128, H = 8192 };
+    static uint16_t plane[(size_t)W * H];
+    static char name[] = "Y";
+    void *images[1];
+    exr_channel ch;
+    exr_part part;
+    exr_image img, want;
+    exr_context *ctx = exr_context_create(NULL, NULL);
+    void *ref = NULL;
+    size_t nref = 0, i;
+    uint32_t rng = 1;
+    int round, same;
+
+    for (i = 0; i < (size_t)W * H; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        plane[i] = (uint16_t)((rng >> 24) + i % W);
+    }
+    memset(&ch, 0, sizeof(ch));
+    memcpy(ch.name, name, sizeof(name));
+    ch.pixel_type = EXR_PIXEL_HALF;
+    ch.x_sampling = ch.y_sampling = 1;
+    images[0] = plane;
+    memset(&part, 0, sizeof(part));
+    part.header.data_window.max_x = part.header.display_window.max_x = W - 1;
+    part.header.data_window.max_y = part.header.display_window.max_y = H - 1;
+    part.header.channels = &ch;
+    part.header.num_channels = 1;
+    part.header.pixel_aspect_ratio = 1.0f;
+    part.header.screen_window_width = 1.0f;
+    part.width = W;
+    part.height = H;
+    part.images = images;
+    memset(&img, 0, sizeof(img));
+    img.parts = &part;
+    img.num_parts = 1;
+    memset(&want, 0, sizeof(want));
+
+    thread_save(&img, EXR_COMPRESSION_HTJ2K32, 1, &ref, &nref);
+    same = ctx && ref && EXR_OK(exr_load_from_memory(ref, nref, NULL, &want));
+    exr_set_num_threads(16);
+    for (round = 0; round < 24 && same; ++round) {
+        void *b = NULL;
+        size_t nb = 0;
+        exr_image got;
+        memset(&got, 0, sizeof(got));
+        same = EXR_OK(exr_save_to_memory_ctx(ctx, &b, &nb, NULL, &img,
+                                             EXR_COMPRESSION_HTJ2K32)) &&
+               nb == nref && memcmp(b, ref, nb) == 0 &&
+               EXR_OK(exr_load_from_memory_ctx(ctx, b, nb, NULL, &got)) &&
+               images_equal(&want, &got);
+        exr_image_free(&got);
+        free(b);
+    }
+    CHECK(same, "htj2k threads with a shared context");
+    if (same) printf("  ok: htj2k32  shared context, 16 threads\n");
+    exr_set_num_threads(1);
+    exr_image_free(&want);
+    free(ref);
+    exr_context_destroy(ctx);
 }
 
 static void thread_tests(const char *path) {
@@ -3999,6 +4113,7 @@ static void thread_tests(const char *path) {
 
     exr_set_num_threads(1);
     exr_image_free(&src);
+    thread_shared_context_check();
 }
 
 /* Deep encode: the parallel per-block compress must be byte-deterministic, so a
@@ -5593,6 +5708,7 @@ int main(void) {
 #endif
 
     printf("== spectral (JCGT layout) ==\n");
+    htj2k_odd_width_check();
     spectral_tests();
     spectral_fourier_tests();
     zstd_layout_tests();
