@@ -66,6 +66,10 @@ static uint32_t detect_caps(void) {
             }
         }
     }
+    if (max_leaf >= 7) {
+        cpuidex(r, 7, 0);
+        if (r[1] & (1 << 8)) caps |= EXR_CAP_BMI2; /* EBX.8 */
+    }
     return caps;
 }
 #endif /* EXR_X86 */
@@ -103,7 +107,8 @@ uint32_t exr_cpu_caps(void) {
     if (g_caps_force == 0) return 0; /* scalar */
     {
         uint32_t c = real & (EXR_SIMD_SSE2 | EXR_SIMD_SSE41);
-        if (g_caps_force >= 2) c |= real & (EXR_SIMD_AVX2 | CAP_F16C);
+        if (g_caps_force >= 2)
+            c |= real & (EXR_SIMD_AVX2 | CAP_F16C | EXR_CAP_BMI2);
         return c;
     }
 }
@@ -176,13 +181,19 @@ __unsafe void exr_simd_init(void) {
     exr_simd.interleave = exr_interleave_scalar;
     exr_simd.predictor_decode = exr_predictor_decode_scalar;
     exr_simd.predictor_encode = exr_predictor_encode_scalar;
+    exr_simd.adler32 = exr_adler32_scalar;
+    exr_simd.zx_join16 = exr_zx_join16_scalar;
+    exr_simd.zx_join32 = exr_zx_join32_scalar;
     util_set_scalar();
 
 #if defined(EXR_X86)
+    if (caps & EXR_SIMD_AVX2) exr_simd.adler32 = exr_adler32_avx2;
     if (caps & EXR_SIMD_SSE2) {
         exr_simd.interleave = exr_interleave_sse2;
         exr_simd.predictor_decode = exr_predictor_decode_sse2;
         exr_simd.predictor_encode = exr_predictor_encode_sse2;
+        exr_simd.zx_join16 = exr_zx_join16_sse2;
+        exr_simd.zx_join32 = exr_zx_join32_sse2;
     }
     if (caps & EXR_SIMD_AVX2) exr_simd.interleave = exr_interleave_avx2;
     if (caps & CAP_F16C) {
@@ -208,6 +219,9 @@ __unsafe void exr_simd_force(int level) {
     exr_simd.interleave = exr_interleave_scalar;
     exr_simd.predictor_decode = exr_predictor_decode_scalar;
     exr_simd.predictor_encode = exr_predictor_encode_scalar;
+    exr_simd.adler32 = exr_adler32_scalar;
+    exr_simd.zx_join16 = exr_zx_join16_scalar;
+    exr_simd.zx_join32 = exr_zx_join32_scalar;
     util_set_scalar();
     util_set_simd(level);
 #if defined(EXR_X86)
@@ -217,9 +231,13 @@ __unsafe void exr_simd_force(int level) {
             exr_simd.interleave = exr_interleave_sse2;
             exr_simd.predictor_decode = exr_predictor_decode_sse2;
             exr_simd.predictor_encode = exr_predictor_encode_sse2;
+            exr_simd.zx_join16 = exr_zx_join16_sse2;
+            exr_simd.zx_join32 = exr_zx_join32_sse2;
         }
-        if (level >= 2 && (caps & EXR_SIMD_AVX2))
+        if (level >= 2 && (caps & EXR_SIMD_AVX2)) {
             exr_simd.interleave = exr_interleave_avx2;
+            exr_simd.adler32 = exr_adler32_avx2;
+        }
         if (level >= 2 && (caps & CAP_F16C)) {
             exr_simd.half_to_float = exr_half_to_float_f16c;
             exr_simd.float_to_half = exr_float_to_half_f16c;

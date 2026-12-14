@@ -31,8 +31,9 @@ const char *nanozstd_error_string(size_t code);
 /* Worst-case compressed size for src_size bytes of input. */
 size_t nanozstd_compress_bound(size_t src_size);
 
-/* One-shot compression. level 1..3 selects parser effort (the produced frame
- * is always a valid zstd frame; level does not change the frame format).
+/* One-shot compression. level selects parser effort: below 6 the newest
+ * earlier position of each hash is tried, from 6 up a chain of four and one
+ * step of lazy matching (slower, smaller). Any level gives a valid zstd frame.
  * Returns the compressed size, or an error. */
 size_t nanozstd_compress(void *dst, size_t dst_capacity, const void *src,
                          size_t src_size, int level);

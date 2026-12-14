@@ -39,6 +39,8 @@
 #define NZ_ENC_HASH_SIZE (1u << NZ_ENC_HASH_LOG)
 #define NZ_ENC_MAX_SEQS 2048
 #define NZ_ENC_WINDOW (128u * 1024u) /* as declared in the frame header */
+#define NZ_ENC_CHAIN_LOG 14 /* earlier positions of a hash, this far back */
+#define NZ_ENC_CHAIN_SIZE (1u << NZ_ENC_CHAIN_LOG)
 
 /* Internal status codes. */
 #define NZ_OK 0
@@ -91,22 +93,48 @@ static inline void nz_wr64(uint8_t *p, uint64_t v) {
 }
 
 /* Forward copy of exactly n bytes, eight at a time: right for spans that do not
- * overlap and for a destination at least 8 bytes above the source. */
+ * overlap and for a destination at least 8 bytes above the source. Nothing
+ * past dst + n is written: a ragged end is one more word ending at n, over
+ * bytes this copy already wrote (with the destination 8 or more above the
+ * source, every byte that word reads is final), and 4..7 bytes are two
+ * overlapping words loaded before either is stored. */
 static inline void nz_copy_words(uint8_t *dst, const uint8_t *src, size_t n) {
-  while (n >= 8) {
-    nz_wr64(dst, nz_rd64(src));
-    dst += 8;
-    src += 8;
-    n -= 8;
+  if (n >= 8) {
+    size_t k;
+    for (k = 0; k + 8 <= n; k += 8) nz_wr64(dst + k, nz_rd64(src + k));
+    if (k < n) nz_wr64(dst + n - 8, nz_rd64(src + n - 8));
+    return;
+  }
+  if (n >= 4) {
+    const uint32_t head = nz_rd32(src), tail = nz_rd32(src + n - 4);
+    nz_wr32(dst, head);
+    nz_wr32(dst + n - 4, tail);
+    return;
   }
   while (n--) *dst++ = *src++;
 }
 
+/* nz_fill, eight bytes a store and the last ending at n; nothing past dst + n. */
+static inline void nz_fill_words(uint8_t *dst, uint8_t v, size_t n) {
+  if (n >= 8) {
+    const uint64_t w = (uint64_t)v * 0x0101010101010101ull;
+    size_t k;
+    for (k = 0; k + 8 <= n; k += 8) nz_wr64(dst + k, w);
+    if (k < n) nz_wr64(dst + n - 8, w);
+    return;
+  }
+  while (n--) *dst++ = v;
+}
+
 /* Index of the highest set bit; v must be nonzero. */
 static inline unsigned nz_highbit32(uint32_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+  return 31u - (unsigned)__builtin_clz(v); /* one instruction, no libgcc */
+#else
   unsigned r = 0;
   while (v >>= 1) r++;
   return r;
+#endif
 }
 
 /* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` <= 57
@@ -232,10 +260,14 @@ typedef struct nz_seq {
 
 struct nanozstd_cctx_s {
   uint32_t hash[NZ_ENC_HASH_SIZE]; /* position in the frame's input, plus 1 */
+  uint16_t chain[NZ_ENC_CHAIN_SIZE]; /* distance to the previous position of
+                                        the same hash, 0 for none */
   nz_seq seqs[NZ_ENC_MAX_SEQS];
   uint8_t lits[NZ_ENC_BLOCK_SIZE + 16]; /* the block's literals, in order */
   uint32_t rep[3];    /* the decoder's repeated offsets */
   unsigned hash_log;
+  unsigned depth;     /* positions tried per hash (chain length) */
+  unsigned lazy;      /* also try the next position before taking a match */
 };
 
 /* Shared codec helpers. */

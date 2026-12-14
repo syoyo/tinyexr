@@ -225,8 +225,10 @@ char *exr_strdup(const exr_allocator *a, const char *s);
  * SIMD dispatch
  * ========================================================================== */
 
-/* Runtime-detected CPU features (bit flags mirror exr_simd_caps). */
+/* Runtime-detected CPU features (bit flags mirror exr_simd_caps, plus the
+ * internal bits below). */
 uint32_t exr_cpu_caps(void);
+#define EXR_CAP_BMI2 (1u << 9) /* x86 BMI2 (bit 8 is F16C in exr_cpu.c) */
 
 /* Function-pointer table populated once by exr_simd_init() (idempotent). */
 typedef struct {
@@ -245,6 +247,14 @@ typedef struct {
     void (*axpy)(float *acc, const float *x, float w, size_t n); /* acc += w*x */
     /* Apply row-major 3x3 to interleaved RGB(A); alpha (4th ch) passes through. */
     void (*mat3)(float *dst, const float *src, size_t px, int ch, const float *m);
+    uint32_t (*adler32)(const uint8_t *p, size_t n, uint32_t adler);
+    /* ZSTD chunk rows (exr_zstd_exr.c): join 16- or 32-bit samples from their
+     * byte planes, with delta = 1 as a running sum modulo the sample width. */
+    void (*zx_join16)(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                      size_t count, int delta);
+    void (*zx_join32)(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                      const uint8_t *p2, const uint8_t *p3, size_t count,
+                      int delta);
 } exr_simd_vtbl;
 
 extern exr_simd_vtbl exr_simd;
@@ -299,6 +309,11 @@ void exr_float_to_half_scalar(const float *src, uint16_t *dst, size_t count);
 void exr_interleave_scalar(const uint8_t *src, uint8_t *dst, size_t n);
 void exr_predictor_decode_scalar(uint8_t *p, size_t n);
 void exr_predictor_encode_scalar(uint8_t *p, size_t n);
+void exr_zx_join16_scalar(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                          size_t count, int delta);
+void exr_zx_join32_scalar(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                          const uint8_t *p2, const uint8_t *p3, size_t count,
+                          int delta);
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
 #define EXR_X86 1
@@ -307,7 +322,13 @@ void exr_interleave_avx2(const uint8_t *src, uint8_t *dst, size_t n);
 /* SSE2 predictor: prefix-sum (decode) / delta (encode), bit-identical to the
  * scalar reference. */
 void exr_predictor_decode_sse2(uint8_t *p, size_t n);
+uint32_t exr_adler32_avx2(const uint8_t *p, size_t n, uint32_t adler);
 void exr_predictor_encode_sse2(uint8_t *p, size_t n);
+void exr_zx_join16_sse2(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                        size_t count, int delta);
+void exr_zx_join32_sse2(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                        const uint8_t *p2, const uint8_t *p3, size_t count,
+                        int delta);
 void exr_half_to_float_f16c(const uint16_t *src, float *dst, size_t count);
 void exr_float_to_half_f16c(const float *src, uint16_t *dst, size_t count);
 
@@ -1216,6 +1237,7 @@ size_t exr_deflate_debug_tokens(const exr_allocator *a, const uint8_t *src,
 
 /* Adler-32 (zlib trailer). */
 uint32_t exr_adler32(const uint8_t *data, size_t n, uint32_t adler);
+uint32_t exr_adler32_scalar(const uint8_t *data, size_t n, uint32_t adler);
 
 /* libdeflate backend for ZIP/ZIPS/PXR24 (compiled in for DEFLATE=auto|libdeflate
  * via EXR_USE_LIBDEFLATE). The in-tree encoder/inflate above remain the only

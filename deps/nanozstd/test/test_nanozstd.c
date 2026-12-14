@@ -131,7 +131,7 @@ static void test_one(const uint8_t *data, size_t n, int level) {
   uint8_t *mine = (uint8_t *)malloc(nanozstd_compress_bound(n) + 1);
   uint8_t *out = (uint8_t *)malloc(n ? n : 1);
   size_t ref_size, mine_size, got;
-  int kind;
+  int kind, tier;
 
   for (kind = 0; kind < 14; ++kind) {
     int before = failures;
@@ -146,20 +146,23 @@ static void test_one(const uint8_t *data, size_t n, int level) {
     if (!nanozstd_is_error(got) && got == n)
       CHECK(memcmp(out, data, n) == 0, "content libzstd n=%zu kind=%d", n, kind);
 
-    mine_size = nanozstd_compress(mine, nanozstd_compress_bound(n), data, n, 1);
-    CHECK(!nanozstd_is_error(mine_size), "nanozstd compress n=%zu kind=%d: %s", n,
-          kind, nanozstd_is_error(mine_size) ? nanozstd_error_string(mine_size) : "");
-    if (nanozstd_is_error(mine_size)) continue;
-    got = ZSTD_decompress(out, n, mine, mine_size);
-    CHECK(!ZSTD_isError(got) && got == n, "libzstd decode nano n=%zu kind=%d got=%zu (%s)",
-          n, kind, got, ZSTD_isError(got) ? ZSTD_getErrorName(got) : "");
-    if (!ZSTD_isError(got) && got == n)
-      CHECK(memcmp(out, data, n) == 0, "libzstd content nano n=%zu kind=%d", n, kind);
-    memset(out, 0xAA, n);
-    got = nanozstd_decompress(out, n, mine, mine_size);
-    CHECK(!nanozstd_is_error(got) && got == n, "self decode n=%zu kind=%d", n, kind);
-    if (!nanozstd_is_error(got) && got == n)
-      CHECK(memcmp(out, data, n) == 0, "self content n=%zu kind=%d", n, kind);
+    /* both encoder tiers: newest position only (1), chain and lazy (6) */
+    for (tier = 1; tier <= 6; tier += 5) {
+      mine_size = nanozstd_compress(mine, nanozstd_compress_bound(n), data, n, tier);
+      CHECK(!nanozstd_is_error(mine_size), "nanozstd compress n=%zu kind=%d tier=%d: %s", n,
+            kind, tier, nanozstd_is_error(mine_size) ? nanozstd_error_string(mine_size) : "");
+      if (nanozstd_is_error(mine_size)) continue;
+      got = ZSTD_decompress(out, n, mine, mine_size);
+      CHECK(!ZSTD_isError(got) && got == n, "libzstd decode nano n=%zu kind=%d tier=%d got=%zu (%s)",
+            n, kind, tier, got, ZSTD_isError(got) ? ZSTD_getErrorName(got) : "");
+      if (!ZSTD_isError(got) && got == n)
+        CHECK(memcmp(out, data, n) == 0, "libzstd content nano n=%zu kind=%d tier=%d", n, kind, tier);
+      memset(out, 0xAA, n);
+      got = nanozstd_decompress(out, n, mine, mine_size);
+      CHECK(!nanozstd_is_error(got) && got == n, "self decode n=%zu kind=%d tier=%d", n, kind, tier);
+      if (!nanozstd_is_error(got) && got == n)
+        CHECK(memcmp(out, data, n) == 0, "self content n=%zu kind=%d tier=%d", n, kind, tier);
+    }
     if (failures != before) {
       printf("first failing case: n=%zu level=%d kind=%d\n", n, level, kind);
       return;
@@ -210,6 +213,30 @@ static void test_repeat_without_table(void) {
         nanozstd_is_error(got) ? nanozstd_error_string(got) : "accepted");
 }
 
+/* Zero sequences written in the two-byte count form (0x80 0x00): libzstd
+ * takes the block as its literals alone, so must we; a byte after the count
+ * is corrupt in both. */
+static void test_zero_sequences_long_count(void) {
+  /* magic, no content size, 1 KB window; a last, compressed block of 6 (7)
+   * bytes: raw literals "abc", sequence count 0 in two bytes (and a stray 0) */
+  static const uint8_t ok[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x35, 0x00,
+                               0x00, 0x18, 'a',  'b',  'c',  0x80, 0x00};
+  static const uint8_t bad[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x3d, 0x00,
+                                0x00, 0x18, 'a',  'b',  'c',  0x80, 0x00, 0x00};
+  uint8_t out[64];
+  size_t ref = ZSTD_decompress(out, sizeof(out), ok, sizeof(ok));
+  size_t got = nanozstd_decompress(out, sizeof(out), ok, sizeof(ok));
+  CHECK(!ZSTD_isError(ref) && ref == 3, "libzstd zero count: %s",
+        ZSTD_isError(ref) ? ZSTD_getErrorName(ref) : "size");
+  CHECK(got == 3 && memcmp(out, "abc", 3) == 0, "zero count in two bytes: %s",
+        nanozstd_is_error(got) ? nanozstd_error_string(got) : "wrong output");
+  ref = ZSTD_decompress(out, sizeof(out), bad, sizeof(bad));
+  got = nanozstd_decompress(out, sizeof(out), bad, sizeof(bad));
+  CHECK(ZSTD_isError(ref), "libzstd accepts a byte after a zero count");
+  CHECK(got == NANOZSTD_ERROR_CORRUPT, "a byte after a zero count: %s",
+        nanozstd_is_error(got) ? nanozstd_error_string(got) : "accepted");
+}
+
 int main(void) {
   static const size_t sizes[] = {0,    1,     2,     3,      4,      5,
                                  7,    8,     15,    16,     31,     63,
@@ -227,6 +254,7 @@ int main(void) {
   free(data);
   test_small_destination();
   test_repeat_without_table();
+  test_zero_sequences_long_count();
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

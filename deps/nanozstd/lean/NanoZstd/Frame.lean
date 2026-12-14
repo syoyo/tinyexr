@@ -291,15 +291,20 @@ def readHufTree (src : ByteArray) (off size maxBitsAllowed : Nat) :
         | none => none
         | some (t, mb) => some (t, mb, 1 + bytes)
     else
+      -- `hdr` bytes of FSE-coded weights follow: the table description, then
+      -- the backward bitstream, which ends where those bytes end.
+      let fseSize := hdr
+      if fseSize + 1 > size then none
+      else
       match readNCount src (off + 1) 255 6 with
       | none => none
       | some nc =>
-        if nc.bits / 8 + 1 > size then none
+        if nc.bits / 8 > fseSize then none
         else
           match buildDTable nc.counts nc.maxSym nc.log with
           | none => none
           | some dt =>
-            match RBits.init src (off + 1 + nc.bits / 8) (size - 1 - nc.bits / 8) with
+            match RBits.init src (off + 1 + nc.bits / 8) (fseSize - nc.bits / 8) with
             | none => none
             | some br =>
               let (s1, br1) := br.read nc.log
@@ -309,7 +314,7 @@ def readHufTree (src : ByteArray) (off size maxBitsAllowed : Nat) :
                 let weights := decodeTwoStates dt br2 s1 s2 #[]
                 match buildHufTable weights maxBitsAllowed with
                 | none => none
-                | some (t, mb) => some (t, mb, 1 + nc.bits / 8)
+                | some (t, mb) => some (t, mb, 1 + fseSize)
 
 /-- Decode `count` symbols from one Huffman stream. -/
 partial def hufStream (table : Array (Nat × Nat)) (maxBits : Nat)
@@ -626,7 +631,11 @@ def decodeBlock (st : DState) (src : ByteArray) (srcOff srcSize : Nat)
         match hdr? with
         | none => none
         | some (nseq, ip) =>
-          if ip >= iend then none
+          -- zero sequences in a long count form: as libzstd, the literals only
+          if nseq == 0 then
+            if ip != iend || lits.size > blockMax then none
+            else some (st, out ++ lits)
+          else if ip >= iend then none
           else
             let modes := bget src ip
             let ip := ip + 1

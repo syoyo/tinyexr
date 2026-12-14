@@ -350,7 +350,14 @@
 #define ZSTD_LEGACY_SUPPORT 0
 #define ZSTD_STRIP_ERROR_STRINGS
 #define ZSTD_TRACE 0
+/* The amd64 Huffman loops live in tinyexr_huf_decompress_amd64.S, which a
+ * build assembles only together with -DTINYEXR_ZSTD_ASM; without it, the C
+ * loops. */
+#ifndef TINYEXR_ZSTD_ASM
 #define ZSTD_DISABLE_ASM 1
+#endif
+#define HUF_decompress4X1_usingDTable_internal_fast_asm_loop tinyexr_zstd_HUF_decompress4X1_usingDTable_internal_fast_asm_loop
+#define HUF_decompress4X2_usingDTable_internal_fast_asm_loop tinyexr_zstd_HUF_decompress4X2_usingDTable_internal_fast_asm_loop
 #define ZSTD_NO_UNUSED_FUNCTIONS
 
 #define ZSTD_DEPS_NEED_MALLOC

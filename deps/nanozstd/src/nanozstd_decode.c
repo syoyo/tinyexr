@@ -81,7 +81,10 @@ int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
   uint16_t next[256];
   unsigned table_size, high, pos, step, mask, s, u;
 
-  if (table_log > NZ_MAX_FSE_LOG || table_log < 1) return NZ_ERR_CORRUPT;
+  /* Every table read from a frame has log 5 or more (nz_read_ncount); below
+   * 5 the spread step (size/2 + size/8 + 3) shares a factor with the size
+   * and would leave cells unset. */
+  if (table_log > NZ_MAX_FSE_LOG || table_log < 5) return NZ_ERR_CORRUPT;
   if (max_symbol >= 256) return NZ_ERR_CORRUPT;
   table_size = 1u << table_log;
   high = table_size - 1;
@@ -97,12 +100,35 @@ int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
   pos = 0;
   step = (table_size >> 1) + (table_size >> 3) + 3;
   mask = table_size - 1;
-  for (s = 0; s <= max_symbol; ++s) {
-    unsigned i;
-    for (i = 0; i < (unsigned)(norm[s] > 0 ? norm[s] : 0); ++i) {
-      symbols[pos] = (uint8_t)s;
+  if (high == mask) {
+    /* No low-probability cells to step over (as libzstd): lay the symbols
+     * down in order, eight bytes a store (up to 7 past the last cell, into
+     * the padding), then scatter them, with no loop per symbol. A count over
+     * table_size fails the pos check below or the caller's total. */
+    uint8_t order[(1u << NZ_MAX_FSE_LOG) + 8];
+    unsigned at = 0;
+    for (s = 0; s <= max_symbol; ++s) {
+      const int c = norm[s];
+      const uint64_t sv = (uint64_t)s * 0x0101010101010101ull;
+      int i;
+      if (c <= 0) continue;
+      if ((unsigned)c > table_size - at) return NZ_ERR_CORRUPT;
+      for (i = 0; i < c; i += 8) nz_wr64(order + at + (unsigned)i, sv);
+      at += (unsigned)c;
+    }
+    if (at != table_size) return NZ_ERR_CORRUPT;
+    for (u = 0; u < table_size; ++u) {
+      symbols[pos] = order[u];
       pos = (pos + step) & mask;
-      while (pos > high) pos = (pos + step) & mask;
+    }
+  } else {
+    for (s = 0; s <= max_symbol; ++s) {
+      unsigned i;
+      for (i = 0; i < (unsigned)(norm[s] > 0 ? norm[s] : 0); ++i) {
+        symbols[pos] = (uint8_t)s;
+        pos = (pos + step) & mask;
+        while (pos > high) pos = (pos + step) & mask;
+      }
     }
   }
   if (pos != 0) return NZ_ERR_CORRUPT; /* spread must visit every cell */
@@ -227,25 +253,55 @@ static int nz_huf_build(uint16_t *table, unsigned *max_bits_out,
   /* A symbol of weight w has a code of table_log + 1 - w bits, so it owns
    * 2^(w-1) entries of the flat table (indexed with the first bit read on
    * top). Canonical order is lowest weight first, then symbol; the weights add
-   * up to `total`, so the entries are covered exactly once. */
+   * up to `total`, so the entries are covered exactly once. The symbols are
+   * sorted by weight first, so that each weight's run length is fixed while
+   * its symbols are written. */
   {
-    uint32_t at = 0;
+    uint32_t at = 0, rank = 0;
+    uint32_t first[NZ_HUF_MAX_BITS + 2]; /* of each weight in `sorted` */
+    uint8_t sorted[512]; /* weight 0 (unused symbols) lands at 256 up, unread */
+    first[0] = 256;
     for (i = 1; i <= table_log; ++i) {
       start[i] = at;
       at += count[i] << (i - 1);
+      first[i] = rank;
+      rank += count[i];
     }
     if (at != total) return NZ_ERR_CORRUPT;
-  }
-  for (n = 0; n <= nb_symbols; ++n) {
-    const uint32_t w = n < nb_symbols ? weights[n] : last_weight;
-    uint32_t k, end;
-    uint16_t entry;
-    if (w == 0) continue;
-    entry = (uint16_t)(n | ((table_log + 1 - w) << 8));
-    k = start[w];
-    end = k + (1u << (w - 1));
-    start[w] = end;
-    for (; k < end; ++k) table[k] = entry;
+    for (n = 0; n < nb_symbols; ++n) sorted[first[weights[n]]++] = (uint8_t)n;
+    sorted[first[last_weight]++] = (uint8_t)nb_symbols;
+    rank = 0;
+    for (i = 1; i <= table_log; ++i) {
+      const uint32_t len = 1u << (i - 1), nsym = count[i];
+      const uint32_t bits = (table_log + 1 - i) << 8;
+      uint16_t *t = table + start[i];
+      uint32_t j, k;
+      switch (len) {
+        case 1:
+          for (j = 0; j < nsym; ++j) t[j] = (uint16_t)(sorted[rank + j] | bits);
+          break;
+        case 2:
+          for (j = 0; j < nsym; ++j) {
+            const uint16_t e = (uint16_t)(sorted[rank + j] | bits);
+            t[2 * j] = e;
+            t[2 * j + 1] = e;
+          }
+          break;
+        default:
+          for (j = 0; j < nsym; ++j) {
+            const uint16_t e = (uint16_t)(sorted[rank + j] | bits);
+            for (k = 0; k < len; k += 4) { /* adjacent stores, merged */
+              t[k] = e;
+              t[k + 1] = e;
+              t[k + 2] = e;
+              t[k + 3] = e;
+            }
+            t += len;
+          }
+          break;
+      }
+      rank += nsym;
+    }
   }
   *max_bits_out = table_log;
   return NZ_OK;
@@ -463,7 +519,7 @@ static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
     ls->raw += n;
     ls->pos += n;
   } else if (ls->type == 1) {
-    nz_fill(dst, ls->rle, n);
+    nz_fill_words(dst, ls->rle, n);
     ls->pos += n;
   } else {
     while (n) {
@@ -792,14 +848,7 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
     size_t nb_seq;
     unsigned modes;
     unsigned b0 = *ip++;
-    if (b0 == 0) {
-      size_t done = 0;
-      if (ip != iend) return NZ_ERR_CORRUPT;
-      rc = nz_lit_rest(&ls, dst, &done, block_max, dst_cap);
-      if (rc != NZ_OK) return rc;
-      *out_size = done;
-      return NZ_OK;
-    } else if (b0 < 128) {
+    if (b0 < 128) {
       nb_seq = b0;
     } else if (b0 < 255) {
       if (ip >= iend) return NZ_ERR_CORRUPT;
@@ -808,6 +857,16 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
       if (ip + 2 > iend) return NZ_ERR_CORRUPT;
       nb_seq = (size_t)ip[0] + ((size_t)ip[1] << 8) + 0x7F00;
       ip += 2;
+    }
+    /* No sequences, in any of the three count forms (libzstd accepts the
+     * long ones too): the block is its literals and nothing follows. */
+    if (nb_seq == 0) {
+      size_t done = 0;
+      if (ip != iend) return NZ_ERR_CORRUPT;
+      rc = nz_lit_rest(&ls, dst, &done, block_max, dst_cap);
+      if (rc != NZ_OK) return rc;
+      *out_size = done;
+      return NZ_OK;
     }
     if (ip >= iend) return NZ_ERR_CORRUPT;
     modes = *ip++;
@@ -841,9 +900,11 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         uint32_t ll, ml, offset;
         unsigned next_ll = 0, next_ml = 0, next_of = 0;
         int last = (i + 1 == nb_seq);
-        if (ll_code >= NZ_MAX_LL_SYMBOLS || ml_code >= NZ_MAX_ML_SYMBOLS ||
-            of_code >= NZ_MAX_OF_SYMBOLS)
-          return NZ_ERR_CORRUPT;
+        /* No range checks on the codes or the next states: every table
+         * holds symbols below its NZ_MAX_*_SYMBOLS (nz_read_ncount caps them,
+         * RLE checks its one, the predefined ones are constants), and every
+         * entry has new_state + 2^nb_bits <= its table size (FSE
+         * construction; test_tables checks both). */
         {
           const unsigned ml_n = nz_ml_bits[ml_code], ll_n = nz_ll_bits[ll_code];
           const unsigned need = of_code + ml_n + ll_n +
@@ -888,10 +949,23 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
           offset = nz_resolve_offset(ctx->rep, of_code, of_extra,
                                      ll_code == 0);
         }
-        rc = nz_room(ll, (size_t)(op - dst), block_max, dst_cap);
-        if (rc != NZ_OK) return rc;
-        rc = nz_lit_take(&ls, op, ll);
-        if (rc != NZ_OK) return rc;
+        if (ls.type == 0 && ll < ls.size - ls.pos &&
+            ls.size - ls.pos - ll >= 8 && ((ll + 7u) & ~7u) - ll <= ml &&
+            nz_room((size_t)ll + ml, (size_t)(op - dst), block_max,
+                    dst_cap) == NZ_OK) {
+          /* Whole 8-byte words: the reads stay inside the literals, and the
+           * at most 7 bytes past op + ll lie where the match writes next. */
+          const uint8_t *ls_src = ls.raw;
+          uint32_t k;
+          for (k = 0; k < ll; k += 8) nz_wr64(op + k, nz_rd64(ls_src + k));
+          ls.raw += ll;
+          ls.pos += ll;
+        } else {
+          rc = nz_room(ll, (size_t)(op - dst), block_max, dst_cap);
+          if (rc != NZ_OK) return rc;
+          rc = nz_lit_take(&ls, op, ll);
+          if (rc != NZ_OK) return rc;
+        }
         op += ll;
         if (offset == 0 || offset > prefix + (size_t)(op - dst) ||
             offset > window)
@@ -901,17 +975,14 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         if (offset >= 8) {
           nz_copy_words(op, op - offset, ml);
         } else if (offset == 1) {
-          nz_fill(op, op[-1], ml);
+          nz_fill_words(op, op[-1], ml);
         } else {
           uint32_t k;
           for (k = 0; k < ml; ++k) op[k] = op[(ptrdiff_t)k - (ptrdiff_t)offset];
         }
         op += ml;
         if (!last) {
-          if (br.overflow || next_ll >= (1u << ctx->ll_log) ||
-              next_ml >= (1u << ctx->ml_log) ||
-              next_of >= (1u << ctx->of_log))
-            return NZ_ERR_CORRUPT;
+          if (br.overflow) return NZ_ERR_CORRUPT;
           state_ll = next_ll;
           state_ml = next_ml;
           state_of = next_of;
@@ -1035,7 +1106,7 @@ static int nz_decompress_frame(nanozstd_dctx *ctx, uint8_t *dst,
     } else if (type == 1) {
       if (ip >= iend) return NZ_ERR_CORRUPT;
       if (bsize > (size_t)(dst + dst_cap - op)) return NZ_ERR_DST_TOO_SMALL;
-      nz_fill(op, ip[0], bsize);
+      nz_fill_words(op, ip[0], bsize);
       ip += 1;
       op += bsize;
     } else {

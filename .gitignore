@@ -21,6 +21,7 @@ test/v3/__pycache__/
 !/deps/zstd/README.md
 !/deps/zstd/tinyexr_zstd.c
 !/deps/zstd/tinyexr_zstd.h
+!/deps/zstd/tinyexr_huf_decompress_amd64.S
 
 # external OpenEXR test-image corpus (cloned locally, not part of this repo)
 /openexr-images/

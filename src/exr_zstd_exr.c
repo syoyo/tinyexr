@@ -23,6 +23,40 @@
 #include "exr_internal.h"
 #include "exr_safec_helpers.h"
 
+/* Join one row's byte planes into 16-bit or 32-bit samples (plane b holds
+ * byte b of every sample), optionally undoing the differences. The scalar
+ * references for exr_simd.zx_join16 / zx_join32; kept outside EXR_NO_ZSTD
+ * because the dispatch table names them. */
+__unsafe void exr_zx_join16_scalar(uint8_t *__counted_by(2 * count) dst,
+                          const uint8_t *__counted_by(count) p0,
+                          const uint8_t *__counted_by(count) p1, size_t count,
+                          int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8);
+        v += prev & mask;
+        prev = v;
+        exr_wr_u16(dst + 2 * i, (uint16_t)v);
+    }
+}
+__unsafe void exr_zx_join32_scalar(uint8_t *__counted_by(4 * count) dst,
+                          const uint8_t *__counted_by(count) p0,
+                          const uint8_t *__counted_by(count) p1,
+                          const uint8_t *__counted_by(count) p2,
+                          const uint8_t *__counted_by(count) p3, size_t count,
+                          int delta) {
+    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
+    size_t i;
+    for (i = 0; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8) |
+                     ((uint32_t)p2[i] << 16) | ((uint32_t)p3[i] << 24);
+        v += prev & mask;
+        prev = v;
+        exr_wr_u32(dst + 4 * i, v);
+    }
+}
+
 #ifndef EXR_NO_ZSTD
 
 #define ZX_HEADER 24u
@@ -141,36 +175,6 @@ __unsafe static void zx_split32(const uint8_t *__counted_by(4 * count) src,
         p3[i] = (uint8_t)(w >> 24);
     }
 }
-__unsafe static void zx_join16(uint8_t *__counted_by(2 * count) dst,
-                      const uint8_t *__counted_by(count) p0,
-                      const uint8_t *__counted_by(count) p1, size_t count,
-                      int delta) {
-    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
-    size_t i;
-    for (i = 0; i < count; ++i) {
-        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8);
-        v += prev & mask;
-        prev = v;
-        exr_wr_u16(dst + 2 * i, (uint16_t)v);
-    }
-}
-__unsafe static void zx_join32(uint8_t *__counted_by(4 * count) dst,
-                      const uint8_t *__counted_by(count) p0,
-                      const uint8_t *__counted_by(count) p1,
-                      const uint8_t *__counted_by(count) p2,
-                      const uint8_t *__counted_by(count) p3, size_t count,
-                      int delta) {
-    uint32_t prev = 0, mask = delta ? 0xffffffffu : 0u;
-    size_t i;
-    for (i = 0; i < count; ++i) {
-        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8) |
-                     ((uint32_t)p2[i] << 16) | ((uint32_t)p3[i] << 24);
-        v += prev & mask;
-        prev = v;
-        exr_wr_u32(dst + 4 * i, v);
-    }
-}
-
 /* Move every row between the packed chunk and the inner stream. `seg[k]` is
  * where the byte planes of the 16-bit (k = 0) or 32-bit (k = 1) rows start in
  * `inner`, and `elems[k]` their element count. */
@@ -184,6 +188,7 @@ __unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
                                         const size_t *__counted_by(2) elems) {
     size_t at[2] = {0, 0}, off = 0;
     (void)n; (void)inner_size; /* bounds only under Safe C */
+    if (!encode) exr_simd_init();
     int32_t line, c, nch = l->channels ? l->num_channels : 1;
     for (line = 0; line < l->num_lines; ++line) {
         size_t deep = 0;
@@ -204,17 +209,17 @@ __unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
                     zx_split16(packed + off, inner + e, inner + e + step,
                                count, delta);
                 else
-                    zx_join16(packed + off, inner + e, inner + e + step, count,
-                              delta);
+                    exr_simd.zx_join16(packed + off, inner + e,
+                                       inner + e + step, count, delta);
             } else {
                 if (encode)
                     zx_split32(packed + off, inner + e, inner + e + step,
                                inner + e + 2 * step, inner + e + 3 * step,
                                count, delta);
                 else
-                    zx_join32(packed + off, inner + e, inner + e + step,
-                              inner + e + 2 * step, inner + e + 3 * step,
-                              count, delta);
+                    exr_simd.zx_join32(packed + off, inner + e,
+                                       inner + e + step, inner + e + 2 * step,
+                                       inner + e + 3 * step, count, delta);
             }
             off += count * es;
             at[k] += count;

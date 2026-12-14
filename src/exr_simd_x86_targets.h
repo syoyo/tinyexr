@@ -32,6 +32,13 @@ EXR_TARGET("sse2")
 void exr_predictor_decode_sse2(uint8_t *p, size_t n);
 EXR_TARGET("sse2")
 void exr_predictor_encode_sse2(uint8_t *p, size_t n);
+EXR_TARGET("sse2")
+void exr_zx_join16_sse2(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                        size_t count, int delta);
+EXR_TARGET("sse2")
+void exr_zx_join32_sse2(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                        const uint8_t *p2, const uint8_t *p3, size_t count,
+                        int delta);
 EXR_TARGET("sse4.1")
 void exr_fpnge_lookup_sse41(const exr_fpnge_table *t, const uint8_t *src,
                             size_t count, uint8_t *nb, uint8_t *blo,
@@ -50,6 +57,8 @@ size_t exr_fpnge_pack16_avx2(const uint8_t *nb, const uint8_t *blo,
                              uint32_t *combined, uint32_t *cnb);
 EXR_TARGET("avx2")
 void exr_interleave_avx2(const uint8_t *src, uint8_t *dst, size_t n);
+EXR_TARGET("avx2")
+uint32_t exr_adler32_avx2(const uint8_t *p, size_t n, uint32_t adler);
 EXR_TARGET("avx2,f16c")
 void exr_half_to_float_f16c(const uint16_t *src, float *dst, size_t count);
 EXR_TARGET("avx2,f16c")

@@ -137,6 +137,91 @@ void exr_predictor_decode_sse2(uint8_t *__counted_by(n) p, size_t n) {
     }
 }
 
+/* ZSTD chunk rows: interleave two (four) byte planes into 16-bit (32-bit)
+ * little-endian samples; with delta, a running sum modulo 2^16 (2^32) built by
+ * lane shifts within a vector and carried across vectors. Bit-identical to
+ * exr_zx_join16_scalar / exr_zx_join32_scalar. */
+void exr_zx_join16_sse2(uint8_t *__counted_by(2 * count) dst,
+                        const uint8_t *__counted_by(count) p0,
+                        const uint8_t *__counted_by(count) p1, size_t count,
+                        int delta) {
+    __m128i carry = _mm_setzero_si128();
+    uint32_t prev;
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        __m128i a = sx_load_u8x16(p0 + i), b = sx_load_u8x16(p1 + i);
+        __m128i lo = _mm_unpacklo_epi8(a, b), hi = _mm_unpackhi_epi8(a, b);
+        if (delta) {
+            lo = _mm_add_epi16(lo, _mm_slli_si128(lo, 2));
+            hi = _mm_add_epi16(hi, _mm_slli_si128(hi, 2));
+            lo = _mm_add_epi16(lo, _mm_slli_si128(lo, 4));
+            hi = _mm_add_epi16(hi, _mm_slli_si128(hi, 4));
+            lo = _mm_add_epi16(lo, _mm_slli_si128(lo, 8));
+            hi = _mm_add_epi16(hi, _mm_slli_si128(hi, 8));
+            lo = _mm_add_epi16(lo, carry);
+            carry = _mm_unpackhi_epi64(_mm_shufflehi_epi16(lo, 0xFF),
+                                       _mm_shufflehi_epi16(lo, 0xFF));
+            hi = _mm_add_epi16(hi, carry);
+            carry = _mm_unpackhi_epi64(_mm_shufflehi_epi16(hi, 0xFF),
+                                       _mm_shufflehi_epi16(hi, 0xFF));
+        }
+        sx_store_u8x16(dst + 2 * i, lo);
+        sx_store_u8x16(dst + 2 * i + 16, hi);
+    }
+    prev = (uint32_t)_mm_cvtsi128_si32(carry) & 0xffffu;
+    for (; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8);
+        if (delta) v += prev;
+        prev = v;
+        dst[2 * i] = (uint8_t)v;
+        dst[2 * i + 1] = (uint8_t)(v >> 8);
+    }
+}
+void exr_zx_join32_sse2(uint8_t *__counted_by(4 * count) dst,
+                        const uint8_t *__counted_by(count) p0,
+                        const uint8_t *__counted_by(count) p1,
+                        const uint8_t *__counted_by(count) p2,
+                        const uint8_t *__counted_by(count) p3, size_t count,
+                        int delta) {
+    __m128i carry = _mm_setzero_si128();
+    uint32_t prev;
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        __m128i a = sx_load_u8x16(p0 + i), b = sx_load_u8x16(p1 + i);
+        __m128i c = sx_load_u8x16(p2 + i), d = sx_load_u8x16(p3 + i);
+        __m128i ablo = _mm_unpacklo_epi8(a, b), abhi = _mm_unpackhi_epi8(a, b);
+        __m128i cdlo = _mm_unpacklo_epi8(c, d), cdhi = _mm_unpackhi_epi8(c, d);
+        __m128i v[4];
+        int k;
+        v[0] = _mm_unpacklo_epi16(ablo, cdlo);
+        v[1] = _mm_unpackhi_epi16(ablo, cdlo);
+        v[2] = _mm_unpacklo_epi16(abhi, cdhi);
+        v[3] = _mm_unpackhi_epi16(abhi, cdhi);
+        if (delta) {
+            for (k = 0; k < 4; ++k) {
+                v[k] = _mm_add_epi32(v[k], _mm_slli_si128(v[k], 4));
+                v[k] = _mm_add_epi32(v[k], _mm_slli_si128(v[k], 8));
+            }
+            for (k = 0; k < 4; ++k) {
+                v[k] = _mm_add_epi32(v[k], carry);
+                carry = _mm_shuffle_epi32(v[k], 0xFF);
+            }
+        }
+        for (k = 0; k < 4; ++k) sx_store_u8x16(dst + 4 * i + 16 * (size_t)k, v[k]);
+    }
+    prev = (uint32_t)_mm_cvtsi128_si32(carry);
+    for (; i < count; ++i) {
+        uint32_t v = (uint32_t)p0[i] | ((uint32_t)p1[i] << 8) |
+                     ((uint32_t)p2[i] << 16) | ((uint32_t)p3[i] << 24);
+        if (delta) v += prev;
+        prev = v;
+        dst[4 * i] = (uint8_t)v;
+        dst[4 * i + 1] = (uint8_t)(v >> 8);
+        dst[4 * i + 2] = (uint8_t)(v >> 16);
+        dst[4 * i + 3] = (uint8_t)(v >> 24);
+    }
+}
+
 /* Predictor encode: per-byte delta (cur - prev + 128) mod 256, in place,
  * bit-identical to exr_predictor_encode_scalar. `prev` is the original previous
  * byte, saved before the store overwrites it. */
@@ -405,6 +490,52 @@ void exr_float_to_half_f16c(const float *__counted_by(count) src,
         __m128i h = sx_cvtps_ph4(f);
         dst[i] = (uint16_t)_mm_extract_epi16(h, 0);
     }
+}
+
+/* Adler-32, bit-identical to exr_adler32_scalar. Per 32-byte chunk, s1 gains
+ * the byte sum and s2 gains 32 * (s1 before the chunk) plus each byte times
+ * its remaining count (32 down to 1). Blocks of at most 5536 bytes keep the
+ * sums inside the range zlib's NMAX allows before reducing mod 65521. */
+uint32_t exr_adler32_avx2(const uint8_t *__counted_by(n) p, size_t n,
+                          uint32_t adler) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i ones = _mm256_set1_epi16(1);
+    const __m256i weights = _mm256_setr_epi8(
+        32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+        16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+    uint64_t s1 = adler & 0xffff, s2 = (adler >> 16) & 0xffff;
+    size_t i = 0;
+    while (n - i >= 32) {
+        size_t block = n - i > 5536 ? 5536 : (n - i) & ~(size_t)31;
+        size_t end = i + block;
+        __m256i v1 = zero, vps = zero, v2 = zero;
+        uint64_t t[4];
+        uint32_t u[8];
+        uint64_t sum1, sumps, sum2 = 0;
+        int k;
+        for (; i < end; i += 32) {
+            __m256i b = sx_load_u8x32(p + i);
+            vps = _mm256_add_epi64(vps, v1);
+            v1 = _mm256_add_epi64(v1, _mm256_sad_epu8(b, zero));
+            v2 = _mm256_add_epi32(
+                v2, _mm256_madd_epi16(_mm256_maddubs_epi16(b, weights), ones));
+        }
+        SX_COPY(t, &v1, 32);
+        sum1 = t[0] + t[1] + t[2] + t[3];
+        SX_COPY(t, &vps, 32);
+        sumps = t[0] + t[1] + t[2] + t[3];
+        SX_COPY(u, &v2, 32);
+        for (k = 0; k < 8; ++k) sum2 += u[k];
+        s2 += s1 * block + 32 * sumps + sum2;
+        s1 += sum1;
+        s1 %= 65521;
+        s2 %= 65521;
+    }
+    for (; i < n; ++i) { /* fewer than 32 bytes */
+        s1 += p[i];
+        s2 += s1;
+    }
+    return (uint32_t)(((s2 % 65521) << 16) | (s1 % 65521));
 }
 
 #endif /* EXR_X86 */

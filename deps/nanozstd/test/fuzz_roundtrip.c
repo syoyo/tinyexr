@@ -20,14 +20,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   uint8_t *in = malloc(size ? size : 1); /* exact, to catch over-reads */
   if (frame && out && in) {
     size_t n, got;
+    int tier;
     if (size) memcpy(in, data, size);
-    n = nanozstd_compress(frame, bound, in, size, 1);
-    if (nanozstd_is_error(n)) abort();
-    got = ZSTD_decompress(out, size, frame, n);
-    if (ZSTD_isError(got) || got != size || memcmp(out, in, size)) abort();
-    memset(out, 0, size ? size : 1);
-    got = nanozstd_decompress(out, size, frame, n);
-    if (got != size || memcmp(out, in, size)) abort();
+    for (tier = 1; tier <= 6; tier += 5) { /* both encoder tiers */
+      n = nanozstd_compress(frame, bound, in, size, tier);
+      if (nanozstd_is_error(n)) abort();
+      got = ZSTD_decompress(out, size, frame, n);
+      if (ZSTD_isError(got) || got != size || memcmp(out, in, size)) abort();
+      memset(out, 0, size ? size : 1);
+      got = nanozstd_decompress(out, size, frame, n);
+      if (got != size || memcmp(out, in, size)) abort();
+    }
   }
   free(frame);
   free(out);

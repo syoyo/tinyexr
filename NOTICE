@@ -86,3 +86,19 @@ EXR_ENABLE_JXL_ENCODE=1. MIT License, Copyright (c) 2026 Krzysztof Kowalczyk;
 a port of jxl-oxide (MIT OR Apache-2.0) containing tables from libjxl
 (BSD-3-Clause, Copyright (c) the JPEG XL Project Authors). The full license
 texts are in deps/nanojpxl/LICENSE.
+
+--------------------------------------------------------------------------------
+7. libdeflate (techniques in src/exr_deflate.c) - https://github.com/ebiggers/libdeflate
+--------------------------------------------------------------------------------
+The in-tree DEFLATE code in src/exr_deflate.c and src/exr_inflate_fast.h follows
+libdeflate's design and has been rewritten for TinyEXR (index-based spans for
+Safe C): the inflate decode-table entry layout, subtable scheme and fast loop
+with branchless refill; the greedy parser's hash-chain match finder
+(hc_matchfinder: one-entry 3-byte table, 4-byte chains, int16 positions with
+window rebasing); the block-splitting heuristic; and the stored/fixed/dynamic
+block choice. libdeflate itself is also vendored, unmodified, in deps/libdeflate
+(the default DEFLATE backend), with its license in deps/libdeflate/COPYING.
+
+    Copyright 2016 Eric Biggers
+    Copyright 2024 Google LLC
+    Licensed under the MIT License.

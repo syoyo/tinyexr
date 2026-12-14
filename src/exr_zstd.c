@@ -10,7 +10,9 @@
 #include "exr_safec_helpers.h"
 #include "tinyexr_zstd.h"
 
-#define EXR_ZSTD_LEVEL 3
+/* OpenEXR's default level (OpenEXRCore base.c), so files come out the same
+ * size as OpenEXR's. */
+#define EXR_ZSTD_LEVEL 5
 
 __unsafe exr_result exr_zstd_decompress(const exr_allocator *a, const uint8_t *src,
                                size_t src_size, uint8_t *dst, size_t dst_size) {

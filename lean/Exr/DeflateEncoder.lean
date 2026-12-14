@@ -21,8 +21,8 @@ structure Tok where
 def minMatch : Nat := 3
 def maxMatch : Nat := 258
 def window : Nat := 32768
-def maxChain : Nat := 6
-def niceLen : Nat := 32
+def maxChain : Nat := 16
+def niceLen : Nat := 30
 
 theorem takeWhile_length_le {α : Type} (p : α → Bool) (l : List α) :
     (l.takeWhile p).length ≤ l.length := by
@@ -98,6 +98,15 @@ def hash4 (src : List UInt8) (i shift : Nat) : Nat :=
   let v := (src.getD i 0).toNat ||| ((src.getD (i+1) 0).toNat <<< 8) |||
     ((src.getD (i+2) 0).toNat <<< 16) ||| ((src.getD (i+3) 0).toNat <<< 24)
   ((v * 2654435761) % 4294967296) >>> shift
+
+/-- Little-endian 32-bit load (`enc_load32`), bytes past the end read 0. -/
+def load32 (src : List UInt8) (i : Nat) : Nat :=
+  (src.getD i 0).toNat ||| ((src.getD (i+1) 0).toNat <<< 8) |||
+    ((src.getD (i+2) 0).toNat <<< 16) ||| ((src.getD (i+3) 0).toNat <<< 24)
+
+/-- Fibonacci hash of the first three bytes (the C `head3` bucket index). -/
+def hash3 (src : List UInt8) (i shift : Nat) : Nat :=
+  (((load32 src i % 16777216) * 2654435761) % 4294967296) >>> shift
 
 theorem hash4_lt (src : List UInt8) (i hbits : Nat) (hh : 0 < hbits) (hle : hbits ≤ 32) :
     hash4 src i (32 - hbits) < 2 ^ hbits := by

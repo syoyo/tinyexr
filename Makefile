@@ -94,10 +94,18 @@ else ifeq ($(EXR_ZSTD),libzstd)
   ZSTD_NAME = tinyexr_zstd
   ZSTD_SRC  = deps/zstd/tinyexr_zstd.c
   ZSTD_DEPS =
+  # On x86-64 (GCC/Clang, not Windows) the library object also takes zstd's
+  # amd64 Huffman loops; builds that compile ZSTD_SRC directly stay C-only.
+  # ZSTD_ASM=0 turns it off.
+  ZSTD_ASM ?= $(if $(filter x86_64 amd64,$(shell $(CC) -dumpmachine 2>/dev/null | cut -d- -f1)),$(if $(findstring mingw,$(shell $(CC) -dumpmachine 2>/dev/null)),0,1),0)
+  ifeq ($(ZSTD_ASM),1)
+    ZSTD_ASM_OBJ   = build/tinyexr_huf_decompress_amd64.o
+    ZSTD_ASM_FLAGS = -DTINYEXR_ZSTD_ASM
+  endif
 else
   $(error EXR_ZSTD must be libzstd or nanozstd)
 endif
-ZSTD_OBJ      = build/$(ZSTD_NAME).o
+ZSTD_OBJ      = build/$(ZSTD_NAME).o $(ZSTD_ASM_OBJ)
 ZSTD_TEST_OBJ = build/test-$(ZSTD_NAME).o
 V3_TEST_OBJ = $(patsubst src/%.c,build/test-%.o,$(V3_SRC))
 # float-cast-overflow is spelled out: GCC's "undefined" group omits it, so
@@ -279,8 +287,11 @@ build/test-exr_jph.o: src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_sc
 build/exr_gpu_cuda.o build/test-exr_gpu_cuda.o: src/exr_jph_block.h src/exr_jph_plan.h
 $(V3_OBJ) $(V3_TEST_OBJ): src/exr_jph_plan.h
 
-$(ZSTD_OBJ): $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h | build
-	$(CC) $(V3_CSTD) $(V3_INC) -O2 -g -w -c $< -o $@
+build/$(ZSTD_NAME).o: $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h build/.zstd-flags | build
+	$(CC) $(V3_CSTD) $(V3_INC) $(ZSTD_ASM_FLAGS) -O2 -g -w -c $< -o $@
+
+build/tinyexr_huf_decompress_amd64.o: deps/zstd/tinyexr_huf_decompress_amd64.S | build
+	$(CC) -c $< -o $@
 
 # nanojpxl, the JPEG XL codec.
 build/nanojpxl_%.o: deps/nanojpxl/src/nanojpxl_%.c $(NANOJPXL_HDR) | build
@@ -308,7 +319,7 @@ build/test-libdeflate/%.o: deps/libdeflate/%.c build/.v3-test-flags | build
 lib: build/libtinyexr3.a
 
 build/.zstd-flags: FORCE | build
-	@echo '$(EXR_ZSTD)' > $@.tmp
+	@echo '$(EXR_ZSTD) $(ZSTD_ASM)' > $@.tmp
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 

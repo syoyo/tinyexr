@@ -3,9 +3,9 @@
   greedy hash-chain LZ77 parser (`lz_parse` in src/exr_deflate.c).
 
   Unlike `Exr.DeflateEncoder`, which models individual hash/match primitives,
-  this module reproduces the *whole* parse: hash-table sizing, chain probing,
-  best-match selection, literal/match emission and hash insertion for covered
-  bytes. `make deflate-enc-exact-diff` compares the emitted token stream
+  this module reproduces the *whole* parse: hash-table sizing, the 3-byte
+  table and 4-byte chains (after libdeflate's hc_matchfinder), best-match
+  selection, literal/match emission and hash insertion for covered bytes. `make deflate-enc-exact-diff` compares the emitted token stream
   byte-for-byte against the C encoder.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
@@ -20,84 +20,119 @@ open Exr.Deflate.Encoder
 
 set_option linter.unusedVariables false
 
-/-- Hash-chain tables: `none` stands for the C sentinel `-1`. -/
+/-- Hash tables: `none` stands for the C sentinel `INT32_MIN`. The C `prev`
+    array is a ring no shorter than the window; chains are only followed
+    inside the window, so an unbounded map has the same contents there. -/
 abbrev Chain := Nat → Option Nat
 
 structure State where
   head : Chain
+  head3 : Chain
   prev : Chain
 
-def initState : State := ⟨fun _ => none, fun _ => none⟩
+def initState : State := ⟨fun _ => none, fun _ => none, fun _ => none⟩
 
-/-- The C `hbits` sizing loop: start at 10, grow while `2^hbits < n`, cap 17. -/
+/-- The C `hbits` sizing loop: start at 10, grow while `2^(hbits+1) < n`,
+    cap 16. -/
 def hashBitsGo (n h : Nat) : Nat :=
-  if h < 17 ∧ 2 ^ h < n then hashBitsGo n (h + 1) else h
-termination_by 17 - h
+  if h < 16 ∧ 2 ^ (h + 1) < n then hashBitsGo n (h + 1) else h
+termination_by 16 - h
 
 def hashBits (n : Nat) : Nat := hashBitsGo n 10
+
+/-- The 3-byte table uses at most 15 bits. -/
+def hash3Bits (n : Nat) : Nat := min (hashBits n) 15
 
 /-- Common-prefix length with the same scalar semantics as `enc_match_len`. -/
 def matchLen (src : List UInt8) (a b maxlen : Nat) : Nat :=
   Exr.Deflate.Encoder.matchLen src a b maxlen
 
-/-- One greedy chain probe. `chain` is the remaining C `ENC_MAX_CHAIN` budget;
-    the first branch consumes one and recurses with the predecessor candidate. -/
-def probe (src : List UInt8) (i maxlen bestLen bestDist : Nat) (st : State) :
-    Nat → Option Nat → Nat × Nat
-  | 0, _ => (bestLen, bestDist)
-  | chain + 1, none => (bestLen, bestDist)
-  | chain + 1, some cand =>
-      let d := i - cand
-      if d > window then (bestLen, bestDist)
-      else if src.getD (cand + bestLen) 0 != src.getD (i + bestLen) 0 then
-        probe src i maxlen bestLen bestDist st chain (st.prev cand)
+/-- A candidate is inside the window when it is less than `window` back
+    (C: `cand > i - ENC_WIN`). -/
+def inWindow (i c : Nat) : Bool := i < c + window
+
+/-- Second phase: only candidates that agree at both ends of a longer match.
+    `depth` is the remaining C budget; each step to a predecessor costs one. -/
+def extend (src : List UInt8) (i maxlen seq : Nat) (st : State) :
+    Nat → Option Nat → Nat → Nat → Nat × Nat
+  | 0, _, bl, bd => (bl, bd)
+  | _ + 1, none, bl, bd => (bl, bd)
+  | depth + 1, some c, bl, bd =>
+      if !inWindow i c then (bl, bd)
+      else if bl < maxlen && load32 src (c + bl - 3) == load32 src (i + bl - 3) &&
+          load32 src c == seq then
+        let l := 4 + matchLen src (c + 4) (i + 4) (maxlen - 4)
+        if l > bl then
+          if niceLen ≤ l then (l, i - c)
+          else extend src i maxlen seq st depth (st.prev c) l (i - c)
+        else extend src i maxlen seq st depth (st.prev c) bl bd
+      else extend src i maxlen seq st depth (st.prev c) bl bd
+
+/-- First phase: walk the chain to the first 4-byte match. `(bl, bd)` is the
+    3-byte match found so far, if any. -/
+def first (src : List UInt8) (i maxlen seq : Nat) (st : State) :
+    Nat → Option Nat → Nat → Nat → Nat × Nat
+  | 0, _, bl, bd => (bl, bd)
+  | _ + 1, none, bl, bd => (bl, bd)
+  | depth + 1, some c, bl, bd =>
+      if !inWindow i c then (bl, bd)
+      else if load32 src c == seq then
+        let l := 4 + matchLen src (c + 4) (i + 4) (maxlen - 4)
+        if niceLen ≤ l then (l, i - c)
+        else extend src i maxlen seq st depth (st.prev c) l (i - c)
+      else first src i maxlen seq st depth (st.prev c) bl bd
+
+/-- The search at `i` (C `lz_parse` body): nothing unless the 3-byte bucket
+    holds a candidate inside the window. `c3`/`c4` are the buckets before `i`
+    is inserted. -/
+def search (src : List UInt8) (i maxlen : Nat) (st : State) (c3 c4 : Option Nat) :
+    Nat × Nat :=
+  let seq := load32 src i
+  match c3 with
+  | none => (0, 0)
+  | some c =>
+      if !inWindow i c then (0, 0)
       else
-        let l := matchLen src cand i maxlen
-        if l > bestLen then
-          if l >= maxlen || l >= niceLen then (l, d)
-          else probe src i maxlen l d st chain (st.prev cand)
-        else probe src i maxlen bestLen bestDist st chain (st.prev cand)
+        let (bl, bd) := if load32 src c % 16777216 == seq % 16777216 then (3, i - c)
+          else (0, 0)
+        first src i maxlen seq st maxChain c4 bl bd
 
-/-- Local selection invariant: chain probing never discards a longer match
+/-- Local selection invariant: the second phase never discards a longer match
     than the best one already found. -/
-theorem probe_bestLen_ge (src : List UInt8) (i maxlen : Nat) (st : State) :
-    ∀ (chain : Nat) (cand : Option Nat) (bestLen bestDist : Nat),
-    bestLen ≤ (probe src i maxlen bestLen bestDist st chain cand).1 := by
-  intro chain
-  induction chain with
-  | zero => intro cand b d; simp [probe]
-  | succ chain ih =>
-      intro cand bestLen bestDist
+theorem extend_bestLen_ge (src : List UInt8) (i maxlen seq : Nat) (st : State) :
+    ∀ (depth : Nat) (cand : Option Nat) (bl bd : Nat),
+    bl ≤ (extend src i maxlen seq st depth cand bl bd).1 := by
+  intro depth
+  induction depth with
+  | zero => intro cand b d; simp [extend]
+  | succ depth ih =>
+      intro cand bl bd
       cases cand with
-      | none => simp [probe]
+      | none => simp [extend]
       | some c =>
-          by_cases hwin : i - c > window
-          · simp [probe, hwin]
-          · by_cases hrej : src.getD (c + bestLen) 0 != src.getD (i + bestLen) 0
-            · simp only [probe, hwin, hrej, ite_false]
-              exact ih (st.prev c) bestLen bestDist
-            · simp only [probe, hwin, hrej, ite_false]
-              by_cases himp : matchLen src c i maxlen > bestLen
-              · have hle : bestLen ≤ matchLen src c i maxlen := by omega
-                simp [himp]
-                by_cases hstop : maxlen ≤ matchLen src c i maxlen ∨
-                    niceLen ≤ matchLen src c i maxlen
-                · simpa [hstop] using hle
-                · exact le_trans hle (by simpa [hstop] using ih (st.prev c) (matchLen src c i maxlen) (i - c))
-              · simp [himp]
-                exact ih (st.prev c) bestLen bestDist
+          simp only [extend]
+          split_ifs with hw hm himp hn <;>
+            first
+            | exact le_refl _
+            | omega
+            | exact ih _ _ _
+            | exact le_trans (le_of_lt himp) (ih _ _ _)
 
-/-- Insert a position into its hash chain, mirroring `head[h] = i; prev[i] = old`. -/
-def insert (src : List UInt8) (pos shift : Nat) (st : State) : State :=
+/-- Insert a position into both tables, mirroring `head3[h3] = i`,
+    `prev[i] = head[h4]`, `head[h4] = i`. -/
+def insert (src : List UInt8) (pos shift shift3 : Nat) (st : State) : State :=
   let h := hash4 src pos shift
+  let h3 := hash3 src pos shift3
   { head := Function.update st.head h (some pos)
+    head3 := Function.update st.head3 h3 (some pos)
     prev := Function.update st.prev pos (st.head h) }
 
-/-- The full greedy parse of `src`, emitting the exact C token stream. -/
+/-- The full greedy parse of `src`, emitting the exact C token stream. A
+    length-3 match is taken only within 4096 bytes. -/
 def parse (src : List UInt8) : List Tok :=
   let n := src.length
-  let hb := hashBits n
-  let shift := 32 - hb
+  let shift := 32 - hashBits n
+  let shift3 := 32 - hash3Bits n
   let maxlenOf (i : Nat) := min (n - i) maxMatch
   let rec go (fuel : Nat) (i : Nat) (st : State) (acc : List Tok) : List Tok :=
     match fuel with
@@ -106,15 +141,18 @@ def parse (src : List UInt8) : List Tok :=
       if n ≤ i then acc.reverse
       else
         let (bestLen, bestDist, st1) :=
-          if i + 4 ≤ n then
-            let h := hash4 src i shift
-            let stI := insert src i shift st
-            let (l, d) := probe src i (maxlenOf i) 0 0 stI maxChain (st.head h)
+          if i + 5 ≤ n then
+            let c3 := st.head3 (hash3 src i shift3)
+            let c4 := st.head (hash4 src i shift)
+            let stI := insert src i shift shift3 st
+            let (l, d) := search src i (maxlenOf i) stI c3 c4
             (l, d, stI)
           else (0, 0, st)
-        if minMatch ≤ bestLen then
+        if minMatch ≤ bestLen && (3 < bestLen || bestDist ≤ 4096) then
+          -- covered positions i+1 .. end-1, end = min(i+len, n-4)
+          let stop := min (i + bestLen) (n - 4)
           let st2 := (List.range (bestLen - 1)).foldl (fun s j =>
-            if i + (j + 1) + 4 ≤ n then insert src (i + (j + 1)) shift s else s) st1
+            if i + (j + 1) < stop then insert src (i + (j + 1)) shift shift3 s else s) st1
           go fuel (i + bestLen) st2 ({ len := bestLen, dist := bestDist } :: acc)
         else
           go fuel (i + 1) st1 ({ len := 0, dist := (src.getD i 0).toNat } :: acc)

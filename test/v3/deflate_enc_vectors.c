@@ -42,10 +42,11 @@ static void emit_matches(const uint8_t *raw, size_t n) {
     }
 }
 
+#define MAX_TOKS 8192
 static void emit_tokens(const exr_allocator *a, const uint8_t *raw, size_t n) {
-    uint16_t lens[512], dists[512];
-    size_t nt = exr_deflate_debug_tokens(a, raw, n, lens, dists, 512);
-    if (nt == (size_t)-1 || nt > 512) return;
+    static uint16_t lens[MAX_TOKS], dists[MAX_TOKS];
+    size_t nt = exr_deflate_debug_tokens(a, raw, n, lens, dists, MAX_TOKS);
+    if (nt == (size_t)-1 || nt > MAX_TOKS) return;
     printf("T ");
     hex(raw, n);
     for (size_t i = 0; i < nt; ++i) printf(" %u:%u", lens[i], dists[i]);
@@ -64,6 +65,30 @@ int main(void) {
         emit_hash(cases[k], lens[k]);
         emit_matches(cases[k], lens[k]);
         emit_tokens(a, cases[k], lens[k]);
+    }
+    /* Larger parses (tokens only): a small alphabet (many 3-byte matches and
+     * long chains), and 6000 bytes where repeats sit both inside and beyond
+     * 4096 bytes (length-3 matches are taken only within 4096). */
+    {
+        static uint8_t big[6000];
+        uint32_t r = 12345;
+        size_t i;
+        for (i = 0; i < 700; ++i) {
+            r = r * 1103515245u + 12345u;
+            big[i] = (uint8_t)('a' + ((r >> 16) % 4));
+        }
+        emit_tokens(a, big, 700);
+        for (i = 0; i < 6000; ++i) {
+            r = r * 1103515245u + 12345u;
+            big[i] = (uint8_t)(r >> 16);
+        }
+        for (i = 0; i < 40; ++i) { /* plant short and long repeats */
+            size_t src = (i * 131) % 1500, dst = 4200 + i * 40;
+            size_t len = 3 + (i % 5) * (i % 3);
+            memcpy(big + dst, big + src, len);
+            memcpy(big + 1600 + i * 30, big + src, 3);
+        }
+        emit_tokens(a, big, 6000);
     }
     return 0;
 }

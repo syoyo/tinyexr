@@ -89,6 +89,12 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
             if ((yy % ys) != 0) continue;
             w = exr_num_samples(xmin, xmax, xs);
             if (w < 0) w = 0;
+            /* the whole row's output must fit (checked once, not per pixel) */
+            if ((size_t)(out_end - out) / (channels[c].pixel_type == EXR_PIXEL_HALF ? 2 : 4) <
+                (size_t)w) {
+                rc = EXR_ERROR_CORRUPT;
+                goto done;
+            }
             switch (channels[c].pixel_type) {
             case EXR_PIXEL_UINT: {
                 const uint8_t *p0 = in, *p1 = in + w, *p2 = in + 2 * w,
@@ -97,7 +103,6 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
                 for (x = 0; x < w; ++x) {
                     pixel += ((uint32_t)p0[x] << 24) | ((uint32_t)p1[x] << 16) |
                              ((uint32_t)p2[x] << 8) | (uint32_t)p3[x];
-                    if (out_end - out < 4) { rc = EXR_ERROR_CORRUPT; goto done; }
                     memcpy(out, &pixel, 4);
                     out += 4;
                 }
@@ -110,7 +115,6 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
                     uint16_t h;
                     pixel += ((uint32_t)p0[x] << 8) | (uint32_t)p1[x];
                     h = (uint16_t)pixel;
-                    if (out_end - out < 2) { rc = EXR_ERROR_CORRUPT; goto done; }
                     memcpy(out, &h, 2);
                     out += 2;
                 }
@@ -122,7 +126,6 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
                 for (x = 0; x < w; ++x) {
                     pixel += ((uint32_t)p0[x] << 24) | ((uint32_t)p1[x] << 16) |
                              ((uint32_t)p2[x] << 8);
-                    if (out_end - out < 4) { rc = EXR_ERROR_CORRUPT; goto done; }
                     memcpy(out, &pixel, 4);
                     out += 4;
                 }

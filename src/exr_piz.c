@@ -18,7 +18,7 @@
 #define PIZ_USHORT_RANGE 65536
 #define PIZ_HUF_ENCSIZE (PIZ_USHORT_RANGE + 1) /* 65537 */
 
-#define HUF_DECBITS 12
+#define HUF_DECBITS 14
 #define HUF_DECSIZE (1 << HUF_DECBITS)
 #define HUF_DECMASK (HUF_DECSIZE - 1)
 #if defined(__GNUC__) && !defined(__clang__)
@@ -474,116 +474,88 @@ static uint64_t piz_read64be(const uint8_t *__counted_by(8) p) {
            ((uint64_t)p[6] << 8) | (uint64_t)p[7];
 }
 
-/* Refill the OpenEXR-style two-window reader. `bits_left` counts source bits
- * not yet copied into the refill window; the final partial byte is zero-padded
- * and never read past `end`. */
-static PIZ_OPT_O3 inline void piz_fast_refill(
-    uint64_t *buffer, int num_bits, uint64_t *buffer_back, int *back_bits,
-    const uint8_t *__counted_by(size) src, size_t size, size_t *pos,
-    int *bits_left) {
-    int need = num_bits;
-    int consume = num_bits;
-    *buffer |= *buffer_back >> (64 - num_bits);
-    if (*back_bits < num_bits) {
-        need = num_bits - *back_bits;
-        consume = need;
-        int read_bits = *bits_left;
-        uint64_t next = 0;
-        if (read_bits >= 64) {
-            next = piz_read64be(src + *pos);
-            *pos += 8;
-            *bits_left -= 64;
-        } else {
-            int bytes = (read_bits + 7) / 8;
-            int i;
-            for (i = 0; i < bytes && *pos < size; ++i)
-                next |= (uint64_t)src[(*pos)++] << (56 - i * 8);
-            *bits_left = 0;
-        }
-        *buffer_back = next;
-        *back_bits = 64;
-        *buffer |= *buffer_back >> (64 - need);
-    }
-    if (*back_bits <= consume) {
-        *buffer_back = 0;
-    } else {
-        *buffer_back <<= consume;
-    }
-    *back_bits -= consume;
-}
-
+/* Decode the Huffman stream with the 14-bit table. `buf` holds the next bits
+ * left-aligned, `cnt` of them valid; while 8 source bytes remain a refill is
+ * one load (libdeflate's branchless refill: bits past `cnt` are real source
+ * bits that a later refill ORs in again), then byte by byte with zeros past
+ * the end. Only a stream that ends exactly at nbits counts: on 0 the caller's
+ * general decoder decides, so any doubt (a long code past the buffer, an
+ * overrun) just returns 0. */
 static PIZ_OPT_O3 int piz_fast_huf_decode(
     const uint8_t *__counted_by(src_len) src, size_t src_len, int nbits,
     const uint32_t *__counted_by(HUF_DECSIZE) fast,
     const uint32_t *__counted_by(symbol_count) ids, size_t symbol_count,
     const uint64_t *__counted_by(59) ljbase, const uint64_t *__counted_by(59) ljoffset,
-    uint64_t table_min, int max_len, uint32_t rlc,
+    const int64_t *__counted_by(PIZ_HUF_ENCSIZE) hcode,
+    int max_len, uint32_t rlc,
     uint16_t *__counted_by(dst_len) dst, size_t dst_len) {
-    size_t pos = 16;
-    uint64_t buffer, buffer_back;
-    int buffer_bits = 64, back_bits = 64;
-    int bits_left = nbits - 128;
-    int consumed = 0;
-    size_t out = 0;
+    uint64_t buf = 0;
+    unsigned cnt = 0;
+    size_t pos = 0, out = 0;
 
-    if (nbits < 128 || src_len < 16) return 0;
-    buffer = piz_read64be(src);
-    buffer_back = piz_read64be(src + 8);
+#define PIZ_REFILL()                                                          \
+    do {                                                                      \
+        if (src_len >= 8 && pos <= src_len - 8) {                             \
+            buf |= piz_read64be(src + pos) >> cnt;                            \
+            pos += (63 - cnt) >> 3;                                           \
+            cnt |= 56;                                                        \
+        } else {                                                              \
+            while (cnt <= 56) {                                               \
+                buf |= (uint64_t)(pos < src_len ? src[pos] : 0) << (56 - cnt); \
+                pos++;                                                        \
+                cnt += 8;                                                     \
+            }                                                                 \
+        }                                                                     \
+    } while (0)
+
     while (out < dst_len) {
-        uint32_t packed;
-        uint32_t symbol;
-        int code_len;
-        packed = buffer >= table_min ? fast[buffer >> (64 - HUF_DECBITS)] : 0;
-        if (packed != 0) {
-            code_len = (int)(packed & 63u);
-            symbol = packed >> 6;
-        } else {
-            uint64_t id;
-            if (buffer_bits < 64) {
-                piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                                &back_bits, src, src_len, &pos, &bits_left);
-                buffer_bits = 64;
+        int k;
+        PIZ_REFILL();
+        /* >= 56 bits: two symbols of the table (14 bits) with run counts */
+        for (k = 0; k < 2 && out < dst_len; ++k) {
+            uint32_t packed = fast[buf >> (64 - HUF_DECBITS)];
+            uint32_t symbol;
+            unsigned len;
+            if (packed != 0) {
+                len = packed & 63u;
+                symbol = packed >> 6;
+            } else {
+                uint64_t id;
+                int l = HUF_DECBITS + 1;
+                if (k) break; /* a long code wants a full buffer */
+                while (l <= max_len && buf < ljbase[l]) ++l;
+                if (l > max_len || (unsigned)l > cnt) return 0;
+                id = ljoffset[l] + (buf >> (64 - l));
+                if (id >= symbol_count) return 0;
+                symbol = ids[id];
+                /* a damaged table need not be a prefix code: the bits must
+                 * be exactly this symbol's code */
+                if (symbol >= PIZ_HUF_ENCSIZE ||
+                    hcode[symbol] != (int64_t)(((buf >> (64 - l)) << 6) | (uint64_t)l))
+                    return 0;
+                len = (unsigned)l;
             }
-            code_len = HUF_DECBITS + 1;
-            while (code_len <= max_len && buffer < ljbase[code_len])
-                ++code_len;
-            if (code_len > max_len) return 0;
-            id = ljoffset[code_len] + (buffer >> (64 - code_len));
-            if (id >= symbol_count) return 0;
-            symbol = ids[id];
-        }
-        if (code_len <= 0 || code_len > buffer_bits || code_len > nbits - consumed) return 0;
-        consumed += code_len;
-        buffer <<= code_len;
-        buffer_bits -= code_len;
-        if (symbol == (uint32_t)rlc) {
-            uint32_t count;
-            if (buffer_bits < 8) {
-                piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                                &back_bits, src, src_len, &pos, &bits_left);
-                buffer_bits = 64;
+            buf <<= len;
+            cnt -= len;
+            if (symbol == rlc) {
+                uint32_t count;
+                if (cnt < 8) PIZ_REFILL();
+                count = (uint32_t)(buf >> 56);
+                buf <<= 8;
+                cnt -= 8;
+                if (count == 0 || out == 0 || count > dst_len - out) return 0;
+                while (count-- != 0) {
+                    dst[out] = dst[out - 1];
+                    ++out;
+                }
+            } else {
+                if (symbol > UINT16_MAX) return 0;
+                dst[out++] = (uint16_t)symbol;
             }
-            if (8 > nbits - consumed) return 0;
-            consumed += 8;
-            count = (uint32_t)(buffer >> 56);
-            if (count == 0 || out == 0 || count > dst_len - out) return 0;
-            while (count-- != 0) {
-                dst[out] = dst[out - 1];
-                ++out;
-            }
-            buffer <<= 8;
-            buffer_bits -= 8;
-        } else {
-            if (symbol > UINT16_MAX || out >= dst_len) return 0;
-            dst[out++] = (uint16_t)symbol;
-        }
-        if (buffer_bits < HUF_DECBITS) {
-            piz_fast_refill(&buffer, 64 - buffer_bits, &buffer_back,
-                            &back_bits, src, src_len, &pos, &bits_left);
-            buffer_bits = 64;
         }
     }
-    return consumed == nbits;
+#undef PIZ_REFILL
+    return nbits >= 0 && (uint64_t)pos * 8 - cnt == (uint64_t)nbits;
 }
 
 static int piz_build_fast_table(
@@ -621,7 +593,6 @@ static PIZ_OPT_O3 int huf_uncompress(
     uint64_t ljbase[59], ljoffset[59];
     uint32_t code_count[59], code_write[59], code_pos[59];
     int max_len = 0;
-    uint64_t table_min = UINT64_MAX;
 
     if (out_len == 0) return in_len == 0;
     if (in_len < 20) return 0;
@@ -683,6 +654,19 @@ static PIZ_OPT_O3 int huf_uncompress(
         if (len > max_len) max_len = len;
         if (code < ljbase[len]) ljbase[len] = code;
     }
+    /* Kraft: the lengths of an intact table fit the code space, so every
+     * canonical code is distinct. A damaged one may give two long symbols the
+     * same code; then only the general decoder, which takes the first match
+     * as OpenEXR does, may run. */
+    int prefix_ok = 1;
+    {
+        uint64_t used = 0; /* of 2^58 */
+        for (int l = 1; l <= 58 && prefix_ok; ++l) {
+            uint64_t room = (((uint64_t)1 << 58) - used) >> (58 - l);
+            if ((uint64_t)code_count[l] > room) prefix_ok = 0;
+            else used += (uint64_t)code_count[l] << (58 - l);
+        }
+    }
     code_write[58] = 0;
     for (int l = 57; l >= 0; --l)
         code_write[l] = code_write[l + 1] + code_count[l + 1];
@@ -701,20 +685,14 @@ static PIZ_OPT_O3 int huf_uncompress(
             ljoffset[l] = 0;
         }
     }
-    for (int l = HUF_DECBITS; l > 0; --l) {
-        if (ljbase[l] != UINT64_MAX) {
-            table_min = ljbase[l];
-            break;
-        }
-    }
     const uint8_t *payload = in + 20 + table_bytes;
     coded_bytes = (size_t)nBits / 8 + (nBits % 8 != 0);
     if (coded_bytes > in_len - 20 - table_bytes) return 0;
-    if (nBits >= 128 &&
+    if (nBits >= 128 && prefix_ok &&
         piz_build_fast_table(w->hcode, w->symbols, symbol_count, w->fast) &&
         piz_fast_huf_decode(payload, coded_bytes, nBits,
                             w->fast, w->ids, symbol_count, ljbase, ljoffset,
-                            table_min, max_len, (uint32_t) iM, out, out_len)) {
+                            w->hcode, max_len, (uint32_t) iM, out, out_len)) {
         return 1;
     }
 
@@ -1103,17 +1081,30 @@ static void piz_outbits(pizbw *w, uint8_t *__counted_by(size) data, size_t size,
     }
 }
 
-/* index min-heap keyed on frq[idx] */
+/* index min-heap keyed on frq[idx]. The sift-down makes the same choices as
+ * "take the left child if smaller, then the right if smaller still", with
+ * selects instead of branches (the order is data-dependent). */
 static void heap_sift_down(int *__counted_by(PIZ_HUF_ENCSIZE) heap, int n, int i,
                            const int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq) {
+    const int v = heap[i];
+    const int64_t fv = frq[v];
     for (;;) {
-        int l = 2 * i + 1, r = 2 * i + 2, s = i, t;
-        if (l < n && frq[heap[l]] < frq[heap[s]]) s = l;
-        if (r < n && frq[heap[r]] < frq[heap[s]]) s = r;
-        if (s == i) break;
-        t = heap[i]; heap[i] = heap[s]; heap[s] = t;
+        int l = 2 * i + 1, s;
+        int64_t fs;
+        if (l >= n) break;
+        s = l;
+        fs = frq[heap[l]];
+        if (l + 1 < n) {
+            const int64_t fr = frq[heap[l + 1]];
+            const int right = fr < fs;
+            s = right ? l + 1 : l;
+            fs = right ? fr : fs;
+        }
+        if (!(fs < fv)) break;
+        heap[i] = heap[s];
         i = s;
     }
+    heap[i] = v;
 }
 static void heap_sift_up(int *__counted_by(PIZ_HUF_ENCSIZE) heap, int i,
                          const int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq) {
@@ -1125,24 +1116,38 @@ static void heap_sift_up(int *__counted_by(PIZ_HUF_ENCSIZE) heap, int i,
     }
 }
 
+/* OpenEXR's hufBuildEncTable: merge the two least frequent groups until one
+ * is left; a symbol's code length is the number of merges its group took part
+ * in. Leaves are numbered 0..nf-1 in symbol order and merge t is node nf + t;
+ * each merge is recorded as a parent link and the lengths are read off as
+ * depths at the end: the same lengths as counting per merge, without walking
+ * the groups. */
 static int huf_build_enc_table(const exr_allocator *a,
     int64_t *__counted_by(PIZ_HUF_ENCSIZE) frq, int *pim, int *piM) {
-    int *_Owned _Nullable hlink = piz_alloc_int(a, PIZ_HUF_ENCSIZE, 0);
+    int *_Owned _Nullable node = piz_alloc_int(a, PIZ_HUF_ENCSIZE, 0);
     int *_Owned _Nullable heap = piz_alloc_int(a, PIZ_HUF_ENCSIZE, 0);
     int64_t *_Owned _Nullable scode = piz_alloc_i64(a, PIZ_HUF_ENCSIZE, 1);
-    int im = 0, iM = 0, nf = 0, i, k;
+    int *_Owned _Nullable tree = NULL; /* parent[2 nf], then depth[2 nf] */
+    int im = 0, iM = 0, nf = 0, nleaf, i, k, merges = 0;
     int ret = 0;
-    if (!hlink || !heap || !scode) goto done;
+    if (!node || !heap || !scode) goto done;
 
     while (im < PIZ_HUF_ENCSIZE && !frq[im]) im++;
     if (im >= PIZ_HUF_ENCSIZE) goto done;
     for (i = im; i < PIZ_HUF_ENCSIZE; ++i) {
-        hlink[i] = i;
-        if (frq[i]) { heap[nf++] = i; iM = i; }
+        if (frq[i]) {
+            node[i] = nf;
+            heap[nf++] = i;
+            iM = i;
+        }
     }
     iM++;
     frq[iM] = 1;
+    node[iM] = nf;
     heap[nf++] = iM;
+    nleaf = nf;
+    tree = piz_alloc_int(a, 4 * (size_t)nleaf, 0);
+    if (!tree) goto done;
 
     for (k = nf / 2 - 1; k >= 0; --k) heap_sift_down(heap, nf, k, frq);
 
@@ -1159,15 +1164,25 @@ static int huf_build_enc_table(const exr_allocator *a,
         heap_sift_up(heap, nf, frq);
         nf++;
 
-        for (j = m;; j = hlink[j]) {
-            scode[j]++;
-            if (scode[j] > 58) goto done;
-            if (hlink[j] == j) { hlink[j] = mm; break; }
-        }
-        for (j = mm;; j = hlink[j]) {
-            scode[j]++;
-            if (scode[j] > 58) goto done;
-            if (hlink[j] == j) break;
+        j = nleaf + merges++;
+        tree[node[m]] = j;
+        tree[node[mm]] = j;
+        node[m] = j; /* the merged group goes on as m */
+    }
+
+    /* Depths: the last merge is the root and every node's parent is a later
+     * merge, so one backward pass sets them all. Lengths only grow with
+     * merges, so a depth over 58 is where OpenEXR gives up. */
+    {
+        int *depth = tree + 2 * (size_t)nleaf;
+        int t, leaf = 0;
+        depth[nleaf + merges - 1] = 0;
+        for (t = nleaf + merges - 2; t >= 0; --t) depth[t] = depth[tree[t]] + 1;
+        for (i = im; i <= iM; ++i) {
+            if (!frq[i]) continue;
+            k = depth[leaf++];
+            if (k > 58) goto done;
+            scode[i] = k;
         }
     }
 
@@ -1177,9 +1192,10 @@ static int huf_build_enc_table(const exr_allocator *a,
     *piM = iM;
     ret = 1;
 done:
-    exr_safec_free(a, hlink);
+    exr_safec_free(a, node);
     exr_safec_free(a, heap);
     exr_safec_free(a, scode);
+    exr_safec_free(a, tree);
     return ret;
 }
 

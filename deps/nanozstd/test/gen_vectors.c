@@ -97,6 +97,12 @@ int main(int argc, char **argv) {
           snprintf(name, sizeof name, "nano-n%zu-k%d", n, kind);
           emit(name, mine, ms, data, n, out, &first);
         }
+        /* the chain-and-lazy tier */
+        ms = nanozstd_compress(mine, nanozstd_compress_bound(n), data, n, 6);
+        if (!nanozstd_is_error(ms)) {
+          snprintf(name, sizeof name, "nano6-n%zu-k%d", n, kind);
+          emit(name, mine, ms, data, n, out, &first);
+        }
       }
     }
   }
@@ -107,6 +113,8 @@ int main(int argc, char **argv) {
     gen(data, n, 3);
     ms = nanozstd_compress(mine, nanozstd_compress_bound(n), data, n, 1);
     if (!nanozstd_is_error(ms)) emit("nano-multiblock-n40000", mine, ms, data, n, out, &first);
+    ms = nanozstd_compress(mine, nanozstd_compress_bound(n), data, n, 6);
+    if (!nanozstd_is_error(ms)) emit("nano6-multiblock-n40000", mine, ms, data, n, out, &first);
   }
   /* Skewed bytes over the whole range: Huffman literals whose weights are
    * FSE coded. */
@@ -131,6 +139,14 @@ int main(int argc, char **argv) {
       emit("libzstd-checksum-n1000", frame, fs, data, n, out, &first);
     }
     ZSTD_freeCCtx(cctx);
+  }
+  /* Zero sequences in the two-byte count form (0x80 0x00), which libzstd
+   * accepts: raw literals "abc" only. */
+  {
+    static const uint8_t zf[] = {0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x35, 0x00,
+                                 0x00, 0x18, 'a',  'b',  'c',  0x80, 0x00};
+    emit("hand-zero-sequences-long-count", zf, sizeof(zf), (const uint8_t *)"abc", 3, out,
+         &first);
   }
   fprintf(out, "\n]\n\nend NanoZstd\n");
   fclose(out);

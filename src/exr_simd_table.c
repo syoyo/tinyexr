@@ -17,5 +17,6 @@ exr_simd_vtbl exr_simd = {
     exr_interleave_scalar, exr_predictor_decode_scalar,
     exr_predictor_encode_scalar, exr_u8_to_f32_scalar,
     exr_u16_to_f32_scalar, exr_f32_to_u8_scalar,
-    exr_f32_to_u16_scalar, exr_axpy_scalar, exr_mat3_scalar
+    exr_f32_to_u16_scalar, exr_axpy_scalar, exr_mat3_scalar,
+    exr_adler32_scalar, exr_zx_join16_scalar, exr_zx_join32_scalar
 };
