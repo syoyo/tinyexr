@@ -55,6 +55,8 @@ typedef struct exr_jph_context_state {
     exr_jph_tag_tree inc_tree;
     exr_jph_tag_tree mmsb_tree;
     JphPlanes enc_planes;
+    JphBuffer_i32 enc_temp;   /* forward wavelet temporary plane */
+    JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
 } JphContextState;
 
 /* Convert the legacy codec context's borrowed fields at the boundary. */
@@ -555,6 +557,11 @@ __unsafe static exr_context *jph_cache_home(exr_context *ctx, const exr_allocato
     return ctx;
 }
 
+/* The process cache for a save without a context, if the allocator allows. */
+__unsafe static exr_context *_Nullable jph_save_cache(const exr_allocator *a) {
+    return jph_is_default_allocator(a) ? exr_jph_shared_cache() : NULL;
+}
+
 __unsafe static int32_t jph_cache_limit(const exr_context *ctx) {
     if (ctx != exr_jph_shared_cache()) return EXR_JPH_STATE_SLOTS;
     int n = exr_get_num_threads();
@@ -604,6 +611,8 @@ static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties 
     jph_decode_workspace_free(a, &state->decode_ws);
     jph_planes_free(a, &state->planes);
     jph_planes_free(a, &state->enc_planes);
+    jph_buffer_free_i32(a, &state->enc_temp);
+    jph_buffer_free_u8(a, &state->enc_out);
     jph_buffer_free_precinct(a, &state->precincts);
     jph_codeblock_list_free(a, &state->codeblocks);
     exr_jph_tag_tree_free(a, &state->inc_tree);
@@ -682,8 +691,11 @@ static exr_result jph_prepare_encode_planes(const exr_codec_ctx *ctx,
         int w = exr_num_samples(ctx->x, x_end, xs);
         int h = exr_num_samples(ctx->y, y_end, ys);
         JphSize size = {(uint32_t)(w > 0 ? w : 1), (uint32_t)(h > 0 ? h : 1)};
-        rc = jph_plane_prepare(a, &list[c], size,
-                               channel->pixel_type == EXR_PIXEL_HALF);
+        /* jph_pixels_to_planes writes every sample of a w x h plane; a
+         * clamped empty one keeps its zero. */
+        rc = jph_plane_prepare_ex(a, &list[c], size,
+                                  channel->pixel_type == EXR_PIXEL_HALF,
+                                  w <= 0 || h <= 0);
         if (rc != EXR_SUCCESS) return rc;
     }
     return EXR_SUCCESS;
@@ -1484,6 +1496,33 @@ static void jph_init_uvlc_enc_tables(JphEncodeTables *tables) {
     for (int i = 33; i < 75; ++i) {
         tables->uvlc[i] = (JphUvlcEnc){0,3,(uint8_t)(28+(i-33)%4),5,(uint8_t)((i-33)/4),4};
     }
+    /* Pair codewords for u_q < 33 (no extension bits), in the order
+     * jph_encode_uvlc_pair concatenates them. */
+    for (int initial = 0; initial < 2; ++initial) {
+        for (int u0 = 0; u0 < (int)JPH_UVLC_PAIR_N; ++u0) {
+            for (int u1 = 0; u1 < (int)JPH_UVLC_PAIR_N; ++u1) {
+                const JphUvlcEnc *a = &tables->uvlc[u0], *b = &tables->uvlc[u1];
+                uint32_t cwd = 0u, len = 0u;
+                if (initial && u0 > 2 && u1 > 2) {
+                    a = &tables->uvlc[u0 - 2];
+                    b = &tables->uvlc[u1 - 2];
+                } else if (initial && u0 > 2 && u1 > 0) {
+                    cwd |= (uint32_t)a->pre << len; len += a->pre_len;
+                    cwd |= (uint32_t)(u1 - 1) << len; len += 1u;
+                    cwd |= (uint32_t)a->suf << len; len += a->suf_len;
+                    tables->uvlc_pair[initial][u0 * (int)JPH_UVLC_PAIR_N + u1] =
+                        (cwd << 5) | len;
+                    continue;
+                }
+                cwd |= (uint32_t)a->pre << len; len += a->pre_len;
+                cwd |= (uint32_t)b->pre << len; len += b->pre_len;
+                cwd |= (uint32_t)a->suf << len; len += a->suf_len;
+                cwd |= (uint32_t)b->suf << len; len += b->suf_len;
+                tables->uvlc_pair[initial][u0 * (int)JPH_UVLC_PAIR_N + u1] =
+                    (cwd << 5) | len;
+            }
+        }
+    }
 }
 
 /* VLC encode tables: 2048 entries (c_q<<8 | rho<<4 | emb) → value (cwd<<8 | cwd_len<<4 | e_k) */
@@ -1856,9 +1895,9 @@ static exr_result jph_collect_packet_blocks(const exr_allocator *a, const JphPla
 
 static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
                                     const uint8_t *__counted_by(n) block, size_t n,
-                                    exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect, JphPlanes *plane_set) {
+                                    exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect, JphPlanes *plane_set,
+                                    JphBuffer_i32 *wavelet_temp, JphBuffer_u8 *codestream) {
     const exr_allocator *a;
-    uint8_t *_Owned _Nullable buf = NULL;
     size_t buf_cap, buf_pos = 0;
     uint32_t c;
     exr_result rc;
@@ -1946,8 +1985,9 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     uint64_t max_magnitude = 0;
     for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
         if (planes[c].d32.data) {
-            rc = jph_forward_53_2d_i32_bounded(a, planes[c].d32.data,
-                                               planes[c].w, planes[c].h, 5);
+            rc = jph_forward_53_2d_i32_bounded_ws(a, planes[c].d32.data,
+                                                  planes[c].w, planes[c].h, 5,
+                                                  wavelet_temp);
             if (rc != EXR_SUCCESS) goto done;
             continue;
         }
@@ -2007,7 +2047,9 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
         rc = EXR_ERROR_CORRUPT;
         goto done;
     }
-    buf = exr_safec_malloc_u8(a, buf_cap);
+    rc = jph_buffer_reserve_u8(a, codestream, buf_cap);
+    if (rc != EXR_SUCCESS) goto done;
+    uint8_t *buf = codestream->data;
     if (!buf) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
 
     {
@@ -2050,7 +2092,6 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     }
 
 done:
-    exr_safec_free(a, buf);
     jph_buffer_free_u16(a, &channel_map);
     jph_buffer_free_u8(a, &kmax_buf);
     jph_gpu_outputs_free(a, &gpu_out_storage);
@@ -2062,16 +2103,24 @@ static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
     exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect) {
     const exr_allocator *a = jph_allocator(ctx);
     exr_context *context = jph_codec_context(ctx);
+    /* Saves without a context use the process cache, as loads do. */
+    if (!context) context = jph_save_cache(a);
     if (context && jph_context_can_cache(context, a)) {
         JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
         if (!state) return EXR_ERROR_OUT_OF_MEMORY;
-        exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect, &state->enc_planes);
+        exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect,
+            &state->enc_planes, &state->enc_temp, &state->enc_out);
         jph_context_restore(context, a, state);
         return rc;
     }
     JphPlanes planes = {0};
-    exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect, &planes);
+    JphBuffer_i32 temp = {0};
+    JphBuffer_u8 codestream = {0};
+    exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect, &planes,
+                                             &temp, &codestream);
     jph_planes_free(a, &planes);
+    jph_buffer_free_i32(a, &temp);
+    jph_buffer_free_u8(a, &codestream);
     return rc;
 }
 

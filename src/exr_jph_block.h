@@ -165,9 +165,16 @@ typedef struct {
     uint8_t pre, pre_len, suf, suf_len, ext, ext_len;
 } JphUvlcEnc;
 
+/* U_q pairs below this have no extension bits: one table entry each. */
+#define JPH_UVLC_PAIR_N 33u
+
 typedef struct {
     JphUvlcEnc uvlc[75];
     uint16_t vlc0[2048], vlc1[2048];
+    /* [initial row][u_q0 * 33 + u_q1]: the pair's U-VLC codeword << 5 |
+     * its length, as jph_encode_uvlc_pair writes it (after OpenJPH's
+     * uvlc_tbl_pair1/2). */
+    uint32_t uvlc_pair[2][JPH_UVLC_PAIR_N * JPH_UVLC_PAIR_N];
 } JphEncodeTables;
 
 __unsafe const JphEncodeTables *_Static jph_encoder_tables(void);

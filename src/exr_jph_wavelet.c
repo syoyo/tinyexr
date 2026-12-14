@@ -279,7 +279,18 @@ __unsafe static exr_result jph_forward_bounded_level(
 
 static exr_result jph_forward_53_2d_i32_core(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
-    size_t height, unsigned levels, int bounded);
+    size_t height, unsigned levels, int bounded, JphBuffer_i32 *temp_buf);
+
+/* The core with a temporary plane that lives only for this call. */
+static exr_result jph_forward_53_2d_i32_local(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels, int bounded) {
+    JphBuffer_i32 temp = {0};
+    exr_result rc = jph_forward_53_2d_i32_core(a, data, width, height, levels,
+                                               bounded, &temp);
+    jph_buffer_free_i32(jph_wavelet_allocator(a), &temp);
+    return rc;
+}
 
 exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
@@ -288,7 +299,7 @@ exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
     /* Checked before data is passed on with its count. */
     if (width && height && jph_wavelet_bad_size(width, height, &count))
         return levels > 32 ? EXR_ERROR_INVALID_ARGUMENT : EXR_ERROR_CORRUPT;
-    return jph_forward_53_2d_i32_core(a, data, width, height, levels, 0);
+    return jph_forward_53_2d_i32_local(a, data, width, height, levels, 0);
 }
 
 exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
@@ -298,12 +309,21 @@ exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
     /* Checked before data is passed on with its count. */
     if (width && height && jph_wavelet_bad_size(width, height, &count))
         return levels > 32 ? EXR_ERROR_INVALID_ARGUMENT : EXR_ERROR_CORRUPT;
-    return jph_forward_53_2d_i32_core(a, data, width, height, levels, 1);
+    return jph_forward_53_2d_i32_local(a, data, width, height, levels, 1);
+}
+
+exr_result jph_forward_53_2d_i32_bounded_ws(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels, JphBuffer_i32 *temp) {
+    size_t count;
+    if (width && height && jph_wavelet_bad_size(width, height, &count))
+        return levels > 32 ? EXR_ERROR_INVALID_ARGUMENT : EXR_ERROR_CORRUPT;
+    return jph_forward_53_2d_i32_core(a, data, width, height, levels, 1, temp);
 }
 
 static exr_result jph_forward_53_2d_i32_core(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
-    size_t height, unsigned levels, int bounded) {
+    size_t height, unsigned levels, int bounded, JphBuffer_i32 *temp_buf) {
     if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
     if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
     if (!data) return EXR_ERROR_INVALID_ARGUMENT;
@@ -311,17 +331,18 @@ static exr_result jph_forward_53_2d_i32_core(const exr_allocator *_Nullable a,
     if (jph_wavelet_bad_size(width, height, &count)) return EXR_ERROR_CORRUPT;
 
     const exr_allocator *alloc = jph_wavelet_allocator(a);
-    JphBuffer_i32 temp_buf = {0}, low_buf = {0}, high_buf = {0};
+    JphBuffer_i32 low_buf = {0}, high_buf = {0};
 #if defined(EXR_X86)
     JphBuffer_i64 even_buf = {0}, odd_buf = {0};
 #endif
-    exr_result rc = jph_buffer_reserve_i32(alloc, &temp_buf, count);
+    /* The caller owns the temporary plane, so it can keep it across calls. */
+    exr_result rc = jph_buffer_reserve_i32(alloc, temp_buf, count);
     if (rc != EXR_SUCCESS) goto done;
     rc = jph_buffer_reserve_i32(alloc, &low_buf, width / 2 + width % 2);
     if (rc != EXR_SUCCESS) goto done;
     rc = jph_buffer_reserve_i32(alloc, &high_buf, width > 1 ? width / 2 : 1);
     if (rc != EXR_SUCCESS) goto done;
-    int32_t *temp = temp_buf.data, *low = low_buf.data, *high = high_buf.data;
+    int32_t *temp = temp_buf->data, *low = low_buf.data, *high = high_buf.data;
     if (!temp || !low || !high) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
 #if defined(EXR_X86)
     int use_simd = jph_wavelet_simd_available();
@@ -381,7 +402,6 @@ done:
 #endif
     jph_buffer_free_i32(alloc, &high_buf);
     jph_buffer_free_i32(alloc, &low_buf);
-    jph_buffer_free_i32(alloc, &temp_buf);
     return rc;
 }
 

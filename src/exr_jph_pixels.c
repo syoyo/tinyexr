@@ -145,8 +145,10 @@ exr_result jph_pixels_to_planes(JphPixelWindow window,
             size_t nx = (size_t)exr_num_samples(window.x, x_end, xs);
             int row = exr_num_samples(window.y, y, ys) - 1;
             size_t bpp = jph_pixel_bytes(ch->pixel_type);
+            /* Whole rows only (an empty row is a clamped, zeroed plane):
+             * the encoder leaves planes uninitialized. */
             if (!bpp || row < 0 || (uint32_t)row >= plane->h ||
-                nx > plane->w || nx > (n - pos) / bpp)
+                (nx && nx != plane->w) || nx > plane->w || nx > (n - pos) / bpp)
                 return EXR_ERROR_CORRUPT;
             size_t bytes = nx * bpp;
             if (bytes) {

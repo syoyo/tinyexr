@@ -2312,7 +2312,10 @@ static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,
 
     /* CLZ via float exponent trick: eq = exponent - 126, zero for val==0 */
     val_m1 = _mm_sub_epi32(val, _mm_set1_epi32(1));
-    fv = _mm_cvtepi32_ps(val_m1);
+    /* Clear each bit that has a set bit 8 above it: the top bit stays and
+     * the conversion cannot round up into the next exponent (values over
+     * 24 bits, kmax above 22). */
+    fv = _mm_cvtepi32_ps(_mm_andnot_si128(_mm_srli_epi32(val_m1, 8), val_m1));
     fv_bits = _mm_castps_si128(fv);
     exp_bits = _mm_srli_epi32(fv_bits, 23);
     eq_simd = _mm_sub_epi32(exp_bits, _mm_set1_epi32(126));
@@ -2454,8 +2457,11 @@ void jph_enc_proc_pixel_8q_avx2(const int32_t *__counted_by(16 + 16 * contiguous
         __m256i nz = _mm256_xor_si256(_mm256_cmpeq_epi32(val, zero),
                                       _mm256_set1_epi32(-1));
         __m256i vm1 = _mm256_sub_epi32(val, one);
-        /* e_q = exponent(float(val-1)) - 126, zeroed where val==0 */
-        __m256i fb = _mm256_castps_si256(_mm256_cvtepi32_ps(vm1));
+        /* e_q = exponent(float(val-1)) - 126, zeroed where val==0. Bits
+         * under a set bit 8 higher are cleared first, so values over 24 bits
+         * (kmax above 22) cannot round up into the next exponent. */
+        __m256i fb = _mm256_castps_si256(_mm256_cvtepi32_ps(
+            _mm256_andnot_si256(_mm256_srli_epi32(vm1, 8), vm1)));
         __m256i e = _mm256_sub_epi32(_mm256_srli_epi32(fb, 23),
                                      _mm256_set1_epi32(126));
         _eq[i] = _mm256_and_si256(e, nz);

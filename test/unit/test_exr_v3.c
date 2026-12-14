@@ -933,6 +933,62 @@ static void jph_encode_wide_coefficients(void) {
           "HTJ2K block encoder rejects a magnitude that overlaps the sign bit");
 }
 
+/* The AVX2 block encoder packs MagSgn and VLC bits raw and stuffs them at
+ * the end; its bytes must match the scalar writer's. Random blocks of every
+ * shape mix sparse, small, large and all-ones magnitudes, which drive the
+ * 0xFF and 0x8F/0x7F stuffing rules and the U-VLC extension codes. */
+static void jph_encode_block_avx2_matches_scalar(void) {
+#if defined(EXR_X86)
+    if (!(exr_cpu_caps() & EXR_SIMD_AVX2)) return;
+    enum { W = 128, H = 32, STRIDE = 131 };
+    static int32_t plane[STRIDE * (H + 3)];
+    static uint8_t out_s[65536 + 3072 + 2], out_v[sizeof(out_s)];
+    uint64_t seed = 0x243F6A8885A308D3ULL;
+    int mismatches = 0, encoded = 0;
+    for (int iter = 0; iter < 600; ++iter) {
+        uint32_t r, kmax, w, h, x0, y0, mode;
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        r = (uint32_t)(seed >> 33);
+        kmax = 2u + r % 29u;                 /* 2..30: the int32 path */
+        w = 1u + (r >> 5) % W;
+        h = 1u + (r >> 12) % H;
+        if (iter % 4 == 0) { w = W; h = H; }
+        x0 = (r >> 17) % 3u;
+        y0 = (r >> 19) % 3u;
+        mode = (r >> 21) % 5u;
+        for (size_t i = 0; i < sizeof(plane) / sizeof(plane[0]); ++i) {
+            int64_t limit = ((int64_t)1 << (kmax - 1u)) - 1;
+            int64_t v;
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            r = (uint32_t)(seed >> 33);
+            switch (mode) {
+            case 0: v = (r % 8u) ? 0 : (int64_t)(r >> 4) % (limit + 1); break;
+            case 1: v = (int64_t)(r >> 4) % (limit < 7 ? limit + 1 : 8); break;
+            case 2: v = (int64_t)(r >> 4) % (limit + 1); break;
+            case 3: v = (r % 3u) ? limit : (int64_t)(r >> 4) % (limit + 1); break;
+            default: v = (r % 2u) ? limit >> ((r >> 8) % kmax) : 0; break;
+            }
+            plane[i] = (int32_t)((r & 1u) ? -v : v);
+        }
+        uint32_t miss_s = 0, miss_v = 0, len_s[2] = {0}, len_v[2] = {0};
+        size_t size_s = 0, size_v = 0;
+        exr_cpu_caps_force(0);
+        exr_result rc_s = jph_encode_block(NULL, plane, sizeof(plane) / sizeof(plane[0]),
+            STRIDE, x0, y0, w, h, kmax, &miss_s, len_s, out_s, sizeof(out_s), &size_s);
+        exr_cpu_caps_force(-1);
+        exr_result rc_v = jph_encode_block(NULL, plane, sizeof(plane) / sizeof(plane[0]),
+            STRIDE, x0, y0, w, h, kmax, &miss_v, len_v, out_v, sizeof(out_v), &size_v);
+        if (rc_s != rc_v || miss_s != miss_v || size_s != size_v ||
+            len_s[0] != len_v[0] || len_s[1] != len_v[1] ||
+            memcmp(out_s, out_v, size_s) != 0)
+            ++mismatches;
+        if (rc_s == EXR_SUCCESS && size_s) ++encoded;
+    }
+    CHECK(mismatches == 0, "HTJ2K AVX2 block encoder bytes match the scalar encoder");
+    CHECK(encoded > 500, "HTJ2K block encoder comparison encoded its blocks");
+#endif
+}
+
 static unsigned rd_u32le(const unsigned char *p) {
     return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) |
            ((unsigned)p[3] << 24);
@@ -6105,6 +6161,7 @@ int main(void) {
     jph_encode_mixed_rgb_roundtrip();
     jph_multi_tile_part_fixture();
     jph_encode_wide_coefficients();
+    jph_encode_block_avx2_matches_scalar();
 
     printf("== JPH SIMD kernels ==\n");
     jph_simd_check();

@@ -155,6 +155,10 @@ typedef struct {
 exr_result jph_planes_reserve(const exr_allocator *a, JphPlanes *planes, size_t count);
 void jph_planes_free(const exr_allocator *a, JphPlanes *_Empties planes);
 exr_result jph_plane_prepare(const exr_allocator *a, JphPlane *plane, JphSize size, int use_i32);
+/* The same, leaving the samples uninitialized when zero is 0: for a plane
+ * whose every sample the caller writes next. */
+exr_result jph_plane_prepare_ex(const exr_allocator *a, JphPlane *plane, JphSize size,
+                                int use_i32, int zero);
 
 exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, JphDecodeWorkspace *ws);
@@ -177,6 +181,10 @@ exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
 exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
     size_t height, unsigned levels);
+/* The same with its temporary plane kept in *temp between calls. */
+exr_result jph_forward_53_2d_i32_bounded_ws(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels, JphBuffer_i32 *temp);
 exr_result jph_forward_53_2d_i64(const exr_allocator *_Nullable a,
     int64_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
     size_t height, unsigned levels);

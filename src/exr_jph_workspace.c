@@ -244,6 +244,11 @@ exr_result jph_planes_reserve(const exr_allocator *a, JphPlanes *planes, size_t 
 }
 
 exr_result jph_plane_prepare(const exr_allocator *a, JphPlane *plane, JphSize size, int use_i32) {
+    return jph_plane_prepare_ex(a, plane, size, use_i32, 1);
+}
+
+exr_result jph_plane_prepare_ex(const exr_allocator *a, JphPlane *plane, JphSize size,
+                                int use_i32, int zero) {
     size_t count;
     if (jph_buffer_size(size.w, size.h, &count)) return EXR_ERROR_CORRUPT;
     if (count == 0) count = 1;
@@ -255,14 +260,14 @@ exr_result jph_plane_prepare(const exr_allocator *a, JphPlane *plane, JphSize si
         jph_buffer_free_i64(a, &plane->d64);
         int32_t *data = plane->d32.data;
         if (!data) return EXR_ERROR_OUT_OF_MEMORY;
-        memset(data, 0, count * sizeof(*data));
+        if (zero) memset(data, 0, count * sizeof(*data));
     } else {
         exr_result rc = jph_buffer_reserve_i64(a, &plane->d64, count);
         if (rc != EXR_SUCCESS) return rc;
         jph_buffer_free_i32(a, &plane->d32);
         int64_t *data = plane->d64.data;
         if (!data) return EXR_ERROR_OUT_OF_MEMORY;
-        memset(data, 0, count * sizeof(*data));
+        if (zero) memset(data, 0, count * sizeof(*data));
     }
     plane->w = size.w;
     plane->h = size.h;

@@ -179,8 +179,10 @@ static inline void jph_encode_block_prepare_sample_fast(
     }
 }
 
-static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, const JphEncodeTables *tables, int u_q0,
-                                       int u_q1, int initial_line) {
+/* A U-VLC pair's codeword (at most 24 bits) and its length. */
+static inline exr_result jph_uvlc_pair_bits(const JphEncodeTables *tables, int u_q0,
+                                            int u_q1, int initial_line,
+                                            uint32_t *out_cwd, int *out_len) {
     uint32_t cwd = 0u;
     int cwd_len = 0;
     const JphUvlcEnc *_Nullable a, *_Nullable b;
@@ -197,7 +199,7 @@ static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, const JphEncodeTab
             cwd |= (uint32_t)b->suf << cwd_len; cwd_len += b->suf_len;
             cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
             cwd |= (uint32_t)b->ext << cwd_len; cwd_len += b->ext_len;
-            return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
+            *out_cwd = cwd; *out_len = cwd_len; return EXR_SUCCESS;
         }
         if (u_q0 > 2) {
             a = &tables->uvlc[u_q0];
@@ -205,7 +207,7 @@ static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, const JphEncodeTab
             cwd |= (uint32_t)(u_q1 - 1) << cwd_len; cwd_len++;
             cwd |= (uint32_t)a->suf << cwd_len; cwd_len += a->suf_len;
             cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
-            return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
+            *out_cwd = cwd; *out_len = cwd_len; return EXR_SUCCESS;
         }
     }
     a = &tables->uvlc[u_q0];
@@ -216,6 +218,14 @@ static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, const JphEncodeTab
     cwd |= (uint32_t)b->suf << cwd_len; cwd_len += b->suf_len;
     cwd |= (uint32_t)a->ext << cwd_len; cwd_len += a->ext_len;
     cwd |= (uint32_t)b->ext << cwd_len; cwd_len += b->ext_len;
+    *out_cwd = cwd; *out_len = cwd_len; return EXR_SUCCESS;
+}
+static inline exr_result jph_encode_uvlc_pair(JphVlcEnc *vlc, const JphEncodeTables *tables, int u_q0,
+                                       int u_q1, int initial_line) {
+    uint32_t cwd;
+    int cwd_len;
+    exr_result rc = jph_uvlc_pair_bits(tables, u_q0, u_q1, initial_line, &cwd, &cwd_len);
+    if (rc != EXR_SUCCESS) return rc;
     return jph_vlc_enc_encode(vlc, (int)cwd, cwd_len);
 }
 
@@ -269,52 +279,209 @@ static inline exr_result jph_encode_mag_bits_quad(JphMsEnc *ms,
 }
 
 #if defined(EXR_X86)
-/* Emit one quad's MagSgn bits from the Stage-C precomputed m_n / masked cwd_s
- * (sample-major [k*8+q]); the pair assembly + bit-append match the scalar
- * jph_encode_mag_bits_pair exactly but skip the now-vectorized m_n + masking. */
-static inline exr_result jph_emit_mag_quad_pre(JphMsEnc *ms, const int32_t *__counted_by(32) m_n,
-    const int32_t *__counted_by(32) cwd_s, int q) {
-    /* The MagSgn writer is a continuous bitstream, so emitting the quad's four
-     * samples [s0|s1|s2|s3] as one codeword produces the exact same bytes as the
-     * per-pair emit but with one ms_encode64 call instead of two. cwd_s is
-     * pre-masked to m_n bits, so zero-magnitude samples contribute nothing. */
-    int m0 = m_n[q], m1 = m_n[8 + q], m2 = m_n[16 + q], m3 = m_n[24 + q];
-    int L;
-    if ((unsigned)m0 >= 64u || (unsigned)m1 >= 64u ||
-        (unsigned)m2 >= 64u || (unsigned)m3 >= 64u)
-        return EXR_ERROR_CORRUPT;       /* also catches negative (wraps high) */
-    L = m0 + m1 + m2 + m3;
-    if (L == 0) return EXR_SUCCESS;
-    if (L < 64) {
-        uint64_t cwd = (uint32_t)cwd_s[q];
-        cwd |= (uint64_t)(uint32_t)cwd_s[8 + q] << m0;
-        cwd |= (uint64_t)(uint32_t)cwd_s[16 + q] << (m0 + m1);
-        cwd |= (uint64_t)(uint32_t)cwd_s[24 + q] << (m0 + m1 + m2);
-        return jph_ms_encode64(ms, cwd, L);
+/* The AVX2 encoder packs a code block's MagSgn bits raw (no bit stuffing)
+ * into 64-bit words, then feeds them to the stuffing writer once at the end:
+ * that writer's output depends only on the bit sequence, so the bytes are
+ * the same as stuffing quad by quad, at a fraction of the cost. 4096
+ * samples of at most 63 bits fit in 4032 words. */
+#define JPH_MS_RAW_WORDS 4096u
+typedef struct {
+    uint64_t acc;    /* pending bits, LSB first; bits >= nbits are zero */
+    uint32_t nbits;  /* < 64 */
+    uint32_t nwords;
+} JphMsRaw;
+
+/* Append len (< 64) bits of cwd, which has no bits at or above len. */
+static inline exr_result jph_raw_put(JphMsRaw *r, uint64_t *__counted_by(cap) words,
+    uint32_t cap, uint64_t cwd, uint32_t len) {
+    uint32_t n = r->nbits + len;
+    r->acc |= cwd << r->nbits;
+    if (n >= 64u) {
+        if (r->nwords >= cap) return EXR_ERROR_CORRUPT;
+        words[r->nwords++] = r->acc;
+        r->acc = cwd >> (64u - r->nbits); /* n >= 64 implies nbits > 0 */
+        n -= 64u;
     }
-    /* Rare L>=64: emit per pair (continuous-bitstream equivalent). */
-    {
-        int pr;
-        for (pr = 0; pr < 2; ++pr) {
-            int k0 = pr * 2;
-            int a0 = m_n[k0 * 8 + q], a1 = m_n[(k0 + 1) * 8 + q];
-            uint64_t d0 = (uint32_t)cwd_s[k0 * 8 + q];
-            uint64_t d1 = (uint32_t)cwd_s[(k0 + 1) * 8 + q];
-            exr_result rc;
-            if ((a0 | a1) == 0) continue;
-            if (a0 == 0) rc = jph_ms_encode64(ms, d1, a1);
-            else if (a1 == 0) rc = jph_ms_encode64(ms, d0, a0);
-            else if (a0 + a1 < 64)
-                rc = jph_ms_encode64(ms, d0 | (d1 << (uint32_t)a0), a0 + a1);
-            else {
-                rc = jph_ms_encode64(ms, d0, a0);
-                if (rc != EXR_SUCCESS) return rc;
-                rc = jph_ms_encode64(ms, d1, a1);
-            }
+    r->nbits = n;
+    return EXR_SUCCESS;
+}
+
+static inline exr_result jph_ms_raw_put(JphMsRaw *r,
+    uint64_t *__counted_by(JPH_MS_RAW_WORDS) words, uint64_t cwd, uint32_t len) {
+    return jph_raw_put(r, words, JPH_MS_RAW_WORDS, cwd, len);
+}
+
+/* 64 raw bits from bit position pos (zeros past the end). */
+static inline uint64_t jph_raw_fetch(const JphMsRaw *r,
+    const uint64_t *__counted_by(cap) words, uint32_t cap, uint64_t pos) {
+    uint64_t w = pos >> 6;
+    uint32_t k = (uint32_t)(pos & 63u);
+    uint32_t nw = r->nwords < cap ? r->nwords : cap;
+    uint64_t lo = w < nw ? words[w] : (w == nw ? r->acc : 0u);
+    uint64_t hi = w + 1u < nw ? words[w + 1u] : (w + 1u == nw ? r->acc : 0u);
+    return k ? (lo >> k) | (hi << (64u - k)) : lo;
+}
+
+static inline uint64_t jph_ms_raw_fetch(const JphMsRaw *r,
+    const uint64_t *__counted_by(JPH_MS_RAW_WORDS) words, uint64_t pos) {
+    return jph_raw_fetch(r, words, JPH_MS_RAW_WORDS, pos);
+}
+
+/* Stuff the raw bits into a fresh MagSgn writer: what jph_ms_encode64 would
+ * write for them, eight bytes at a time while no byte is 0xFF. */
+static exr_result jph_ms_raw_flush(JphMsEnc *ms, const JphMsRaw *r,
+    const uint64_t *__counted_by(JPH_MS_RAW_WORDS) words) {
+    uint64_t total = (uint64_t)r->nwords * 64u + r->nbits, pos = 0u;
+    if (ms->nbits != 0 || ms->max_bits != 8) {   /* not fresh: bit at a time */
+        for (uint32_t i = 0; i < r->nwords; ++i) {
+            exr_result rc = jph_ms_encode64(ms, words[i], 64);
             if (rc != EXR_SUCCESS) return rc;
         }
+        return r->nbits ? jph_ms_encode64(ms, r->acc, (int)r->nbits) : EXR_SUCCESS;
+    }
+    while (total - pos >= 64u && ms->cap - ms->pos >= 8u) {
+        uint64_t v = jph_ms_raw_fetch(r, words, pos);
+        if (ms->max_bits == 7) {
+            ms->buf[ms->pos++] = (uint8_t)(v & 0x7Fu);
+            ms->max_bits = 8;
+            pos += 7u;
+            continue;
+        }
+        uint64_t t = ~v;
+        uint64_t hasff = (t - 0x0101010101010101ULL) & ~t & 0x8080808080808080ULL;
+        uint32_t run = 8u;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        memcpy(ms->buf + ms->pos, &v, 8);   /* bytes past run are rewritten */
+#else
+        for (uint32_t i = 0; i < 8u; ++i) ms->buf[ms->pos + i] = (uint8_t)(v >> (i * 8u));
+#endif
+        if (hasff) {
+            run = 1u;   /* the lowest flag is exact: borrows only run upward */
+            while (((v >> ((run - 1u) * 8u)) & 0xFFu) != 0xFFu) ++run;
+            ms->max_bits = 7;
+        }
+        ms->pos += run;
+        pos += (uint64_t)run * 8u;
+    }
+    /* The tail, under 64 bits (or near the end of the buffer). */
+    while (pos < total) {
+        uint64_t left = total - pos;
+        int n = left < 56u ? (int)left : 56;
+        exr_result rc = jph_ms_encode64(ms, jph_ms_raw_fetch(r, words, pos) &
+                                        ((UINT64_C(1) << n) - 1u), n);
+        if (rc != EXR_SUCCESS) return rc;
+        pos += (uint64_t)n;
     }
     return EXR_SUCCESS;
+}
+
+/* VLC bits are packed raw the same way and stuffed once at the end. The
+ * writer's stuffing (after a byte above 0x8F, seven bits of ones go out as
+ * 0x7F) depends only on the bit sequence, so the bytes are unchanged. The
+ * VLC segment holds at most 2880 bytes; 512 words is more raw bits than
+ * that, so running out means the segment would have overflowed anyway. */
+#define JPH_VLC_RAW_WORDS 512u
+
+/* A quad pair's VLC bits: the two tuples, then the U-VLC pair (at most 38
+ * bits), from the pair table when it covers u_q. */
+static inline exr_result jph_vlc_raw_quad_pair(JphMsRaw *r,
+    uint64_t *__counted_by(JPH_VLC_RAW_WORDS) words, const JphEncodeTables *tables,
+    uint16_t tuple0, uint16_t tuple1, int has_second, int u_q0, int u_q1,
+    int initial_line) {
+    uint64_t cwd = tuple0 >> 8u;
+    uint32_t len = (tuple0 >> 4u) & 7u;
+    if (has_second) {
+        cwd |= (uint64_t)(tuple1 >> 8u) << len;
+        len += (tuple1 >> 4u) & 7u;
+    }
+    if ((unsigned)u_q0 < JPH_UVLC_PAIR_N && (unsigned)u_q1 < JPH_UVLC_PAIR_N) {
+        uint32_t e = tables->uvlc_pair[initial_line ? 1 : 0]
+                         [(uint32_t)u_q0 * JPH_UVLC_PAIR_N + (uint32_t)u_q1];
+        cwd |= (uint64_t)(e >> 5u) << len;
+        len += e & 31u;
+    } else {
+        uint32_t ucwd;
+        int ulen;
+        exr_result rc = jph_uvlc_pair_bits(tables, u_q0, u_q1, initial_line,
+                                           &ucwd, &ulen);
+        if (rc != EXR_SUCCESS) return rc;
+        cwd |= (uint64_t)ucwd << len;
+        len += (uint32_t)ulen;
+    }
+    return jph_raw_put(r, words, JPH_VLC_RAW_WORDS, cwd, len);
+}
+
+/* Write the raw VLC bits through the stuffing rule of jph_vlc_enc_encode,
+ * leaving the last bits (under 8) pending in the writer as it would. The
+ * writer must hold no pending bits. Eight bytes go out at once when no byte
+ * above 0x8F is followed by one whose low seven bits are all ones. */
+static exr_result jph_vlc_raw_flush(JphVlcEnc *v, const JphMsRaw *r,
+    const uint64_t *__counted_by(JPH_VLC_RAW_WORDS) words) {
+    const uint64_t lo7 = 0x7F7F7F7F7F7F7F7FULL, ones = 0x0101010101010101ULL;
+    const uint64_t high = 0x8080808080808080ULL;
+    uint64_t total = (uint64_t)r->nwords * 64u + r->nbits, pos = 0u;
+    int last = v->last_greater_than_8F;
+    if (v->used_bits != 0) return EXR_ERROR_INVALID_ARGUMENT;
+    while (total - pos >= 8u) {
+        uint64_t bits = jph_raw_fetch(r, words, JPH_VLC_RAW_WORDS, pos);
+        if (total - pos >= 64u && v->cap - v->pos >= 8u) {
+            /* 0x10 in a byte when it is above 0x8F; 0x80 when its low seven
+             * bits are ones. Neither sum carries into the next byte. */
+            uint64_t gt = (((bits >> 4) & 0x0F0F0F0F0F0F0F0FULL) +
+                           0x0707070707070707ULL) & 0x1010101010101010ULL;
+            uint64_t all7 = ((bits & lo7) + ones) & high;
+            if ((((gt << 11) | (uint64_t)(last != 0) << 7) & all7) == 0u) {
+                uint32_t at = v->cap - v->pos - 8u;
+                for (uint32_t i = 0; i < 8u; ++i)
+                    v->buf[at + 7u - i] = (uint8_t)(bits >> (i * 8u));
+                v->pos += 8u;
+                last = (gt >> 60) & 1u;
+                pos += 64u;
+                continue;
+            }
+        }
+        int take7 = last && (bits & 0x7Fu) == 0x7Fu;
+        uint8_t b = take7 ? (uint8_t)0x7Fu : (uint8_t)bits;
+        if (v->pos >= v->cap) return EXR_ERROR_CORRUPT;
+        v->buf[v->cap - 1u - v->pos] = b;
+        v->pos++;
+        last = b > 0x8Fu;
+        pos += take7 ? 7u : 8u;
+    }
+    v->last_greater_than_8F = last;
+    v->used_bits = (int)(total - pos);
+    v->tmp = jph_raw_fetch(r, words, JPH_VLC_RAW_WORDS, pos) &
+             ((UINT64_C(1) << v->used_bits) - 1u);
+    return EXR_SUCCESS;
+}
+
+/* One quad's MagSgn bits from the precomputed m_n and masked cwd_s
+ * (sample-major [k*8+q]) into the raw packer. */
+static inline exr_result jph_emit_mag_quad_raw(JphMsRaw *r,
+    uint64_t *__counted_by(JPH_MS_RAW_WORDS) words,
+    const int32_t *__counted_by(32) m_n, const int32_t *__counted_by(32) cwd_s, int q) {
+    uint32_t m0 = (uint32_t)m_n[q], m1 = (uint32_t)m_n[8 + q];
+    uint32_t m2 = (uint32_t)m_n[16 + q], m3 = (uint32_t)m_n[24 + q];
+    uint64_t d0 = (uint32_t)cwd_s[q], d1 = (uint32_t)cwd_s[8 + q];
+    uint64_t d2 = (uint32_t)cwd_s[16 + q], d3 = (uint32_t)cwd_s[24 + q];
+    exr_result rc;
+    if (m0 >= 64u || m1 >= 64u || m2 >= 64u || m3 >= 64u)
+        return EXR_ERROR_CORRUPT;       /* also catches negative (wraps high) */
+    if (m0 + m1 + m2 + m3 < 64u)
+        return jph_ms_raw_put(r, words,
+            d0 | (d1 << m0) | (d2 << (m0 + m1)) | (d3 << (m0 + m1 + m2)),
+            m0 + m1 + m2 + m3);
+    /* Wide samples: one pair at a time, one sample when a pair is wide. */
+    if (m0 + m1 < 64u) {
+        rc = jph_ms_raw_put(r, words, d0 | (d1 << m0), m0 + m1);
+    } else {
+        rc = jph_ms_raw_put(r, words, d0, m0);
+        if (rc == EXR_SUCCESS) rc = jph_ms_raw_put(r, words, d1, m1);
+    }
+    if (rc != EXR_SUCCESS) return rc;
+    if (m2 + m3 < 64u) return jph_ms_raw_put(r, words, d2 | (d3 << m2), m2 + m3);
+    rc = jph_ms_raw_put(r, words, d2, m2);
+    return rc == EXR_SUCCESS ? jph_ms_raw_put(r, words, d3, m3) : rc;
 }
 
 /* Build a zero-padded 16x2 int32 tile for the 8-quad AVX2 prepare kernel: tile
@@ -367,6 +534,10 @@ static exr_result jph_encode_block_i32_avx2(
     uint8_t *__counted_by(out_cap) out_buf,
     size_t out_cap, size_t *out_size) {
     uint8_t ms_buf[65536u];
+    uint64_t ms_words[JPH_MS_RAW_WORDS];
+    JphMsRaw ms_raw = {0};
+    uint64_t vlc_words[JPH_VLC_RAW_WORDS];
+    JphMsRaw vlc_raw = {0};
     uint8_t mel_vlc_buf[3072];
     uint8_t *mel_buf = mel_vlc_buf;
     uint8_t *vlc_buf = mel_vlc_buf + 192;
@@ -394,6 +565,11 @@ static exr_result jph_encode_block_i32_avx2(
     JphMelEnc mel = jph_mel_enc_make(mel_buf, mel_cap);
     JphVlcEnc vlc = jph_vlc_enc_make(vlc_buf, vlc_cap);
     JphMsEnc ms = jph_ms_make(ms_buf, ms_cap);
+    /* The writer's pending start bits move to the front of the raw stream. */
+    vlc_raw.acc = vlc.tmp;
+    vlc_raw.nbits = (uint32_t)vlc.used_bits;
+    vlc.tmp = 0;
+    vlc.used_bits = 0;
 
     /* Initial row pair (y=0): tbl0, kappa==1, the min(u_q)>2 MEL, uvlc initial.
      * The context kernel computes c_q/eps/u_q/U_q + line-state for all 8 quads;
@@ -429,7 +605,7 @@ static exr_result jph_encode_block_i32_avx2(
                 rc = jph_mel_enc_encode(&mel, grho[q0] != 0);
                 if (rc != EXR_SUCCESS) return rc;
             }
-            rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q0);
+            rc = jph_emit_mag_quad_raw(&ms_raw, ms_words, m_n, cwd_s, q0);
             if (rc != EXR_SUCCESS) return rc;
 
             if (x + 2u < width) {
@@ -439,20 +615,17 @@ static exr_result jph_encode_block_i32_avx2(
                     rc = jph_mel_enc_encode(&mel, grho[q1] != 0);
                     if (rc != EXR_SUCCESS) return rc;
                 }
-                rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q1);
+                rc = jph_emit_mag_quad_raw(&ms_raw, ms_words, m_n, cwd_s, q1);
                 if (rc != EXR_SUCCESS) return rc;
             }
-
-            rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                       x + 2u < width);
-            if (rc != EXR_SUCCESS) return rc;
 
             if (uq0 > 0 && uq1 > 0) {
                 int min_uq = uq0 < uq1 ? uq0 : uq1;
                 rc = jph_mel_enc_encode(&mel, min_uq > 2);
                 if (rc != EXR_SUCCESS) return rc;
             }
-            rc = jph_encode_uvlc_pair(&vlc, tables, uq0, uq1, 1);
+            rc = jph_vlc_raw_quad_pair(&vlc_raw, vlc_words, tables, tuple0,
+                                       tuple1, x + 2u < width, uq0, uq1, 1);
             if (rc != EXR_SUCCESS) return rc;
         }
     }
@@ -502,7 +675,7 @@ static exr_result jph_encode_block_i32_avx2(
                     rc = jph_mel_enc_encode(&mel, grho[q0] != 0);
                     if (rc != EXR_SUCCESS) return rc;
                 }
-                rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q0);
+                rc = jph_emit_mag_quad_raw(&ms_raw, ms_words, m_n, cwd_s, q0);
                 if (rc != EXR_SUCCESS) return rc;
 
                 if (x + 2u < width) {
@@ -512,15 +685,12 @@ static exr_result jph_encode_block_i32_avx2(
                         rc = jph_mel_enc_encode(&mel, grho[q1] != 0);
                         if (rc != EXR_SUCCESS) return rc;
                     }
-                    rc = jph_emit_mag_quad_pre(&ms, m_n, cwd_s, q1);
+                    rc = jph_emit_mag_quad_raw(&ms_raw, ms_words, m_n, cwd_s, q1);
                     if (rc != EXR_SUCCESS) return rc;
                 }
 
-                rc = jph_encode_tuple_pair(&vlc, tuple0, tuple1,
-                                           x + 2u < width);
-                if (rc != EXR_SUCCESS) return rc;
-
-                rc = jph_encode_uvlc_pair(&vlc, tables, uq0, uq1, 0);
+                rc = jph_vlc_raw_quad_pair(&vlc_raw, vlc_words, tables, tuple0,
+                                           tuple1, x + 2u < width, uq0, uq1, 0);
                 if (rc != EXR_SUCCESS) return rc;
             }
         }
@@ -535,6 +705,10 @@ static exr_result jph_encode_block_i32_avx2(
     }
     if (max_val >= (UINT64_C(1) << kmax)) return EXR_ERROR_CORRUPT;
 
+    rc = jph_ms_raw_flush(&ms, &ms_raw, ms_words);
+    if (rc != EXR_SUCCESS) return rc;
+    rc = jph_vlc_raw_flush(&vlc, &vlc_raw, vlc_words);
+    if (rc != EXR_SUCCESS) return rc;
     rc = jph_ms_terminate(&ms);
     if (rc != EXR_SUCCESS) return rc;
     JphMelFinish mel_finish = jph_mel_finish(&mel, &vlc);

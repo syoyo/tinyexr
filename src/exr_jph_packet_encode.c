@@ -43,14 +43,16 @@ static void jph_free_encoded_band(const exr_allocator *a, JphEncodedBand *_Empti
     band->blocks = NULL;
 }
 
+enum { JPH_PACKET_BLOCK_CAP = 65536u + 3072u + 2u };
+
+/* Encode one code block into the band's scratch buffer, then keep an
+ * exact-size copy: a band's blocks stay alive until its packet is written. */
 static exr_result jph_encode_packet_block(const exr_allocator *a,
     const JphPlane *plane, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
     uint32_t kmax, JphGpuEncOutputs *_Nullable gpu, JphEncodedCb *block,
-    uint32_t *missing) {
-    enum { capacity = 65536u + 3072u + 2u };
+    uint32_t *missing, uint8_t *__counted_by(JPH_PACKET_BLOCK_CAP) buffer) {
+    const size_t capacity = JPH_PACKET_BLOCK_CAP;
     if (block->data) return EXR_ERROR_INVALID_ARGUMENT;
-    uint8_t *_Owned _Nullable buffer = exr_safec_malloc_u8(a, capacity);
-    if (!buffer) return EXR_ERROR_OUT_OF_MEMORY;
 
     size_t size = 0;
     uint32_t lengths[2] = {0};
@@ -63,12 +65,13 @@ static exr_result jph_encode_packet_block(const exr_allocator *a,
             plane->d32.data ? plane->d32.capacity : plane->d64.capacity, plane->w,
             x, y, width, height, kmax, missing, lengths, buffer, capacity, &size);
     }
-    if (rc != EXR_SUCCESS || size == 0) {
-        exr_safec_free(a, buffer);
-        return rc;
-    }
+    if (rc != EXR_SUCCESS || size == 0) return rc;
+    if (size > capacity) return EXR_ERROR_CORRUPT;
+    uint8_t *_Owned _Nullable copy = exr_safec_malloc_u8(a, size);
+    if (!copy) return EXR_ERROR_OUT_OF_MEMORY;
+    memcpy(copy, buffer, size);
     block->size = size;
-    block->data = buffer;
+    block->data = copy;
     block->lengths[0] = lengths[0];
     block->lengths[1] = lengths[1];
     return EXR_SUCCESS;
@@ -95,7 +98,9 @@ static exr_result jph_encode_packet_band(const exr_allocator *a, const JphPlane 
     JphEncodedCb *data = band->blocks;
     if (!inc || !missing || !data) return EXR_ERROR_OUT_OF_MEMORY;
     *has_body = 0;
-    for (size_t y = 0; y < cbh; ++y) {
+    uint8_t *_Owned _Nullable scratch = exr_safec_malloc_u8(a, JPH_PACKET_BLOCK_CAP);
+    if (!scratch) return EXR_ERROR_OUT_OF_MEMORY;
+    for (size_t y = 0; y < cbh && rc == EXR_SUCCESS; ++y) {
         for (size_t x = 0; x < cbw; ++x) {
             uint32_t bx = (uint32_t)x * 128u;
             uint32_t by = (uint32_t)y * 32u;
@@ -104,13 +109,15 @@ static exr_result jph_encode_packet_band(const exr_allocator *a, const JphPlane 
             if (width > 128u) width = 128u;
             if (height > 32u) height = 32u;
             rc = jph_encode_packet_block(a, plane, col + bx, row + by,
-                                         width, height, kmax, gpu, &data[i], &missing[i]);
-            if (rc != EXR_SUCCESS) return rc;
+                                         width, height, kmax, gpu, &data[i], &missing[i],
+                                         scratch);
+            if (rc != EXR_SUCCESS) break;
             inc[i] = data[i].data ? 0u : 1u;
             if (!inc[i]) *has_body = 1;
         }
     }
-    return EXR_SUCCESS;
+    exr_safec_free(a, scratch);
+    return rc;
 }
 
 static exr_result jph_write_packet_band_header(const exr_allocator *a, JphWriter *writer,
