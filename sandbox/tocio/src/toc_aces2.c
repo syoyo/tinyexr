@@ -14,6 +14,7 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
 
 /* ---- constants (ACES2/Common.h) ----------------------------------------- */
 #define A2_PI 3.14159265358979f
@@ -385,7 +386,7 @@ static void init_chroma(toc_aces2 *a, float peak) {
 static int any_below_zero(const float rgb[3]) {
     return rgb[0] < 0.0f || rgb[1] < 0.0f || rgb[2] < 0.0f;
 }
-static void make_reach_m_table(float *reach, const toc_jmh *reachp, float limJ) {
+static void make_reach_m_table(float reach[TOC_ACES2_TSIZE], const toc_jmh *reachp, float limJ) {
     unsigned i;
     for (i = 0; i < A2_NOMINAL; ++i) {
         float hue = (float)i;
@@ -410,7 +411,7 @@ static void make_reach_m_table(float *reach, const toc_jmh *reachp, float limJ) 
     reach[A2_UPPER] = reach[A2_BASE];
     reach[A2_UPPER + 1] = reach[A2_BASE + 1];
 }
-static float reach_m_from_table(float h, const float *rt) {
+static float reach_m_from_table(float h, const float rt[TOC_ACES2_TSIZE]) {
     unsigned base;
     /* NaN / out-of-range hue (e.g. NaN pixels) must not index outside the
      * table: the cast would be undefined and the index unbounded. In-range
@@ -495,7 +496,7 @@ static void build_reach_corners(float JMhc[A2_TOTAL_CORNERS][3],
     JMhc[0][2] -= A2_HUE_LIMIT;
     JMhc[A2_CUSP_CORNERS + 1][2] += A2_HUE_LIMIT;
 }
-static unsigned extract_sorted_hues(float *sorted, const float reach[A2_TOTAL_CORNERS][3],
+static unsigned extract_sorted_hues(float sorted[A2_MAX_SORTED], const float reach[A2_TOTAL_CORNERS][3],
                                     const float disp[A2_TOTAL_CORNERS][3]) {
     unsigned idx = 0, ri = 1, di = 1;
     while (ri < (A2_CUSP_CORNERS + 1) || di < (A2_CUSP_CORNERS + 1)) {
@@ -508,12 +509,13 @@ static unsigned extract_sorted_hues(float *sorted, const float reach[A2_TOTAL_CO
     return idx;
 }
 static void hue_sample_interval(unsigned samples, float lower, float upper,
-                                float *hue_table, unsigned base) {
+                                float hue_table[TOC_ACES2_TSIZE], unsigned base) {
     unsigned i;
     float delta = (upper - lower) / (float)samples;
     for (i = 0; i < samples; ++i) hue_table[base + i] = lower + (float)i * delta;
 }
-static void build_hue_table(float *hue_table, const float *sorted, unsigned uniq) {
+static void build_hue_table(float hue_table[TOC_ACES2_TSIZE],
+                            const float sorted[A2_MAX_SORTED], unsigned uniq) {
     float ideal = (float)A2_NOMINAL / A2_HUE_LIMIT;
     unsigned samples_count[2 * A2_CUSP_CORNERS + 2];
     unsigned last_idx = 0xffffffffu;
@@ -657,7 +659,7 @@ static float remap_M(float M, float gbM, float rbM) {
     nd = moff / scale;
     return thr + reinhard_remap(scale, nd);
 }
-static unsigned lookup_hue_interval(float h, const float *hues, int slo, int shi) {
+static unsigned lookup_hue_interval(float h, const float hues[TOC_ACES2_TSIZE], int slo, int shi) {
     unsigned i;
     /* hues[] spans [A2_LOWER, A2_UPPER]: keep the seed index in range even
      * for NaN or out-of-range hues (the cast would be undefined). Only the
@@ -717,13 +719,12 @@ static void gamut_compress_fwd(const float JMh[3], const toc_aces2 *a,
 static int outside_hull(const float rgb[3], float maxv) {
     return rgb[0] > maxv || rgb[1] > maxv || rgb[2] > maxv;
 }
-static int eval_gamma_fit(const float JMcusp[2], const float *testJ,
-                          const float *Jis, const float *slope, const float *Jic,
+static int eval_gamma_fit(const float JMcusp[2],
+                          const float Jis[5], const float slope[5], const float Jic[5],
                           float hue, float topgamma_inv, float peak, float limJ,
                           float lower_hull_gamma_inv, const toc_jmh *limp) {
     float lim = peak / A2_REF_LUM;
     int t;
-    (void)testJ;
     for (t = 0; t < 5; ++t) {
         float aM = find_boundary(JMcusp, limJ, topgamma_inv, lower_hull_gamma_inv,
                                  Jis[t], slope[t], Jic[t]);
@@ -756,14 +757,14 @@ static void make_upper_hull_gamma(toc_aces2 *a, const toc_jmh *limp, float peak)
         low = A2_GAMMA_MIN;
         high = low + A2_GAMMA_STEP;
         while (!outside && high < A2_GAMMA_MAX) {
-            if (eval_gamma_fit(JMcusp, NULL, tJis, tslope, tJic, hue, 1.0f / high,
+            if (eval_gamma_fit(JMcusp, tJis, tslope, tJic, hue, 1.0f / high,
                                peak, a->limit_J_max, a->lower_hull_gamma_inv, limp))
                 outside = 1;
             else { low = high; high += A2_GAMMA_STEP; }
         }
         while ((high - low) > A2_GAMMA_ACC) {
             tg = (high + low) / 2.0f;
-            if (eval_gamma_fit(JMcusp, NULL, tJis, tslope, tJic, hue, 1.0f / tg,
+            if (eval_gamma_fit(JMcusp, tJis, tslope, tJic, hue, 1.0f / tg,
                                peak, a->limit_J_max, a->lower_hull_gamma_inv, limp))
                 high = tg;
             else low = tg;
@@ -788,17 +789,27 @@ static void determine_search_range(toc_aces2 *a) {
 }
 
 /* ---- public init + apply ------------------------------------------------ */
-toc_aces2 *toc_aces2_init(const toc_allocator *a, float peak, const float lim[8]) {
-    toc_aces2 *t;
+/* A zeroed toc_aces2 from the allocator (default when NULL), or NULL.
+ * toc_malloc returns at least sizeof(toc_aces2) suitably aligned bytes, so the
+ * cast views exactly one blob. */
+__unsafe static toc_aces2 *_Nullable a2_alloc_blob(const toc_allocator *_Nullable a) {
+    toc_aces2 *_Nullable t;
+    if (!a) a = toc_default_allocator();
+    __unsafe { t = (toc_aces2 *)toc_malloc(a, sizeof(toc_aces2)); }
+    if (t) *t = (toc_aces2){0};
+    return t;
+}
+
+toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
+                                    const float lim[8]) {
+    toc_aces2 *_Nullable t;
     toc_jmh reach;
     float RGBc[A2_TOTAL_CORNERS][3], JMhc[A2_TOTAL_CORNERS][3];
     float reachJMh[A2_TOTAL_CORNERS][3];
     float sorted[A2_MAX_SORTED];
     unsigned uniq;
-    if (!a) a = toc_default_allocator();
-    t = (toc_aces2 *)toc_malloc(a, sizeof(*t));
+    t = a2_alloc_blob(a);
     if (!t) return NULL;
-    memset(t, 0, sizeof(*t));
     init_jmh(&t->in, AP0_PRIM);
     init_jmh(&t->out, lim);
     init_jmh(&reach, AP1_PRIM);
@@ -822,8 +833,8 @@ toc_aces2 *toc_aces2_init(const toc_allocator *a, float peak, const float lim[8]
     return t;
 }
 
-void toc_aces2_apply_pixel(const toc_op *op, float *px, int ch) {
-    const toc_aces2 *a = (const toc_aces2 *)op->u.aces.t;
+void toc_aces2_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
+    const toc_aces2 *_Nullable a = toc_sc_aces2(op);
     float RGB[3], Aab[3], JMh[3], tone[3], comp[3], Aabout[3], out[3];
     float reachMaxM, h_rad, cos1, sin1, Mnorm, J_ts;
     (void)ch;

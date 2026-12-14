@@ -12,6 +12,7 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
 
 /* Freestanding-friendly approx_atan2f (the RedMod hue weight doesn't need
  * high precision; the B-spline kernel is approximate anyway). */
@@ -63,14 +64,51 @@ static inline float ff_clampf(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
+/* ---- Legacy entry points (toc_internal.h has no ownership contracts) ----- */
+/* Each wrapper only forwards: the op list / YAML tree own everything returned. */
+__unsafe static toc_op *_Nullable bi_push(toc_op_list *list, toc_op_kind kind) {
+    return toc_op_list_push(list, kind);
+}
+/* Invert ops[i] in place (i < list->count). */
+__unsafe static toc_result bi_invert_op(toc_op_list *list, size_t i) {
+    toc_op *ops = toc_sc_ops(list, list->count);
+    return toc_invert_op(list, &ops[i]);
+}
+__unsafe static const toc_node *_Nullable bi_map_get(const toc_node *_Nullable n,
+                                                     const char *key) {
+    return toc_node_map_get(n, key);
+}
+__unsafe static const char *_Nullable __null_terminated
+bi_scalar(const toc_node *_Nullable n) {
+    return toc_sc_str(toc_node_scalar(n));
+}
+/* Build the ACES 2.0 blob, hand it to the op list's owned[] array and push the
+ * TOC_OP_ACES_OUTPUT op reading it. Returns 0 on OOM (blob freed if unowned). */
+__unsafe static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
+    toc_op *op;
+    toc_aces2 *blob = toc_aces2_init(&list->alloc, peak, lim);
+    if (!blob || !toc_op_list_own(list, (float *)blob)) {
+        if (blob) toc_free(&list->alloc, blob);
+        return 0;
+    }
+    op = toc_op_list_push(list, TOC_OP_ACES_OUTPUT);
+    if (!op) return 0;
+    op->aces.t = blob;
+    op->aces.inverse = 0;
+    return 1;
+}
+
 /* ---- Bump-arena helpers for the node interface --------------------------- */
 static float parse_param(const toc_node *params, int idx, float def) {
     if (params && params->kind == TOC_NODE_SEQ &&
         params->n_items > (size_t)idx) {
-        const char *s = toc_node_scalar(params->items[idx]);
-        const char *p = s;
+        const toc_node *_Nullable item = toc_sc_node_item(params, (size_t)idx);
+        const char *_Nullable s = bi_scalar(item);
         float v;
-        if (s && toc_parse_float(&p, s + toc_strlen(s), &v)) return v;
+        if (s) {
+            size_t n = toc_strlen(s);
+            if (toc_scan_float(toc_sc_span(s, n), n, &v)) return v;
+        }
     }
     return def;
 }
@@ -85,8 +123,8 @@ static const float AP0_TO_AP1[9] = {
     -0.0765537734f, 1.1762296998f, -0.0996759264f,
     0.0083161484f, -0.0060324498f, 0.9977163014f};
 
-static toc_op *push_mat3(toc_op_list *list, const float rm3[9]) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_MATRIX);
+static toc_op *_Nullable push_mat3(toc_op_list *list, const float rm3[9]) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_MATRIX);
     int r, c;
     if (!op) return NULL;
     for (r = 0; r < 4; ++r)
@@ -96,8 +134,8 @@ static toc_op *push_mat3(toc_op_list *list, const float rm3[9]) {
     return op;
 }
 
-static toc_op *push_acescct_log(toc_op_list *list, int log_to_lin) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_LOG_CAMERA);
+static toc_op *_Nullable push_acescct_log(toc_op_list *list, int log_to_lin) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_LOG_CAMERA);
     int i;
     if (!op) return NULL;
     op->u.logcam.base = 2.0f;
@@ -237,7 +275,7 @@ static int cspace_convert(const toc_cspace *s, const toc_cspace *d, float M[9]) 
 #define TOC_WP_DCI 0.314f, 0.351f
 
 /* Named linear color spaces. Aliases share an entry. */
-static const struct { const char *name; toc_cspace cs; } TOC_CSPACES[] = {
+static const struct { const char *_Static name; toc_cspace cs; } TOC_CSPACES[] = {
     {"Linear-sRGB",   {0.640f, 0.330f, 0.300f, 0.600f, 0.150f, 0.060f, TOC_WP_D65, 0}},
     {"Linear-Rec709", {0.640f, 0.330f, 0.300f, 0.600f, 0.150f, 0.060f, TOC_WP_D65, 0}},
     {"Linear-P3-D65", {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, TOC_WP_D65, 0}},
@@ -254,11 +292,17 @@ static const struct { const char *name; toc_cspace cs; } TOC_CSPACES[] = {
     {"CIE-XYZ-D65", {0, 0, 0, 0, 0, 0, TOC_WP_D65, 1}},
 };
 
-static const toc_cspace *cspace_lookup(const char *name, size_t len) {
+/* s[0..n) equals the NUL-terminated string z. */
+static int span_eq_z(const char *__counted_by(n) s, size_t n, const char *z) {
+    size_t zl = toc_strlen(z);
+    return zl == n && memcmp(__null_terminated_to_indexable(z), s, n) == 0;
+}
+
+static const toc_cspace *_Nullable cspace_lookup(const char *__counted_by(len) name,
+                                                 size_t len) {
     size_t i;
     for (i = 0; i < sizeof(TOC_CSPACES) / sizeof(TOC_CSPACES[0]); ++i)
-        if (toc_strlen(TOC_CSPACES[i].name) == len &&
-            memcmp(TOC_CSPACES[i].name, name, len) == 0)
+        if (span_eq_z(name, len, TOC_CSPACES[i].name))
             return &TOC_CSPACES[i].cs;
     return NULL;
 }
@@ -308,34 +352,41 @@ static int cam_to_ap0(const float cam[8], int cat02, float M[9]) {
 
 /* Try "<A>_to_<B>" as a linear color-space conversion; push a matrix op. Returns
  * 1 if handled (matrix pushed or OOM via *rc), 0 if the names are unknown. */
-static const char *find_to(const char *s) { /* locate "_to_" (no libc strstr) */
-    for (; *s; ++s)
-        if (s[0] == '_' && s[1] == 't' && s[2] == 'o' && s[3] == '_') return s;
-    return NULL;
+/* Index of the first "_to_" in s[0..n) (no libc strstr), or n if none. */
+static size_t find_to(const char *__counted_by(n) s, size_t n) {
+    size_t i;
+    for (i = 0; i + 3 < n; ++i)
+        if (s[i] == '_' && s[i + 1] == 't' && s[i + 2] == 'o' && s[i + 3] == '_')
+            return i;
+    return n;
 }
 /* Push the linear src->dst conversion matrix (names from the cspace table). */
-static int push_cspace_named(toc_op_list *list, const char *src, const char *dst,
-                             toc_result *rc) {
-    const toc_cspace *s = cspace_lookup(src, toc_strlen(src));
-    const toc_cspace *d = cspace_lookup(dst, toc_strlen(dst));
+static int push_cspace_span(toc_op_list *list, const char *__counted_by(sn) src,
+                            size_t sn, const char *__counted_by(dn) dst, size_t dn,
+                            toc_result *rc) {
+    const toc_cspace *_Nullable s = cspace_lookup(src, sn);
+    const toc_cspace *_Nullable d = cspace_lookup(dst, dn);
     float M[9];
     if (!s || !d || !cspace_convert(s, d, M)) { *rc = TOC_ERROR_UNSUPPORTED; return 0; }
     if (!push_mat3(list, M)) *rc = TOC_ERROR_OUT_OF_MEMORY;
     return TOC_OK(*rc);
 }
+static int push_cspace_named(toc_op_list *list, const char *src, const char *dst,
+                             toc_result *rc) {
+    return push_cspace_span(list, __null_terminated_to_indexable(src), toc_strlen(src),
+                            __null_terminated_to_indexable(dst), toc_strlen(dst), rc);
+}
 static int push_cspace_convert(toc_op_list *list, const char *style,
                                toc_result *rc) {
-    const char *sep = find_to(style);
-    char src[48];
-    size_t n;
-    if (!sep) return 0;
-    n = (size_t)(sep - style);
-    if (n >= sizeof(src)) return 0;
-    if (!cspace_lookup(style, n) || !cspace_lookup(sep + 4, toc_strlen(sep + 4)))
+    size_t len = toc_strlen(style);
+    const char *sp = __null_terminated_to_indexable(style);
+    size_t n = find_to(sp, len), rest;
+    if (n == len) return 0;
+    if (n >= 48) return 0; /* source name buffer limit */
+    rest = len - n - 4;
+    if (!cspace_lookup(sp, n) || !cspace_lookup(sp + n + 4, rest))
         return 0;
-    memcpy(src, style, n);
-    src[n] = '\0';
-    push_cspace_named(list, src, sep + 4, rc);
+    push_cspace_span(list, sp, n, sp + n + 4, rest, rc);
     return 1;
 }
 
@@ -343,9 +394,9 @@ static int push_cspace_convert(toc_op_list *list, const char *style,
 /* OCIO MonCurve (GammaOpData MONCURVE) from (gamma, offset): forward op is the
  * EOTF (encoded->linear); encode=1 emits the inverse (linear->encoded). Matches
  * sRGB / Display-P3 display encodings (gamma 2.4, offset 0.055). */
-static toc_op *push_moncurve(toc_op_list *list, float gamma, float offset,
+static toc_op *_Nullable push_moncurve(toc_op_list *list, float gamma, float offset,
                              int encode, int mirror) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_EXP_LINEAR);
+    toc_op *_Nullable op = bi_push(list, TOC_OP_EXP_LINEAR);
     double G = gamma < 1.000001f ? 1.000001 : (double)gamma;
     double O = offset < 1e-6f ? 1e-6 : (double)offset;
     double a = (G - 1.0) / O;
@@ -369,8 +420,8 @@ static toc_op *push_moncurve(toc_op_list *list, float gamma, float offset,
 }
 /* Pure-power EOTF (gamma): forward op = display->linear (pow(x,g)); encode emits
  * linear->display (pow(x,1/g)). Alpha unchanged. */
-static toc_op *push_gamma(toc_op_list *list, float g, int encode, int mirror) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_EXPONENT);
+static toc_op *_Nullable push_gamma(toc_op_list *list, float g, int encode, int mirror) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_EXPONENT);
     int i;
     float e = encode ? 1.0f / g : g;
     if (!op) return NULL;
@@ -378,21 +429,22 @@ static toc_op *push_gamma(toc_op_list *list, float g, int encode, int mirror) {
     op->u.exponent.mirror = mirror;
     return op;
 }
-static toc_op *push_ff_style(toc_op_list *list, int style) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+static toc_op *_Nullable push_ff_style(toc_op_list *list, int style) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_FIXEDFUNC);
     if (!op) return NULL;
     op->u.fixedfunc.style = style;
     op->u.fixedfunc.nparams = 0;
     return op;
 }
 
-/* True if `s` ends with `suf`. */
-static int ends_with(const char *s, const char *suf) {
-    size_t ls = toc_strlen(s), lf = toc_strlen(suf);
-    return ls >= lf && memcmp(s + ls - lf, suf, lf) == 0;
+/* True if s[0..ls) ends with `suf`. */
+static int ends_with(const char *__counted_by(ls) s, size_t ls, const char *suf) {
+    size_t lf = toc_strlen(suf);
+    return ls >= lf &&
+           memcmp(s + (ls - lf), __null_terminated_to_indexable(suf), lf) == 0;
 }
 
-static toc_op *push_scale3(toc_op_list *list, float s); /* defined below */
+static toc_op *_Nullable push_scale3(toc_op_list *list, float s); /* defined below */
 
 /* Try a composed display output transform. Accepts the OCIO v2 builtin names
  * ("DISPLAY - CIE-XYZ-D65_to_<display>[ - MIRROR NEGS]") and the bare
@@ -405,7 +457,7 @@ static int push_display_xform(toc_op_list *list, const char *style,
      * "- MIRROR NEGS" suffix (Display-P3). kind 4 = scale(48/52.37)+gamma 2.6 over
      * XYZ (DCDM); kind 5 = PQ over XYZ (ST2084-DCDM); both keep XYZ (identity). */
     static const struct {
-        const char *name, *prim; int kind; float g, off; int amir;
+        const char *_Static name, *_Static prim; int kind; float g, off; int amir;
     } d[] = {
         {"CIE-XYZ-D65_to_sRGB",              "Linear-sRGB",       0, 2.4f, 0.055f, 0},
         {"CIE-XYZ-D65_to_DisplayP3",         "Linear-Display-P3", 0, 2.4f, 0.055f, 1},
@@ -424,22 +476,18 @@ static int push_display_xform(toc_op_list *list, const char *style,
         {"CIE-XYZ-D65_to_DCDM-D65",          "CIE-XYZ-D65",       4, 2.6f, 0.0f, 0},
         {"CIE-XYZ-D65_to_ST2084-DCDM-D65",   "CIE-XYZ-D65",       5, 0.0f, 0.0f, 0},
     };
-    char buf[128];
-    const char *inner = style;
-    size_t i, n;
+    size_t slen = toc_strlen(style);
+    const char *sp = __null_terminated_to_indexable(style);
+    size_t off = 0, i, n;
     int mir = 0; /* "- MIRROR NEGS": odd-extend the encode for negatives */
-    /* strip optional "DISPLAY - " prefix and " - MIRROR NEGS" suffix */
-    if (toc_strlen(style) >= 10 && memcmp(style, "DISPLAY - ", 10) == 0)
-        inner = style + 10;
-    n = toc_strlen(inner);
-    if (n < sizeof(buf)) {
-        memcpy(buf, inner, n + 1);
-        if (ends_with(buf, " - MIRROR NEGS")) { buf[n - 14] = '\0'; mir = 1; }
-        inner = buf;
-    }
+    /* strip optional "DISPLAY - " prefix and " - MIRROR NEGS" suffix (the
+     * suffix only for names that fit the historical 128-byte buffer) */
+    if (slen >= 10 && memcmp(sp, "DISPLAY - ", 10) == 0) off = 10;
+    n = slen - off;
+    if (n < 128 && ends_with(sp + off, n, " - MIRROR NEGS")) { n -= 14; mir = 1; }
     for (i = 0; i < sizeof(d) / sizeof(d[0]); ++i) {
         int m;
-        if (toc_strcmp(inner, d[i].name) != 0) continue;
+        if (!span_eq_z(sp + off, n, d[i].name)) continue;
         m = mir || d[i].amir;
         if (!push_cspace_named(list, "CIE-XYZ-D65", d[i].prim, rc)) return 1;
         if (d[i].kind == 0 && !push_moncurve(list, d[i].g, d[i].off, 1, m))
@@ -508,8 +556,8 @@ static int aces2_rgb2xyz(const float p[8], float M[9]) {
     return 1;
 }
 
-static toc_op *push_range_clamp(toc_op_list *list, float lo, float hi) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_RANGE);
+static toc_op *_Nullable push_range_clamp(toc_op_list *list, float lo, float hi) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_RANGE);
     int c;
     if (!op) return NULL;
     for (c = 0; c < 4; ++c) {
@@ -521,8 +569,8 @@ static toc_op *push_range_clamp(toc_op_list *list, float lo, float hi) {
     op->u.range.clamp_lo = op->u.range.clamp_hi = 1;
     return op;
 }
-static toc_op *push_scale3(toc_op_list *list, float s) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_RANGE);
+static toc_op *_Nullable push_scale3(toc_op_list *list, float s) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_RANGE);
     int c;
     if (!op) return NULL;
     for (c = 0; c < 4; ++c) {
@@ -566,83 +614,81 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
      * the final RGB->XYZ matrix). enc: encoding primaries used by the D60 white-
      * point simulation scale, or NULL when there is no white-point scale. */
     static const struct {
-        const char *name;
+        const char *_Static name;
         float peak;
-        const float *lim;
-        const float *enc;
+        const float (*_Static lim)[8];
+        const float (*_Static _Nullable enc)[8];
         float lscale;
     } V[] = {
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0",
-         100.0f, ACES2_REC709, NULL, 1.0f},
+         100.0f, &ACES2_REC709, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-P3-D65_2.0",
-         100.0f, ACES2_P3D65, NULL, 1.0f},
+         100.0f, &ACES2_P3D65, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-500nit-P3-D65_2.0",
-         500.0f, ACES2_P3D65, NULL, 1.0f},
+         500.0f, &ACES2_P3D65, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-1000nit-P3-D65_2.0",
-         1000.0f, ACES2_P3D65, NULL, 1.0f},
+         1000.0f, &ACES2_P3D65, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-1000nit-REC2020_2.0",
-         1000.0f, ACES2_REC2020, NULL, 1.0f},
+         1000.0f, &ACES2_REC2020, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-108nit-P3-D65_2.0",
-         225.0f, ACES2_P3D65, NULL, 0.48f},
+         225.0f, &ACES2_P3D65, NULL, 0.48f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-300nit-P3-D65_2.0",
-         625.0f, ACES2_P3D65, NULL, 0.48f},
+         625.0f, &ACES2_P3D65, NULL, 0.48f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-2000nit-P3-D65_2.0",
-         2000.0f, ACES2_P3D65, NULL, 1.0f},
+         2000.0f, &ACES2_P3D65, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-P3-D65_2.0",
-         4000.0f, ACES2_P3D65, NULL, 1.0f},
+         4000.0f, &ACES2_P3D65, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-500nit-REC2020_2.0",
-         500.0f, ACES2_REC2020, NULL, 1.0f},
+         500.0f, &ACES2_REC2020, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-2000nit-REC2020_2.0",
-         2000.0f, ACES2_REC2020, NULL, 1.0f},
+         2000.0f, &ACES2_REC2020, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-REC2020_2.0",
-         4000.0f, ACES2_REC2020, NULL, 1.0f},
+         4000.0f, &ACES2_REC2020, NULL, 1.0f},
         /* D60 white-point simulation: limiting primaries adopt the D60 white and
          * the simulated white is scaled into the encoding gamut (scale_white). */
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709-D60-in-REC709-D65_2.0",
-         100.0f, ACES2_REC709_D60, ACES2_REC709, 1.0f},
+         100.0f, &ACES2_REC709_D60, &ACES2_REC709, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709-D60-in-P3-D65_2.0",
-         100.0f, ACES2_REC709_D60, ACES2_P3D65, 1.0f},
+         100.0f, &ACES2_REC709_D60, &ACES2_P3D65, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709-D60-in-REC2020-D65_2.0",
-         100.0f, ACES2_REC709_D60, ACES2_REC2020, 1.0f},
+         100.0f, &ACES2_REC709_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-P3-D60-in-P3-D65_2.0",
-         100.0f, ACES2_P3_D60, ACES2_P3D65, 1.0f},
+         100.0f, &ACES2_P3_D60, &ACES2_P3D65, 1.0f},
         /* XYZ-E encoding: no white-point scale for the 100 nit SDR variant. */
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-P3-D60-in-XYZ-E_2.0",
-         100.0f, ACES2_P3_D60, NULL, 1.0f},
+         100.0f, &ACES2_P3_D60, NULL, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-108nit-P3-D60-in-P3-D65_2.0",
-         225.0f, ACES2_P3_D60, ACES2_P3D65, 0.48f},
+         225.0f, &ACES2_P3_D60, &ACES2_P3D65, 0.48f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-300nit-P3-D60-in-XYZ-E_2.0",
-         625.0f, ACES2_P3_D60, ACES2_XYZ_E, 0.48f},
+         625.0f, &ACES2_P3_D60, &ACES2_XYZ_E, 0.48f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-500nit-P3-D60-in-P3-D65_2.0",
-         500.0f, ACES2_P3_D60, ACES2_P3D65, 1.0f},
+         500.0f, &ACES2_P3_D60, &ACES2_P3D65, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-1000nit-P3-D60-in-P3-D65_2.0",
-         1000.0f, ACES2_P3_D60, ACES2_P3D65, 1.0f},
+         1000.0f, &ACES2_P3_D60, &ACES2_P3D65, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-2000nit-P3-D60-in-P3-D65_2.0",
-         2000.0f, ACES2_P3_D60, ACES2_P3D65, 1.0f},
+         2000.0f, &ACES2_P3_D60, &ACES2_P3D65, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-P3-D60-in-P3-D65_2.0",
-         4000.0f, ACES2_P3_D60, ACES2_P3D65, 1.0f},
+         4000.0f, &ACES2_P3_D60, &ACES2_P3D65, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-500nit-P3-D60-in-REC2020-D65_2.0",
-         500.0f, ACES2_P3_D60, ACES2_REC2020, 1.0f},
+         500.0f, &ACES2_P3_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-1000nit-P3-D60-in-REC2020-D65_2.0",
-         1000.0f, ACES2_P3_D60, ACES2_REC2020, 1.0f},
+         1000.0f, &ACES2_P3_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-2000nit-P3-D60-in-REC2020-D65_2.0",
-         2000.0f, ACES2_P3_D60, ACES2_REC2020, 1.0f},
+         2000.0f, &ACES2_P3_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-P3-D60-in-REC2020-D65_2.0",
-         4000.0f, ACES2_P3_D60, ACES2_REC2020, 1.0f},
+         4000.0f, &ACES2_P3_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-500nit-REC2020-D60-in-REC2020-D65_2.0",
-         500.0f, ACES2_REC2020_D60, ACES2_REC2020, 1.0f},
+         500.0f, &ACES2_REC2020_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-1000nit-REC2020-D60-in-REC2020-D65_2.0",
-         1000.0f, ACES2_REC2020_D60, ACES2_REC2020, 1.0f},
+         1000.0f, &ACES2_REC2020_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-2000nit-REC2020-D60-in-REC2020-D65_2.0",
-         2000.0f, ACES2_REC2020_D60, ACES2_REC2020, 1.0f},
+         2000.0f, &ACES2_REC2020_D60, &ACES2_REC2020, 1.0f},
         {"ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-REC2020-D60-in-REC2020-D65_2.0",
-         4000.0f, ACES2_REC2020_D60, ACES2_REC2020, 1.0f},
+         4000.0f, &ACES2_REC2020_D60, &ACES2_REC2020, 1.0f},
     };
     size_t i;
     for (i = 0; i < sizeof(V) / sizeof(V[0]); ++i) {
         float U;
-        toc_aces2 *blob;
-        toc_op *op;
         if (toc_strcmp(style, V[i].name) != 0) continue;
         if (invert) { *rc = TOC_ERROR_UNSUPPORTED; return 1; }
         /* upperBound = 8*(128 + 768*log(peak/100)/log(100)) */
@@ -653,21 +699,15 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
             *rc = TOC_ERROR_OUT_OF_MEMORY;
             return 1;
         }
-        blob = toc_aces2_init(&list->alloc, V[i].peak, V[i].lim);
-        if (!blob || !toc_op_list_own(list, (float *)blob)) {
-            if (blob) toc_free(&list->alloc, blob);
+        if (!bi_push_aces2(list, V[i].peak, *V[i].lim)) {
             *rc = TOC_ERROR_OUT_OF_MEMORY;
             return 1;
         }
-        op = toc_op_list_push(list, TOC_OP_ACES_OUTPUT);
-        if (!op) { *rc = TOC_ERROR_OUT_OF_MEMORY; return 1; }
-        op->u.aces.t = blob;
-        op->u.aces.inverse = 0;
         if (!push_range_clamp(list, 0.0f, V[i].peak / 100.0f)) {
             *rc = TOC_ERROR_OUT_OF_MEMORY;
             return 1;
         }
-        if (V[i].enc && !push_scale_white(list, V[i].lim, V[i].enc, rc))
+        if (V[i].enc && !push_scale_white(list, *V[i].lim, *V[i].enc, rc))
             return 1;
         if (V[i].lscale != 1.0f && !push_scale3(list, V[i].lscale)) {
             *rc = TOC_ERROR_OUT_OF_MEMORY;
@@ -677,7 +717,7 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
          * (so a D60-sim's limiting white stays unadapted -- the simulation). */
         {
             float M[9];
-            if (!aces2_rgb2xyz(V[i].lim, M) || !push_mat3(list, M))
+            if (!aces2_rgb2xyz(*V[i].lim, M) || !push_mat3(list, M))
                 *rc = TOC_ERROR_OUT_OF_MEMORY;
         }
         return 1;
@@ -689,8 +729,8 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
  * lin < 2^-15, treated as extended-domain). Same slope/offset as ACEScct but
  * with no linear-segment break, so a plain LOG op suffices and inverts by flag.
  * log_to_lin=1: ACEScc->linear (decode); 0: linear->ACEScc (encode). */
-static toc_op *push_acescc_log(toc_op_list *list, int log_to_lin) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_LOG);
+static toc_op *_Nullable push_acescc_log(toc_op_list *list, int log_to_lin) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_LOG);
     int i;
     if (!op) return NULL;
     op->u.log.base = 2.0f;
@@ -706,10 +746,10 @@ static toc_op *push_acescc_log(toc_op_list *list, int log_to_lin) {
 
 /* Push a camera LogCamera curve as log->lin (decode), computing the linear
  * segment for C0 continuity exactly like toc_lower_transform's LogCamera path. */
-static toc_op *push_camera_logcam(toc_op_list *list, float base, float ls,
+static toc_op *_Nullable push_camera_logcam(toc_op_list *list, float base, float ls,
                                   float lo, float ns, float no, float brk,
                                   int has_lslope, float lslope) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_LOG_CAMERA);
+    toc_op *_Nullable op = bi_push(list, TOC_OP_LOG_CAMERA);
     float lnb = toc_log2f(base) * 0.6931471805599453f; /* ln(base) */
     float xb = ns * brk + no;
     float yb = ls * (toc_log2f(xb > 0.0f ? xb : 1e-30f) / toc_log2f(base)) + lo;
@@ -745,9 +785,9 @@ static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
         -0.0093136061f, 1.1059588614f, -0.0966452553f,
         -0.0382090673f, -0.0179383766f, 1.0561474439f};
     static const struct {
-        const char *name;
+        const char *_Static name;
         float prim[8];
-        const float *mat; /* explicit matrix, or NULL to derive from prim */
+        const float (*_Static _Nullable mat)[9]; /* explicit matrix, or NULL to derive from prim */
         int cat02;        /* when deriving: 1 = CAT02, 0 = Bradford */
         float base, ls, lo, ns, no, brk;
         int has_lslope;
@@ -770,10 +810,10 @@ static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
          NULL, 1, 10.0f, 261.5f / 1023.0f, 420.0f / 1023.0f, 1.0f / 0.19f,
          0.01f / 0.19f, 0.01125f, 1, 6.62292117f},
         {"SONY_SLOG3-SGAMUT3-VENICE_to_ACES2065-1",
-         {0}, SVEN, 0, 10.0f, 261.5f / 1023.0f, 420.0f / 1023.0f, 1.0f / 0.19f,
+         {0}, &SVEN, 0, 10.0f, 261.5f / 1023.0f, 420.0f / 1023.0f, 1.0f / 0.19f,
          0.01f / 0.19f, 0.01125f, 1, 6.62292117f},
         {"SONY_SLOG3-SGAMUT3.CINE-VENICE_to_ACES2065-1",
-         {0}, SVENC, 0, 10.0f, 261.5f / 1023.0f, 420.0f / 1023.0f, 1.0f / 0.19f,
+         {0}, &SVENC, 0, 10.0f, 261.5f / 1023.0f, 420.0f / 1023.0f, 1.0f / 0.19f,
          0.01f / 0.19f, 0.01125f, 1, 6.62292117f},
         {"RED_LOG3G10-RWG_to_ACES2065-1",
          {0.780308f, 0.304253f, 0.121595f, 1.493994f, 0.095612f, -0.084589f,
@@ -793,7 +833,7 @@ static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
             return 1;
         }
         if (C[i].mat) {
-            if (!push_mat3(list, C[i].mat)) *rc = TOC_ERROR_OUT_OF_MEMORY;
+            if (!push_mat3(list, *C[i].mat)) *rc = TOC_ERROR_OUT_OF_MEMORY;
         } else {
             float M[9];
             if (!cam_to_ap0(C[i].prim, C[i].cat02, M) || !push_mat3(list, M))
@@ -807,12 +847,13 @@ static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
 static toc_result reverse_invert(toc_op_list *list, size_t start) {
     size_t i, j;
     for (i = start, j = list->count; i < j; ++i, --j) {
-        toc_op t = list->ops[i];
-        list->ops[i] = list->ops[j - 1];
-        list->ops[j - 1] = t;
+        toc_op *ops = toc_sc_ops(list, list->count);
+        toc_op t = ops[i];
+        ops[i] = ops[j - 1];
+        ops[j - 1] = t;
     }
     for (i = start; i < list->count; ++i) {
-        toc_result rc = toc_invert_op(list, &list->ops[i]);
+        toc_result rc = bi_invert_op(list, i);
         if (!TOC_OK(rc)) return rc;
     }
     return TOC_SUCCESS;
@@ -855,7 +896,7 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
         /* AP0->AP1, ACES 1.3 gamut compress, AP1->AP0. */
         toc_op *ff;
         if (!push_mat3(list, AP0_TO_AP1)) { rc = TOC_ERROR_OUT_OF_MEMORY; }
-        else if (!(ff = toc_op_list_push(list, TOC_OP_FIXEDFUNC))) {
+        else if (!(ff = bi_push(list, TOC_OP_FIXEDFUNC))) {
             rc = TOC_ERROR_OUT_OF_MEMORY;
         } else {
             static const float p[7] = {1.147f, 1.264f, 1.312f,
@@ -884,16 +925,16 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
 /* ---- FixedFunction lowering: parse YAML style + params -> op ------------- */
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
                                int invert) {
-    const char *style = toc_node_scalar(toc_node_map_get(node, "style"));
-    const toc_node *params = toc_node_map_get(node, "params");
-    toc_op *op;
+    const char *_Nullable style = bi_scalar(bi_map_get(node, "style"));
+    const toc_node *_Nullable params = bi_map_get(node, "params");
+    toc_op *_Nullable op;
 
     if (!style) return TOC_ERROR_PARSE;
 
     /* REC2100_SURROUND: one param (gamma, default 0.78). */
     if (toc_strcmp(style, "REC2100_SURROUND") == 0 ||
         toc_strcmp(style, "Rec2100Surround") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style =
             invert ? TOC_FF_REC2100_SURROUND_INV : TOC_FF_REC2100_SURROUND;
@@ -904,7 +945,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* ACES_Glow_03: baked glowGain=0.075, glowMid=0.1 */
     if (toc_strcmp(style, "ACES_Glow_03") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_ACES_GLOW03_INV : TOC_FF_ACES_GLOW03;
         op->u.fixedfunc.params[0] = 0.075f;
@@ -915,7 +956,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* ACES_Glow_10: baked glowGain=0.05, glowMid=0.08 */
     if (toc_strcmp(style, "ACES_Glow_10") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_ACES_GLOW10_INV : TOC_FF_ACES_GLOW10;
         op->u.fixedfunc.params[0] = 0.05f;
@@ -926,7 +967,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* ACES_Dark_To_Dim_10: baked gamma */
     if (toc_strcmp(style, "ACES_Dark_To_Dim_10") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style =
             invert ? TOC_FF_ACES_DARKTODIM10_INV : TOC_FF_ACES_DARKTODIM10;
@@ -944,7 +985,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
         float thrM = parse_param(params, 4, 0.0f);
         float thrY = parse_param(params, 5, 0.0f);
         float pwr  = parse_param(params, 6, 1.0f);
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style =
             invert ? TOC_FF_ACES_GAMUTCOMP13_INV : TOC_FF_ACES_GAMUTCOMP13;
@@ -961,7 +1002,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* ACES_Red_Mod_03: no params (baked constants) */
     if (toc_strcmp(style, "ACES_Red_Mod_03") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style =
             invert ? TOC_FF_ACES_RED_MOD_03_INV : TOC_FF_ACES_RED_MOD_03;
@@ -971,7 +1012,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* ACES_Red_Mod_10: no params (baked constants) */
     if (toc_strcmp(style, "ACES_Red_Mod_10") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style =
             invert ? TOC_FF_ACES_RED_MOD_10_INV : TOC_FF_ACES_RED_MOD_10;
@@ -981,7 +1022,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
 
     /* Colorspace conversions: no params. */
     if (toc_strcmp(style, "RGB_TO_HSV") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_HSV_TO_RGB : TOC_FF_RGB_TO_HSV;
         op->u.fixedfunc.nparams = 0;
@@ -989,7 +1030,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "HSV_TO_RGB") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_RGB_TO_HSV : TOC_FF_HSV_TO_RGB;
         op->u.fixedfunc.nparams = 0;
@@ -997,7 +1038,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "XYZ_TO_xyY") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_xyY_TO_XYZ : TOC_FF_XYZ_TO_xyY;
         op->u.fixedfunc.nparams = 0;
@@ -1005,7 +1046,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "xyY_TO_XYZ") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_xyY : TOC_FF_xyY_TO_XYZ;
         op->u.fixedfunc.nparams = 0;
@@ -1013,7 +1054,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "XYZ_TO_uvY") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_uvY_TO_XYZ : TOC_FF_XYZ_TO_uvY;
         op->u.fixedfunc.nparams = 0;
@@ -1021,7 +1062,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "uvY_TO_XYZ") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_uvY : TOC_FF_uvY_TO_XYZ;
         op->u.fixedfunc.nparams = 0;
@@ -1029,7 +1070,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "XYZ_TO_LUV") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_LUV_TO_XYZ : TOC_FF_XYZ_TO_LUV;
         op->u.fixedfunc.nparams = 0;
@@ -1037,7 +1078,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     }
 
     if (toc_strcmp(style, "LUV_TO_XYZ") == 0) {
-        op = toc_op_list_push(list, TOC_OP_FIXEDFUNC);
+        op = bi_push(list, TOC_OP_FIXEDFUNC);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_LUV : TOC_FF_LUV_TO_XYZ;
         op->u.fixedfunc.nparams = 0;
@@ -1080,7 +1121,7 @@ static float redmod_sat_weight(float red, float grn, float blu) {
     return s_num / s_den;
 }
 
-static void apply_redmod_fwd(float *px, float scale, float pivot,
+static void apply_redmod_fwd(float px[3], float scale, float pivot,
                               float inv_width) {
     float red = px[0], grn = px[1], blu = px[2];
     float f_H = redmod_hue_weight(red, grn, blu, inv_width);
@@ -1100,7 +1141,7 @@ static void apply_redmod_fwd(float *px, float scale, float pivot,
     px[0] = red; px[1] = grn; px[2] = blu;
 }
 
-static void apply_redmod_inv(float *px, float scale, float pivot,
+static void apply_redmod_inv(float px[3], float scale, float pivot,
                               float inv_width) {
     float red = px[0], grn = px[1], blu = px[2];
     float f_H = redmod_hue_weight(red, grn, blu, inv_width);
@@ -1138,7 +1179,7 @@ static float glow_sigmoid(float sat) {
     return (1.0f + sign * (1.0f - t * t)) * 0.5f;
 }
 
-static void apply_glow_fwd(float *px, float glowGain, float glowMid) {
+static void apply_glow_fwd(float px[3], float glowGain, float glowMid) {
     float red = px[0], grn = px[1], blu = px[2];
     float YC = glow_yc(red, grn, blu);
     float sat = redmod_sat_weight(red, grn, blu);
@@ -1157,7 +1198,7 @@ static void apply_glow_fwd(float *px, float glowGain, float glowMid) {
     px[0] = red * addedGlow; px[1] = grn * addedGlow; px[2] = blu * addedGlow;
 }
 
-static void apply_glow_inv(float *px, float glowGain, float glowMid) {
+static void apply_glow_inv(float px[3], float glowGain, float glowMid) {
     float red = px[0], grn = px[1], blu = px[2];
     float YC = glow_yc(red, grn, blu);
     float sat = redmod_sat_weight(red, grn, blu);
@@ -1177,7 +1218,7 @@ static void apply_glow_inv(float *px, float glowGain, float glowMid) {
 }
 
 /* ---- ACES Dark-to-Dim: apply Y^(gamma-1) scaling on AP1 luminance -------- */
-static void apply_darktodim(float *px, float gamma_minus_one) {
+static void apply_darktodim(float px[3], float gamma_minus_one) {
     float Y = ff_fmaxf(1e-10f,
         0.27222871678091454f * px[0] +
         0.67408176581114831f * px[1] +
@@ -1227,7 +1268,7 @@ static float gc_scale(float lim, float thr, float power) {
 }
 
 /* ---- RGB/HSV conversions ------------------------------------------------- */
-static void apply_rgb_to_hsv(float *px) {
+static void apply_rgb_to_hsv(float px[3]) {
     float r = px[0], g = px[1], b = px[2];
     float mn = ff_fminf(r, ff_fminf(g, b));
     float mx = ff_fmaxf(r, ff_fmaxf(g, b));
@@ -1249,7 +1290,7 @@ static void apply_rgb_to_hsv(float *px) {
     px[0] = hue; px[1] = sat; px[2] = val;
 }
 
-static void apply_hsv_to_rgb(float *px) {
+static void apply_hsv_to_rgb(float px[3]) {
     float h = (px[0] - ff_floorf(px[0])) * 6.0f;
     float s = ff_clampf(px[1], 0.0f, 1.999f);
     float v = px[2];
@@ -1272,7 +1313,7 @@ static void apply_hsv_to_rgb(float *px) {
 }
 
 /* ---- XYZ / xyY conversions ------------------------------------------------ */
-static void apply_xyz_to_xyy(float *px) {
+static void apply_xyz_to_xyy(float px[3]) {
     float X = px[0], Y = px[1], Z = px[2];
     float d = (X + Y + Z);
     d = (d == 0.0f) ? 0.0f : 1.0f / d;
@@ -1281,7 +1322,7 @@ static void apply_xyz_to_xyy(float *px) {
     px[2] = Y;
 }
 
-static void apply_xyy_to_xyz(float *px) {
+static void apply_xyy_to_xyz(float px[3]) {
     float x = px[0], y = px[1], Y = px[2];
     float d = (y == 0.0f) ? 0.0f : 1.0f / y;
     px[0] = Y * x * d;
@@ -1290,7 +1331,7 @@ static void apply_xyy_to_xyz(float *px) {
 }
 
 /* ---- XYZ / uvY conversions ------------------------------------------------ */
-static void apply_xyz_to_uvy(float *px) {
+static void apply_xyz_to_uvy(float px[3]) {
     float X = px[0], Y = px[1], Z = px[2];
     float d = X + 15.0f * Y + 3.0f * Z;
     d = (d == 0.0f) ? 0.0f : 1.0f / d;
@@ -1299,7 +1340,7 @@ static void apply_xyz_to_uvy(float *px) {
     px[2] = Y;
 }
 
-static void apply_uvy_to_xyz(float *px) {
+static void apply_uvy_to_xyz(float px[3]) {
     float u = px[0], v = px[1], Y = px[2];
     float d = (v == 0.0f) ? 0.0f : 1.0f / v;
     float X = (9.0f / 4.0f) * Y * u * d;
@@ -1310,7 +1351,7 @@ static void apply_uvy_to_xyz(float *px) {
 }
 
 /* ---- XYZ / LUV (CIELUV, D65 white) ---------------------------------------- */
-static void apply_xyz_to_luv(float *px) {
+static void apply_xyz_to_luv(float px[3]) {
     float X = px[0], Y = px[1], Z = px[2];
     float d = X + 15.0f * Y + 3.0f * Z;
     d = (d == 0.0f) ? 0.0f : 1.0f / d;
@@ -1324,7 +1365,7 @@ static void apply_xyz_to_luv(float *px) {
     px[0] = Lstar; px[1] = ustar; px[2] = vstar;
 }
 
-static void apply_luv_to_xyz(float *px) {
+static void apply_luv_to_xyz(float px[3]) {
     float Lstar = px[0], ustar = px[1], vstar = px[2];
     float d = (Lstar == 0.0f) ? 0.0f : 0.076923076923076927f / Lstar;
     float u = ustar * d + 0.19783001f;
@@ -1379,7 +1420,7 @@ static float hlg_decode(float Ep) {
     return (toc_exp2f(((Ep - c) / a) * TOC_LOG2E) + b) / 12.0f;
 }
 
-void toc_fixedfunc_apply_pixel(const toc_op *op, float *px, int ch) {
+void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
     (void)ch;
     switch (op->u.fixedfunc.style) {
         case TOC_FF_LIN_TO_PQ:

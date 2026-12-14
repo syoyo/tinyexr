@@ -172,13 +172,16 @@ typedef struct toc_op {
             int clamp; /* ASC CDL clamps to [0,1] around power */
             int inverse;
         } cdl;
-        toc_lut1d lut1d;
-        toc_lut3d lut3d;
         struct { int style; float params[8]; int nparams; } fixedfunc;
-        /* ACES 2.0 output transform. `t` points at a precomputed parameter+table
-         * blob owned by the op list (toc_aces2, defined in toc_internal.h). */
-        struct { const void *t; int inverse; } aces;
     } u;
+    /* The kinds whose parameters hold a pointer live outside the union, so
+     * the union is plain data (strict Safe C rejects reading a union that
+     * holds pointers). */
+    toc_lut1d lut1d; /* TOC_OP_LUT1D */
+    toc_lut3d lut3d; /* TOC_OP_LUT3D */
+    /* ACES 2.0 output transform. `t` points at a precomputed parameter+table
+     * blob owned by the op list (toc_aces2, defined in toc_internal.h). */
+    struct { const void *t; int inverse; } aces; /* TOC_OP_ACES_OUTPUT */
 } toc_op;
 
 typedef struct toc_op_list {

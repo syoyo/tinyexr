@@ -166,8 +166,8 @@ Two tiers (mirror the `c11-gate` naming):
   src/exr_jph_writer.c src/exr_jph_block.c src/exr_jph_decode32.c
   src/exr_jph_encode.c src/exr_jph_packet_encode.c src/exr_jph_simd.c
   src/exr_jph.c`
-  (v3), `toc_strbuf.c`
-  (tocio), and every texcomp library source (the CLI is not in the ratchet);
+  (v3), every tocio source except its plain-C forwarders (tocio), and every
+  texcomp library source (the CLI is not in the ratchet);
   grow as files reach level 2/3; `safe-c-report` prints per-file counts.
   The counts are a lower bound: Safe C runs its checks in passes, and later
   passes (`T **` parameters, calls into legacy APIs without an ownership
@@ -253,6 +253,21 @@ Build / test:
 - `make tocio-c11-gate`   — C11 strict gate for all `sandbox/tocio/src/*.c`
 - `make tocio-freestanding-gate` — freestanding gate (nm-scans for libm symbols)
 - `make tocio-test`       — unit tests (ASan+UBSan+LSan)
+- `make tocio-safe-c-lib` / `tocio-safe-c-test` — mixed archive
+  (`build/libtocio-safec.a`: `SAFE_C_FILES_TOCIO` strict, the rest with the Safe
+  C toolchain's plain clang) and the unit suite linked against it.
+  Strict Safe C port: `tocio.h` / `toc_internal.h` stay `safe_c legacy`;
+  checked files read their pointer fields through the audited `toc_sc_*`
+  accessors in `toc_safec.h`, and module contracts live in non-legacy headers
+  (`toc_string.h`, `toc_math.h`, `toc_lut.h`, `toc_interp.h`, `toc_jit.h`,
+  `toc_lutfile.h`, `toc_config.h`, `toc_processor.h`, `toc_codegen.h`).
+  `toc_core.c` is the trust base (allocator, arena, op list). Entry points
+  with `T **` parameters or the `toc_file_reader` callback live in plain-C
+  forwarders (`toc_*_api.c`) over checked cores; `toc_jit.c` keeps only the
+  OS executable-memory and call-into-code parts (the emitters are strict in
+  `toc_jit_x86.c` / `toc_jit_arm64.c`); `toc_interp_table.c` defines the
+  `toc_simd` table. Number parsing is index-based (`toc_scan_float/int`);
+  `toc_parse_float/int` are legacy cursor wrappers.
 - `make tocio-fuzz`       — libFuzzer target (`build/toc_fuzz`); replay fixed
   findings with `./build/toc_fuzz sandbox/tocio/tests/fuzz-regression/*`
 - `make wasm-tocio`       — WASM/emscripten build (`build/tocio.mjs` + `.wasm`)

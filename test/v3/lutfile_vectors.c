@@ -42,25 +42,25 @@ static void print_pixels(FILE *out, const float *in, const float *out_img, size_
 }
 
 static void print_lut1d(FILE *out, const toc_op *op) {
-    fprintf(out, " lut1d %d %d %08x %08x %d", op->u.lut1d.length,
-            op->u.lut1d.channels,
-            *(uint32_t *)&op->u.lut1d.domain_min,
-            *(uint32_t *)&op->u.lut1d.domain_max, op->u.lut1d.interp);
-    for (int i = 0; i < op->u.lut1d.length * op->u.lut1d.channels; i++) {
+    fprintf(out, " lut1d %d %d %08x %08x %d", op->lut1d.length,
+            op->lut1d.channels,
+            *(uint32_t *)&op->lut1d.domain_min,
+            *(uint32_t *)&op->lut1d.domain_max, op->lut1d.interp);
+    for (int i = 0; i < op->lut1d.length * op->lut1d.channels; i++) {
         uint32_t u;
-        memcpy(&u, op->u.lut1d.data + i, 4);
+        memcpy(&u, op->lut1d.data + i, 4);
         fprintf(out, " %08x", u);
     }
 }
 
 static void print_lut3d(FILE *out, const toc_op *op) {
-    fprintf(out, " lut3d %d %08x %08x %d", op->u.lut3d.size,
-            *(uint32_t *)&op->u.lut3d.domain_min[0],
-            *(uint32_t *)&op->u.lut3d.domain_max[0], op->u.lut3d.interp);
-    for (int i = 0; i < op->u.lut3d.size * op->u.lut3d.size *
-            op->u.lut3d.size * 3; i++) {
+    fprintf(out, " lut3d %d %08x %08x %d", op->lut3d.size,
+            *(uint32_t *)&op->lut3d.domain_min[0],
+            *(uint32_t *)&op->lut3d.domain_max[0], op->lut3d.interp);
+    for (int i = 0; i < op->lut3d.size * op->lut3d.size *
+            op->lut3d.size * 3; i++) {
         uint32_t u;
-        memcpy(&u, op->u.lut3d.data + i, 4);
+        memcpy(&u, op->lut3d.data + i, 4);
         fprintf(out, " %08x", u);
     }
 }
@@ -92,7 +92,7 @@ int main(int argc, char **argv) {
                 for (int variant = 0; variant < 2; variant++) {
                     for (size_t k = 0; k < list->count; k++)
                         if (list->ops[k].kind == TOC_OP_LUT3D)
-                            list->ops[k].u.lut3d.interp =
+                            list->ops[k].lut3d.interp =
                                 variant ? TOC_INTERP_TETRAHEDRAL
                                         : TOC_INTERP_TRILINEAR;
                     float in_copy[16];

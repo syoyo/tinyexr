@@ -404,7 +404,15 @@ SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
     src/exr_cpu.c src/exr_mip.c src/exr_color.c src/exr_simd_x86.c src/exr_core.c \
     src/exr_source_part.c src/exr_deep.c src/exr_deflate.c src/exr_reader.c src/exr_writer.c \
     $(SAFE_C_FILES_JPH)
-SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c
+SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_string.c \
+    sandbox/tocio/src/toc_math.c sandbox/tocio/src/toc_core.c \
+    sandbox/tocio/src/toc_builtins.c sandbox/tocio/src/toc_aces2.c \
+    sandbox/tocio/src/toc_lutfile.c sandbox/tocio/src/toc_clf.c sandbox/tocio/src/toc_csp.c \
+    sandbox/tocio/src/toc_lut.c sandbox/tocio/src/toc_interp.c sandbox/tocio/src/toc_interp_simd_x86.c \
+    sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
+    sandbox/tocio/src/toc_processor.c sandbox/tocio/src/toc_codegen_c.c \
+    sandbox/tocio/src/toc_codegen_glsl.c sandbox/tocio/src/toc_codegen_metal.c \
+    sandbox/tocio/src/toc_yaml.c sandbox/tocio/src/toc_config.c sandbox/tocio/src/toc_stdio.c
 SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \
     tools/texcomp/src/texcomp_bc1.c tools/texcomp/src/texcomp_bc3.c tools/texcomp/src/texcomp_bc5.c \
     tools/texcomp/src/texcomp_etc2.c tools/texcomp/src/texcomp_eac.c tools/texcomp/src/texcomp_etc2_decode.c \
@@ -415,7 +423,7 @@ SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texco
 
 .PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-report \
         safe-c-lib safe-c-lib-test \
-        tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib \
+        tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
         texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test
 
 # ---- Tier A: safe-c toolchain, plain C11 (no Safe C checking) --------------
@@ -515,13 +523,6 @@ safe-c-lib-test: build/libtinyexr3-safec.a test/unit/test_exr_v3.c \
 	  build/libtinyexr3-safec.a $(THREAD_LIBS) -lm -o build/test_exr_streaming_safec
 	./build/test_exr_streaming_safec
 
-tocio-safe-c-lib: | build
-	@for f in $(TOC_SRC); do \
-	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(TOC_INC) $(SAFE_CFLAGS) -ffp-contract=off \
-	    -O1 -g -c $$f -o build/toc-safec-`basename $$f .c`.o || exit 1; \
-	done
-	$(AR) rcs build/libtocio-safec.a build/toc-safec-*.o
-	@echo "built build/libtocio-safec.a"
 
 # ---- libm-free math validation ---------------------------------------------
 # Hosted-only ULP harness: the implementation under test is libm-free, libm is
@@ -2319,7 +2320,7 @@ TOC_OBJ      = $(patsubst sandbox/tocio/src/%.c,build/toc-%.o,$(TOC_SRC))
 TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
 # Freestanding core: everything except the optional hosted stdio loader and the
 # hosted JIT (needs OS executable memory).
-TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_jit.c,$(TOC_SRC))
+TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_stdio_api.c sandbox/tocio/src/toc_jit.c,$(TOC_SRC))
 TOC_FS_OBJ   = $(patsubst sandbox/tocio/src/%.c,build/toc-fs-%.o,$(TOC_CORE_SRC))
 TOC_FS_FORBIDDEN = $(FS_FORBIDDEN)|strlen|strnlen|strcmp|strncmp|strchr|strrchr|strstr|strcpy|strncpy|strcat|strdup|strtol|strtoul|atoi|sscanf
 
@@ -2331,6 +2332,35 @@ build/toc-%.o: sandbox/tocio/src/%.c $(TOC_HDRS) | build
 tocio-lib: $(TOC_OBJ)
 	$(AR) rcs build/libtocio.a $(TOC_OBJ)
 	@echo "built build/libtocio.a"
+
+# Mixed archive: the ratchet (SAFE_C_FILES_TOCIO) with strict safecc, the
+# remaining tocio sources with the Safe C toolchain's plain clang.
+TOC_SAFEC_SRC  = $(filter $(SAFE_C_FILES_TOCIO),$(TOC_SRC))
+TOC_PLAINC_SRC = $(filter-out $(SAFE_C_FILES_TOCIO),$(TOC_SRC))
+TOC_SAFEC_OBJ  = $(patsubst sandbox/tocio/src/%.c,build/toc-safec/%.o,$(TOC_SAFEC_SRC))
+TOC_PLAINC_OBJ = $(patsubst sandbox/tocio/src/%.c,build/toc-safec/plain-%.o,$(TOC_PLAINC_SRC))
+
+build/toc-safec: | build
+	@mkdir -p $@
+
+build/toc-safec/%.o: sandbox/tocio/src/%.c $(TOC_HDRS) FORCE | build/toc-safec
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(TOC_INC) $(SAFE_CFLAGS) -ffp-contract=off \
+	  -O1 -g -c $< -o $@
+
+build/toc-safec/plain-%.o: sandbox/tocio/src/%.c $(TOC_HDRS) FORCE | build/toc-safec
+	$(SAFECLANG) $(V3_CSTD) $(V3_WARN) $(TOC_INC) -ffp-contract=off -O1 -g -c $< -o $@
+
+tocio-safe-c-lib: $(TOC_SAFEC_OBJ) $(TOC_PLAINC_OBJ)
+	rm -f build/libtocio-safec.a.tmp
+	$(AR) rcs build/libtocio-safec.a.tmp $^
+	mv build/libtocio-safec.a.tmp build/libtocio-safec.a
+	@echo "built build/libtocio-safec.a ($(words $(TOC_SAFEC_SRC)) strict, $(words $(TOC_PLAINC_SRC)) plain)"
+
+# Link and run the tocio unit suite against the mixed Safe C archive.
+tocio-safe-c-test: tocio-safe-c-lib
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g \
+	  sandbox/tocio/tests/toc_test.c build/libtocio-safec.a -lm -ldl -o build/toc_test_safec
+	./build/toc_test_safec
 
 tocio-c11-gate: | build
 	@for f in $(TOC_SRC); do \
@@ -2689,7 +2719,8 @@ help:
 	@echo "  make safe-c-clang-lib    build libtinyexr3.a with safe-c toolchain clang"
 	@echo "  make safe-c-check        strict safecc -fsafe-c -fsyntax-only on SAFE_C_FILES_V3 (ratchet)"
 	@echo "  make safe-c-report       non-gating per-file safe-c finding counts over all sources"
-	@echo "  make tocio-safe-c-lib    build libtocio-safec.a with safecc (Tier B; needs ported sources)"
+	@echo "  make tocio-safe-c-lib    build libtocio-safec.a (ratchet strict, rest plain Safe C clang)"
+	@echo "  make tocio-safe-c-test   run the tocio unit suite against libtocio-safec.a"
 	@echo "  make texcomp-safe-c-lib  build libtexcomp-safec.a using Safe C for the current ratchet"
 	@echo "  make texcomp-safe-c-test run the texcomp unit suite against the mixed archive"
 	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"

@@ -153,20 +153,20 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
         fprintf(out, " %d %d", op->u.cdl.clamp, op->u.cdl.inverse);
         break;
     case TOC_OP_LUT1D:
-        fprintf(out, "lut1d %d %d", op->u.lut1d.length, op->u.lut1d.channels);
-        emit_bits(out, &op->u.lut1d.domain_min, 1);
-        emit_bits(out, &op->u.lut1d.domain_max, 1);
-        emit_bits(out, op->u.lut1d.data,
-                  op->u.lut1d.length * (op->u.lut1d.channels == 1 ? 1 : 3));
+        fprintf(out, "lut1d %d %d", op->lut1d.length, op->lut1d.channels);
+        emit_bits(out, &op->lut1d.domain_min, 1);
+        emit_bits(out, &op->lut1d.domain_max, 1);
+        emit_bits(out, op->lut1d.data,
+                  op->lut1d.length * (op->lut1d.channels == 1 ? 1 : 3));
         break;
     case TOC_OP_LUT3D:
-        fprintf(out, "lut3d %d %d", op->u.lut3d.size,
-                op->u.lut3d.interp == TOC_INTERP_TETRAHEDRAL ? 1 : 0);
-        emit_bits(out, op->u.lut3d.domain_min, 3);
-        emit_bits(out, op->u.lut3d.domain_max, 3);
-        emit_bits(out, op->u.lut3d.data,
-                  (size_t)op->u.lut3d.size * op->u.lut3d.size *
-                      op->u.lut3d.size * 3);
+        fprintf(out, "lut3d %d %d", op->lut3d.size,
+                op->lut3d.interp == TOC_INTERP_TETRAHEDRAL ? 1 : 0);
+        emit_bits(out, op->lut3d.domain_min, 3);
+        emit_bits(out, op->lut3d.domain_max, 3);
+        emit_bits(out, op->lut3d.data,
+                  (size_t)op->lut3d.size * op->lut3d.size *
+                      op->lut3d.size * 3);
         break;
     case TOC_OP_FIXEDFUNC:
         fprintf(out, "fixed %d %d", op->u.fixedfunc.style,
@@ -177,7 +177,7 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
         /* Every scalar `toc_aces2_init` derives from (peak, limiting primaries):
          * tonescale, chroma compression, both JMh matrices. The hue-indexed
          * tables are not modelled. */
-        const toc_aces2 *t = (const toc_aces2 *)op->u.aces.t;
+        const toc_aces2 *t = (const toc_aces2 *)op->aces.t;
         fprintf(out, "aces2");
         emit_bits(out, &t->ts_n, 1);
         emit_bits(out, &t->ts_n_r, 1);
@@ -201,7 +201,7 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
         emit_bits(out, &t->lower_hull_gamma_inv, 1);
         emit_bits(out, t->out.rgb_to_cam, 9);
         emit_bits(out, t->out.cone_to_aab, 9);
-        fprintf(out, " %d", op->u.aces.inverse);
+        fprintf(out, " %d", op->aces.inverse);
         break;
     }
     default:

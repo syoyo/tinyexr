@@ -204,12 +204,12 @@ static void test_interp(void) {
         toc_op *op = toc_op_list_push(l, TOC_OP_LUT1D);
         static const float tbl[4] = {0.0f, 1.0f / 3, 2.0f / 3, 1.0f};
         float px[3] = {0.5f, 0.25f, 0.9f};
-        op->u.lut1d.length = 4;
-        op->u.lut1d.channels = 1;
-        op->u.lut1d.domain_min = 0.0f;
-        op->u.lut1d.domain_max = 1.0f;
-        op->u.lut1d.data = tbl;
-        op->u.lut1d.interp = TOC_INTERP_LINEAR;
+        op->lut1d.length = 4;
+        op->lut1d.channels = 1;
+        op->lut1d.domain_min = 0.0f;
+        op->lut1d.domain_max = 1.0f;
+        op->lut1d.data = tbl;
+        op->lut1d.interp = TOC_INTERP_LINEAR;
         toc_apply(l, px, 1, 3);
         CHECK(approx(px[0], 0.5f, 1e-5f) && approx(px[1], 0.25f, 1e-5f) &&
                   approx(px[2], 0.9f, 1e-5f),
@@ -232,13 +232,13 @@ static void test_interp(void) {
             toc_op_list *l = newlist();
             toc_op *op = toc_op_list_push(l, TOC_OP_LUT3D);
             float px[3] = {0.2f, 0.6f, 0.9f};
-            op->u.lut3d.size = N;
-            op->u.lut3d.data = data;
-            op->u.lut3d.domain_min[0] = op->u.lut3d.domain_min[1] =
-                op->u.lut3d.domain_min[2] = 0.0f;
-            op->u.lut3d.domain_max[0] = op->u.lut3d.domain_max[1] =
-                op->u.lut3d.domain_max[2] = 1.0f;
-            op->u.lut3d.interp = t ? TOC_INTERP_TETRAHEDRAL : TOC_INTERP_TRILINEAR;
+            op->lut3d.size = N;
+            op->lut3d.data = data;
+            op->lut3d.domain_min[0] = op->lut3d.domain_min[1] =
+                op->lut3d.domain_min[2] = 0.0f;
+            op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
+                op->lut3d.domain_max[2] = 1.0f;
+            op->lut3d.interp = t ? TOC_INTERP_TETRAHEDRAL : TOC_INTERP_TRILINEAR;
             toc_apply(l, px, 1, 3);
             CHECK(approx(px[0], 0.2f, 1e-5f) && approx(px[1], 0.6f, 1e-5f) &&
                       approx(px[2], 0.9f, 1e-5f),
@@ -797,7 +797,7 @@ static void test_lutfile(void) {
         toc_op_list *l = newlist();
         toc_result rc = toc_load_lutfile(l, "pre.csp", csp, strlen(csp), 0);
         CHECK(TOC_OK(rc) && l->count == 3 && l->ops[0].kind == TOC_OP_MATRIX &&
-                  l->ops[1].kind == TOC_OP_LUT1D && l->ops[1].u.lut1d.length == 65536 &&
+                  l->ops[1].kind == TOC_OP_LUT1D && l->ops[1].lut1d.length == 65536 &&
                   l->ops[2].kind == TOC_OP_LUT3D,
               ".csp prelut -> matrix + LUT1D + LUT3D");
         if (TOC_OK(rc)) {
@@ -1165,7 +1165,7 @@ static void test_clf_conformance(void) {
         CHECK(!TOC_OK(rc), "clf LUT3D legacy dim=\"3 N N N\" rejected (as OCIO)");
         toc_op_list_free(l);
         l = clf_load(lut3, &rc);
-        CHECK(TOC_OK(rc) && l->ops[0].u.lut3d.interp == TOC_INTERP_TRILINEAR,
+        CHECK(TOC_OK(rc) && l->ops[0].lut3d.interp == TOC_INTERP_TRILINEAR,
               "clf LUT3D default interpolation trilinear (CLF/OCIO default)");
         toc_op_list_free(l);
     }
@@ -1176,7 +1176,7 @@ static void test_clf_conformance(void) {
         snprintf(tet, sizeof(tet), "<LUT3D interpolation=\"tetrahedral\">%s",
                  strstr(lut3, "<Array"));
         l = clf_load(tet, &rc);
-        CHECK(TOC_OK(rc) && l->ops[0].u.lut3d.interp == TOC_INTERP_TETRAHEDRAL,
+        CHECK(TOC_OK(rc) && l->ops[0].lut3d.interp == TOC_INTERP_TETRAHEDRAL,
               "clf LUT3D interpolation=\"tetrahedral\" honoured");
         toc_op_list_free(l);
     }
@@ -1275,7 +1275,7 @@ static void test_clf_conformance(void) {
                                                "0 0 1\n1 0 1\n0 1 1\n1 1 1\n");
             CHECK(TOC_OK(toc_processor_from_colorspaces(cfg, "a", "b", NULL, &ops)) &&
                       ops && ops->count == 1 &&
-                      ops->ops[0].u.lut3d.interp == TOC_INTERP_TETRAHEDRAL,
+                      ops->ops[0].lut3d.interp == TOC_INTERP_TETRAHEDRAL,
                   "FileTransform interpolation: tetrahedral");
             toc_op_list_free(ops);
             toc_config_free(cfg);
@@ -1574,11 +1574,11 @@ static void test_codegen_glsl(void) {
             m->u.matrix.off[i] = 0.0f;
         }
         lut = toc_op_list_push(l, TOC_OP_LUT3D);
-        lut->u.lut3d.size = 2;
-        lut->u.lut3d.data = cube;
-        lut->u.lut3d.domain_max[0] = lut->u.lut3d.domain_max[1] =
-            lut->u.lut3d.domain_max[2] = 1.0f;
-        lut->u.lut3d.interp = TOC_INTERP_TRILINEAR;
+        lut->lut3d.size = 2;
+        lut->lut3d.data = cube;
+        lut->lut3d.domain_max[0] = lut->lut3d.domain_max[1] =
+            lut->lut3d.domain_max[2] = 1.0f;
+        lut->lut3d.interp = TOC_INTERP_TRILINEAR;
 
         rc = toc_emit_glsl(l, tgts[t], NULL, &sh);
         CHECK(TOC_OK(rc) && sh.source, names[t]);
@@ -1698,11 +1698,11 @@ static void test_codegen_metal(void) {
     o = toc_op_list_push(l, TOC_OP_EXPONENT);
     for (i = 0; i < 4; ++i) o->u.exponent.e[i] = (i < 3) ? 2.2f : 1.0f;
     lut = toc_op_list_push(l, TOC_OP_LUT3D);
-    lut->u.lut3d.size = 2;
-    lut->u.lut3d.data = cube;
-    lut->u.lut3d.domain_max[0] = lut->u.lut3d.domain_max[1] =
-        lut->u.lut3d.domain_max[2] = 1.0f;
-    lut->u.lut3d.interp = TOC_INTERP_TRILINEAR;
+    lut->lut3d.size = 2;
+    lut->lut3d.data = cube;
+    lut->lut3d.domain_max[0] = lut->lut3d.domain_max[1] =
+        lut->lut3d.domain_max[2] = 1.0f;
+    lut->lut3d.interp = TOC_INTERP_TRILINEAR;
     push_ff_raw(l, TOC_FF_LIN_TO_PQ);
     push_ff_raw(l, TOC_FF_HLG_TO_LIN);
 
@@ -1950,12 +1950,12 @@ static void test_lut1d_inverse(void) {
         float x = (float)i / 32.0f;
         curve[i] = 0.5f * x + 0.5f * x * x; /* monotonic, derivative >= 0.5 */
     }
-    o->u.lut1d.length = 33;
-    o->u.lut1d.channels = 1;
-    o->u.lut1d.domain_min = 0.0f;
-    o->u.lut1d.domain_max = 1.0f;
-    o->u.lut1d.data = curve;
-    o->u.lut1d.interp = TOC_INTERP_LINEAR;
+    o->lut1d.length = 33;
+    o->lut1d.channels = 1;
+    o->lut1d.domain_min = 0.0f;
+    o->lut1d.domain_max = 1.0f;
+    o->lut1d.data = curve;
+    o->lut1d.interp = TOC_INTERP_LINEAR;
     for (i = 0; i < 8; ++i) {
         float x = 0.1f + (float)i * 0.1f; /* 0.1 .. 0.8 */
         orig[i * 3] = orig[i * 3 + 1] = orig[i * 3 + 2] = x;
@@ -1971,9 +1971,9 @@ static void test_lut1d_inverse(void) {
         toc_op_list *l2 = newlist();
         toc_op *o2 = toc_op_list_push(l2, TOC_OP_LUT1D);
         static float nm[4] = {0.0f, 1.0f, 0.5f, 1.0f}; /* dips -> non-monotonic */
-        o2->u.lut1d.length = 4; o2->u.lut1d.channels = 1;
-        o2->u.lut1d.domain_min = 0.0f; o2->u.lut1d.domain_max = 1.0f;
-        o2->u.lut1d.data = nm; o2->u.lut1d.interp = TOC_INTERP_LINEAR;
+        o2->lut1d.length = 4; o2->lut1d.channels = 1;
+        o2->lut1d.domain_min = 0.0f; o2->lut1d.domain_max = 1.0f;
+        o2->lut1d.data = nm; o2->lut1d.interp = TOC_INTERP_LINEAR;
         CHECK(toc_invert_op(l2, &l2->ops[0]) == TOC_ERROR_NONINVERTIBLE,
               "non-monotonic LUT1D rejected");
         toc_op_list_free(l2);
@@ -2001,13 +2001,13 @@ static void test_lut3d_inverse(void) {
                 data[idx + 1] = 0.9f * g + 0.05f * b;
                 data[idx + 2] = 0.9f * b + 0.05f * r;
             }
-    o->u.lut3d.size = N;
+    o->lut3d.size = N;
     for (kk = 0; kk < 3; ++kk) {
-        o->u.lut3d.domain_min[kk] = 0.0f;
-        o->u.lut3d.domain_max[kk] = 1.0f;
+        o->lut3d.domain_min[kk] = 0.0f;
+        o->lut3d.domain_max[kk] = 1.0f;
     }
-    o->u.lut3d.data = data;
-    o->u.lut3d.interp = TOC_INTERP_TRILINEAR;
+    o->lut3d.data = data;
+    o->lut3d.interp = TOC_INTERP_TRILINEAR;
     for (kk = 0; kk < 8; ++kk) {
         float t = 0.2f + (float)kk * 0.07f; /* interior, well inside the gamut */
         orig[kk * 3] = buf[kk * 3] = t;
@@ -2040,13 +2040,13 @@ static void test_lut3d_inverse(void) {
                     d2[idx + 1] = 0.85f * g + 0.10f * g * g + 0.05f * b;
                     d2[idx + 2] = 0.85f * b + 0.10f * b * b + 0.05f * r;
                 }
-        o2->u.lut3d.size = M;
+        o2->lut3d.size = M;
         for (kk = 0; kk < 3; ++kk) {
-            o2->u.lut3d.domain_min[kk] = 0.0f;
-            o2->u.lut3d.domain_max[kk] = 1.0f;
+            o2->lut3d.domain_min[kk] = 0.0f;
+            o2->lut3d.domain_max[kk] = 1.0f;
         }
-        o2->u.lut3d.data = d2;
-        o2->u.lut3d.interp = TOC_INTERP_TRILINEAR;
+        o2->lut3d.data = d2;
+        o2->lut3d.interp = TOC_INTERP_TRILINEAR;
         for (kk = 0; kk < 8; ++kk) {
             float t = 0.2f + (float)kk * 0.07f;
             og2[kk * 3] = b2[kk * 3] = t;
@@ -2704,10 +2704,10 @@ static void test_jit(void) {
                     cube[idx + 2] = (float)ib;
                 }
         for (n = 0; n < 4; ++n) m->u.matrix.m[n * 4 + n] = 1.0f; /* identity */
-        lut->u.lut3d.size = 2; lut->u.lut3d.data = cube;
-        lut->u.lut3d.domain_max[0] = lut->u.lut3d.domain_max[1] =
-            lut->u.lut3d.domain_max[2] = 1.0f;
-        lut->u.lut3d.interp = TOC_INTERP_TETRAHEDRAL;
+        lut->lut3d.size = 2; lut->lut3d.data = cube;
+        lut->lut3d.domain_max[0] = lut->lut3d.domain_max[1] =
+            lut->lut3d.domain_max[2] = 1.0f;
+        lut->lut3d.interp = TOC_INTERP_TETRAHEDRAL;
         if (TOC_OK(toc_jit_compile(l2, 4, NULL, &j2)) && j2) {
             float a[4] = {0.2f, 0.6f, 0.9f, 1.0f}, b[4];
             int c;

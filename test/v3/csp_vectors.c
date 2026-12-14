@@ -49,13 +49,13 @@ static void emit_ok(FILE *out, const toc_op_list *list, const char *src,
             print_f32bits(out, op->u.matrix.m, 16);
             print_f32bits(out, op->u.matrix.off, 4);
         } else if (op->kind == TOC_OP_LUT1D) {
-            fprintf(out, " lut1d %d", op->u.lut1d.length);
-            print_f32bits(out, op->u.lut1d.data, (size_t)op->u.lut1d.length * 3);
+            fprintf(out, " lut1d %d", op->lut1d.length);
+            print_f32bits(out, op->lut1d.data, (size_t)op->lut1d.length * 3);
         } else if (op->kind == TOC_OP_LUT3D) {
-            fprintf(out, " lut3d %d %d", op->u.lut3d.size, op->u.lut3d.interp);
-            print_f32bits(out, op->u.lut3d.data,
-                          (size_t)op->u.lut3d.size * (size_t)op->u.lut3d.size *
-                              (size_t)op->u.lut3d.size * 3);
+            fprintf(out, " lut3d %d %d", op->lut3d.size, op->lut3d.interp);
+            print_f32bits(out, op->lut3d.data,
+                          (size_t)op->lut3d.size * (size_t)op->lut3d.size *
+                              (size_t)op->lut3d.size * 3);
         } else {
             fprintf(out, " other%d", (int)op->kind);
         }

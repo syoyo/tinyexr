@@ -11,53 +11,111 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
+#include "toc_processor.h"
+
+/* ---- audited adapters over legacy (toc_internal.h) functions -------------
+ * The legacy prototypes carry no ownership contract. None of these frees or
+ * keeps its arguments; every pointer returned borrows from the first
+ * argument (the YAML node tree / config arena, or the op list), and strings
+ * from the node tree are NUL-terminated. */
+__unsafe static const toc_node *_Nullable pl_map_get(const toc_node *_Nullable n,
+                                                     const char *__null_terminated key) {
+    return toc_node_map_get(n, key);
+}
+__unsafe static const char *_Nullable __null_terminated
+pl_scalar(const toc_node *_Nullable n) {
+    return toc_node_scalar(n);
+}
+__unsafe static toc_op *_Nullable pl_push(toc_op_list *list, toc_op_kind kind) {
+    return toc_op_list_push(list, kind);
+}
+__unsafe static const char *_Nullable __null_terminated
+pl_resolve_role(const toc_config *cfg, const char *_Nullable __null_terminated name) {
+    return toc_cfg_resolve_role(cfg, name);
+}
+__unsafe static const toc_node *_Nullable
+pl_find_colorspace(const toc_config *cfg, const char *_Nullable __null_terminated name) {
+    return toc_cfg_find_colorspace(cfg, name);
+}
+__unsafe static int pl_is_data(const toc_node *cs) { return toc_cfg_is_data(cs); }
+__unsafe static int pl_in_display_section(const toc_config *cfg,
+                                          const char *_Nullable __null_terminated name) {
+    return toc_cfg_cs_in_display_section(cfg, name);
+}
+__unsafe static const toc_node *_Nullable pl_cs_transform(const toc_node *cs, int want_to_ref,
+                                                          int *out_invert) {
+    return toc_cfg_cs_transform(cs, want_to_ref, out_invert);
+}
+__unsafe static const toc_node *_Nullable
+pl_find_view_transform(const toc_config *cfg, const char *__null_terminated name) {
+    return toc_cfg_find_view_transform(cfg, name);
+}
+__unsafe static const toc_node *_Nullable pl_default_view_transform(const toc_config *cfg) {
+    return toc_cfg_default_view_transform(cfg);
+}
+__unsafe static const toc_node *_Nullable
+pl_find_look(const toc_config *cfg, const char *_Nullable __null_terminated name) {
+    return toc_cfg_find_look(cfg, name);
+}
+__unsafe static void pl_lut3d_apply_pixel(const toc_op *op, float px[4], int ch) {
+    toc_lut3d_apply_pixel(op, px, ch);
+}
+__unsafe static toc_result pl_builtin_expand(toc_op_list *list,
+                                             const char *__null_terminated style, int invert) {
+    return toc_builtin_expand(list, style, invert);
+}
+__unsafe static toc_result pl_lower_fixedfunc(toc_op_list *list, const toc_node *node,
+                                              int invert) {
+    return toc_lower_fixedfunc(list, node, invert);
+}
 
 /* ---- scalar / vector parameter reads ------------------------------------- */
-static int scalar_to_float(const char *s, float *out) {
-    const char *p = s, *end;
+static int scalar_to_float(const char *_Nullable __null_terminated s, float *out) {
     if (!s) return 0;
-    end = s + toc_strlen(s);
-    return toc_parse_float(&p, end, out);
+    return toc_scan_float(__null_terminated_to_indexable(s), toc_strlen(s), out) != 0;
 }
 
 /* Read up to maxn floats from a SEQ value, or broadcast a single SCALAR.
  * Returns the number written (0 if absent). */
-static int read_vec(const toc_node *parent, const char *key, float *out,
-                    int maxn) {
-    const toc_node *v = toc_node_map_get(parent, key);
+static int read_vec(const toc_node *parent, const char *__null_terminated key,
+                    float *__counted_by(maxn) out, int maxn) {
+    const toc_node *v = pl_map_get(parent, key);
     int i;
     if (!v) return 0;
     if (v->kind == TOC_NODE_SEQ) {
         int n = (int)v->n_items < maxn ? (int)v->n_items : maxn;
         for (i = 0; i < n; ++i)
-            if (!scalar_to_float(toc_node_scalar(v->items[i]), &out[i]))
+            if (!scalar_to_float(pl_scalar(toc_sc_node_item(v, (size_t)i)), &out[i]))
                 out[i] = 0.0f;
         return n;
     }
     if (v->kind == TOC_NODE_SCALAR) {
         float f = 0.0f;
-        scalar_to_float(toc_node_scalar(v), &f);
+        scalar_to_float(pl_scalar(v), &f);
         for (i = 0; i < maxn; ++i) out[i] = f;
         return 1;
     }
     return 0;
 }
 
-static int read_scalar(const toc_node *parent, const char *key, float *out) {
-    const toc_node *v = toc_node_map_get(parent, key);
+static int read_scalar(const toc_node *parent, const char *__null_terminated key,
+                       float *out) {
+    const toc_node *v = pl_map_get(parent, key);
     if (!v || v->kind != TOC_NODE_SCALAR) return 0;
-    return scalar_to_float(toc_node_scalar(v), out);
+    return scalar_to_float(pl_scalar(v), out);
 }
 
 /* Log/LogCamera params are named with snake_case in OCIO YAML configs
  * (log_side_slope) but camelCase in CLF/CTF (logSideSlope). Accept either. */
-static int read_vec2(const toc_node *parent, const char *snake, const char *camel,
-                     float *out, int maxn) {
+static int read_vec2(const toc_node *parent, const char *__null_terminated snake,
+                     const char *__null_terminated camel,
+                     float *__counted_by(maxn) out, int maxn) {
     int n = read_vec(parent, snake, out, maxn);
     return n ? n : read_vec(parent, camel, out, maxn);
 }
 
-static void matvec4(const float *m /*row-major*/, const float *v, float *out) {
+static void matvec4(const float m[16] /*row-major*/, const float v[4], float out[4]) {
     int r;
     for (r = 0; r < 4; ++r)
         out[r] = m[r * 4 + 0] * v[0] + m[r * 4 + 1] * v[1] +
@@ -101,7 +159,7 @@ toc_result toc_push_range(toc_op_list *list, int has_min, float min_in,
     } else {
         offset = has_min ? min_out - min_in : max_out - max_in;
     }
-    op = toc_op_list_push(list, TOC_OP_RANGE);
+    op = pl_push(list, TOC_OP_RANGE);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     for (i = 0; i < 3; ++i) {
         op->u.range.scale[i] = scale;
@@ -121,7 +179,7 @@ toc_result toc_push_range(toc_op_list *list, int has_min, float min_in,
  * the inverse is analytic (flag). */
 toc_result toc_push_exp_linear(toc_op_list *list, const float gamma[4],
                                const float offset[4], int inverse, int mirror) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_EXP_LINEAR);
+    toc_op *op = pl_push(list, TOC_OP_EXP_LINEAR);
     int i;
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     for (i = 0; i < 4; ++i)
@@ -139,8 +197,8 @@ toc_result toc_push_exp_linear(toc_op_list *list, const float gamma[4],
 toc_result toc_push_logcam(toc_op_list *list, float base, const float ls[3],
                            const float lo[3], const float ns[3],
                            const float no[3], const float brk[3],
-                           const float *lslope, int inverse) {
-    toc_op *op = toc_op_list_push(list, TOC_OP_LOG_CAMERA);
+                           const float *_Nullable __counted_by_or_null(3) lslope, int inverse) {
+    toc_op *op = pl_push(list, TOC_OP_LOG_CAMERA);
     int i;
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->u.logcam.base = base;
@@ -177,7 +235,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
          *    c' = c/s - ((1-s)/s)*broadcast(luma.c)
          *  => M[i][j] = delta(i,j)/s + (1-1/s)*luma[j]   (col-major). */
         {
-            toc_op *m = toc_op_list_push(list, TOC_OP_MATRIX);
+            toc_op *m = pl_push(list, TOC_OP_MATRIX);
             if (!m) return TOC_ERROR_OUT_OF_MEMORY;
             memset(m->u.matrix.m, 0, sizeof(m->u.matrix.m));
             for (i = 0; i < 3; ++i) {
@@ -191,7 +249,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
         }
         /* 2. Inverse power: pow(c, 1/power) */
         {
-            toc_op *e = toc_op_list_push(list, TOC_OP_EXPONENT);
+            toc_op *e = pl_push(list, TOC_OP_EXPONENT);
             if (!e) return TOC_ERROR_OUT_OF_MEMORY;
             for (i = 0; i < 3; ++i)
                 e->u.exponent.e[i] = (pw[i] != 0.0f) ? 1.0f / pw[i] : 1.0f;
@@ -199,7 +257,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
         }
         /* 3. Inverse (slope,offset): (c - offset) / slope */
         {
-            toc_op *r = toc_op_list_push(list, TOC_OP_RANGE);
+            toc_op *r = pl_push(list, TOC_OP_RANGE);
             if (!r) return TOC_ERROR_OUT_OF_MEMORY;
             for (i = 0; i < 4; ++i) {
                 float s = (i < 3 && sl[i] != 0.0f) ? 1.0f / sl[i] : 1.0f;
@@ -213,7 +271,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
         }
         return TOC_SUCCESS;
     }
-    op = toc_op_list_push(list, TOC_OP_CDL);
+    op = pl_push(list, TOC_OP_CDL);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     for (i = 0; i < 3; ++i) {
         op->u.cdl.slope[i] = sl[i];
@@ -228,7 +286,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
 /* ---- lower a primitive transform into an op ------------------------------ */
 toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
                                const toc_node *node, int invert) {
-    const char *tag = node->tag;
+    const char *_Nullable __null_terminated tag = toc_sc_node_tag(node);
     toc_op *op;
     (void)cfg;
     if (!tag) return TOC_SUCCESS;
@@ -247,7 +305,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
             memcpy(rm, inv, sizeof(rm));
             memcpy(off, noff, sizeof(off));
         }
-        op = toc_op_list_push(list, TOC_OP_MATRIX);
+        op = pl_push(list, TOC_OP_MATRIX);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         /* config matrix is row-major; interp uses col-major m[c*4+r] */
         for (i = 0; i < 4; ++i) {
@@ -262,7 +320,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float e[4] = {1, 1, 1, 1};
         int i;
         read_vec(node, "value", e, 4);
-        op = toc_op_list_push(list, TOC_OP_EXPONENT);
+        op = pl_push(list, TOC_OP_EXPONENT);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         for (i = 0; i < 4; ++i)
             op->u.exponent.e[i] = invert ? (e[i] != 0.0f ? 1.0f / e[i] : 1.0f)
@@ -288,7 +346,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         read_vec2(node, "log_side_offset", "logSideOffset", lo, 3);
         read_vec2(node, "lin_side_slope", "linSideSlope", ns, 3);
         read_vec2(node, "lin_side_offset", "linSideOffset", no, 3);
-        op = toc_op_list_push(list, TOC_OP_LOG);
+        op = pl_push(list, TOC_OP_LOG);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->u.log.base = base;
         for (i = 0; i < 3; ++i) {
@@ -329,9 +387,9 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         read_vec(node, "offset", of, 3);
         read_vec(node, "power", pw, 3);
         read_scalar(node, "sat", &sat);
-        style = toc_node_map_get(node, "style");
+        style = pl_map_get(node, "style");
         if (style) {
-            const char *s = toc_node_scalar(style);
+            const char *s = pl_scalar(style);
             if (s && toc_strcmp(s, "noclamp") == 0) clamp_val = 0;
         }
         return toc_push_cdl(list, sl, of, pw, sat, clamp_val, invert);
@@ -343,14 +401,14 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         int hasInH = read_scalar(node, "maxInValue", &maxIn);
         int hasOut = read_scalar(node, "minOutValue", &minOut);
         int hasOutH = read_scalar(node, "maxOutValue", &maxOut);
-        const char *st = toc_node_scalar(toc_node_map_get(node, "style"));
+        const char *st = pl_scalar(pl_map_get(node, "style"));
         int noclamp = st && toc_strcmp(st, "noClamp") == 0;
         toc_result rc;
         if (hasIn != hasOut || hasInH != hasOutH) return TOC_ERROR_PARSE;
         rc = toc_push_range(list, hasIn, minIn, minOut, hasInH, maxIn, maxOut,
                             noclamp);
         if (TOC_OK(rc) && invert)
-            return toc_invert_op(list, &list->ops[list->count - 1]);
+            return toc_invert_op(list, &toc_sc_ops(list, toc_sc_op_count(list))[toc_sc_op_count(list) - 1]);
         return rc;
     }
 
@@ -358,14 +416,34 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
 }
 
 /* ---- invert an already-lowered op in place ------------------------------- */
+/* Free a float array from toc_sc_alloc_f32 (NULL is a no-op). */
+__unsafe static void proc_free_f32(toc_op_list *list, float *_Nullable p) {
+    toc_free(&list->alloc, (void *)p);
+}
+/* Hand a toc_sc_alloc_f32 array to the list (freed with it). On failure the
+ * array is freed here, so the caller owns nothing either way. */
+__unsafe static int proc_own_lut(toc_op_list *list, float *data) {
+    if (toc_op_list_own(list, data)) return 1;
+    toc_free(&list->alloc, (void *)data);
+    return 0;
+}
+/* Point a LUT at samples the list owns (proc_own_lut). */
+__unsafe static void proc_set_lut1d_data(toc_lut1d *lut, const float *data) {
+    lut->data = data;
+}
+__unsafe static void proc_set_lut3d_data(toc_lut3d *lut, const float *data) {
+    lut->data = data;
+}
+
 /* Build the inverse of a monotonic (non-decreasing) LUT1D into newly-allocated
  * owned storage. Per channel f maps the input domain to [omin_c, omax_c]; the
  * inverse is sampled on a common output domain [min omin_c, max omax_c] and, for
  * each target, the input is found by binary search + linear interpolation on the
  * forward curve. Non-monotonic or degenerate curves are not invertible. */
-static toc_result lut1d_invert(toc_op_list *list, toc_lut1d *lut) {
+static toc_result lut1d_invert(toc_op_list *_Nullable list, toc_lut1d *lut) {
     int N = lut->length, ch = lut->channels, c, j;
-    const float *fwd = lut->data;
+    size_t cnt = toc_sc_lut1d_count(lut);
+    const float *_Nullable fwd = toc_sc_lut1d_data(lut, cnt);
     float dmin = lut->domain_min, dmax = lut->domain_max;
     float omin = 1e30f, omax = -1e30f, *inv;
     if (!list || N < 2 || (ch != 1 && ch != 3) || !fwd)
@@ -379,7 +457,7 @@ static toc_result lut1d_invert(toc_op_list *list, toc_lut1d *lut) {
         if (fwd[(N - 1) * ch + c] > omax) omax = fwd[(N - 1) * ch + c];
     }
     if (!(omax > omin)) return TOC_ERROR_NONINVERTIBLE; /* flat / degenerate */
-    inv = (float *)toc_malloc(&list->alloc, (size_t)N * ch * sizeof(float));
+    inv = toc_sc_alloc_f32(&list->alloc, cnt);
     if (!inv) return TOC_ERROR_OUT_OF_MEMORY;
     for (c = 0; c < ch; ++c) {
         for (j = 0; j < N; ++j) {
@@ -405,11 +483,8 @@ static toc_result lut1d_invert(toc_op_list *list, toc_lut1d *lut) {
             inv[j * ch + c] = x;
         }
     }
-    if (!toc_op_list_own(list, inv)) {
-        toc_free(&list->alloc, inv);
-        return TOC_ERROR_OUT_OF_MEMORY;
-    }
-    lut->data = inv;
+    if (!proc_own_lut(list, inv)) return TOC_ERROR_OUT_OF_MEMORY;
+    proc_set_lut1d_data(lut, inv);
     lut->domain_min = omin;
     lut->domain_max = omax;
     lut->interp = TOC_INTERP_LINEAR;
@@ -420,7 +495,7 @@ static toc_result lut1d_invert(toc_op_list *list, toc_lut1d *lut) {
 static void lut3d_eval(const toc_op *op, const float in[3], float out[3]) {
     float p[4];
     p[0] = in[0]; p[1] = in[1]; p[2] = in[2]; p[3] = 1.0f;
-    toc_lut3d_apply_pixel(op, p, 3);
+    pl_lut3d_apply_pixel(op, p, 3);
     out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
 }
 
@@ -431,12 +506,13 @@ static void lut3d_eval(const toc_op *op, const float in[3], float out[3]) {
  * is the forward output box. Targets outside the achievable gamut converge to
  * the nearest reachable input. Capped at size 64 (the search is O(M^3*N) and
  * runs once at processor-build time). */
-static toc_result lut3d_invert(toc_op_list *list, toc_op *op) {
-    toc_lut3d *L = &op->u.lut3d;
+static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
+    toc_lut3d *L = &op->lut3d;
     int N = L->size, M, Kc, ncand, k, it;
     float idmin[3], idmax[3], omin[3], omax[3], eps[3];
-    float *cand_out = NULL, *cand_in = NULL, *inv = NULL;
-    if (!list || N < 2 || N > 64 || !L->data) return TOC_ERROR_NONINVERTIBLE;
+    float *_Nullable cand_out = NULL, *_Nullable cand_in = NULL, *_Nullable inv = NULL;
+    const float *_Nullable data = toc_sc_lut3d_data(L, toc_sc_lut3d_count(L));
+    if (!list || N < 2 || N > 64 || !data) return TOC_ERROR_NONINVERTIBLE;
     M = N;
     for (k = 0; k < 3; ++k) {
         idmin[k] = L->domain_min[k];
@@ -449,7 +525,7 @@ static toc_result lut3d_invert(toc_op_list *list, toc_op *op) {
         size_t cnt = (size_t)N * N * N, i;
         for (i = 0; i < cnt; ++i)
             for (k = 0; k < 3; ++k) {
-                float v = L->data[i * 3 + k];
+                float v = data[i * 3 + k];
                 if (v < omin[k]) omin[k] = v;
                 if (v > omax[k]) omax[k] = v;
             }
@@ -459,13 +535,13 @@ static toc_result lut3d_invert(toc_op_list *list, toc_op *op) {
 
     Kc = N < 16 ? N : 16; /* coarse seed grid for the initial guess */
     ncand = Kc * Kc * Kc;
-    cand_out = (float *)toc_malloc(&list->alloc, (size_t)ncand * 3 * sizeof(float));
-    cand_in = (float *)toc_malloc(&list->alloc, (size_t)ncand * 3 * sizeof(float));
-    inv = (float *)toc_malloc(&list->alloc, (size_t)M * M * M * 3 * sizeof(float));
+    cand_out = toc_sc_alloc_f32(&list->alloc, (size_t)ncand * 3);
+    cand_in = toc_sc_alloc_f32(&list->alloc, (size_t)ncand * 3);
+    inv = toc_sc_alloc_f32(&list->alloc, (size_t)M * M * M * 3);
     if (!cand_out || !cand_in || !inv) {
-        toc_free(&list->alloc, cand_out);
-        toc_free(&list->alloc, cand_in);
-        toc_free(&list->alloc, inv);
+        proc_free_f32(list, cand_out);
+        proc_free_f32(list, cand_in);
+        proc_free_f32(list, inv);
         return TOC_ERROR_OUT_OF_MEMORY;
     }
     {   /* sample the forward map on the coarse seed grid */
@@ -544,19 +620,16 @@ static toc_result lut3d_invert(toc_op_list *list, toc_op *op) {
                     inv[gi * 3 + 2] = bestx[2];
                 }
     }
-    toc_free(&list->alloc, cand_out);
-    toc_free(&list->alloc, cand_in);
-    if (!toc_op_list_own(list, inv)) {
-        toc_free(&list->alloc, inv);
-        return TOC_ERROR_OUT_OF_MEMORY;
-    }
-    L->data = inv;
+    proc_free_f32(list, cand_out);
+    proc_free_f32(list, cand_in);
+    if (!proc_own_lut(list, inv)) return TOC_ERROR_OUT_OF_MEMORY;
+    proc_set_lut3d_data(L, inv);
     L->size = M;
     for (k = 0; k < 3; ++k) { L->domain_min[k] = omin[k]; L->domain_max[k] = omax[k]; }
     return TOC_SUCCESS;
 }
 
-toc_result toc_invert_op(toc_op_list *list, toc_op *op) {
+toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op) {
     int i;
     switch (op->kind) {
         case TOC_OP_RANGE: {
@@ -621,7 +694,7 @@ toc_result toc_invert_op(toc_op_list *list, toc_op *op) {
             op->u.cdl.inverse = !op->u.cdl.inverse;
             return TOC_SUCCESS;
         case TOC_OP_LUT1D:
-            return lut1d_invert(list, &op->u.lut1d);
+            return lut1d_invert(list, &op->lut1d);
         case TOC_OP_LUT3D:
             return lut3d_invert(list, op);
         default:
@@ -630,10 +703,10 @@ toc_result toc_invert_op(toc_op_list *list, toc_op *op) {
 }
 
 /* ---- recursive walk ------------------------------------------------------ */
-static toc_result emit_to_ref(const toc_config *, toc_op_list *, const char *,
-                              int);
-static toc_result emit_from_ref(const toc_config *, toc_op_list *, const char *,
-                                int);
+static toc_result emit_to_ref(const toc_config *, toc_op_list *,
+                              const char *__null_terminated, int);
+static toc_result emit_from_ref(const toc_config *, toc_op_list *,
+                                const char *__null_terminated, int);
 
 /* Hostile-config bounds: transform references (ColorSpaceTransform naming
  * itself, mutually-referencing colorspaces) are cyclic or exponential without
@@ -642,10 +715,27 @@ static toc_result emit_from_ref(const toc_config *, toc_op_list *, const char *,
 #define TOC_MAX_FILE_LOADS 256
 
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
-                            const toc_node *node, int invert);
+                            const toc_node *_Nullable node, int invert);
+
+__unsafe static int proc_has_reader(const toc_config *cfg) { return cfg->reader != NULL; }
+
+/* Read a FileTransform's LUT through the config's file-reader hook and lower
+ * it into `list`. The reader's buffer (allocated with cfg->alloc) is freed
+ * here whatever the loader returns. */
+__unsafe static toc_result proc_load_file(const toc_config *cfg, toc_op_list *list,
+                                          const char *__null_terminated src,
+                                          int invert) {
+    char *__single data = NULL;
+    size_t len = 0;
+    toc_result rc = cfg->reader(cfg->reader_user, src, &cfg->alloc, &data, &len);
+    if (!TOC_OK(rc)) return rc;
+    rc = toc_load_lutfile(list, src, data, len, invert);
+    toc_free(&cfg->alloc, data);
+    return rc;
+}
 
 static toc_result walk(const toc_config *cfg, toc_op_list *list,
-                       const toc_node *node, int invert) {
+                       const toc_node *_Nullable node, int invert) {
     toc_result rc;
     if (list->build_depth >= TOC_MAX_WALK_DEPTH) return TOC_ERROR_PARSE;
     ++list->build_depth;
@@ -655,72 +745,72 @@ static toc_result walk(const toc_config *cfg, toc_op_list *list,
 }
 
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
-                            const toc_node *node, int invert) {
-    const char *tag;
+                            const toc_node *_Nullable node, int invert) {
+    const char *_Nullable __null_terminated tag;
     const toc_node *dir;
     int dir_inv = invert;
     toc_result rc;
     if (!node) return TOC_SUCCESS;
-    tag = node->tag;
-    dir = toc_node_map_get(node, "direction");
+    tag = toc_sc_node_tag(node);
+    dir = pl_map_get(node, "direction");
     if (dir) {
-        const char *ds = toc_node_scalar(dir);
+        const char *_Nullable __null_terminated ds = pl_scalar(dir);
         if (ds && toc_strcmp(ds, "inverse") == 0) dir_inv = !dir_inv;
     }
     if (!tag) return TOC_SUCCESS;
 
     if (toc_strcmp(tag, "GroupTransform") == 0) {
-        const toc_node *ch = toc_node_map_get(node, "children");
+        const toc_node *ch = pl_map_get(node, "children");
         size_t i;
         if (!ch || ch->kind != TOC_NODE_SEQ) return TOC_SUCCESS;
         if (!dir_inv) {
             for (i = 0; i < ch->n_items; ++i) {
-                rc = walk(cfg, list, ch->items[i], 0);
+                rc = walk(cfg, list, toc_sc_node_item(ch, i), 0);
                 if (!TOC_OK(rc)) return rc;
             }
         } else {
             for (i = ch->n_items; i-- > 0;) {
-                rc = walk(cfg, list, ch->items[i], 1);
+                rc = walk(cfg, list, toc_sc_node_item(ch, i), 1);
                 if (!TOC_OK(rc)) return rc;
             }
         }
         return TOC_SUCCESS;
     }
     if (toc_strcmp(tag, "ColorSpaceTransform") == 0) {
-        const char *src = toc_node_scalar(toc_node_map_get(node, "src"));
-        const char *dst = toc_node_scalar(toc_node_map_get(node, "dst"));
+        const char *_Nullable __null_terminated src =
+            pl_scalar(pl_map_get(node, "src"));
+        const char *_Nullable __null_terminated dst =
+            pl_scalar(pl_map_get(node, "dst"));
         if (!src || !dst) return TOC_ERROR_PARSE;
-        if (dir_inv) { const char *t = src; src = dst; dst = t; }
+        if (dir_inv) { const char *__null_terminated t = src; src = dst; dst = t; }
         rc = emit_to_ref(cfg, list, src, 0);
         if (!TOC_OK(rc)) return rc;
         return emit_from_ref(cfg, list, dst, 0);
     }
     if (toc_strcmp(tag, "FileTransform") == 0) {
-        const char *src = toc_node_scalar(toc_node_map_get(node, "src"));
-        char *data = NULL;
-        size_t len = 0;
+        const char *_Nullable __null_terminated src =
+            pl_scalar(pl_map_get(node, "src"));
         if (!src) return TOC_ERROR_PARSE;
-        if (!cfg->reader) return TOC_ERROR_IO;
+        if (!proc_has_reader(cfg)) return TOC_ERROR_IO;
         if (++list->build_files > TOC_MAX_FILE_LOADS) return TOC_ERROR_PARSE;
-        rc = cfg->reader(cfg->reader_user, src, &cfg->alloc, &data, &len);
-        if (!TOC_OK(rc)) return rc;
         {
             size_t first = list->count, k;
-            const char *in = toc_node_scalar(toc_node_map_get(node, "interpolation"));
-            rc = toc_load_lutfile(list, src, data, len, dir_inv);
-            toc_free(&cfg->alloc, data);
+            const char *_Nullable __null_terminated in =
+                pl_scalar(pl_map_get(node, "interpolation"));
+            rc = proc_load_file(cfg, list, src, dir_inv);
             /* FileTransform interpolation overrides the file's default, as in
              * OCIO: nearest | linear | tetrahedral | best (3D tetrahedral). */
             if (TOC_OK(rc) && in && toc_strcmp(in, "default") != 0) {
                 int nearest = toc_strcmp(in, "nearest") == 0;
                 int tetra = toc_strcmp(in, "tetrahedral") == 0 || toc_strcmp(in, "best") == 0;
+                toc_op *ops = toc_sc_ops(list, toc_sc_op_count(list));
                 for (k = first; k < list->count; ++k) {
-                    toc_op *o = &list->ops[k];
+                    toc_op *o = &ops[k];
                     if (o->kind == TOC_OP_LUT1D)
-                        o->u.lut1d.interp = nearest ? TOC_INTERP_NEAREST : TOC_INTERP_LINEAR;
+                        o->lut1d.interp = nearest ? TOC_INTERP_NEAREST : TOC_INTERP_LINEAR;
                     else if (o->kind == TOC_OP_LUT3D)
                         /* no 3D nearest kernel (CPU or GPU): use trilinear */
-                        o->u.lut3d.interp = tetra ? TOC_INTERP_TETRAHEDRAL
+                        o->lut3d.interp = tetra ? TOC_INTERP_TETRAHEDRAL
                                                   : TOC_INTERP_TRILINEAR;
                 }
             }
@@ -728,38 +818,39 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         return rc;
     }
     if (toc_strcmp(tag, "BuiltinTransform") == 0) {
-        const char *style = toc_node_scalar(toc_node_map_get(node, "style"));
+        const char *_Nullable __null_terminated style =
+            pl_scalar(pl_map_get(node, "style"));
         if (!style) return TOC_ERROR_PARSE;
-        return toc_builtin_expand(list, style, dir_inv);
+        return pl_builtin_expand(list, style, dir_inv);
     }
     if (toc_strcmp(tag, "FixedFunctionTransform") == 0) {
-        return toc_lower_fixedfunc(list, node, dir_inv);
+        return pl_lower_fixedfunc(list, node, dir_inv);
     }
     return toc_lower_transform(cfg, list, node, dir_inv);
 }
 
 static toc_result emit_to_ref(const toc_config *cfg, toc_op_list *list,
-                              const char *cs_name, int invert) {
-    const char *name = toc_cfg_resolve_role(cfg, cs_name);
-    const toc_node *cs = toc_cfg_find_colorspace(cfg, name);
+                              const char *__null_terminated cs_name, int invert) {
+    const char *_Nullable __null_terminated name = pl_resolve_role(cfg, cs_name);
+    const toc_node *cs = pl_find_colorspace(cfg, name);
     const toc_node *t;
     int needinv = 0;
     if (!cs) return TOC_ERROR_NOT_FOUND;
-    if (toc_cfg_is_data(cs)) return TOC_SUCCESS;
-    t = toc_cfg_cs_transform(cs, 1, &needinv);
+    if (pl_is_data(cs)) return TOC_SUCCESS;
+    t = pl_cs_transform(cs, 1, &needinv);
     if (!t) return TOC_SUCCESS;
     return walk(cfg, list, t, invert ^ needinv);
 }
 
 static toc_result emit_from_ref(const toc_config *cfg, toc_op_list *list,
-                                const char *cs_name, int invert) {
-    const char *name = toc_cfg_resolve_role(cfg, cs_name);
-    const toc_node *cs = toc_cfg_find_colorspace(cfg, name);
+                                const char *__null_terminated cs_name, int invert) {
+    const char *_Nullable __null_terminated name = pl_resolve_role(cfg, cs_name);
+    const toc_node *cs = pl_find_colorspace(cfg, name);
     const toc_node *t;
     int needinv = 0;
     if (!cs) return TOC_ERROR_NOT_FOUND;
-    if (toc_cfg_is_data(cs)) return TOC_SUCCESS;
-    t = toc_cfg_cs_transform(cs, 0, &needinv);
+    if (pl_is_data(cs)) return TOC_SUCCESS;
+    t = pl_cs_transform(cs, 0, &needinv);
     if (!t) return TOC_SUCCESS;
     return walk(cfg, list, t, invert ^ needinv);
 }
@@ -767,10 +858,10 @@ static toc_result emit_from_ref(const toc_config *cfg, toc_op_list *list,
 /* A colorspace flagged `isdata: true` is not color-managed: OCIO passes data
  * colorspaces through unchanged, so ANY conversion touching one (as src or dst)
  * is the identity. */
-static int cs_is_data(const toc_config *cfg, const char *name) {
+static int cs_is_data(const toc_config *cfg, const char *__null_terminated name) {
     const toc_node *cs =
-        toc_cfg_find_colorspace(cfg, toc_cfg_resolve_role(cfg, name));
-    return cs && toc_cfg_is_data(cs);
+        pl_find_colorspace(cfg, pl_resolve_role(cfg, name));
+    return cs && pl_is_data(cs);
 }
 
 /* Reference domain of a colorspace: 1 = display-referred, 0 = scene-referred.
@@ -778,60 +869,92 @@ static int cs_is_data(const toc_config *cfg, const char *name) {
  * stays within one. Bridging scene<->display requires a view transform (and the
  * interchange roles), which toc_processor_from_colorspaces does not model - so
  * such a request is reported UNSUPPORTED rather than silently mis-converted. */
-static int cs_ref_domain(const toc_config *cfg, const char *name) {
-    const char *rn = toc_cfg_resolve_role(cfg, name);
-    const toc_node *cs = toc_cfg_find_colorspace(cfg, rn);
+static int cs_ref_domain(const toc_config *cfg, const char *__null_terminated name) {
+    const char *_Nullable __null_terminated rn = pl_resolve_role(cfg, name);
+    const toc_node *cs = pl_find_colorspace(cfg, rn);
     if (!cs) return 0;
-    if (toc_node_map_get(cs, "to_display_reference") ||
-        toc_node_map_get(cs, "from_display_reference"))
+    if (pl_map_get(cs, "to_display_reference") ||
+        pl_map_get(cs, "from_display_reference"))
         return 1;
-    if (toc_node_map_get(cs, "to_scene_reference") ||
-        toc_node_map_get(cs, "from_scene_reference") ||
-        toc_node_map_get(cs, "to_reference") ||
-        toc_node_map_get(cs, "from_reference"))
+    if (pl_map_get(cs, "to_scene_reference") ||
+        pl_map_get(cs, "from_scene_reference") ||
+        pl_map_get(cs, "to_reference") ||
+        pl_map_get(cs, "from_reference"))
         return 0;
     /* No explicit transform (the colorspace *is* a reference): classify by the
      * section it was declared in. */
-    return toc_cfg_cs_in_display_section(cfg, rn);
+    return pl_in_display_section(cfg, rn);
+}
+
+/* Step 4 of a display/view build: reference -> the view's display colorspace
+ * `name`; the token <USE_DISPLAY_NAME> means "the display's own colorspace". */
+static toc_result emit_display_cs(const toc_config *cfg, toc_op_list *list,
+                                  const char *__null_terminated name,
+                                  const char *__null_terminated display) {
+    if (toc_strcmp(name, "<USE_DISPLAY_NAME>") == 0)
+        return emit_from_ref(cfg, list, display, 0);
+    return emit_from_ref(cfg, list, name, 0);
 }
 
 /* ---- public builders ----------------------------------------------------- */
-static toc_op_list *new_list(const toc_allocator *a) {
-    toc_op_list *l = (toc_op_list *)toc_malloc(a, sizeof(*l));
-    if (!l) return NULL;
-    memset(l, 0, sizeof(*l));
+/* A fresh, empty op list from `a` (NULL when out of memory). */
+__unsafe static toc_op_list *_Owned _Nullable new_list(const toc_allocator *a) {
+    void *__single raw = toc_malloc(a, sizeof(toc_op_list));
+    if (!raw) return NULL;
+    __unsafe {
+        memset(__unsafe_forge_bidi_indexable(char *, raw, sizeof(toc_op_list)), 0,
+               sizeof(toc_op_list));
+    }
+    toc_op_list *l = (toc_op_list *)raw;
     l->alloc = *a;
     return l;
 }
+__unsafe static void proc_list_free(toc_op_list *_Owned list) { toc_op_list_free(list); }
+__unsafe static const toc_allocator *_Static proc_default_allocator(void) {
+    return toc_default_allocator();
+}
+__unsafe static const toc_node *_Nullable proc_cfg_root(const toc_config *cfg) {
+    return cfg->root;
+}
+/* The view's comma-separated looks (toc_cfg_view_looks splits the arena
+ * string in place, NUL-terminating each name); up to 8 names. */
+typedef struct proc_looks {
+    const char *_Unchecked _Nullable name[8]; /* into the config arena */
+} proc_looks;
+__unsafe static int proc_view_looks(const toc_node *vnode, proc_looks *out) {
+    __unsafe { return toc_cfg_view_looks(vnode, (const char **)out->name, 8); }
+}
+/* Look name i (< the count proc_view_looks returned): NUL-terminated. */
+__unsafe static const char *_Nullable __null_terminated
+proc_look_name(const proc_looks *l, int i) {
+    __unsafe { return __unsafe_forge_null_terminated(const char *, l->name[i]); }
+}
 
-toc_result toc_processor_from_colorspaces(const toc_config *cfg, const char *src,
-                                          const char *dst,
-                                          const toc_allocator *a,
-                                          toc_op_list **out) {
-    toc_op_list *list;
+toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(
+    const toc_config *cfg, const char *__null_terminated src,
+    const char *__null_terminated dst, const toc_allocator *_Nullable a,
+    toc_result *out_rc) {
+    toc_op_list *_Owned _Nullable list;
     toc_result rc;
-    if (!cfg || !src || !dst || !out) return TOC_ERROR_INVALID_ARGUMENT;
-    if (!a) a = toc_default_allocator();
-    *out = NULL;
-    list = new_list(a);
-    if (!list) return TOC_ERROR_OUT_OF_MEMORY;
+    list = new_list(a ? a : proc_default_allocator());
+    if (!list) { *out_rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
     if (cs_is_data(cfg, src) || cs_is_data(cfg, dst)) {
-        *out = list; /* data colorspace -> identity passthrough */
-        return TOC_SUCCESS;
+        *out_rc = TOC_SUCCESS; /* data colorspace -> identity passthrough */
+        return list;
     }
     rc = emit_to_ref(cfg, list, src, 0); /* src -> its own (scene or display) ref */
     if (TOC_OK(rc) && cs_ref_domain(cfg, src) != cs_ref_domain(cfg, dst)) {
         /* Bridge scene<->display via the config's default view transform, the way
          * OCIO's getProcessor connects the two reference spaces. */
-        const toc_node *vt = toc_cfg_default_view_transform(cfg);
+        const toc_node *vt = pl_default_view_transform(cfg);
         const toc_node *tf = NULL;
         int vt_inv = (cs_ref_domain(cfg, src) == 1); /* display src -> invert VT */
         if (vt) {
-            tf = toc_node_map_get(vt, "from_scene_reference");
-            if (!tf) tf = toc_node_map_get(vt, "from_reference");
+            tf = pl_map_get(vt, "from_scene_reference");
+            if (!tf) tf = pl_map_get(vt, "from_reference");
             if (!tf) {
-                tf = toc_node_map_get(vt, "to_scene_reference");
-                if (!tf) tf = toc_node_map_get(vt, "to_reference");
+                tf = pl_map_get(vt, "to_scene_reference");
+                if (!tf) tf = pl_map_get(vt, "to_reference");
                 vt_inv = !vt_inv;
             }
         }
@@ -839,47 +962,48 @@ toc_result toc_processor_from_colorspaces(const toc_config *cfg, const char *src
         else rc = walk(cfg, list, tf, vt_inv);
     }
     if (TOC_OK(rc)) rc = emit_from_ref(cfg, list, dst, 0);
+    *out_rc = rc;
     if (!TOC_OK(rc)) {
-        toc_op_list_free(list);
-        return rc;
+        proc_list_free(list);
+        return NULL;
     }
-    *out = list;
-    return TOC_SUCCESS;
+    return list;
 }
 
-toc_result toc_processor_from_display_view(const toc_config *cfg,
-                                           const char *src_cs,
-                                           const char *display, const char *view,
-                                           const toc_allocator *a,
-                                           toc_op_list **out) {
-    const toc_node *d, *views, *vnode;
-    const char *view_cs, *view_vt, *view_dc;
+toc_op_list *_Owned _Nullable toc_processor_display_view_new(
+    const toc_config *cfg, const char *__null_terminated src_cs,
+    const char *__null_terminated display, const char *__null_terminated view,
+    const toc_allocator *_Nullable a, toc_result *out_rc) {
+    const toc_node *_Nullable d, *_Nullable views, *_Nullable vnode;
+    const char *_Nullable __null_terminated view_cs;
+    const char *_Nullable __null_terminated view_vt;
+    const toc_node *_Nullable root = proc_cfg_root(cfg);
     size_t i;
-    toc_op_list *list;
+    toc_op_list *_Owned _Nullable list;
     toc_result rc;
-    if (!cfg || !src_cs || !display || !view || !out)
-        return TOC_ERROR_INVALID_ARGUMENT;
-    *out = NULL;
-    d = toc_node_map_get(cfg->root, "displays");
-    views = d ? toc_node_map_get(d, display) : NULL;
-    if (!views || views->kind != TOC_NODE_SEQ) return TOC_ERROR_NOT_FOUND;
+    d = pl_map_get(root, "displays");
+    views = d ? pl_map_get(d, display) : NULL;
+    if (!views || views->kind != TOC_NODE_SEQ) { *out_rc = TOC_ERROR_NOT_FOUND; return NULL; }
     vnode = NULL;
     for (i = 0; i < views->n_items && !vnode; ++i) {
-        const toc_node *it = views->items[i];
+        const toc_node *_Nullable it = toc_sc_node_item(views, i);
+        if (!it) continue; /* never: i < n_items */
         if (it->kind == TOC_NODE_SEQ) {
             /* `!<Views> [name, ...]` references views defined in shared_views. */
             size_t j;
             for (j = 0; j < it->n_items; ++j) {
-                const char *nm = toc_node_scalar(it->items[j]);
+                const char *_Nullable __null_terminated nm =
+                    pl_scalar(toc_sc_node_item(it, j));
                 if (nm && toc_strcmp(nm, view) == 0) {
-                    const toc_node *sv = toc_node_map_get(cfg->root, "shared_views");
+                    const toc_node *_Nullable sv = pl_map_get(root, "shared_views");
                     size_t k;
                     if (sv && sv->kind == TOC_NODE_SEQ)
                         for (k = 0; k < sv->n_items; ++k) {
-                            const char *svn = toc_node_scalar(
-                                toc_node_map_get(sv->items[k], "name"));
+                            const toc_node *_Nullable svk = toc_sc_node_item(sv, k);
+                            const char *_Nullable __null_terminated svn = pl_scalar(
+                                pl_map_get(svk, "name"));
                             if (svn && toc_strcmp(svn, view) == 0) {
-                                vnode = sv->items[k];
+                                vnode = svk;
                                 break;
                             }
                         }
@@ -887,52 +1011,52 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
                 }
             }
         } else {
-            const char *vn = toc_node_scalar(toc_node_map_get(it, "name"));
+            const char *_Nullable __null_terminated vn =
+                pl_scalar(pl_map_get(it, "name"));
             if (vn && toc_strcmp(vn, view) == 0) vnode = it;
         }
     }
-    if (!vnode) return TOC_ERROR_NOT_FOUND;
+    if (!vnode) { *out_rc = TOC_ERROR_NOT_FOUND; return NULL; }
     /* Determine view type, build pipeline.
      * Simple view:  src -> reference -> [looks] -> display_colorspace
      * VT view:      src -> reference -> [looks] -> view_transform -> [display_colorspace] */
-    view_cs = toc_node_scalar(toc_node_map_get(vnode, "colorspace"));
-    view_vt = toc_node_scalar(toc_node_map_get(vnode, "view_transform"));
-    if (!view_cs && !view_vt) return TOC_ERROR_UNSUPPORTED;
-    if (!a) a = toc_default_allocator();
-    list = new_list(a);
-    if (!list) return TOC_ERROR_OUT_OF_MEMORY;
+    view_cs = pl_scalar(pl_map_get(vnode, "colorspace"));
+    view_vt = pl_scalar(pl_map_get(vnode, "view_transform"));
+    if (!view_cs && !view_vt) { *out_rc = TOC_ERROR_UNSUPPORTED; return NULL; }
+    list = new_list(a ? a : proc_default_allocator());
+    if (!list) { *out_rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
     /* A view onto a data colorspace (e.g. "Raw"), or a data source, is an
      * identity passthrough - data is never color-managed. */
     if (cs_is_data(cfg, src_cs) || (view_cs && cs_is_data(cfg, view_cs))) {
-        *out = list;
-        return TOC_SUCCESS;
+        *out_rc = TOC_SUCCESS;
+        return list;
     }
     /* 1. src -> reference */
     rc = emit_to_ref(cfg, list, src_cs, 0);
     if (!TOC_OK(rc)) goto fail;
     /* 2. apply looks (comma-separated) in order */
     {
-        const char *lk_names[8];
-        int nlk = toc_cfg_view_looks(vnode, lk_names, 8);
+        proc_looks looks;
+        int nlk = proc_view_looks(vnode, &looks);
         int li;
         for (li = 0; li < nlk; ++li) {
-            const toc_node *lk = toc_cfg_find_look(cfg, lk_names[li]);
+            const toc_node *lk = pl_find_look(cfg, proc_look_name(&looks, li));
             const toc_node *tf, *ps;
             if (!lk) { rc = TOC_ERROR_NOT_FOUND; goto fail; }
-            ps = toc_node_map_get(lk, "process_space");
+            ps = pl_map_get(lk, "process_space");
             if (ps) {
-                const char *ps_name = toc_node_scalar(ps);
+                const char *_Nullable __null_terminated ps_name = pl_scalar(ps);
                 if (ps_name) {
                     rc = emit_from_ref(cfg, list, ps_name, 0);
                     if (!TOC_OK(rc)) goto fail;
-                    tf = toc_node_map_get(lk, "transform");
+                    tf = pl_map_get(lk, "transform");
                     if (tf) { rc = walk(cfg, list, tf, 0); if (!TOC_OK(rc)) goto fail; }
                     rc = emit_to_ref(cfg, list, ps_name, 0);
                     if (!TOC_OK(rc)) goto fail;
                     continue;
                 }
             }
-            tf = toc_node_map_get(lk, "transform");
+            tf = pl_map_get(lk, "transform");
             if (tf) { rc = walk(cfg, list, tf, 0); if (!TOC_OK(rc)) goto fail; }
         }
     }
@@ -940,15 +1064,15 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
      * scene reference to the display reference via from_scene_reference (or the
      * inverse of to_scene_reference); accept the legacy *_reference too. */
     if (view_vt) {
-        const toc_node *vt = toc_cfg_find_view_transform(cfg, view_vt);
+        const toc_node *vt = pl_find_view_transform(cfg, view_vt);
         const toc_node *tf;
         int vt_inv = 0;
         if (!vt) { rc = TOC_ERROR_NOT_FOUND; goto fail; }
-        tf = toc_node_map_get(vt, "from_scene_reference");
-        if (!tf) tf = toc_node_map_get(vt, "from_reference");
+        tf = pl_map_get(vt, "from_scene_reference");
+        if (!tf) tf = pl_map_get(vt, "from_reference");
         if (!tf) {
-            tf = toc_node_map_get(vt, "to_scene_reference");
-            if (!tf) tf = toc_node_map_get(vt, "to_reference");
+            tf = pl_map_get(vt, "to_scene_reference");
+            if (!tf) tf = pl_map_get(vt, "to_reference");
             vt_inv = 1;
         }
         if (tf) {
@@ -957,11 +1081,11 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
             /* This VT operates from the display reference (e.g. "Video
              * (colorimetric)"); bridge scene->display via the default VT, then
              * apply this VT's display-reference op. */
-            const toc_node *dtf = toc_node_map_get(vt, "from_display_reference");
-            const toc_node *dvt = toc_cfg_default_view_transform(cfg);
-            const toc_node *btf = dvt ? toc_node_map_get(dvt, "from_scene_reference")
+            const toc_node *dtf = pl_map_get(vt, "from_display_reference");
+            const toc_node *dvt = pl_default_view_transform(cfg);
+            const toc_node *btf = dvt ? pl_map_get(dvt, "from_scene_reference")
                                       : NULL;
-            if (btf == NULL && dvt) btf = toc_node_map_get(dvt, "from_reference");
+            if (btf == NULL && dvt) btf = pl_map_get(dvt, "from_reference");
             if (!dtf || !btf) { rc = TOC_ERROR_UNSUPPORTED; goto fail; }
             rc = walk(cfg, list, btf, 0);             /* scene ref -> display ref */
             if (TOC_OK(rc)) rc = walk(cfg, list, dtf, 0); /* this VT (display ref) */
@@ -970,16 +1094,21 @@ toc_result toc_processor_from_display_view(const toc_config *cfg,
     }
     /* 4. display colorspace (view_cs for simple, display_colorspace for VT views).
      * The token <USE_DISPLAY_NAME> means "the display's own colorspace". */
-    view_dc = view_cs ? view_cs
-                      : toc_node_scalar(toc_node_map_get(vnode, "display_colorspace"));
-    if (view_dc && toc_strcmp(view_dc, "<USE_DISPLAY_NAME>") == 0) view_dc = display;
-    if (view_dc) {
-        rc = emit_from_ref(cfg, list, view_dc, 0);
+    if (view_cs) {
+        rc = emit_display_cs(cfg, list, view_cs, display);
         if (!TOC_OK(rc)) goto fail;
+    } else {
+        const char *_Nullable __null_terminated view_dc =
+            pl_scalar(pl_map_get(vnode, "display_colorspace"));
+        if (view_dc) {
+            rc = emit_display_cs(cfg, list, view_dc, display);
+            if (!TOC_OK(rc)) goto fail;
+        }
     }
-    *out = list;
-    return TOC_SUCCESS;
+    *out_rc = TOC_SUCCESS;
+    return list;
 fail:
-    toc_op_list_free(list);
-    return rc;
+    proc_list_free(list);
+    *out_rc = rc;
+    return NULL;
 }

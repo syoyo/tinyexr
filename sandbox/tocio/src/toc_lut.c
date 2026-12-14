@@ -9,14 +9,22 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
+#include "toc_lut.h"
 
 static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
-void toc_lut1d_apply_pixel(const toc_op *op, float *px, int ch) {
-    const toc_lut1d *L = &op->u.lut1d;
+/* __counted_by on the definitions (the toc_internal.h prototypes carry no
+ * bounds): px holds ch floats, ch is 3 or 4 (callers pass 3 or 4). */
+void toc_lut1d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
+    const toc_lut1d *L = &op->lut1d;
     int N = L->length, c, n = ch < 3 ? ch : 3;
     float den = L->domain_max - L->domain_min;
-    if (N < 2 || !L->data) return;
+    size_t cnt = toc_sc_lut1d_count(L);
+    const float *_Nullable data = toc_sc_lut1d_data(L, cnt);
+    if (N < 2 || !data) return;
+    /* samples: length (channels==1) or length*3 interleaved */
+    if (L->channels != 1 && cnt / 3u < (size_t)N) return;
     for (c = 0; c < n; ++c) {
         float u = (den != 0.0f) ? (px[c] - L->domain_min) / den : 0.0f;
         float g, f, a, b;
@@ -28,28 +36,30 @@ void toc_lut1d_apply_pixel(const toc_op *op, float *px, int ch) {
         if (i >= N - 1) i = N - 2;
         f = g - (float)i;
         if (L->channels == 1) {
-            a = L->data[i];
-            b = L->data[i + 1];
+            a = data[i];
+            b = data[i + 1];
         } else {
-            a = L->data[(size_t)i * 3 + c];
-            b = L->data[((size_t)i + 1) * 3 + c];
+            a = data[(size_t)i * 3 + (size_t)c];
+            b = data[((size_t)i + 1) * 3 + (size_t)c];
         }
         px[c] = (L->interp == TOC_INTERP_NEAREST) ? (f < 0.5f ? a : b)
                                                   : lerpf(a, b, f);
     }
 }
 
-static const float *cell(const toc_lut3d *L, int ir, int ig, int ib) {
-    size_t idx = (((size_t)ib * L->size + ig) * L->size + ir) * 3;
-    return L->data + idx;
+/* Index of the first float of cell (ir, ig, ib) in the N^3*3 sample array. */
+static size_t cell(int N, int ir, int ig, int ib) {
+    return (((size_t)ib * (size_t)N + (size_t)ig) * (size_t)N + (size_t)ir) * 3;
 }
 
-void toc_lut3d_apply_pixel(const toc_op *op, float *px, int ch) {
-    const toc_lut3d *L = &op->u.lut3d;
+void toc_lut3d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
+    const toc_lut3d *L = &op->lut3d;
     int N = L->size, c;
     int ic[3];
     float f[3];
-    if (N < 2 || !L->data) return;
+    size_t cnt = toc_sc_lut3d_count(L);
+    const float *_Nullable d = toc_sc_lut3d_data(L, cnt);
+    if (N < 2 || !d || ch < 3) return;
     for (c = 0; c < 3; ++c) {
         float den = L->domain_max[c] - L->domain_min[c];
         float u = (den != 0.0f) ? (px[c] - L->domain_min[c]) / den : 0.0f;
@@ -61,62 +71,63 @@ void toc_lut3d_apply_pixel(const toc_op *op, float *px, int ch) {
         if (ic[c] >= N - 1) ic[c] = N - 2;
         f[c] = g - (float)ic[c];
     }
-    if (op->u.lut3d.interp == TOC_INTERP_TETRAHEDRAL) {
+    if (op->lut3d.interp == TOC_INTERP_TETRAHEDRAL) {
         int ir = ic[0], ig = ic[1], ib = ic[2], k;
         float fr = f[0], fg = f[1], fb = f[2];
-        const float *c000 = cell(L, ir, ig, ib);
-        const float *c111 = cell(L, ir + 1, ig + 1, ib + 1);
-        const float *p100 = cell(L, ir + 1, ig, ib);
-        const float *p010 = cell(L, ir, ig + 1, ib);
-        const float *p001 = cell(L, ir, ig, ib + 1);
-        const float *p110 = cell(L, ir + 1, ig + 1, ib);
-        const float *p101 = cell(L, ir + 1, ig, ib + 1);
-        const float *p011 = cell(L, ir, ig + 1, ib + 1);
+        size_t c000 = cell(N, ir, ig, ib);
+        size_t c111 = cell(N, ir + 1, ig + 1, ib + 1);
+        size_t p100 = cell(N, ir + 1, ig, ib);
+        size_t p010 = cell(N, ir, ig + 1, ib);
+        size_t p001 = cell(N, ir, ig, ib + 1);
+        size_t p110 = cell(N, ir + 1, ig + 1, ib);
+        size_t p101 = cell(N, ir + 1, ig, ib + 1);
+        size_t p011 = cell(N, ir, ig + 1, ib + 1);
         for (k = 0; k < 3; ++k) {
+            size_t K = (size_t)k;
             float v;
             if (fr >= fg && fg >= fb)
-                v = c000[k] + fr * (p100[k] - c000[k]) +
-                    fg * (p110[k] - p100[k]) + fb * (c111[k] - p110[k]);
+                v = d[c000 + K] + fr * (d[p100 + K] - d[c000 + K]) +
+                    fg * (d[p110 + K] - d[p100 + K]) + fb * (d[c111 + K] - d[p110 + K]);
             else if (fr >= fb && fb >= fg)
-                v = c000[k] + fr * (p100[k] - c000[k]) +
-                    fb * (p101[k] - p100[k]) + fg * (c111[k] - p101[k]);
+                v = d[c000 + K] + fr * (d[p100 + K] - d[c000 + K]) +
+                    fb * (d[p101 + K] - d[p100 + K]) + fg * (d[c111 + K] - d[p101 + K]);
             else if (fb >= fr && fr >= fg)
-                v = c000[k] + fb * (p001[k] - c000[k]) +
-                    fr * (p101[k] - p001[k]) + fg * (c111[k] - p101[k]);
+                v = d[c000 + K] + fb * (d[p001 + K] - d[c000 + K]) +
+                    fr * (d[p101 + K] - d[p001 + K]) + fg * (d[c111 + K] - d[p101 + K]);
             else if (fg >= fr && fr >= fb)
-                v = c000[k] + fg * (p010[k] - c000[k]) +
-                    fr * (p110[k] - p010[k]) + fb * (c111[k] - p110[k]);
+                v = d[c000 + K] + fg * (d[p010 + K] - d[c000 + K]) +
+                    fr * (d[p110 + K] - d[p010 + K]) + fb * (d[c111 + K] - d[p110 + K]);
             else if (fg >= fb && fb >= fr)
-                v = c000[k] + fg * (p010[k] - c000[k]) +
-                    fb * (p011[k] - p010[k]) + fr * (c111[k] - p011[k]);
+                v = d[c000 + K] + fg * (d[p010 + K] - d[c000 + K]) +
+                    fb * (d[p011 + K] - d[p010 + K]) + fr * (d[c111 + K] - d[p011 + K]);
             else
-                v = c000[k] + fb * (p001[k] - c000[k]) +
-                    fg * (p011[k] - p001[k]) + fr * (c111[k] - p011[k]);
+                v = d[c000 + K] + fb * (d[p001 + K] - d[c000 + K]) +
+                    fg * (d[p011 + K] - d[p001 + K]) + fr * (d[c111 + K] - d[p011 + K]);
             px[k] = v;
         }
     } else { /* trilinear */
-        const float *c0[8];
+        size_t c0[8];
         float c00[3], c01[3], c10[3], c11[3], a[3], bb[3];
         int k;
-        c0[0] = cell(L, ic[0], ic[1], ic[2]);
-        c0[1] = cell(L, ic[0] + 1, ic[1], ic[2]);
-        c0[2] = cell(L, ic[0], ic[1] + 1, ic[2]);
-        c0[3] = cell(L, ic[0] + 1, ic[1] + 1, ic[2]);
-        c0[4] = cell(L, ic[0], ic[1], ic[2] + 1);
-        c0[5] = cell(L, ic[0] + 1, ic[1], ic[2] + 1);
-        c0[6] = cell(L, ic[0], ic[1] + 1, ic[2] + 1);
-        c0[7] = cell(L, ic[0] + 1, ic[1] + 1, ic[2] + 1);
+        c0[0] = cell(N, ic[0], ic[1], ic[2]);
+        c0[1] = cell(N, ic[0] + 1, ic[1], ic[2]);
+        c0[2] = cell(N, ic[0], ic[1] + 1, ic[2]);
+        c0[3] = cell(N, ic[0] + 1, ic[1] + 1, ic[2]);
+        c0[4] = cell(N, ic[0], ic[1], ic[2] + 1);
+        c0[5] = cell(N, ic[0] + 1, ic[1], ic[2] + 1);
+        c0[6] = cell(N, ic[0], ic[1] + 1, ic[2] + 1);
+        c0[7] = cell(N, ic[0] + 1, ic[1] + 1, ic[2] + 1);
         for (k = 0; k < 3; ++k) {
-            c00[k] = lerpf(c0[0][k], c0[1][k], f[0]);
-            c01[k] = lerpf(c0[4][k], c0[5][k], f[0]);
-            c10[k] = lerpf(c0[2][k], c0[3][k], f[0]);
-            c11[k] = lerpf(c0[6][k], c0[7][k], f[0]);
+            size_t K = (size_t)k;
+            c00[k] = lerpf(d[c0[0] + K], d[c0[1] + K], f[0]);
+            c01[k] = lerpf(d[c0[4] + K], d[c0[5] + K], f[0]);
+            c10[k] = lerpf(d[c0[2] + K], d[c0[3] + K], f[0]);
+            c11[k] = lerpf(d[c0[6] + K], d[c0[7] + K], f[0]);
             a[k] = lerpf(c00[k], c10[k], f[1]);
             bb[k] = lerpf(c01[k], c11[k], f[1]);
             px[k] = lerpf(a[k], bb[k], f[2]);
         }
     }
-    (void)ch;
 }
 
 /* toc_fixedfunc_apply_pixel is defined in toc_builtins.c. */

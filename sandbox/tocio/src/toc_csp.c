@@ -22,7 +22,10 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "toc_internal.h"
+#include "toc_safec.h"
+#include "toc_lutfile.h"
 
 #define CSP_PRELUT_SAMPLES 65536 /* OCIO NUM_PRELUT_SAMPLES */
 #define CSP_MAX_1D (1 << 20)     /* OCIO Max1DLUTLength */
@@ -31,78 +34,87 @@
 
 /* ---- line reader ---------------------------------------------------------- */
 
-typedef struct {
-    const char *p, *end;
+/* The input text and the read position p (0 <= p <= len). */
+typedef struct _View csp_cur {
+    const char *__counted_by(len) s;
+    size_t len;
+    size_t p;
 } csp_cur;
 
 static int csp_ws(char c) { return c == ' ' || c == '\t' || c == '\r'; }
+static int csp_trim(char c) { return csp_ws(c) || c == '\v' || c == '\f'; }
 
-/* Next non-blank line, trimmed: [*ls, *le). Returns 0 at end of input. */
-static int csp_line(csp_cur *c, const char **ls, const char **le) {
-    while (c->p < c->end) {
-        const char *s = c->p, *e;
-        while (c->p < c->end && *c->p != '\n') ++c->p;
+/* Next non-blank line, trimmed: s[*ls..*le). Returns 0 at end of input. */
+static int csp_line(csp_cur *c, size_t *ls, size_t *le) {
+    while (c->p < c->len) {
+        size_t s = c->p, e;
+        while (c->p < c->len && c->s[c->p] != '\n') ++c->p;
         e = c->p;
-        if (c->p < c->end) ++c->p; /* newline */
-        while (s < e && (csp_ws(*s) || *s == '\v' || *s == '\f')) ++s;
-        while (e > s && (csp_ws(e[-1]) || e[-1] == '\v' || e[-1] == '\f')) --e;
+        if (c->p < c->len) ++c->p; /* newline */
+        while (s < e && csp_trim(c->s[s])) ++s;
+        while (e > s && csp_trim(c->s[e - 1])) --e;
         if (s < e) { *ls = s; *le = e; return 1; }
     }
     return 0;
 }
 
-/* Case-insensitive prefix test on a trimmed line. */
-static int csp_starts(const char *s, const char *e, const char *pre) {
-    for (; *pre; ++pre, ++s) {
+/* Case-insensitive prefix test on the trimmed line s[ls..le). */
+static int csp_starts(const csp_cur *c, size_t ls, size_t le,
+                      const char *__null_terminated pre) {
+    for (; *pre; ++pre, ++ls) {
         char a, b = *pre;
-        if (s >= e) return 0;
-        a = *s;
+        if (ls >= le) return 0;
+        a = c->s[ls];
         if (a >= 'a' && a <= 'z') a = (char)(a - 32);
         if (a != b) return 0;
     }
     return 1;
 }
 
-/* Parse exactly `want` numbers from [s,e) (whole line, nothing left over). */
-static int csp_floats(const char *s, const char *e, float *out, int want) {
-    int n = 0;
-    while (n < want) {
-        if (!toc_parse_float(&s, e, &out[n])) return 0;
-        ++n;
-    }
-    while (s < e && csp_ws(*s)) ++s;
-    return s == e;
+/* Can `count` numbers fit in the text from index from on (toc_values_fit)? */
+static int csp_values_fit(size_t count, const csp_cur *c, size_t from) {
+    size_t avail = from < c->len ? c->len - from : 0;
+    return count <= avail / 2 + 1;
 }
 
-static int csp_ints(const char *s, const char *e, long *out, int want) {
-    int n = 0;
+/* Parse exactly `want` numbers from s[ls..le) (whole line, nothing left over). */
+static int csp_floats(const csp_cur *c, size_t ls, size_t le,
+                      float *__counted_by(want) out, size_t want) {
+    size_t n = 0;
     while (n < want) {
-        if (!toc_parse_int(&s, e, &out[n])) return 0;
+        size_t k = toc_scan_float(c->s + ls, le - ls, &out[n]);
+        if (!k) return 0;
+        ls += k;
         ++n;
     }
-    while (s < e && csp_ws(*s)) ++s;
-    return s == e;
+    while (ls < le && csp_ws(c->s[ls])) ++ls;
+    return ls == le;
+}
+
+static int csp_ints(const csp_cur *c, size_t ls, size_t le,
+                    long *__counted_by(want) out, size_t want) {
+    size_t n = 0;
+    while (n < want) {
+        size_t k = toc_scan_int(c->s + ls, le - ls, &out[n]);
+        if (!k) return 0;
+        ls += k;
+        ++n;
+    }
+    while (ls < le && csp_ws(c->s[ls])) ++ls;
+    return ls == le;
 }
 
 /* ---- Rising Sun cubic prelut interpolator (OCIO rsr_Interpolator1D) ------- */
 
-typedef struct {
-    int n;
-    const float *stims;
-    float *params; /* 5*(n-1): 1/delta, a, b, c, d */
-    float minv, maxv;
-} csp_spline;
-
-static int csp_spline_build(csp_spline *sp, const float *st, const float *va,
-                            int n, float *params) {
-    int i;
-    sp->n = n;
-    sp->stims = st;
-    sp->params = params;
-    sp->minv = va[0];
-    sp->maxv = va[n - 1];
+/* Fit the spline through (st[i], va[i]), i < n (n >= 2): params receives
+ * 5*(n-1) floats, per segment 1/delta, a, b, c, d. */
+static int csp_spline_build(const float *__counted_by(n) st,
+                            const float *__counted_by(n) va, size_t n,
+                            float *__counted_by(np) params, size_t np) {
+    size_t i;
     for (i = 0; i + 1 < n; ++i)
         if (!(st[i + 1] > st[i])) return 0; /* inputs must strictly increase */
+    if (np < 5 * (n - 1)) return 0;
     if (n == 2) {
         params[0] = 1.0f / (st[1] - st[0]);
         params[1] = va[0];
@@ -143,25 +155,30 @@ static int csp_spline_build(csp_spline *sp, const float *st, const float *va,
     return 1;
 }
 
-static float csp_spline_eval(const csp_spline *sp, float x) {
-    int lo = 0, hi = sp->n - 1;
+/* Evaluate the spline built over st[0..n) (minv/maxv = first/last value). */
+static float csp_spline_eval(const float *__counted_by(n) st, size_t n,
+                             const float *__counted_by(np) params, size_t np,
+                             float minv, float maxv, float x) {
+    size_t lo = 0, hi = n - 1;
     const float *p;
     float z;
+    (void)np; /* bound only under Safe C */
     if (x != x) return x;
-    if (x < sp->stims[0]) return sp->minv;
-    if (x > sp->stims[sp->n - 1]) return sp->maxv;
+    if (x < st[0]) return minv;
+    if (x > st[n - 1]) return maxv;
     while (hi - lo > 1) { /* segment containing x (iterative refineSegment) */
-        int mid = (lo + hi) / 2;
-        if (x < sp->stims[mid]) hi = mid; else lo = mid;
+        size_t mid = (lo + hi) / 2;
+        if (x < st[mid]) hi = mid; else lo = mid;
     }
-    p = sp->params + 5 * lo;
-    z = (x - sp->stims[lo]) * p[0];
+    p = params + 5 * lo;
+    z = (x - st[lo]) * p[0];
     return p[1] + z * (p[2] + z * (p[3] + p[4] * z));
 }
 
 /* OCIO EqualWithRelError over the whole prelut. */
-static int csp_identity(const float *in, const float *out, int n) {
-    int i;
+static int csp_identity(const float *__counted_by(n) in,
+                        const float *__counted_by(n) out, size_t n) {
+    size_t i;
     for (i = 0; i < n; ++i) {
         float d = in[i] > out[i] ? in[i] - out[i] : out[i] - in[i];
         float m = in[i] > 0.0f ? in[i] : -in[i];
@@ -172,29 +189,29 @@ static int csp_identity(const float *in, const float *out, int n) {
 
 /* ---- loader --------------------------------------------------------------- */
 
-toc_result toc_load_csp(toc_op_list *list, const char *data, size_t len) {
-    csp_cur c;
-    const char *ls = NULL, *le = NULL;
-    float *pin[3] = {NULL, NULL, NULL}, *pout[3] = {NULL, NULL, NULL};
-    int pn[3] = {0, 0, 0}, use_pre = 0, is3d, ch;
-    float *lut = NULL, *pre = NULL, *params = NULL;
+toc_result toc_csp_load(toc_op_list *list, const char *__counted_by(len) data, size_t len) {
+    csp_cur c = {data, len, 0};
+    size_t ls = 0, le = 0;
+    float *_Nullable pin0 = NULL, *_Nullable pin1 = NULL, *_Nullable pin2 = NULL;
+    float *_Nullable pout0 = NULL, *_Nullable pout1 = NULL, *_Nullable pout2 = NULL;
+    size_t pn[3] = {0, 0, 0};
+    int use_pre = 0, is3d, ch;
+    float *_Nullable lut = NULL, *_Nullable pre = NULL, *_Nullable params = NULL;
     long n1 = 0;
     toc_result rc = TOC_ERROR_PARSE;
 
-    c.p = data;
-    c.end = data + len;
-    if (!csp_line(&c, &ls, &le) || !csp_starts(ls, le, "CSPLUTV100"))
+    if (!csp_line(&c, &ls, &le) || !csp_starts(&c, ls, le, "CSPLUTV100"))
         return TOC_ERROR_PARSE;
     if (!csp_line(&c, &ls, &le)) return TOC_ERROR_PARSE;
-    if (csp_starts(ls, le, "3D")) is3d = 1;
-    else if (csp_starts(ls, le, "1D")) is3d = 0;
+    if (csp_starts(&c, ls, le, "3D")) is3d = 1;
+    else if (csp_starts(&c, ls, le, "1D")) is3d = 0;
     else return TOC_ERROR_UNSUPPORTED;
 
     if (!csp_line(&c, &ls, &le)) return TOC_ERROR_PARSE;
-    if (csp_starts(ls, le, "BEGIN METADATA")) {
+    if (csp_starts(&c, ls, le, "BEGIN METADATA")) {
         do {
             if (!csp_line(&c, &ls, &le)) return TOC_ERROR_PARSE;
-        } while (!csp_starts(ls, le, "END METADATA"));
+        } while (!csp_starts(&c, ls, le, "END METADATA"));
         if (!csp_line(&c, &ls, &le)) return TOC_ERROR_PARSE;
     }
 
@@ -202,18 +219,23 @@ toc_result toc_load_csp(toc_op_list *list, const char *data, size_t len) {
     for (ch = 0; ch < 3; ++ch) {
         long cnt;
         if (ch > 0 && !csp_line(&c, &ls, &le)) goto fail;
-        if (!csp_ints(ls, le, &cnt, 1) || cnt < 0 || cnt > CSP_MAX_PRELUT) goto fail;
+        if (!csp_ints(&c, ls, le, &cnt, 1) || cnt < 0 || cnt > CSP_MAX_PRELUT) goto fail;
         if (cnt >= 2) {
-            const char *s2, *e2;
-            if (!toc_values_fit((size_t)cnt * 2, ls, c.end)) goto fail;
-            pin[ch] = (float *)toc_malloc(&list->alloc, (size_t)cnt * sizeof(float));
-            pout[ch] = (float *)toc_malloc(&list->alloc, (size_t)cnt * sizeof(float));
-            if (!pin[ch] || !pout[ch]) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
-            if (!csp_line(&c, &s2, &e2) || !csp_floats(s2, e2, pin[ch], (int)cnt) ||
-                !csp_line(&c, &s2, &e2) || !csp_floats(s2, e2, pout[ch], (int)cnt))
+            size_t s2 = 0, e2 = 0, n = (size_t)cnt;
+            float *_Nullable in, *_Nullable out;
+            if (!csp_values_fit(n * 2, &c, ls)) goto fail;
+            in = toc_sc_alloc_f32(&list->alloc, n);
+            out = toc_sc_alloc_f32(&list->alloc, n);
+            /* the channel's slots own both arrays from here on */
+            if (ch == 0) { pin0 = in; pout0 = out; }
+            else if (ch == 1) { pin1 = in; pout1 = out; }
+            else { pin2 = in; pout2 = out; }
+            if (!in || !out) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
+            if (!csp_line(&c, &s2, &e2) || !csp_floats(&c, s2, e2, in, n) ||
+                !csp_line(&c, &s2, &e2) || !csp_floats(&c, s2, e2, out, n))
                 goto fail;
-            pn[ch] = (int)cnt;
-            if (!csp_identity(pin[ch], pout[ch], pn[ch])) use_pre = 1;
+            pn[ch] = n;
+            if (!csp_identity(in, out, n)) use_pre = 1;
         }
     }
 
@@ -222,108 +244,116 @@ toc_result toc_load_csp(toc_op_list *list, const char *data, size_t len) {
     if (is3d) {
         long dims[3];
         size_t n3, i;
-        if (!csp_ints(ls, le, dims, 3) || dims[0] != dims[1] || dims[0] != dims[2] ||
+        if (!csp_ints(&c, ls, le, dims, 3) || dims[0] != dims[1] || dims[0] != dims[2] ||
             dims[0] < 2 || dims[0] > CSP_MAX_3D)
             goto fail;
         n1 = dims[0];
         n3 = (size_t)n1 * (size_t)n1 * (size_t)n1;
-        if (!toc_values_fit(n3 * 3, c.p, c.end)) goto fail;
-        lut = (float *)toc_malloc(&list->alloc, n3 * 3 * sizeof(float));
+        if (!csp_values_fit(n3 * 3, &c, c.p)) goto fail;
+        lut = toc_sc_alloc_f32(&list->alloc, n3 * 3);
         if (!lut) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
         /* CSP is red fastest, which is tocio's LUT3D layout ((b*N+g)*N+r) */
         for (i = 0; i < n3; ++i)
-            if (!csp_line(&c, &ls, &le) || !csp_floats(ls, le, lut + i * 3, 3)) goto fail;
+            if (!csp_line(&c, &ls, &le) || !csp_floats(&c, ls, le, lut + i * 3, 3)) goto fail;
     } else {
-        long i;
-        if (!csp_ints(ls, le, &n1, 1) || n1 < 2 || n1 > CSP_MAX_1D) goto fail;
-        if (!toc_values_fit((size_t)n1 * 3, c.p, c.end)) goto fail;
-        lut = (float *)toc_malloc(&list->alloc, (size_t)n1 * 3 * sizeof(float));
+        size_t i;
+        if (!csp_ints(&c, ls, le, &n1, 1) || n1 < 2 || n1 > CSP_MAX_1D) goto fail;
+        if (!csp_values_fit((size_t)n1 * 3, &c, c.p)) goto fail;
+        lut = toc_sc_alloc_f32(&list->alloc, (size_t)n1 * 3);
         if (!lut) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
-        for (i = 0; i < n1; ++i)
-            if (!csp_line(&c, &ls, &le) || !csp_floats(ls, le, lut + (size_t)i * 3, 3))
+        for (i = 0; i < (size_t)n1; ++i)
+            if (!csp_line(&c, &ls, &le) || !csp_floats(&c, ls, le, lut + i * 3, 3))
                 goto fail;
     }
 
     /* prelut: [min,max] -> [0,1] scale/offset, then a resampled LUT1D */
     if (use_pre) {
+        static const float ident[2] = {0.0f, 1.0f};
         float lo[3], hi[3];
-        toc_op *op;
-        int i;
-        pre = (float *)toc_malloc(&list->alloc,
-                                  (size_t)CSP_PRELUT_SAMPLES * 3 * sizeof(float));
-        params = (float *)toc_malloc(&list->alloc,
-                                     (size_t)5 * CSP_MAX_PRELUT * sizeof(float));
+        toc_op *_Nullable op;
+        size_t i, np = (size_t)5 * CSP_MAX_PRELUT;
+        pre = toc_sc_alloc_f32(&list->alloc, (size_t)CSP_PRELUT_SAMPLES * 3);
+        params = toc_sc_alloc_f32(&list->alloc, np);
         if (!pre || !params) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
         for (ch = 0; ch < 3; ++ch) {
-            static const float ident[2] = {0.0f, 1.0f};
-            const float *st = pn[ch] ? pin[ch] : ident;
-            const float *va = pn[ch] ? pout[ch] : ident;
-            int n = pn[ch] ? pn[ch] : 2;
-            csp_spline sp;
-            if (!csp_spline_build(&sp, st, va, n, params)) goto fail;
+            const float *_Nullable cin = ch == 0 ? pin0 : ch == 1 ? pin1 : pin2;
+            const float *_Nullable cout = ch == 0 ? pout0 : ch == 1 ? pout1 : pout2;
+            const float *st = ident, *va = ident;
+            size_t n = 2;
+            if (pn[ch] && cin && cout) { st = cin; va = cout; n = pn[ch]; }
+            if (!csp_spline_build(st, va, n, params, np)) goto fail;
             lo[ch] = st[0];
             hi[ch] = st[n - 1];
             for (i = 0; i < CSP_PRELUT_SAMPLES; ++i) {
                 float t = (float)i / (float)(CSP_PRELUT_SAMPLES - 1);
-                pre[(size_t)i * 3 + ch] = csp_spline_eval(&sp, (hi[ch] - lo[ch]) * t + lo[ch]);
+                pre[i * 3 + (size_t)ch] = csp_spline_eval(st, n, params, np, va[0], va[n - 1],
+                                                          (hi[ch] - lo[ch]) * t + lo[ch]);
             }
         }
-        toc_free(&list->alloc, params);
+        toc_lutfile_free(&list->alloc, params);
         params = NULL;
-        op = toc_op_list_push(list, TOC_OP_MATRIX);
+        op = toc_lutfile_push(list, TOC_OP_MATRIX);
         if (!op) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
-        memset(op->u.matrix.m, 0, sizeof(op->u.matrix.m));
-        memset(op->u.matrix.off, 0, sizeof(op->u.matrix.off));
+        for (i = 0; i < 16; ++i) op->u.matrix.m[i] = 0.0f;
+        for (i = 0; i < 4; ++i) op->u.matrix.off[i] = 0.0f;
         for (ch = 0; ch < 3; ++ch) {
             float s = 1.0f / (hi[ch] - lo[ch]);
             op->u.matrix.m[ch * 4 + ch] = s;
             op->u.matrix.off[ch] = -lo[ch] * s;
         }
         op->u.matrix.m[15] = 1.0f;
-        if (!toc_op_list_own(list, pre)) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
-        op = toc_op_list_push(list, TOC_OP_LUT1D);
+        if (!toc_lutfile_own(list, pre)) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
+        op = toc_lutfile_push(list, TOC_OP_LUT1D);
         if (!op) { pre = NULL; rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
-        op->u.lut1d.length = CSP_PRELUT_SAMPLES;
-        op->u.lut1d.channels = 3;
-        op->u.lut1d.domain_min = 0.0f;
-        op->u.lut1d.domain_max = 1.0f;
-        op->u.lut1d.data = pre;
-        op->u.lut1d.interp = TOC_INTERP_LINEAR;
+        op->lut1d.length = CSP_PRELUT_SAMPLES;
+        op->lut1d.channels = 3;
+        op->lut1d.domain_min = 0.0f;
+        op->lut1d.domain_max = 1.0f;
+        toc_lutfile_set_lut1d(op, pre);
+        op->lut1d.interp = TOC_INTERP_LINEAR;
         pre = NULL; /* owned by the list */
     }
 
-    if (!toc_op_list_own(list, lut)) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
+    if (!lut || !toc_lutfile_own(list, lut)) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
     {
         float *owned = lut;
-        toc_op *op = toc_op_list_push(list, is3d ? TOC_OP_LUT3D : TOC_OP_LUT1D);
+        toc_op *_Nullable op = toc_lutfile_push(list, is3d ? TOC_OP_LUT3D : TOC_OP_LUT1D);
         lut = NULL; /* owned by the list */
         if (!op) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
         if (is3d) {
-            op->u.lut3d.size = (int)n1;
-            op->u.lut3d.domain_min[0] = op->u.lut3d.domain_min[1] =
-                op->u.lut3d.domain_min[2] = 0.0f;
-            op->u.lut3d.domain_max[0] = op->u.lut3d.domain_max[1] =
-                op->u.lut3d.domain_max[2] = 1.0f;
-            op->u.lut3d.data = owned;
-            op->u.lut3d.interp = TOC_INTERP_TRILINEAR; /* OCIO default */
+            op->lut3d.size = (int)n1;
+            op->lut3d.domain_min[0] = op->lut3d.domain_min[1] =
+                op->lut3d.domain_min[2] = 0.0f;
+            op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
+                op->lut3d.domain_max[2] = 1.0f;
+            toc_lutfile_set_lut3d(op, owned);
+            op->lut3d.interp = TOC_INTERP_TRILINEAR; /* OCIO default */
         } else {
-            op->u.lut1d.length = (int)n1;
-            op->u.lut1d.channels = 3;
-            op->u.lut1d.domain_min = 0.0f;
-            op->u.lut1d.domain_max = 1.0f;
-            op->u.lut1d.data = owned;
-            op->u.lut1d.interp = TOC_INTERP_LINEAR;
+            op->lut1d.length = (int)n1;
+            op->lut1d.channels = 3;
+            op->lut1d.domain_min = 0.0f;
+            op->lut1d.domain_max = 1.0f;
+            toc_lutfile_set_lut1d(op, owned);
+            op->lut1d.interp = TOC_INTERP_LINEAR;
         }
     }
     rc = TOC_SUCCESS;
 
 fail:
-    for (ch = 0; ch < 3; ++ch) {
-        toc_free(&list->alloc, pin[ch]);
-        toc_free(&list->alloc, pout[ch]);
-    }
-    toc_free(&list->alloc, params);
-    toc_free(&list->alloc, pre);
-    toc_free(&list->alloc, lut);
+    toc_lutfile_free(&list->alloc, pin0);
+    toc_lutfile_free(&list->alloc, pout0);
+    toc_lutfile_free(&list->alloc, pin1);
+    toc_lutfile_free(&list->alloc, pout1);
+    toc_lutfile_free(&list->alloc, pin2);
+    toc_lutfile_free(&list->alloc, pout2);
+    toc_lutfile_free(&list->alloc, params);
+    toc_lutfile_free(&list->alloc, pre);
+    toc_lutfile_free(&list->alloc, lut);
     return rc;
+}
+
+toc_result toc_load_csp(toc_op_list *list, const char *_Nullable __counted_by_or_null(len) data,
+                        size_t len) {
+    if (!data) return toc_csp_load(list, "", 0); /* no text: empty */
+    return toc_csp_load(list, data, len);
 }

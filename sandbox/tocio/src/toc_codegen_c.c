@@ -9,92 +9,94 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
+#include "toc_codegen_sb.h"
 
-static void emit_hf(toc_sb *sb, float v) { toc_sb_hexfloat(sb, v); }
+static void emit_hf(toc_sb *sb, float v) { cg_sb_hexfloat(sb, v); }
 
 /* Emit a 4x4 matrix*rgba+offset into fresh temps then write back. */
 static void op_matrix(toc_sb *sb, const toc_op *op) {
     const float *m = op->u.matrix.m, *o = op->u.matrix.off;
-    static const char *up[4] = {"R", "G", "B", "A"};
+    static const char *__null_terminated const up[4] = {"R", "G", "B", "A"};
     int r;
-    toc_sb_puts(sb, "  { float R,G,B,A;\n");
+    cg_sb_puts(sb, "  { float R,G,B,A;\n");
     for (r = 0; r < 4; ++r) {
-        toc_sb_puts(sb, "  ");
-        toc_sb_puts(sb, up[r]);
-        toc_sb_puts(sb, " = ");
-        emit_hf(sb, m[0 + r]); toc_sb_puts(sb, "*r + ");
-        emit_hf(sb, m[4 + r]); toc_sb_puts(sb, "*g + ");
-        emit_hf(sb, m[8 + r]); toc_sb_puts(sb, "*b + ");
-        emit_hf(sb, m[12 + r]); toc_sb_puts(sb, "*a + ");
-        emit_hf(sb, o[r]); toc_sb_puts(sb, ";\n");
+        cg_sb_puts(sb, "  ");
+        cg_sb_puts(sb, up[r]);
+        cg_sb_puts(sb, " = ");
+        emit_hf(sb, m[0 + r]); cg_sb_puts(sb, "*r + ");
+        emit_hf(sb, m[4 + r]); cg_sb_puts(sb, "*g + ");
+        emit_hf(sb, m[8 + r]); cg_sb_puts(sb, "*b + ");
+        emit_hf(sb, m[12 + r]); cg_sb_puts(sb, "*a + ");
+        emit_hf(sb, o[r]); cg_sb_puts(sb, ";\n");
     }
-    toc_sb_puts(sb, "  r=R; g=G; b=B; a=A; }\n");
+    cg_sb_puts(sb, "  r=R; g=G; b=B; a=A; }\n");
 }
 
 static void op_range(toc_sb *sb, const toc_op *op) {
-    static const char *cn[4] = {"r", "g", "b", "a"};
+    static const char *__null_terminated const cn[4] = {"r", "g", "b", "a"};
     int c;
     for (c = 0; c < 4; ++c) {
-        toc_sb_puts(sb, "  ");
-        toc_sb_puts(sb, cn[c]);
-        toc_sb_puts(sb, " = ");
-        toc_sb_puts(sb, cn[c]);
-        toc_sb_puts(sb, "*");
+        cg_sb_puts(sb, "  ");
+        cg_sb_puts(sb, cn[c]);
+        cg_sb_puts(sb, " = ");
+        cg_sb_puts(sb, cn[c]);
+        cg_sb_puts(sb, "*");
         emit_hf(sb, op->u.range.scale[c]);
-        toc_sb_puts(sb, " + ");
+        cg_sb_puts(sb, " + ");
         emit_hf(sb, op->u.range.offset[c]);
-        toc_sb_puts(sb, ";");
+        cg_sb_puts(sb, ";");
         if (op->u.range.clamp_lo) {
-            toc_sb_puts(sb, " if(");
-            toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, "<");
+            cg_sb_puts(sb, " if(");
+            cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, "<");
             emit_hf(sb, op->u.range.min[c]);
-            toc_sb_puts(sb, ") ");
-            toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, "=");
+            cg_sb_puts(sb, ") ");
+            cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, "=");
             emit_hf(sb, op->u.range.min[c]);
-            toc_sb_puts(sb, ";");
+            cg_sb_puts(sb, ";");
         }
         if (op->u.range.clamp_hi) {
-            toc_sb_puts(sb, " if(");
-            toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, ">");
+            cg_sb_puts(sb, " if(");
+            cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, ">");
             emit_hf(sb, op->u.range.max[c]);
-            toc_sb_puts(sb, ") ");
-            toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, "=");
+            cg_sb_puts(sb, ") ");
+            cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, "=");
             emit_hf(sb, op->u.range.max[c]);
-            toc_sb_puts(sb, ";");
+            cg_sb_puts(sb, ";");
         }
-        toc_sb_puts(sb, "\n");
+        cg_sb_puts(sb, "\n");
     }
 }
 
 static void op_exponent(toc_sb *sb, const toc_op *op) {
-    static const char *cn[4] = {"r", "g", "b", "a"};
+    static const char *__null_terminated const cn[4] = {"r", "g", "b", "a"};
     int c, mir = op->u.exponent.mirror;
     for (c = 0; c < 4; ++c) {
         const char *v = cn[c];
-        toc_sb_puts(sb, "  "); toc_sb_puts(sb, v); toc_sb_puts(sb, " = ");
+        cg_sb_puts(sb, "  "); cg_sb_puts(sb, v); cg_sb_puts(sb, " = ");
         if (mir) {
             /* sign(v)*tc_powf(|v|, e) */
-            toc_sb_puts(sb, "("); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, "<0.0f?-1.0f:1.0f)*tc_powf(");
-            toc_sb_puts(sb, v); toc_sb_puts(sb, "<0.0f?-");
-            toc_sb_puts(sb, v); toc_sb_puts(sb, ":"); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, ", ");
+            cg_sb_puts(sb, "("); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, "<0.0f?-1.0f:1.0f)*tc_powf(");
+            cg_sb_puts(sb, v); cg_sb_puts(sb, "<0.0f?-");
+            cg_sb_puts(sb, v); cg_sb_puts(sb, ":"); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, ", ");
         } else {
-            toc_sb_puts(sb, "tc_powf("); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, ">0.0f?"); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, ":0.0f, ");
+            cg_sb_puts(sb, "tc_powf("); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, ">0.0f?"); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, ":0.0f, ");
         }
         emit_hf(sb, op->u.exponent.e[c]);
-        toc_sb_puts(sb, ");\n");
+        cg_sb_puts(sb, ");\n");
     }
 }
 
 static void op_exp_linear(toc_sb *sb, const toc_op *op) {
-    static const char *cn[3] = {"r", "g", "b"};
+    static const char *__null_terminated const cn[3] = {"r", "g", "b"};
     int c, mir = op->u.exp_linear.mirror;
     for (c = 0; c < 3; ++c) {
         float scale = op->u.exp_linear.scale[c], off = op->u.exp_linear.offset[c];
@@ -102,127 +104,127 @@ static void op_exp_linear(toc_sb *sb, const toc_op *op) {
         float slope = op->u.exp_linear.slope[c];
         const char *v = cn[c];
         const char *iv = mir ? "_a" : v; /* input the curve reads */
-        toc_sb_puts(sb, "  ");
+        cg_sb_puts(sb, "  ");
         if (mir) {
             /* {float _s=sign(v),_a=|v|; v = _s*(curve(_a));} */
-            toc_sb_puts(sb, "{float _s="); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, "<0.0f?-1.0f:1.0f,_a="); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, "<0.0f?-"); toc_sb_puts(sb, v); toc_sb_puts(sb, ":");
-            toc_sb_puts(sb, v); toc_sb_puts(sb, ";"); toc_sb_puts(sb, v);
-            toc_sb_puts(sb, " = _s*((");
+            cg_sb_puts(sb, "{float _s="); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, "<0.0f?-1.0f:1.0f,_a="); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, "<0.0f?-"); cg_sb_puts(sb, v); cg_sb_puts(sb, ":");
+            cg_sb_puts(sb, v); cg_sb_puts(sb, ";"); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, " = _s*((");
         } else {
-            toc_sb_puts(sb, v); toc_sb_puts(sb, " = (");
+            cg_sb_puts(sb, v); cg_sb_puts(sb, " = (");
         }
         if (!op->u.exp_linear.inverse) {
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, ">");
-            emit_hf(sb, brk); toc_sb_puts(sb, ") ? tc_powf(");
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, "*"); emit_hf(sb, scale);
-            toc_sb_puts(sb, "+"); emit_hf(sb, off); toc_sb_puts(sb, ", ");
-            emit_hf(sb, g); toc_sb_puts(sb, ") : ");
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, "*"); emit_hf(sb, slope);
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, ">");
+            emit_hf(sb, brk); cg_sb_puts(sb, ") ? tc_powf(");
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, "*"); emit_hf(sb, scale);
+            cg_sb_puts(sb, "+"); emit_hf(sb, off); cg_sb_puts(sb, ", ");
+            emit_hf(sb, g); cg_sb_puts(sb, ") : ");
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, "*"); emit_hf(sb, slope);
         } else {
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, ">");
-            emit_hf(sb, brk * slope); toc_sb_puts(sb, ") ? (tc_powf(");
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, ", "); emit_hf(sb, 1.0f / g);
-            toc_sb_puts(sb, ")-"); emit_hf(sb, off); toc_sb_puts(sb, ")/");
-            emit_hf(sb, scale); toc_sb_puts(sb, " : ");
-            toc_sb_puts(sb, iv); toc_sb_puts(sb, "/"); emit_hf(sb, slope);
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, ">");
+            emit_hf(sb, brk * slope); cg_sb_puts(sb, ") ? (tc_powf(");
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, ", "); emit_hf(sb, 1.0f / g);
+            cg_sb_puts(sb, ")-"); emit_hf(sb, off); cg_sb_puts(sb, ")/");
+            emit_hf(sb, scale); cg_sb_puts(sb, " : ");
+            cg_sb_puts(sb, iv); cg_sb_puts(sb, "/"); emit_hf(sb, slope);
         }
-        toc_sb_puts(sb, mir ? ");}\n" : ";\n");
+        cg_sb_puts(sb, mir ? ");}\n" : ";\n");
     }
 }
 
 static void op_log(toc_sb *sb, const toc_op *op) {
-    static const char *cn[3] = {"r", "g", "b"};
+    static const char *__null_terminated const cn[3] = {"r", "g", "b"};
     int c;
     for (c = 0; c < 3; ++c) {
-        toc_sb_puts(sb, "  ");
-        toc_sb_puts(sb, cn[c]);
-        toc_sb_puts(sb, " = ");
+        cg_sb_puts(sb, "  ");
+        cg_sb_puts(sb, cn[c]);
+        cg_sb_puts(sb, " = ");
         if (!op->u.log.inverse) {
-            toc_sb_puts(sb, "("); emit_hf(sb, op->u.log.log_slope[c]);
-            toc_sb_puts(sb, "*tc_log2f((");
-            emit_hf(sb, op->u.log.lin_slope[c]); toc_sb_puts(sb, "*");
-            toc_sb_puts(sb, cn[c]); toc_sb_puts(sb, "+");
-            emit_hf(sb, op->u.log.lin_offset[c]); toc_sb_puts(sb, "))/tc_log2f(");
-            emit_hf(sb, op->u.log.base); toc_sb_puts(sb, ")+");
-            emit_hf(sb, op->u.log.log_offset[c]); toc_sb_puts(sb, ")");
+            cg_sb_puts(sb, "("); emit_hf(sb, op->u.log.log_slope[c]);
+            cg_sb_puts(sb, "*tc_log2f((");
+            emit_hf(sb, op->u.log.lin_slope[c]); cg_sb_puts(sb, "*");
+            cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, "+");
+            emit_hf(sb, op->u.log.lin_offset[c]); cg_sb_puts(sb, "))/tc_log2f(");
+            emit_hf(sb, op->u.log.base); cg_sb_puts(sb, ")+");
+            emit_hf(sb, op->u.log.log_offset[c]); cg_sb_puts(sb, ")");
         } else {
-            toc_sb_puts(sb, "(tc_raisef(");
-            emit_hf(sb, op->u.log.base); toc_sb_puts(sb, ", (");
-            toc_sb_puts(sb, cn[c]); toc_sb_puts(sb, "-");
-            emit_hf(sb, op->u.log.log_offset[c]); toc_sb_puts(sb, ")/");
-            emit_hf(sb, op->u.log.log_slope[c]); toc_sb_puts(sb, ")-");
-            emit_hf(sb, op->u.log.lin_offset[c]); toc_sb_puts(sb, ")/");
+            cg_sb_puts(sb, "(tc_raisef(");
+            emit_hf(sb, op->u.log.base); cg_sb_puts(sb, ", (");
+            cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, "-");
+            emit_hf(sb, op->u.log.log_offset[c]); cg_sb_puts(sb, ")/");
+            emit_hf(sb, op->u.log.log_slope[c]); cg_sb_puts(sb, ")-");
+            emit_hf(sb, op->u.log.lin_offset[c]); cg_sb_puts(sb, ")/");
             emit_hf(sb, op->u.log.lin_slope[c]);
         }
-        toc_sb_puts(sb, ";\n");
+        cg_sb_puts(sb, ";\n");
     }
 }
 
 static void op_logcam(toc_sb *sb, const toc_op *op) {
-    static const char *cn[3] = {"r", "g", "b"};
+    static const char *__null_terminated const cn[3] = {"r", "g", "b"};
     int c;
     int inv = op->u.logcam.inverse;
     float tiny = 1.1754944e-38f;
     for (c = 0; c < 3; ++c) {
         const char *v = cn[c];
-        toc_sb_puts(sb, "  ");
-        toc_sb_puts(sb, v);
-        toc_sb_puts(sb, " = ");
+        cg_sb_puts(sb, "  ");
+        cg_sb_puts(sb, v);
+        cg_sb_puts(sb, " = ");
         if (!inv) {
-            toc_sb_puts(sb, "(");
+            cg_sb_puts(sb, "(");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "*"); toc_sb_puts(sb, v); toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, " <= ");
+            cg_sb_puts(sb, " <= ");
             emit_hf(sb, op->u.logcam.lin_break[c]);
-            toc_sb_puts(sb, " ? (");
+            cg_sb_puts(sb, " ? (");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "*"); toc_sb_puts(sb, v); toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, ") : (");
+            cg_sb_puts(sb, ") : (");
             emit_hf(sb, op->u.logcam.log_slope[c]);
-            toc_sb_puts(sb, "*tc_log2f((");
+            cg_sb_puts(sb, "*tc_log2f((");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "*"); toc_sb_puts(sb, v); toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, " > 0.0f ? (");
+            cg_sb_puts(sb, " > 0.0f ? (");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "*"); toc_sb_puts(sb, v); toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, ") : ");
+            cg_sb_puts(sb, ") : ");
             emit_hf(sb, tiny);
-            toc_sb_puts(sb, "))/tc_log2f(");
+            cg_sb_puts(sb, "))/tc_log2f(");
             emit_hf(sb, op->u.logcam.base);
-            toc_sb_puts(sb, ")+");
+            cg_sb_puts(sb, ")+");
             emit_hf(sb, op->u.logcam.log_offset[c]);
-            toc_sb_puts(sb, "))");
+            cg_sb_puts(sb, "))");
         } else {
-            toc_sb_puts(sb, "(");
+            cg_sb_puts(sb, "(");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "*"); toc_sb_puts(sb, v); toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, " <= ");
+            cg_sb_puts(sb, " <= ");
             emit_hf(sb, op->u.logcam.linear_slope[c]);
-            toc_sb_puts(sb, "*");
+            cg_sb_puts(sb, "*");
             emit_hf(sb, op->u.logcam.lin_break[c]);
-            toc_sb_puts(sb, "+");
+            cg_sb_puts(sb, "+");
             emit_hf(sb, op->u.logcam.linear_offset[c]);
-            toc_sb_puts(sb, " ? (("); toc_sb_puts(sb, v); toc_sb_puts(sb, "-");
+            cg_sb_puts(sb, " ? (("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-");
             emit_hf(sb, op->u.logcam.linear_offset[c]);
-            toc_sb_puts(sb, ")/");
+            cg_sb_puts(sb, ")/");
             emit_hf(sb, op->u.logcam.linear_slope[c]);
-            toc_sb_puts(sb, ") : ((tc_raisef(");
+            cg_sb_puts(sb, ") : ((tc_raisef(");
             emit_hf(sb, op->u.logcam.base);
-            toc_sb_puts(sb, ", ("); toc_sb_puts(sb, v); toc_sb_puts(sb, "-");
+            cg_sb_puts(sb, ", ("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-");
             emit_hf(sb, op->u.logcam.log_offset[c]);
-            toc_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.log_slope[c]);
-            toc_sb_puts(sb, ")-"); emit_hf(sb, op->u.logcam.lin_offset[c]);
-            toc_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.lin_slope[c]);
-            toc_sb_puts(sb, "))");
+            cg_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.log_slope[c]);
+            cg_sb_puts(sb, ")-"); emit_hf(sb, op->u.logcam.lin_offset[c]);
+            cg_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.lin_slope[c]);
+            cg_sb_puts(sb, "))");
         }
-        toc_sb_puts(sb, ";\n");
+        cg_sb_puts(sb, ";\n");
     }
 }
 
@@ -230,90 +232,93 @@ static void op_cdl(toc_sb *sb, const toc_op *op) {
     const float *L = op->u.cdl.luma;
     float lr = L[0], lg = L[1], lb = L[2];
     int c;
-    static const char *cn[3] = {"r", "g", "b"};
+    static const char *__null_terminated const cn[3] = {"r", "g", "b"};
     if (lr == 0 && lg == 0 && lb == 0) { lr = 0.2126f; lg = 0.7152f; lb = 0.0722f; }
     if (op->u.cdl.inverse) {
         float sat = op->u.cdl.saturation;
-        toc_sb_puts(sb, "  { float v0,v1,v2,L;\n  L = ");
-        emit_hf(sb, lr); toc_sb_puts(sb, "*r+"); emit_hf(sb, lg);
-        toc_sb_puts(sb, "*g+"); emit_hf(sb, lb); toc_sb_puts(sb, "*b;\n");
+        cg_sb_puts(sb, "  { float v0,v1,v2,L;\n  L = ");
+        emit_hf(sb, lr); cg_sb_puts(sb, "*r+"); emit_hf(sb, lg);
+        cg_sb_puts(sb, "*g+"); emit_hf(sb, lb); cg_sb_puts(sb, "*b;\n");
         for (c = 0; c < 3; ++c) {
             float slope = op->u.cdl.slope[c];
             float ipow = op->u.cdl.power[c] != 0.0f ? 1.0f / op->u.cdl.power[c]
                                                     : 1.0f;
-            toc_sb_puts(sb, "  v"); toc_sb_int(sb, c); toc_sb_puts(sb, " = L");
+            cg_sb_puts(sb, "  v"); cg_sb_int(sb, c); cg_sb_puts(sb, " = L");
             if (sat != 0.0f) { /* undo saturation (luma preserved) */
-                toc_sb_puts(sb, "+("); toc_sb_puts(sb, cn[c]);
-                toc_sb_puts(sb, "-L)*"); emit_hf(sb, 1.0f / sat);
+                cg_sb_puts(sb, "+("); cg_sb_puts(sb, cn[c]);
+                cg_sb_puts(sb, "-L)*"); emit_hf(sb, 1.0f / sat);
             }
-            toc_sb_putc(sb, ';');
+            cg_sb_putc(sb, ';');
             if (op->u.cdl.clamp) {
-                toc_sb_puts(sb, " if(v"); toc_sb_int(sb, c);
-                toc_sb_puts(sb, "<0.0f)v"); toc_sb_int(sb, c);
-                toc_sb_puts(sb, "=0.0f; if(v"); toc_sb_int(sb, c);
-                toc_sb_puts(sb, ">1.0f)v"); toc_sb_int(sb, c); toc_sb_puts(sb, "=1.0f;");
+                cg_sb_puts(sb, " if(v"); cg_sb_int(sb, c);
+                cg_sb_puts(sb, "<0.0f)v"); cg_sb_int(sb, c);
+                cg_sb_puts(sb, "=0.0f; if(v"); cg_sb_int(sb, c);
+                cg_sb_puts(sb, ">1.0f)v"); cg_sb_int(sb, c); cg_sb_puts(sb, "=1.0f;");
             }
-            toc_sb_puts(sb, " v"); toc_sb_int(sb, c); toc_sb_puts(sb, "=v");
-            toc_sb_int(sb, c); toc_sb_puts(sb, ">=0.0f?tc_powf(v"); toc_sb_int(sb, c);
-            toc_sb_puts(sb, ", "); emit_hf(sb, ipow);
-            toc_sb_puts(sb, "):v"); toc_sb_int(sb, c); toc_sb_puts(sb, ";\n  ");
-            toc_sb_puts(sb, cn[c]); toc_sb_puts(sb, " = (v"); toc_sb_int(sb, c);
-            toc_sb_puts(sb, "+"); emit_hf(sb, -op->u.cdl.offset[c]); /* avoid -- */
-            toc_sb_puts(sb, ")*"); emit_hf(sb, slope != 0.0f ? 1.0f / slope : 1.0f);
-            toc_sb_puts(sb, ";\n");
+            cg_sb_puts(sb, " v"); cg_sb_int(sb, c); cg_sb_puts(sb, "=v");
+            cg_sb_int(sb, c); cg_sb_puts(sb, ">=0.0f?tc_powf(v"); cg_sb_int(sb, c);
+            cg_sb_puts(sb, ", "); emit_hf(sb, ipow);
+            cg_sb_puts(sb, "):v"); cg_sb_int(sb, c); cg_sb_puts(sb, ";\n  ");
+            cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, " = (v"); cg_sb_int(sb, c);
+            cg_sb_puts(sb, "+"); emit_hf(sb, -op->u.cdl.offset[c]); /* avoid -- */
+            cg_sb_puts(sb, ")*"); emit_hf(sb, slope != 0.0f ? 1.0f / slope : 1.0f);
+            cg_sb_puts(sb, ";\n");
         }
-        toc_sb_puts(sb, "  }\n");
+        cg_sb_puts(sb, "  }\n");
         return;
     }
-    toc_sb_puts(sb, "  { float v0,v1,v2,L;\n");
+    cg_sb_puts(sb, "  { float v0,v1,v2,L;\n");
     for (c = 0; c < 3; ++c) {
-        toc_sb_puts(sb, "  v"); toc_sb_int(sb, c); toc_sb_puts(sb, " = ");
-        toc_sb_puts(sb, cn[c]); toc_sb_puts(sb, "*"); emit_hf(sb, op->u.cdl.slope[c]);
-        toc_sb_puts(sb, "+"); emit_hf(sb, op->u.cdl.offset[c]); toc_sb_puts(sb, ";");
+        cg_sb_puts(sb, "  v"); cg_sb_int(sb, c); cg_sb_puts(sb, " = ");
+        cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, "*"); emit_hf(sb, op->u.cdl.slope[c]);
+        cg_sb_puts(sb, "+"); emit_hf(sb, op->u.cdl.offset[c]); cg_sb_puts(sb, ";");
         if (op->u.cdl.clamp) {
-            toc_sb_puts(sb, " if(v"); toc_sb_int(sb, c);
-            toc_sb_puts(sb, "<0.0f)v"); toc_sb_int(sb, c);
-            toc_sb_puts(sb, "=0.0f; if(v"); toc_sb_int(sb, c);
-            toc_sb_puts(sb, ">1.0f)v"); toc_sb_int(sb, c); toc_sb_puts(sb, "=1.0f;");
+            cg_sb_puts(sb, " if(v"); cg_sb_int(sb, c);
+            cg_sb_puts(sb, "<0.0f)v"); cg_sb_int(sb, c);
+            cg_sb_puts(sb, "=0.0f; if(v"); cg_sb_int(sb, c);
+            cg_sb_puts(sb, ">1.0f)v"); cg_sb_int(sb, c); cg_sb_puts(sb, "=1.0f;");
         }
-        toc_sb_puts(sb, " v"); toc_sb_int(sb, c); toc_sb_puts(sb, "=v");
-        toc_sb_int(sb, c); toc_sb_puts(sb, ">=0.0f?tc_powf(v"); toc_sb_int(sb, c);
-        toc_sb_puts(sb, ", "); emit_hf(sb, op->u.cdl.power[c]);
-        toc_sb_puts(sb, "):v"); toc_sb_int(sb, c); toc_sb_puts(sb, ";\n");
+        cg_sb_puts(sb, " v"); cg_sb_int(sb, c); cg_sb_puts(sb, "=v");
+        cg_sb_int(sb, c); cg_sb_puts(sb, ">=0.0f?tc_powf(v"); cg_sb_int(sb, c);
+        cg_sb_puts(sb, ", "); emit_hf(sb, op->u.cdl.power[c]);
+        cg_sb_puts(sb, "):v"); cg_sb_int(sb, c); cg_sb_puts(sb, ";\n");
     }
-    toc_sb_puts(sb, "  L = "); emit_hf(sb, lr); toc_sb_puts(sb, "*v0+");
-    emit_hf(sb, lg); toc_sb_puts(sb, "*v1+"); emit_hf(sb, lb);
-    toc_sb_puts(sb, "*v2;\n");
+    cg_sb_puts(sb, "  L = "); emit_hf(sb, lr); cg_sb_puts(sb, "*v0+");
+    emit_hf(sb, lg); cg_sb_puts(sb, "*v1+"); emit_hf(sb, lb);
+    cg_sb_puts(sb, "*v2;\n");
     for (c = 0; c < 3; ++c) {
-        toc_sb_puts(sb, "  "); toc_sb_puts(sb, cn[c]);
-        toc_sb_puts(sb, " = L+"); emit_hf(sb, op->u.cdl.saturation);
-        toc_sb_puts(sb, "*(v"); toc_sb_int(sb, c); toc_sb_puts(sb, "-L);");
+        cg_sb_puts(sb, "  "); cg_sb_puts(sb, cn[c]);
+        cg_sb_puts(sb, " = L+"); emit_hf(sb, op->u.cdl.saturation);
+        cg_sb_puts(sb, "*(v"); cg_sb_int(sb, c); cg_sb_puts(sb, "-L);");
         if (op->u.cdl.clamp) {
-            toc_sb_puts(sb, " if("); toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, "<0.0f)"); toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, "=0.0f; if("); toc_sb_puts(sb, cn[c]);
-            toc_sb_puts(sb, ">1.0f)"); toc_sb_puts(sb, cn[c]); toc_sb_puts(sb, "=1.0f;");
+            cg_sb_puts(sb, " if("); cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, "<0.0f)"); cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, "=0.0f; if("); cg_sb_puts(sb, cn[c]);
+            cg_sb_puts(sb, ">1.0f)"); cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, "=1.0f;");
         }
-        toc_sb_puts(sb, "\n");
+        cg_sb_puts(sb, "\n");
     }
-    toc_sb_puts(sb, "  }\n");
+    cg_sb_puts(sb, "  }\n");
 }
 
 /* LUT ops call emitted helpers with the embedded array name. */
-static void emit_lut_array(toc_sb *sb, int idx, const float *data, size_t n) {
+static void emit_lut_array(toc_sb *sb, int idx,
+                           const float *_Nullable __counted_by(n) data, size_t n) {
     size_t i;
-    toc_sb_puts(sb, "static const float tc_lut");
-    toc_sb_int(sb, idx);
-    toc_sb_puts(sb, "[] = {");
-    for (i = 0; i < n; ++i) {
-        if (i) toc_sb_putc(sb, ',');
-        emit_hf(sb, data[i]);
+    cg_sb_puts(sb, "static const float tc_lut");
+    cg_sb_int(sb, idx);
+    cg_sb_puts(sb, "[] = {");
+    if (data) {
+        for (i = 0; i < n; ++i) {
+            if (i) cg_sb_putc(sb, ',');
+            emit_hf(sb, data[i]);
+        }
     }
-    toc_sb_puts(sb, "};\n");
+    cg_sb_puts(sb, "};\n");
 }
 
 /* ---- helper source snippets --------------------------------------------- */
-static const char *MATH_SRC =
+static const char *const MATH_SRC =
     "static float tc_log2f(float x){union{float f;unsigned u;}v;int e;float "
     "m,t,t2,ln;if(!(x>0.0f))return x<0.0f?(0.0f/0.0f):-1e38f;v.f=x;e=(int)((v.u"
     ">>23)&0xffu)-127;v.u=(v.u&0x007fffffu)|0x3f800000u;m=v.f;t=(m-1.0f)/(m+1.0"
@@ -329,7 +334,7 @@ static const char *MATH_SRC =
     "static float tc_raisef(float b,float x){if(!(b>0.0f))return "
     "0.0f;return tc_exp2f(x*tc_log2f(b));}\n";
 
-static const char *LUT1D_SRC =
+static const char *const LUT1D_SRC =
     "static void tc_lut1d(const float*d,int N,int ch,float lo,float hi,float*c)"
     "{int k;float den=hi-lo;for(k=0;k<3;++k){float u=den!=0.0f?(c[k]-lo)/den:0."
     "0f,g,f,a,b;int i;if(!(u>0.0f))u=0.0f;if(u>1.0f)u=1.0f;g=u*(float)(N-1);i=("
@@ -337,7 +342,7 @@ static const char *LUT1D_SRC =
     "+k];b=d[(i+1)*3+k];}c[k]=a+(b-a)*f;}}\n";
 
 /* FixedFunction helpers (toc_fixedfunc_apply_pixel inlined for freestanding) */
-static const char *FIXEDFUNC_SRC_GLOW =
+static const char *const FIXEDFUNC_SRC_GLOW =
     "static float tc_glow_yc(float r,float g,float b){"
     "float c=b*(b-g)+g*(g-r)+r*(r-b);float ch=c>0?sqrtf(c):0;"
     "return(b+g+r+1.75f*ch)/3.0f;}\n"
@@ -363,13 +368,13 @@ static const char *FIXEDFUNC_SRC_GLOW =
     "go=yc<=(1.0f+gv)*gm*2.0f/3.0f?-gv/(1.0f+gv):gv*(gm/yc-0.5f)/(gv*0.5f-1.0f);"
     "}float f=1.0f+go;px[0]=r*f;px[1]=g*f;px[2]=b*f;}\n";
 
-static const char *FIXEDFUNC_SRC_DARKTODIM =
+static const char *const FIXEDFUNC_SRC_DARKTODIM =
     "static void tc_darktodim(float*px,float g){"
     "float y=0.27222872f*px[0]+0.67408177f*px[1]+0.05368952f*px[2];"
     "y=y<1e-10f?1e-10f:y;y=tc_powf(y,g-1.0f);"
     "px[0]*=y;px[1]*=y;px[2]*=y;}\n";
 
-static const char *FIXEDFUNC_SRC_RGB2HSV =
+static const char *const FIXEDFUNC_SRC_RGB2HSV =
     "static void tc_rgb2hsv(float*px){"
     "float r=px[0],g=px[1],b=px[2];"
     "float mn=r<g?r:g;mn=mn<b?mn:b;"
@@ -393,7 +398,7 @@ static const char *FIXEDFUNC_SRC_RGB2HSV =
     "if(v<0.0f){mn=v/(2.0f-s);mx=v-mn;}dd=mx-mn;"
     "px[0]=r*dd+mn;px[1]=gv*dd+mn;px[2]=bv*dd+mn;}\n";
 
-static const char *FIXEDFUNC_SRC_XYZ =
+static const char *const FIXEDFUNC_SRC_XYZ =
     "static void tc_xyz2xyy(float*px){"
     "float d=px[0]+px[1]+px[2];d=d==0?0:1.0f/d;"
     "px[0]=px[0]*d;px[1]=px[1]*d;}\n"
@@ -423,7 +428,7 @@ static const char *FIXEDFUNC_SRC_XYZ =
     "px[0]=9.0f*Y*u*dd;px[1]=Y;px[2]=Y*(12.0f-3.0f*u-20.0f*v)*dd;}\n";
 
 /* PQ (ST 2084) + HLG transfer functions (libm-free; same as the interpreter). */
-static const char *FIXEDFUNC_SRC_HDR =
+static const char *const FIXEDFUNC_SRC_HDR =
     "static float tc_pq_enc(float L){float m1=0.1593017578125f,m2=78.84375f,"
     "c1=0.8359375f,c2=18.8515625f,c3=18.6875f,Lm;if(L<=0.0f)return 0.0f;"
     "Lm=tc_powf(L*0.01f,m1);return tc_powf((c1+c2*Lm)/(1.0f+c3*Lm),m2);}\n"
@@ -439,7 +444,7 @@ static const char *FIXEDFUNC_SRC_HDR =
     "c=0.55991073f;if(E<=0.0f)return 0.0f;if(E<=0.5f)return E*E/3.0f;"
     "return (tc_exp2f(((E-c)/a)*1.4426950408889634f)+b)/12.0f;}\n";
 
-static const char *LUT3D_SRC =
+static const char *const LUT3D_SRC =
     "static void tc_lut3d(const float*d,int N,const float*dn,const float*dx,int"
     " tet,float*c){int ic[3],k;float f[3];for(k=0;k<3;++k){float den=dx[k]-dn[k"
     "],u=den!=0.0f?(c[k]-dn[k])/den:0.0f,g;if(!(u>0.0f))u=0.0f;if(u>1.0f)u=1.0f"
@@ -466,7 +471,7 @@ static const char *LUT3D_SRC =
 /* ACES Red Modifier + Gamut Compression. Uses the bundled tc_powf/tc_log2f/
  * tc_exp2f so the generated code reproduces the interpreter's approximations
  * exactly (tc_sqrtf == toc_sqrtf, tc_atan2f == ff_atan2f). Needs MATH_SRC. */
-static const char *FIXEDFUNC_SRC_ACES =
+static const char *const FIXEDFUNC_SRC_ACES =
     "static float tc_sqrtf(float x){return x>0.0f?tc_exp2f(0.5f*tc_log2f(x)):0.0f;}\n"
     "static float tc_atan2f(float y,float x){float ax=x<0.0f?-x:x,ay=y<0.0f?-y:y,"
     "a,r,a2;int q;if(ax+ay==0.0f)return 0.0f;if(ay<ax){a=y/x;q=0;}else{a=x/y;q=2;}"
@@ -512,35 +517,64 @@ static float cg_gc_scale(float lim, float thr, float power) {
     return (d != 0.0f) ? (lim - thr) / d : 1.0f;
 }
 
-toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
-                      const toc_allocator *a, char **out_src, size_t *out_len) {
+/* Call of the emitted XYZ helper for conversion family idx (xyY, uvY, LUV),
+ * forward or inverse. */
+static const char *_Static __null_terminated xyz_call(int idx, int inv) {
+    switch (idx * 2 + inv) {
+        case 1: return "tc_xyy2xyz(c)";
+        case 2: return "tc_xyz2uvy(c)";
+        case 3: return "tc_uvy2xyz(c)";
+        case 4: return "tc_xyz2luv(c)";
+        case 5: return "tc_luv2xyz(c)";
+        case 6: return "tc_luv2xyz(c)";
+        case 7: return "tc_xyz2luv(c)";
+        default: return "tc_xyz2xyy(c)";
+    }
+}
+
+/* opts->func_name: a NUL-terminated caller string (legacy struct field). */
+__unsafe static const char *_Nullable __null_terminated
+cg_func_name(const toc_codegen_c_opts *opts) {
+    __unsafe { return __unsafe_forge_null_terminated(const char *, opts->func_name); }
+}
+
+/* Checked core of toc_emit_c (toc_codegen_api.c): builds the source into
+ * *sb. On success *sb holds the text (the caller takes it); on failure *sb
+ * owns nothing. */
+toc_result toc_emit_c_sb(const toc_op_list *ops,
+                         const toc_codegen_c_opts *_Nullable opts,
+                         const toc_allocator *a, toc_sb *sb_out) {
     toc_sb sb;
-    const char *fname = (opts && opts->func_name) ? opts->func_name : "tocio_apply";
+    const char *_Nullable __null_terminated user_name = opts ? cg_func_name(opts) : NULL;
+    const char *__null_terminated fname = user_name ? user_name : "tocio_apply";
     int need_math = 0, need_lut1d = 0, need_lut3d = 0, lut_idx = 0;
     /* fname is pasted into generated source: only a C identifier is allowed,
      * so a caller-forwarded name can never inject code. */
     {
-        const char *q = fname;
-        if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') || *q == '_'))
+        const char *q = __null_terminated_to_indexable(fname);
+        size_t qn = toc_strlen(fname), i;
+        char c0 = qn ? q[0] : 0;
+        if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_'))
             return TOC_ERROR_INVALID_ARGUMENT;
-        for (; *q; ++q)
-            if (!((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') ||
-                  (*q >= '0' && *q <= '9') || *q == '_') || q - fname >= 128)
+        for (i = 0; i < qn; ++i) {
+            char c = q[i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_') || i >= 128)
                 return TOC_ERROR_INVALID_ARGUMENT;
+        }
     }
     int need_glow = 0, need_darktodim = 0, need_rgbhsv = 0, need_xyz = 0;
     int need_hdr = 0, need_aces = 0;
     size_t k;
-    if (!ops || !out_src) return TOC_ERROR_INVALID_ARGUMENT;
-    if (!a) a = toc_default_allocator();
+    const toc_op *opv = toc_sc_ops(ops, toc_sc_op_count(ops));
     for (k = 0; k < ops->count; ++k) {
-        switch (ops->ops[k].kind) {
+        switch (opv[k].kind) {
             case TOC_OP_EXPONENT: case TOC_OP_EXP_LINEAR: case TOC_OP_LOG:
             case TOC_OP_LOG_CAMERA: case TOC_OP_CDL: need_math = 1; break;
             case TOC_OP_LUT1D: need_lut1d = 1; break;
             case TOC_OP_LUT3D: need_lut3d = 1; break;
             case TOC_OP_FIXEDFUNC: {
-                int s = ops->ops[k].u.fixedfunc.style;
+                int s = opv[k].u.fixedfunc.style;
                 if (s == TOC_FF_ACES_GLOW03 || s == TOC_FF_ACES_GLOW03_INV ||
                     s == TOC_FF_ACES_GLOW10 || s == TOC_FF_ACES_GLOW10_INV)
                     need_glow = 1;
@@ -563,41 +597,45 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
             default: break;
         }
     }
-    toc_sb_init(&sb, a);
-    toc_sb_puts(&sb,
+    cg_sb_init(&sb, a);
+    cg_sb_puts(&sb,
                 "/* Generated by tocio. SPDX-License-Identifier: BSD-3-Clause.\n"
                 " * Color math reimplemented from OpenColorIO (BSD-3-Clause).\n"
                 " */\n#include <stddef.h>\n");
-    if (need_math) toc_sb_puts(&sb, MATH_SRC);
-    if (need_lut1d) toc_sb_puts(&sb, LUT1D_SRC);
-    if (need_lut3d) toc_sb_puts(&sb, LUT3D_SRC);
-    if (need_glow) toc_sb_puts(&sb, FIXEDFUNC_SRC_GLOW);
-    if (need_darktodim) toc_sb_puts(&sb, FIXEDFUNC_SRC_DARKTODIM);
-    if (need_rgbhsv) toc_sb_puts(&sb, FIXEDFUNC_SRC_RGB2HSV);
-    if (need_xyz) toc_sb_puts(&sb, FIXEDFUNC_SRC_XYZ);
-    if (need_hdr) toc_sb_puts(&sb, FIXEDFUNC_SRC_HDR);
-    if (need_aces) toc_sb_puts(&sb, FIXEDFUNC_SRC_ACES);
+    if (need_math) cg_sb_puts(&sb, MATH_SRC);
+    if (need_lut1d) cg_sb_puts(&sb, LUT1D_SRC);
+    if (need_lut3d) cg_sb_puts(&sb, LUT3D_SRC);
+    if (need_glow) cg_sb_puts(&sb, FIXEDFUNC_SRC_GLOW);
+    if (need_darktodim) cg_sb_puts(&sb, FIXEDFUNC_SRC_DARKTODIM);
+    if (need_rgbhsv) cg_sb_puts(&sb, FIXEDFUNC_SRC_RGB2HSV);
+    if (need_xyz) cg_sb_puts(&sb, FIXEDFUNC_SRC_XYZ);
+    if (need_hdr) cg_sb_puts(&sb, FIXEDFUNC_SRC_HDR);
+    if (need_aces) cg_sb_puts(&sb, FIXEDFUNC_SRC_ACES);
     /* embed LUT arrays */
     for (k = 0; k < ops->count; ++k) {
-        const toc_op *op = &ops->ops[k];
-        if (op->kind == TOC_OP_LUT1D)
-            emit_lut_array(&sb, (int)k, op->u.lut1d.data,
-                           (size_t)op->u.lut1d.length *
-                               (op->u.lut1d.channels == 1 ? 1 : 3));
-        else if (op->kind == TOC_OP_LUT3D)
-            emit_lut_array(&sb, (int)k, op->u.lut3d.data,
-                           (size_t)op->u.lut3d.size * op->u.lut3d.size *
-                               op->u.lut3d.size * 3);
+        const toc_op *op = &opv[k];
+        /* The array holds length*channels (LUT1D) / size^3*3 (LUT3D) floats;
+         * a LUT1D is emitted as 1 or 3 channels, never past that count. */
+        if (op->kind == TOC_OP_LUT1D) {
+            size_t cnt = toc_sc_lut1d_count(&op->lut1d);
+            size_t n = (size_t)op->lut1d.length *
+                       (op->lut1d.channels == 1 ? 1 : 3);
+            emit_lut_array(&sb, (int)k, toc_sc_lut1d_data(&op->lut1d, cnt),
+                           n < cnt ? n : cnt);
+        } else if (op->kind == TOC_OP_LUT3D) {
+            size_t cnt = toc_sc_lut3d_count(&op->lut3d);
+            emit_lut_array(&sb, (int)k, toc_sc_lut3d_data(&op->lut3d, cnt), cnt);
+        }
     }
-    toc_sb_puts(&sb, "void ");
-    toc_sb_puts(&sb, fname);
-    toc_sb_puts(&sb, "(float *rgba, size_t npix){\n  size_t i;\n"
+    cg_sb_puts(&sb, "void ");
+    cg_sb_puts(&sb, fname);
+    cg_sb_puts(&sb, "(float *rgba, size_t npix){\n  size_t i;\n"
                      "  for(i=0;i<npix;++i){\n"
                      "  float *px=rgba+i*4;\n"
                      "  float r=px[0],g=px[1],b=px[2],a=px[3];\n");
     (void)lut_idx;
     for (k = 0; k < ops->count; ++k) {
-        const toc_op *op = &ops->ops[k];
+        const toc_op *op = &opv[k];
         switch (op->kind) {
             case TOC_OP_MATRIX: op_matrix(&sb, op); break;
             case TOC_OP_RANGE: op_range(&sb, op); break;
@@ -607,35 +645,35 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
             case TOC_OP_LOG_CAMERA: op_logcam(&sb, op); break;
             case TOC_OP_CDL: op_cdl(&sb, op); break;
             case TOC_OP_LUT1D:
-                toc_sb_puts(&sb, "  { float c[3]={r,g,b}; tc_lut1d(tc_lut");
-                toc_sb_int(&sb, (int)k);
-                toc_sb_puts(&sb, ", ");
-                toc_sb_int(&sb, op->u.lut1d.length);
-                toc_sb_puts(&sb, ", ");
-                toc_sb_int(&sb, op->u.lut1d.channels);
-                toc_sb_puts(&sb, ", ");
-                emit_hf(&sb, op->u.lut1d.domain_min);
-                toc_sb_puts(&sb, ", ");
-                emit_hf(&sb, op->u.lut1d.domain_max);
-                toc_sb_puts(&sb, ", c); r=c[0];g=c[1];b=c[2]; }\n");
+                cg_sb_puts(&sb, "  { float c[3]={r,g,b}; tc_lut1d(tc_lut");
+                cg_sb_int(&sb, (int)k);
+                cg_sb_puts(&sb, ", ");
+                cg_sb_int(&sb, op->lut1d.length);
+                cg_sb_puts(&sb, ", ");
+                cg_sb_int(&sb, op->lut1d.channels);
+                cg_sb_puts(&sb, ", ");
+                emit_hf(&sb, op->lut1d.domain_min);
+                cg_sb_puts(&sb, ", ");
+                emit_hf(&sb, op->lut1d.domain_max);
+                cg_sb_puts(&sb, ", c); r=c[0];g=c[1];b=c[2]; }\n");
                 break;
             case TOC_OP_LUT3D:
-                toc_sb_puts(&sb, "  { float c[3]={r,g,b}; static const float dn[3]={");
-                emit_hf(&sb, op->u.lut3d.domain_min[0]); toc_sb_putc(&sb, ',');
-                emit_hf(&sb, op->u.lut3d.domain_min[1]); toc_sb_putc(&sb, ',');
-                emit_hf(&sb, op->u.lut3d.domain_min[2]);
-                toc_sb_puts(&sb, "},dx[3]={");
-                emit_hf(&sb, op->u.lut3d.domain_max[0]); toc_sb_putc(&sb, ',');
-                emit_hf(&sb, op->u.lut3d.domain_max[1]); toc_sb_putc(&sb, ',');
-                emit_hf(&sb, op->u.lut3d.domain_max[2]);
-                toc_sb_puts(&sb, "}; tc_lut3d(tc_lut");
-                toc_sb_int(&sb, (int)k);
-                toc_sb_puts(&sb, ", ");
-                toc_sb_int(&sb, op->u.lut3d.size);
-                toc_sb_puts(&sb, ", dn, dx, ");
-                toc_sb_int(&sb,
-                           op->u.lut3d.interp == TOC_INTERP_TETRAHEDRAL ? 1 : 0);
-                toc_sb_puts(&sb, ", c); r=c[0];g=c[1];b=c[2]; }\n");
+                cg_sb_puts(&sb, "  { float c[3]={r,g,b}; static const float dn[3]={");
+                emit_hf(&sb, op->lut3d.domain_min[0]); cg_sb_putc(&sb, ',');
+                emit_hf(&sb, op->lut3d.domain_min[1]); cg_sb_putc(&sb, ',');
+                emit_hf(&sb, op->lut3d.domain_min[2]);
+                cg_sb_puts(&sb, "},dx[3]={");
+                emit_hf(&sb, op->lut3d.domain_max[0]); cg_sb_putc(&sb, ',');
+                emit_hf(&sb, op->lut3d.domain_max[1]); cg_sb_putc(&sb, ',');
+                emit_hf(&sb, op->lut3d.domain_max[2]);
+                cg_sb_puts(&sb, "}; tc_lut3d(tc_lut");
+                cg_sb_int(&sb, (int)k);
+                cg_sb_puts(&sb, ", ");
+                cg_sb_int(&sb, op->lut3d.size);
+                cg_sb_puts(&sb, ", dn, dx, ");
+                cg_sb_int(&sb,
+                           op->lut3d.interp == TOC_INTERP_TETRAHEDRAL ? 1 : 0);
+                cg_sb_puts(&sb, ", c); r=c[0];g=c[1];b=c[2]; }\n");
                 break;
             case TOC_OP_FIXEDFUNC: {
                 int s = op->u.fixedfunc.style;
@@ -646,13 +684,13 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
                     float Yc[3] = {0.2627f, 0.6780f, 0.0593f};
                     int inv = (s == TOC_FF_REC2100_SURROUND_INV);
                     float e = inv ? (1.0f / g - 1.0f) : (g - 1.0f);
-                    toc_sb_puts(&sb, "  { float Y=");
-                    emit_hf(&sb, Yc[0]); toc_sb_puts(&sb, "*r+");
-                    emit_hf(&sb, Yc[1]); toc_sb_puts(&sb, "*g+");
-                    emit_hf(&sb, Yc[2]); toc_sb_puts(&sb, "*b;");
-                    toc_sb_puts(&sb, "if(Y>0.0f){float s=tc_powf(Y,");
+                    cg_sb_puts(&sb, "  { float Y=");
+                    emit_hf(&sb, Yc[0]); cg_sb_puts(&sb, "*r+");
+                    emit_hf(&sb, Yc[1]); cg_sb_puts(&sb, "*g+");
+                    emit_hf(&sb, Yc[2]); cg_sb_puts(&sb, "*b;");
+                    cg_sb_puts(&sb, "if(Y>0.0f){float s=tc_powf(Y,");
                     emit_hf(&sb, e);
-                    toc_sb_puts(&sb, ");r*=s;g*=s;b*=s;}}\n");
+                    cg_sb_puts(&sb, ");r*=s;g*=s;b*=s;}}\n");
                 } else if (n >= 2 &&
                     (s == TOC_FF_ACES_GLOW03 ||
                      s == TOC_FF_ACES_GLOW03_INV ||
@@ -662,33 +700,33 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
                                s == TOC_FF_ACES_GLOW10_INV);
                     float gg = op->u.fixedfunc.params[0];
                     float gm = op->u.fixedfunc.params[1];
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};tc_glow(c,");
-                    emit_hf(&sb, gg); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, gm); toc_sb_puts(&sb, inv ? ",1);" : ",0);");
-                    toc_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};tc_glow(c,");
+                    emit_hf(&sb, gg); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, gm); cg_sb_puts(&sb, inv ? ",1);" : ",0);");
+                    cg_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s == TOC_FF_ACES_DARKTODIM10 ||
                            s == TOC_FF_ACES_DARKTODIM10_INV) {
                     float g = op->u.fixedfunc.params[0];
                     int inv = (s == TOC_FF_ACES_DARKTODIM10_INV);
                     float gamma = inv ? (1.0f / g) : g;
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};tc_darktodim(c,");
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};tc_darktodim(c,");
                     emit_hf(&sb, gamma);
-                    toc_sb_puts(&sb, "); r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, "); r=c[0];g=c[1];b=c[2];}\n");
                 } else if (n >= 6 &&
                     (s == TOC_FF_ACES_GAMUTCOMP13 ||
                      s == TOC_FF_ACES_GAMUTCOMP13_INV)) {
                     const float *pp = op->u.fixedfunc.params;
                     float pw = pp[6];
                     int inv = (s == TOC_FF_ACES_GAMUTCOMP13_INV);
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};tc_gamutcomp(c,");
-                    emit_hf(&sb, pp[3]); toc_sb_putc(&sb, ',');   /* thr C/M/Y */
-                    emit_hf(&sb, pp[4]); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, pp[5]); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, cg_gc_scale(pp[0], pp[3], pw)); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, cg_gc_scale(pp[1], pp[4], pw)); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, cg_gc_scale(pp[2], pp[5], pw)); toc_sb_putc(&sb, ',');
-                    emit_hf(&sb, pw); toc_sb_puts(&sb, inv ? ",1);" : ",0);");
-                    toc_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};tc_gamutcomp(c,");
+                    emit_hf(&sb, pp[3]); cg_sb_putc(&sb, ',');   /* thr C/M/Y */
+                    emit_hf(&sb, pp[4]); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, pp[5]); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, cg_gc_scale(pp[0], pp[3], pw)); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, cg_gc_scale(pp[1], pp[4], pw)); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, cg_gc_scale(pp[2], pp[5], pw)); cg_sb_putc(&sb, ',');
+                    emit_hf(&sb, pw); cg_sb_puts(&sb, inv ? ",1);" : ",0);");
+                    cg_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s == TOC_FF_ACES_RED_MOD_03 ||
                            s == TOC_FF_ACES_RED_MOD_03_INV ||
                            s == TOC_FF_ACES_RED_MOD_10 ||
@@ -697,24 +735,19 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
                                 s == TOC_FF_ACES_RED_MOD_03_INV);
                     int inv = (s == TOC_FF_ACES_RED_MOD_03_INV ||
                                s == TOC_FF_ACES_RED_MOD_10_INV);
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};tc_redmod(c,");
-                    emit_hf(&sb, is03 ? 0.85f : 0.82f); toc_sb_puts(&sb, ",0.03f,");
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};tc_redmod(c,");
+                    emit_hf(&sb, is03 ? 0.85f : 0.82f); cg_sb_puts(&sb, ",0.03f,");
                     emit_hf(&sb, is03 ? 1.9098593171027443f : 1.6976527263135504f);
-                    toc_sb_puts(&sb, inv ? ",1);" : ",0);");
-                    toc_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, inv ? ",1);" : ",0);");
+                    cg_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s == TOC_FF_RGB_TO_HSV ||
                            s == TOC_FF_HSV_TO_RGB) {
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};");
-                    toc_sb_puts(&sb, s == TOC_FF_RGB_TO_HSV ?
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};");
+                    cg_sb_puts(&sb, s == TOC_FF_RGB_TO_HSV ?
                         "tc_rgb2hsv(c);" : "tc_hsv2rgb(c);");
-                    toc_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s >= TOC_FF_XYZ_TO_xyY &&
                            s <= TOC_FF_LUV_TO_XYZ) {
-                    static const char *fn[4][2] = {
-                        {"tc_xyz2xyy(c)","tc_xyy2xyz(c)"},
-                        {"tc_xyz2uvy(c)","tc_uvy2xyz(c)"},
-                        {"tc_xyz2luv(c)","tc_luv2xyz(c)"},
-                        {"tc_luv2xyz(c)","tc_xyz2luv(c)"}};
                     int idx = (s == TOC_FF_XYZ_TO_xyY ||
                                s == TOC_FF_xyY_TO_XYZ) ? 0 :
                               (s == TOC_FF_XYZ_TO_uvY ||
@@ -724,26 +757,26 @@ toc_result toc_emit_c(const toc_op_list *ops, const toc_codegen_c_opts *opts,
                     int inv = (s == TOC_FF_xyY_TO_XYZ ||
                                s == TOC_FF_uvY_TO_XYZ ||
                                s == TOC_FF_LUV_TO_XYZ) ? 1 : 0;
-                    toc_sb_puts(&sb, "  { float c[3]={r,g,b};");
-                    toc_sb_puts(&sb, fn[idx][inv]);
-                    toc_sb_puts(&sb, "; r=c[0];g=c[1];b=c[2];}\n");
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b};");
+                    cg_sb_puts(&sb, xyz_call(idx, inv));
+                    cg_sb_puts(&sb, "; r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s >= TOC_FF_LIN_TO_PQ && s <= TOC_FF_HLG_TO_LIN) {
                     const char *fn = s == TOC_FF_LIN_TO_PQ ? "tc_pq_enc"
                                    : s == TOC_FF_PQ_TO_LIN ? "tc_pq_dec"
                                    : s == TOC_FF_LIN_TO_HLG ? "tc_hlg_enc"
                                                             : "tc_hlg_dec";
-                    toc_sb_puts(&sb, "  r=");  toc_sb_puts(&sb, fn);
-                    toc_sb_puts(&sb, "(r); g="); toc_sb_puts(&sb, fn);
-                    toc_sb_puts(&sb, "(g); b="); toc_sb_puts(&sb, fn);
-                    toc_sb_puts(&sb, "(b);\n");
+                    cg_sb_puts(&sb, "  r=");  cg_sb_puts(&sb, fn);
+                    cg_sb_puts(&sb, "(r); g="); cg_sb_puts(&sb, fn);
+                    cg_sb_puts(&sb, "(g); b="); cg_sb_puts(&sb, fn);
+                    cg_sb_puts(&sb, "(b);\n");
                 }
                 break;
             }
             default: break;
         }
     }
-    toc_sb_puts(&sb, "  px[0]=r;px[1]=g;px[2]=b;px[3]=a;\n  }\n}\n");
-    if (sb.oom) { toc_sb_free(&sb); return TOC_ERROR_OUT_OF_MEMORY; }
-    *out_src = toc_sb_take(&sb, out_len);
-    return *out_src ? TOC_SUCCESS : TOC_ERROR_OUT_OF_MEMORY;
+    cg_sb_puts(&sb, "  px[0]=r;px[1]=g;px[2]=b;px[3]=a;\n  }\n}\n");
+    if (sb.oom) { cg_sb_free(&sb); return TOC_ERROR_OUT_OF_MEMORY; }
+    *sb_out = sb;
+    return TOC_SUCCESS;
 }

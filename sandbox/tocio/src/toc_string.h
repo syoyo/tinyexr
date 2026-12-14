@@ -14,7 +14,8 @@
 
 #include "../../../src/safec.h"
 
-size_t toc_strlen(const char *__null_terminated s);
-int toc_strcmp(const char *__null_terminated a, const char *__null_terminated b);
+size_t toc_strlen(const char *_Nullable __null_terminated s);
+int toc_strcmp(const char *_Nullable __null_terminated a,
+               const char *_Nullable __null_terminated b);
 
 #endif /* TOCIO_STRING_H_ */

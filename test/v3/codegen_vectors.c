@@ -183,23 +183,23 @@ static toc_op_list *build_list(const cop *ops, size_t n) {
             break;
         case TOC_OP_LUT1D: {
             int len = c->i[0], ch = c->i[1];
-            op->u.lut1d.data = (float *)(c->f + 2);
-            op->u.lut1d.length = len;
-            op->u.lut1d.channels = ch;
-            op->u.lut1d.domain_min = c->f[0];
-            op->u.lut1d.domain_max = c->f[1];
-            op->u.lut1d.interp = TOC_INTERP_LINEAR;
+            op->lut1d.data = (float *)(c->f + 2);
+            op->lut1d.length = len;
+            op->lut1d.channels = ch;
+            op->lut1d.domain_min = c->f[0];
+            op->lut1d.domain_max = c->f[1];
+            op->lut1d.interp = TOC_INTERP_LINEAR;
             break;
         }
         case TOC_OP_LUT3D: {
             int size = c->i[0];
-            op->u.lut3d.data = (float *)(c->f + 6);
-            op->u.lut3d.size = size;
+            op->lut3d.data = (float *)(c->f + 6);
+            op->lut3d.size = size;
             for (int j = 0; j < 3; j++) {
-                op->u.lut3d.domain_min[j] = c->f[j];
-                op->u.lut3d.domain_max[j] = c->f[3 + j];
+                op->lut3d.domain_min[j] = c->f[j];
+                op->lut3d.domain_max[j] = c->f[3 + j];
             }
-            op->u.lut3d.interp =
+            op->lut3d.interp =
                 c->i[1] ? TOC_INTERP_TETRAHEDRAL : TOC_INTERP_TRILINEAR;
             break;
         }

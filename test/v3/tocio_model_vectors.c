@@ -223,12 +223,12 @@ int main(void) {
         for (int i = 0; i < 3; ++i) px[i] = (float)((int)(rnd() % 200) - 50) / 100.0f;
         memset(&op, 0, sizeof(op));
         op.kind = TOC_OP_LUT1D;
-        op.u.lut1d.length = n;
-        op.u.lut1d.channels = chans;
-        op.u.lut1d.domain_min = 0.0f;
-        op.u.lut1d.domain_max = 1.0f;
-        op.u.lut1d.data = data;
-        op.u.lut1d.interp = TOC_INTERP_LINEAR;
+        op.lut1d.length = n;
+        op.lut1d.channels = chans;
+        op.lut1d.domain_min = 0.0f;
+        op.lut1d.domain_max = 1.0f;
+        op.lut1d.data = data;
+        op.lut1d.interp = TOC_INTERP_LINEAR;
         memcpy(result, px, sizeof(result));
         toc_lut1d_apply_pixel(&op, result, 3);
         printf("lut %d %d %08x %08x ", n, chans, 0x00000000u, 0x3f800000u);

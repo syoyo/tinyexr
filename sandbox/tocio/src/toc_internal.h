@@ -13,6 +13,7 @@
 
 /* Non-legacy declarations must be included before the legacy pragma. */
 #include "toc_string.h"
+#include "toc_math.h"
 
 #ifdef __SAFE_C__
 #pragma clang safe_c legacy
@@ -111,22 +112,20 @@ char *toc_sb_take(toc_sb *sb, size_t *out_len); /* hand off buffer ownership */
 void toc_sb_free(toc_sb *sb);
 
 /* ============================================================================
- * Vendored libm-free math (names dodge the freestanding exp|log|pow scan).
- * Accurate to ~1e-6 relative; verified vs libm in the host test.
+ * Cursor forms of the number scanners in toc_math.h: parse at *pp (before
+ * end), advance *pp past the number, return 1 on success. Unported callers
+ * use these; checked code calls toc_scan_float / toc_scan_int.
  * ========================================================================== */
-float toc_log2f(float x);
-float toc_exp2f(float x);
-float toc_powf(float x, float y);
-float toc_sqrtf(float x);
-/* Correctly-rounded (libm/hardware-identical) square root. */
-float toc_sqrtf_exact(float x);
-/* base^x without naming pow/exp: = exp2(x*log2(base)). */
-float toc_raisef(float base, float x);
-/* Parse a float (libm-free, no strtod). Advances *pp; returns 1 on success. */
-int toc_parse_float(const char **pp, const char *end, float *out);
-int toc_parse_int(const char **pp, const char *end, long *out);
-/* Invert a row-major 4x4 (returns 0 on singular). */
-int toc_inv4x4(const float *m, float *out);
+static inline int toc_parse_float(const char **pp, const char *end, float *out) {
+    size_t n = toc_scan_float(*pp, (*pp && end > *pp) ? (size_t)(end - *pp) : 0u, out);
+    if (n) *pp += n;
+    return n != 0u;
+}
+static inline int toc_parse_int(const char **pp, const char *end, long *out) {
+    size_t n = toc_scan_int(*pp, (*pp && end > *pp) ? (size_t)(end - *pp) : 0u, out);
+    if (n) *pp += n;
+    return n != 0u;
+}
 /* Apply a forward LUT3D op to one pixel in place (used by LUT3D inversion). */
 void toc_lut3d_apply_pixel(const toc_op *op, float *px, int ch);
 

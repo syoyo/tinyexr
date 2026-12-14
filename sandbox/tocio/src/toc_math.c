@@ -191,43 +191,44 @@ float toc_raisef(float base, float x) {
 /* ============================================================================
  * Float / int parsing (libm-free; no strtod). Mirrors exr_color.c parse_float.
  * ========================================================================== */
-int toc_parse_float(const char **pp, const char *end, float *out) {
-    const char *p = *pp;
+size_t toc_scan_float(const char *__counted_by(len) s, size_t len, float *out) {
+    size_t p = 0;
     int sign = 1, any = 0, has_exp = 0, esign = 1, exp = 0;
     double v = 0.0, frac = 0.0, scale = 1.0;
-    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ||
-                       *p == ','))
+    if (!s) return 0;
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n' ||
+                       s[p] == ','))
         ++p;
-    if (p < end && (*p == '+' || *p == '-')) {
-        if (*p == '-') sign = -1;
+    if (p < len && (s[p] == '+' || s[p] == '-')) {
+        if (s[p] == '-') sign = -1;
         ++p;
     }
-    while (p < end && *p >= '0' && *p <= '9') {
-        v = v * 10.0 + (*p - '0');
+    while (p < len && s[p] >= '0' && s[p] <= '9') {
+        v = v * 10.0 + (s[p] - '0');
         ++p;
         any = 1;
     }
-    if (p < end && *p == '.') {
+    if (p < len && s[p] == '.') {
         ++p;
-        while (p < end && *p >= '0' && *p <= '9') {
+        while (p < len && s[p] >= '0' && s[p] <= '9') {
             scale *= 10.0;
-            frac += (*p - '0') / scale;
+            frac += (s[p] - '0') / scale;
             ++p;
             any = 1;
         }
     }
     if (!any) return 0;
-    if (p < end && (*p == 'e' || *p == 'E')) {
+    if (p < len && (s[p] == 'e' || s[p] == 'E')) {
         ++p;
         has_exp = 1;
-        if (p < end && (*p == '+' || *p == '-')) {
-            if (*p == '-') esign = -1;
+        if (p < len && (s[p] == '+' || s[p] == '-')) {
+            if (s[p] == '-') esign = -1;
             ++p;
         }
         /* saturate: beyond 1e4 the result is 0 or inf anyway, and an
          * unbounded exponent overflows int and drives the loop below */
-        while (p < end && *p >= '0' && *p <= '9') {
-            if (exp < 10000) exp = exp * 10 + (*p - '0');
+        while (p < len && s[p] >= '0' && s[p] <= '9') {
+            if (exp < 10000) exp = exp * 10 + (s[p] - '0');
             ++p;
         }
     }
@@ -239,36 +240,35 @@ int toc_parse_float(const char **pp, const char *end, float *out) {
         v = esign < 0 ? v / m : v * m;
     }
     *out = (float)v;
-    *pp = p;
-    return 1;
+    return p;
 }
 
-int toc_parse_int(const char **pp, const char *end, long *out) {
-    const char *p = *pp;
+size_t toc_scan_int(const char *__counted_by(len) s, size_t len, long *out) {
+    size_t p = 0;
     int sign = 1, any = 0;
     long v = 0;
-    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+    if (!s) return 0;
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n'))
         ++p;
-    if (p < end && (*p == '+' || *p == '-')) {
-        if (*p == '-') sign = -1;
+    if (p < len && (s[p] == '+' || s[p] == '-')) {
+        if (s[p] == '-') sign = -1;
         ++p;
     }
     /* saturate instead of overflowing long; callers range-check the value */
-    while (p < end && *p >= '0' && *p <= '9') {
-        if (v < 100000000000000L) v = v * 10 + (*p - '0');
+    while (p < len && s[p] >= '0' && s[p] <= '9') {
+        if (v < 100000000000000L) v = v * 10 + (s[p] - '0');
         ++p;
         any = 1;
     }
     if (!any) return 0;
     *out = v * sign;
-    *pp = p;
-    return 1;
+    return p;
 }
 
 /* ============================================================================
  * 4x4 inverse (row-major). Returns 0 if singular. Cofactor expansion.
  * ========================================================================== */
-int toc_inv4x4(const float *m, float *out) {
+int toc_inv4x4(const float *__counted_by(16) m, float *__counted_by(16) out) {
     float inv[16], det;
     int i;
     inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] -

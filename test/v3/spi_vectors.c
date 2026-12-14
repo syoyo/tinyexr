@@ -53,18 +53,18 @@ static void emit_result(FILE *out, const char *kind, const toc_op_list *list,
         const toc_op *op = &list->ops[k];
         if (op->kind == TOC_OP_LUT1D) {
             fprintf(out, "%s ok lut1d %d %d %08x %08x %d", kind,
-                    op->u.lut1d.length, op->u.lut1d.channels,
-                    *(uint32_t *)&op->u.lut1d.domain_min,
-                    *(uint32_t *)&op->u.lut1d.domain_max, op->u.lut1d.interp);
-            print_f32bits(out, op->u.lut1d.data,
-                          (size_t)op->u.lut1d.length * (size_t)op->u.lut1d.channels);
+                    op->lut1d.length, op->lut1d.channels,
+                    *(uint32_t *)&op->lut1d.domain_min,
+                    *(uint32_t *)&op->lut1d.domain_max, op->lut1d.interp);
+            print_f32bits(out, op->lut1d.data,
+                          (size_t)op->lut1d.length * (size_t)op->lut1d.channels);
         } else if (op->kind == TOC_OP_LUT3D) {
-            fprintf(out, "%s ok lut3d %d %08x %08x %d", kind, op->u.lut3d.size,
-                    *(uint32_t *)&op->u.lut3d.domain_min[0],
-                    *(uint32_t *)&op->u.lut3d.domain_max[0], op->u.lut3d.interp);
-            print_f32bits(out, op->u.lut3d.data,
-                          (size_t)op->u.lut3d.size * (size_t)op->u.lut3d.size *
-                              (size_t)op->u.lut3d.size * 3);
+            fprintf(out, "%s ok lut3d %d %08x %08x %d", kind, op->lut3d.size,
+                    *(uint32_t *)&op->lut3d.domain_min[0],
+                    *(uint32_t *)&op->lut3d.domain_max[0], op->lut3d.interp);
+            print_f32bits(out, op->lut3d.data,
+                          (size_t)op->lut3d.size * (size_t)op->lut3d.size *
+                              (size_t)op->lut3d.size * 3);
         }
     }
     fprintf(out, " ");
@@ -85,18 +85,18 @@ static void emit_ok(FILE *out, const char *kind, const toc_op_list *list,
         const toc_op *op = &list->ops[k];
         if (op->kind == TOC_OP_LUT1D) {
             fprintf(out, "%s ok lut1d %d %d %08x %08x %d", kind,
-                    op->u.lut1d.length, op->u.lut1d.channels,
-                    *(uint32_t *)&op->u.lut1d.domain_min,
-                    *(uint32_t *)&op->u.lut1d.domain_max, op->u.lut1d.interp);
-            print_f32bits(out, op->u.lut1d.data,
-                          (size_t)op->u.lut1d.length * (size_t)op->u.lut1d.channels);
+                    op->lut1d.length, op->lut1d.channels,
+                    *(uint32_t *)&op->lut1d.domain_min,
+                    *(uint32_t *)&op->lut1d.domain_max, op->lut1d.interp);
+            print_f32bits(out, op->lut1d.data,
+                          (size_t)op->lut1d.length * (size_t)op->lut1d.channels);
         } else if (op->kind == TOC_OP_LUT3D) {
-            fprintf(out, "%s ok lut3d %d %08x %08x %d", kind, op->u.lut3d.size,
-                    *(uint32_t *)&op->u.lut3d.domain_min[0],
-                    *(uint32_t *)&op->u.lut3d.domain_max[0], op->u.lut3d.interp);
-            print_f32bits(out, op->u.lut3d.data,
-                          (size_t)op->u.lut3d.size * (size_t)op->u.lut3d.size *
-                              (size_t)op->u.lut3d.size * 3);
+            fprintf(out, "%s ok lut3d %d %08x %08x %d", kind, op->lut3d.size,
+                    *(uint32_t *)&op->lut3d.domain_min[0],
+                    *(uint32_t *)&op->lut3d.domain_max[0], op->lut3d.interp);
+            print_f32bits(out, op->lut3d.data,
+                          (size_t)op->lut3d.size * (size_t)op->lut3d.size *
+                              (size_t)op->lut3d.size * 3);
         }
     }
     fprintf(out, " ");
