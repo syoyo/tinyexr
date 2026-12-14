@@ -56,6 +56,9 @@ typedef struct exr_jph_context_state {
     exr_jph_tag_tree mmsb_tree;
     JphPlanes enc_planes;
     JphCodeblockList deferred; /* blocks decoded after the packets are parsed */
+    /* int32 planes are not cleared up front: every decoded block stores its
+     * whole area, and the packet parser zeroes the blocks it skips. */
+    int lazy_zero;
     JphBuffer_i32 enc_temp;   /* forward wavelet temporary plane */
     JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
 } JphContextState;
@@ -233,6 +236,72 @@ static uint32_t jph_subband_project(uint32_t v, uint32_t offset) {
     return (v - offset + 1u) >> 1u;
 }
 
+static exr_result jph_subband_origin(const JphCodeblockSeg *seg,
+                                     const JphBandGeom *band,
+                                     const JphPlane *plane,
+                                     uint32_t num_decomps,
+                                     uint32_t *out_row_off,
+                                     uint32_t *out_col_off);
+
+/* Zero the band area [x0,x1) x [y0,y1) of a code block the packet skips, in
+ * an int32 plane that was not cleared up front. int64 planes are. */
+static exr_result jph_zero_skipped_block(const JphProfile *jp, JphPlanes *planes,
+    int lazy_zero, uint32_t comp, uint32_t res, uint32_t b, const JphBandGeom *band,
+    JphSize rs, uint64_t x0, uint64_t y0, uint64_t x1, uint64_t y1) {
+    JphPlane *list = planes->data;
+    if (!lazy_zero) return EXR_SUCCESS;
+    if (!list || comp >= planes->count) return EXR_ERROR_CORRUPT;
+    JphPlane *plane = &list[comp];
+    int32_t *d32 = plane->d32.data;
+    if (!d32) return EXR_SUCCESS;
+    if (x1 > band->w) x1 = band->w;
+    if (y1 > band->h) y1 = band->h;
+    if (x0 >= x1 || y0 >= y1) return EXR_SUCCESS;
+    JphCodeblockSeg seg;
+    memset(&seg, 0, sizeof(seg));
+    seg.comp = comp;
+    seg.res = res;
+    seg.band = b;
+    seg.x0 = (uint32_t)x0;
+    seg.y0 = (uint32_t)y0;
+    seg.width = (uint32_t)(x1 - x0);
+    seg.height = (uint32_t)(y1 - y0);
+    seg.band_geom = *band;
+    if (res != 0u) {
+        seg.plane_row_off = b >= 2u ? (rs.h + 1u) >> 1u : 0u;
+        seg.plane_col_off = (b & 1u) ? (rs.w + 1u) >> 1u : 0u;
+    }
+    uint32_t row, col;
+    exr_result rc = jph_subband_origin(&seg, band, plane, jp->num_decomps, &row, &col);
+    if (rc != EXR_SUCCESS) return rc;
+    for (uint32_t y = 0; y < seg.height; ++y) {
+        size_t off = (size_t)(row + seg.y0 + y) * plane->w + (col + seg.x0);
+        if (off > plane->d32.capacity || seg.width > plane->d32.capacity - off)
+            return EXR_ERROR_CORRUPT;
+        memset(d32 + off, 0, (size_t)seg.width * sizeof(int32_t));
+    }
+    return EXR_SUCCESS;
+}
+
+/* Every code block of bands b0..3 of this precinct, for an empty packet. */
+static exr_result jph_zero_skipped_precinct(const JphProfile *jp, JphPlanes *planes,
+    int lazy_zero, uint32_t comp, uint32_t res, uint32_t b0, const JphBandGeom *__counted_by(4) bands,
+    const JphBandWindow *__counted_by(4) windows, JphSize rs) {
+    for (uint32_t b = b0; b < 4u; ++b) {
+        if (!bands[b].exists || !bands[b].cb_w || !bands[b].cb_h ||
+            windows[b].bx1 <= windows[b].bx0 || windows[b].by1 <= windows[b].by0)
+            continue;
+        uint64_t x0 = (uint64_t)(windows[b].bx0 / bands[b].cb_w) * bands[b].cb_w;
+        uint64_t y0 = (uint64_t)(windows[b].by0 / bands[b].cb_h) * bands[b].cb_h;
+        uint64_t x1 = (uint64_t)jph_divceil_u32(windows[b].bx1, bands[b].cb_w) * bands[b].cb_w;
+        uint64_t y1 = (uint64_t)jph_divceil_u32(windows[b].by1, bands[b].cb_h) * bands[b].cb_h;
+        exr_result rc = jph_zero_skipped_block(jp, planes, lazy_zero, comp, res, b,
+                                               &bands[b], rs, x0, y0, x1, y1);
+        if (rc != EXR_SUCCESS) return rc;
+    }
+    return EXR_SUCCESS;
+}
+
 static exr_result jph_parse_precinct_packet(const exr_allocator *a,
                                             const JphProfile *jp,
                                             uint32_t comp, uint32_t res,
@@ -246,7 +315,7 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
     enum { JPH_PREC_LOG = 15 };
     JphBandGeom bands[4];
     JphBandWindow windows[4];
-    JphSize rs;
+    JphSize rs = {0, 0};
     JphPrecinctState *precinct_state = NULL;
     JphCodeblockList *codeblocks = &state->codeblocks;
     int saw_nonempty_band = 0;
@@ -340,7 +409,12 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
             uint32_t packet_present = 0;
             rc = exr_jph_bitreader_read(br, 1, &packet_present);
             if (rc != EXR_SUCCESS) return rc;
-            if (!packet_present) return jph_bitreader_terminate_packet(br);
+            if (!packet_present) {
+                rc = jph_zero_skipped_precinct(jp, &state->planes, state->lazy_zero, comp,
+                                               res, b, bands, windows, rs);
+                if (rc != EXR_SUCCESS) return rc;
+                return jph_bitreader_terminate_packet(br);
+            }
             saw_nonempty_band = 1;
         }
 
@@ -379,7 +453,16 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
                 rc = jph_packet_tag_tree_decode_path(inc_tree, br, path, 1,
                                                      &inc);
                 if (rc != EXR_SUCCESS) goto band_done;
-                if (inc >= 1u) continue;
+                if (inc >= 1u) {
+                    uint64_t sx0 = (uint64_t)(cbx0 + x) * bands[b].cb_w;
+                    uint64_t sy0 = (uint64_t)(cby0 + y) * bands[b].cb_h;
+                    rc = jph_zero_skipped_block(jp, &state->planes, state->lazy_zero, comp,
+                                                res, b, &bands[b], rs, sx0,
+                                                sy0, sx0 + bands[b].cb_w,
+                                                sy0 + bands[b].cb_h);
+                    if (rc != EXR_SUCCESS) goto band_done;
+                    continue;
+                }
 
                 rc = jph_packet_tag_tree_decode_path(
                     mmsb_tree, br, path, bands[b].kmax + 1u, &missing);
@@ -672,16 +755,22 @@ static int jph_component_i32(const JphProfile *jp,
 
 static exr_result jph_prepare_component_planes(const exr_allocator *a,
     const JphProfile *jp, const exr_channel *__counted_by(count) channels,
-    const uint16_t *__counted_by(count) map, size_t count, JphPlanes *planes) {
+    const uint16_t *__counted_by(count) map, size_t count, JphPlanes *planes,
+    int lazy_zero) {
     exr_result rc = jph_planes_reserve(a, planes, jp->csiz);
     if (rc != EXR_SUCCESS) return rc;
     JphPlane *list = planes->data;
     if (!list) return EXR_ERROR_OUT_OF_MEMORY;
     for (uint16_t c = 0; c < jp->csiz; ++c) {
         JphSize size = jph_component_size(jp, c);
-        rc = jph_plane_prepare(a, &list[c], size,
-                               jph_component_i32(jp, channels, map, count, c));
+        int i32 = jph_component_i32(jp, channels, map, count, c);
+        rc = jph_plane_prepare_ex(a, &list[c], size, i32, !(i32 && lazy_zero));
         if (rc != EXR_SUCCESS) return rc;
+#if defined(EXR_JPH_POISON_PLANES)
+        /* Test builds: a sample the lazy zeroing misses shows up in the output. */
+        if (i32 && lazy_zero && list[c].d32.data)
+            for (size_t k = 0; k < list[c].d32.capacity; ++k) list[c].d32.data[k] = 0x5a5a5a5a;
+#endif
     }
     return EXR_SUCCESS;
 }
@@ -1353,8 +1442,9 @@ static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile
 #if defined(EXR_X86)
     use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
 #endif
+    state->lazy_zero = !collect;
     exr_result rc = jph_prepare_component_planes(a, jp, channels, map, count,
-                                                 &state->planes);
+                                                 &state->planes, state->lazy_zero);
     if (rc != EXR_SUCCESS) return rc;
     /* With spare workers, the packets are parsed first and the code blocks
      * decoded side by side afterwards. */
