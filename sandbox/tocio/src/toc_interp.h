@@ -29,6 +29,24 @@ void toc_range_batch_scalar(const float *__counted_by(4) scale,
                             float *__counted_by(npix * (size_t)ch) rgba,
                             size_t npix, int ch);
 
+/* Scalar batch references for the transcendental ops (op-major; the SIMD
+ * tiers fall back to them for ch != 4). */
+void toc_exponent_batch_scalar(const toc_op *op,
+                               float *__counted_by(npix * (size_t)ch) rgba,
+                               size_t npix, int ch);
+void toc_log_batch_scalar(const toc_op *op,
+                          float *__counted_by(npix * (size_t)ch) rgba,
+                          size_t npix, int ch);
+void toc_logcam_batch_scalar(const toc_op *op,
+                             float *__counted_by(npix * (size_t)ch) rgba,
+                             size_t npix, int ch);
+void toc_explin_batch_scalar(const toc_op *op,
+                             float *__counted_by(npix * (size_t)ch) rgba,
+                             size_t npix, int ch);
+void toc_cdl_batch_scalar(const toc_op *op,
+                          float *__counted_by(npix * (size_t)ch) rgba,
+                          size_t npix, int ch);
+
 /* Zero a scratch op (toc_op holds pointers in its union, so no `= {0}`). */
 __unsafe static inline void toc_interp_op_init(toc_op *op) { *op = (toc_op){0}; }
 

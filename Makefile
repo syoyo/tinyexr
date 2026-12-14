@@ -409,6 +409,7 @@ SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_stri
     sandbox/tocio/src/toc_builtins.c sandbox/tocio/src/toc_aces2.c \
     sandbox/tocio/src/toc_lutfile.c sandbox/tocio/src/toc_clf.c sandbox/tocio/src/toc_csp.c \
     sandbox/tocio/src/toc_lut.c sandbox/tocio/src/toc_interp.c sandbox/tocio/src/toc_interp_simd_x86.c \
+    sandbox/tocio/src/toc_interp_simd_neon.c \
     sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
     sandbox/tocio/src/toc_processor.c sandbox/tocio/src/toc_codegen_c.c \
     sandbox/tocio/src/toc_codegen_glsl.c sandbox/tocio/src/toc_codegen_metal.c \
@@ -2461,7 +2462,7 @@ tocio-bench: | build
 # memory); under qemu-user the JIT may report TOC_ERROR_UNSUPPORTED and skip.
 .PHONY: tocio-arm-test
 tocio-arm-test: | build
-	$(ARM_CC) -static -march=armv8-a $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O2 \
+	$(ARM_CC) -static -march=armv8-a $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O2 -ffp-contract=off \
 	  sandbox/tocio/tests/toc_test.c $(TOC_SRC) -lm -o build/toc_test_arm
 	@file build/toc_test_arm | sed 's/^/  /'
 	$(ARM_QEMU) ./build/toc_test_arm

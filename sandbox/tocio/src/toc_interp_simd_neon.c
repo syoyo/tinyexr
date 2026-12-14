@@ -4,15 +4,58 @@
  * so the parity test matches.  NEON is mandatory on aarch64 so this file only
  * needs the preprocessor guard; no runtime CPUID required.
  *
+ * Strict Safe C: rgba holds npix*ch floats and every per-pixel access goes
+ * through a 4-float span. Under Safe C the loads, stores and lane accesses
+ * are fixed-size typed copies (the arm_neon.h macros expand to unchecked
+ * builtins and bit casts) and the immediate shifts use the register-shift
+ * forms; both lower to the same instructions and give identical results.
+ * Other compilers keep the intrinsics.
+ *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "toc_internal.h"
+#include "toc_interp.h"
 
 #if defined(__aarch64__)
 
 #include <arm_neon.h>
+
+#ifdef __SAFE_C__
+static inline float32x4_t tn_ld(const float *__counted_by(4) p) {
+    float32x4_t v;
+    __builtin_memcpy(&v, p, sizeof(v));
+    return v;
+}
+static inline void tn_st(float *__counted_by(4) p, float32x4_t v) {
+    __builtin_memcpy(p, &v, sizeof(v));
+}
+static inline float tn_get(float32x4_t v, int lane) {
+    float t[4];
+    __builtin_memcpy(t, &v, sizeof(v));
+    return t[lane];
+}
+static inline float32x4_t tn_set(float a, float32x4_t v, int lane) {
+    float t[4];
+    __builtin_memcpy(t, &v, sizeof(v));
+    t[lane] = a;
+    __builtin_memcpy(&v, t, sizeof(v));
+    return v;
+}
+#define TN_GET(v, lane) tn_get((v), (lane))
+#define TN_SET(a, v, lane) tn_set((a), (v), (lane))
+#define TN_SHR_U32(u, n) vshlq_u32((u), vdupq_n_s32(-(n)))
+#define TN_SHL_S32(x, n) vshlq_s32((x), vdupq_n_s32(n))
+#else
+#define tn_ld(p) vld1q_f32(p)
+#define tn_st(p, v) vst1q_f32((p), (v))
+#define TN_GET(v, lane) vgetq_lane_f32((v), (lane))
+#define TN_SET(a, v, lane) vsetq_lane_f32((a), (v), (lane))
+#define TN_SHR_U32(u, n) vshrq_n_u32((u), (n))
+#define TN_SHL_S32(x, n) vshlq_n_s32((x), (n))
+#endif
 
 /* Match the scalar reference bit-for-bit: forbid the compiler from fusing the
  * separate vmulq/vaddq pairs below into vfmla (see toc_interp.c parity note).
@@ -20,16 +63,18 @@
 
 /* matrix: same column-major layout as SSE2 and scalar.
  * Process one RGBA pixel per iteration using 128-bit NEON vectors. */
-void toc_matrix_batch_neon(const float *m, const float *off, float *rgba,
+void toc_matrix_batch_neon(const float *__counted_by(16) m,
+                           const float *__counted_by(4) off,
+                           float *__counted_by(npix * (size_t)ch) rgba,
                            size_t npix, int ch) {
     float32x4_t c0, c1, c2, c3, vo;
     size_t i;
     if (ch != 4) { toc_matrix_batch_scalar(m, off, rgba, npix, ch); return; }
-    c0 = vld1q_f32(m + 0);
-    c1 = vld1q_f32(m + 4);
-    c2 = vld1q_f32(m + 8);
-    c3 = vld1q_f32(m + 12);
-    vo = vld1q_f32(off);
+    c0 = tn_ld(m + 0);
+    c1 = tn_ld(m + 4);
+    c2 = tn_ld(m + 8);
+    c3 = tn_ld(m + 12);
+    vo = tn_ld(off);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
         float32x4_t r = vdupq_n_f32(px[0]);
@@ -40,15 +85,18 @@ void toc_matrix_batch_neon(const float *m, const float *off, float *rgba,
         v = vaddq_f32(v, vmulq_f32(c2, b));
         v = vaddq_f32(v, vmulq_f32(c3, a));
         v = vaddq_f32(v, vo);
-        vst1q_f32(px, v);
+        tn_st(px, v);
     }
 }
 
 /* range: scale + offset, optional lo/hi clamp.
  * Process one RGBA pixel per iteration. */
-void toc_range_batch_neon(const float *scale, const float *offset,
-                          const float *vmin, const float *vmax, int clamp_lo,
-                          int clamp_hi, float *rgba, size_t npix, int ch) {
+void toc_range_batch_neon(const float *__counted_by(4) scale,
+                          const float *__counted_by(4) offset,
+                          const float *__counted_by(4) vmin,
+                          const float *__counted_by(4) vmax, int clamp_lo,
+                          int clamp_hi, float *__counted_by(npix * (size_t)ch) rgba,
+                          size_t npix, int ch) {
     float32x4_t vs, vof, lo_v, hi_v;
     size_t i;
     if (ch != 4) {
@@ -56,16 +104,16 @@ void toc_range_batch_neon(const float *scale, const float *offset,
                                rgba, npix, ch);
         return;
     }
-    vs = vld1q_f32(scale);
-    vof = vld1q_f32(offset);
-    lo_v = vld1q_f32(vmin);
-    hi_v = vld1q_f32(vmax);
+    vs = tn_ld(scale);
+    vof = tn_ld(offset);
+    lo_v = tn_ld(vmin);
+    hi_v = tn_ld(vmax);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vaddq_f32(vmulq_f32(vld1q_f32(px), vs), vof);
+        float32x4_t v = vaddq_f32(vmulq_f32(tn_ld(px), vs), vof);
         if (clamp_lo) v = vmaxq_f32(v, lo_v);
         if (clamp_hi) v = vminq_f32(v, hi_v);
-        vst1q_f32(px, v);
+        tn_st(px, v);
     }
 }
 
@@ -86,7 +134,7 @@ static float toc_bits_to_f(uint32_t u) { float f; memcpy(&f, &u, sizeof(f)); ret
 static float32x4_t toc_log2f4(float32x4_t x) {
     uint32x4_t u = vreinterpretq_u32_f32(x);
     int32x4_t e = vsubq_s32(
-        vreinterpretq_s32_u32(vandq_u32(vshrq_n_u32(u, 23), vdupq_n_u32(0xffu))),
+        vreinterpretq_s32_u32(vandq_u32(TN_SHR_U32(u, 23), vdupq_n_u32(0xffu))),
         vdupq_n_s32(127));
     float32x4_t m = vreinterpretq_f32_u32(vorrq_u32(
         vandq_u32(u, vdupq_n_u32(0x007fffffu)), vdupq_n_u32(0x3f800000u)));
@@ -123,7 +171,7 @@ static float32x4_t toc_exp2f4(float32x4_t x) {
     p = vaddq_f32(vdupq_n_f32(0.5f), vmulq_f32(g, p));
     p = vaddq_f32(one, vmulq_f32(g, p));
     p = vaddq_f32(one, vmulq_f32(g, p));
-    vf = vreinterpretq_f32_s32(vshlq_n_s32(vaddq_s32(ki, vdupq_n_s32(127)), 23));
+    vf = vreinterpretq_f32_s32(TN_SHL_S32(vaddq_s32(ki, vdupq_n_s32(127)), 23));
     {
         float32x4_t inf = vreinterpretq_f32_u32(vdupq_n_u32(0x7f800000u));
         float32x4_t r = vmulq_f32(p, vf);            /* polynomial path */
@@ -149,33 +197,35 @@ static float32x4_t toc_powf4(float32x4_t x, float32x4_t y) {
 }
 
 /* exponent: per channel toc_powf(x>0?x:0, e[c]); all `ch` channels (alpha too). */
-void toc_exponent_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
+void toc_exponent_batch_neon(const toc_op *op, float *__counted_by(npix * (size_t)ch) rgba,
+                            size_t npix, int ch) {
     float32x4_t e, zero, special;
     float sp[4];
     size_t i;
     int c;
     if (ch != 4) { toc_exponent_batch_scalar(op, rgba, npix, ch); return; }
-    e = vld1q_f32(op->u.exponent.e);
+    e = tn_ld(op->u.exponent.e);
     zero = vdupq_n_f32(0.0f);
     for (c = 0; c < 4; ++c) {
         float ec = op->u.exponent.e[c];
         sp[c] = (ec > 0.0f) ? 0.0f : (ec == 0.0f ? 1.0f : toc_bits_to_f(0x7f800000u));
     }
-    special = vld1q_f32(sp);
+    special = tn_ld(sp);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vld1q_f32(px);
+        float32x4_t v = tn_ld(px);
         float32x4_t arg = vmaxq_f32(v, zero); /* x>0?x:0 */
         uint32x4_t posm = vcgtq_f32(arg, zero);
         float32x4_t gen = toc_exp2f4(vmulq_f32(e, toc_log2f4(arg)));
-        vst1q_f32(px, vbslq_f32(posm, gen, special));
+        tn_st(px, vbslq_f32(posm, gen, special));
     }
 }
 
 /* log: lin->log = log_slope*log2(lin_slope*x+lin_offset)/log2(base)+log_offset;
  * inverse = (base^((x-log_offset)/log_slope) - lin_offset)/lin_slope. RGB only
  * (alpha preserved). Per-channel params are [3]; pad lane 3 to avoid over-read. */
-void toc_log_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
+void toc_log_batch_neon(const toc_op *op, float *__counted_by(npix * (size_t)ch) rgba,
+                       size_t npix, int ch) {
     float ls[4], lo[4], gs[4], go[4];
     float32x4_t v_ls, v_lo, v_gs, v_go, v_lb, fltmin;
     size_t i;
@@ -186,14 +236,14 @@ void toc_log_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
         gs[i] = op->u.log.log_slope[i]; go[i] = op->u.log.log_offset[i];
     }
     ls[3] = lo[3] = gs[3] = go[3] = 0.0f;
-    v_ls = vld1q_f32(ls); v_lo = vld1q_f32(lo);
-    v_gs = vld1q_f32(gs); v_go = vld1q_f32(go);
+    v_ls = tn_ld(ls); v_lo = tn_ld(lo);
+    v_gs = tn_ld(gs); v_go = tn_ld(go);
     v_lb = vdupq_n_f32(toc_log2f(op->u.log.base));
     fltmin = vdupq_n_f32(1.1754944e-38f);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vld1q_f32(px);
-        float a3 = vgetq_lane_f32(v, 3);
+        float32x4_t v = tn_ld(px);
+        float a3 = TN_GET(v, 3);
         float32x4_t res;
         if (!inv) {
             float32x4_t a = vaddq_f32(vmulq_f32(v_ls, v), v_lo);
@@ -205,14 +255,15 @@ void toc_log_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
             float32x4_t p = toc_exp2f4(vmulq_f32(e, v_lb));
             res = vdivq_f32(vsubq_f32(p, v_lo), v_ls);
         }
-        res = vsetq_lane_f32(a3, res, 3); /* preserve alpha */
-        vst1q_f32(px, res);
+        res = TN_SET(a3, res, 3); /* preserve alpha */
+        tn_st(px, res);
     }
 }
 
 /* log_camera: log-affine with a linear segment below the breakpoint. RGB only;
  * branch selected per lane with vbslq. Per-channel params are [3] (padded). */
-void toc_logcam_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
+void toc_logcam_batch_neon(const toc_op *op, float *__counted_by(npix * (size_t)ch) rgba,
+                          size_t npix, int ch) {
     float gs[4], go[4], ls[4], lo[4], lb_[4], lsl[4], lof[4];
     float32x4_t v_gs, v_go, v_ls, v_lo, v_lbk, v_lsl, v_lof, v_base, fltmin;
     size_t i;
@@ -226,15 +277,15 @@ void toc_logcam_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
         lof[c] = op->u.logcam.linear_offset[c];
     }
     gs[3] = go[3] = ls[3] = lo[3] = lb_[3] = lsl[3] = lof[3] = 0.0f;
-    v_gs = vld1q_f32(gs); v_go = vld1q_f32(go); v_ls = vld1q_f32(ls);
-    v_lo = vld1q_f32(lo); v_lbk = vld1q_f32(lb_); v_lsl = vld1q_f32(lsl);
-    v_lof = vld1q_f32(lof);
+    v_gs = tn_ld(gs); v_go = tn_ld(go); v_ls = tn_ld(ls);
+    v_lo = tn_ld(lo); v_lbk = tn_ld(lb_); v_lsl = tn_ld(lsl);
+    v_lof = tn_ld(lof);
     v_base = vdupq_n_f32(toc_log2f(op->u.logcam.base));
     fltmin = vdupq_n_f32(1.1754944e-38f);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vld1q_f32(px);
-        float a3 = vgetq_lane_f32(v, 3);
+        float32x4_t v = tn_ld(px);
+        float a3 = TN_GET(v, 3);
         float32x4_t res;
         if (!inv) {
             float32x4_t lin = vaddq_f32(vmulq_f32(v_lsl, v), v_lof);
@@ -251,27 +302,28 @@ void toc_logcam_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
             float32x4_t lg = vdivq_f32(vsubq_f32(p, v_lo), v_ls);
             res = vbslq_f32(vcleq_f32(v, ybrk), lin, lg);
         }
-        res = vsetq_lane_f32(a3, res, 3);
-        vst1q_f32(px, res);
+        res = TN_SET(a3, res, 3);
+        tn_st(px, res);
     }
 }
 
 /* exp_linear (MonCurve): power above the breakpoint, linear below. RGB only;
  * per-channel params are [4]. */
-void toc_explin_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
+void toc_explin_batch_neon(const toc_op *op, float *__counted_by(npix * (size_t)ch) rgba,
+                          size_t npix, int ch) {
     float32x4_t sc, of, gm, bk, sl;
     size_t i;
     int inv = op->u.exp_linear.inverse;
     if (ch != 4) { toc_explin_batch_scalar(op, rgba, npix, ch); return; }
-    sc = vld1q_f32(op->u.exp_linear.scale);
-    of = vld1q_f32(op->u.exp_linear.offset);
-    gm = vld1q_f32(op->u.exp_linear.gamma);
-    bk = vld1q_f32(op->u.exp_linear.breakpoint);
-    sl = vld1q_f32(op->u.exp_linear.slope);
+    sc = tn_ld(op->u.exp_linear.scale);
+    of = tn_ld(op->u.exp_linear.offset);
+    gm = tn_ld(op->u.exp_linear.gamma);
+    bk = tn_ld(op->u.exp_linear.breakpoint);
+    sl = tn_ld(op->u.exp_linear.slope);
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vld1q_f32(px);
-        float a3 = vgetq_lane_f32(v, 3);
+        float32x4_t v = tn_ld(px);
+        float a3 = TN_GET(v, 3);
         float32x4_t res;
         if (!inv) {
             float32x4_t pw = toc_powf4(vaddq_f32(vmulq_f32(v, sc), of), gm);
@@ -284,15 +336,16 @@ void toc_explin_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
             float32x4_t lin = vdivq_f32(v, sl);
             res = vbslq_f32(vcgtq_f32(v, ybrk), pw, lin);
         }
-        res = vsetq_lane_f32(a3, res, 3);
-        vst1q_f32(px, res);
+        res = TN_SET(a3, res, 3);
+        tn_st(px, res);
     }
 }
 
 /* CDL (ASC): (in*slope+offset)^power then saturation around luma. RGB only. The
  * luma is a 3-lane dot product done with the same left-to-right association as
  * the scalar so the result is bit-exact. */
-void toc_cdl_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
+void toc_cdl_batch_neon(const toc_op *op, float *__counted_by(npix * (size_t)ch) rgba,
+                       size_t npix, int ch) {
     float spc[4], ofc[4], pwc[4];
     float32x4_t sc, of, pw, satv, lvec;
     float lr = op->u.cdl.luma[0], lg = op->u.cdl.luma[1], lb = op->u.cdl.luma[2];
@@ -310,29 +363,29 @@ void toc_cdl_batch_neon(const toc_op *op, float *rgba, size_t npix, int ch) {
         pwc[c] = op->u.cdl.power[c];
     }
     spc[3] = ofc[3] = pwc[3] = 0.0f;
-    sc = vld1q_f32(spc); of = vld1q_f32(ofc); pw = vld1q_f32(pwc);
+    sc = tn_ld(spc); of = tn_ld(ofc); pw = tn_ld(pwc);
     satv = vdupq_n_f32(op->u.cdl.saturation);
     { float lv[4]; lv[0] = lr; lv[1] = lg; lv[2] = lb; lv[3] = 0.0f;
-      lvec = vld1q_f32(lv); }
+      lvec = tn_ld(lv); }
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * 4;
-        float32x4_t v = vld1q_f32(px);
-        float a3 = vgetq_lane_f32(v, 3);
+        float32x4_t v = tn_ld(px);
+        float a3 = TN_GET(v, 3);
         float32x4_t x = vaddq_f32(vmulq_f32(v, sc), of);
         float32x4_t vv, prod, x2;
         float luma;
         if (clamp) x = vminq_f32(vmaxq_f32(x, vdupq_n_f32(0.0f)), vdupq_n_f32(1.0f));
         vv = vbslq_f32(vcgeq_f32(x, vdupq_n_f32(0.0f)), toc_powf4(x, pw), x);
         prod = vmulq_f32(vv, lvec);
-        luma = vgetq_lane_f32(prod, 0) + vgetq_lane_f32(prod, 1); /* (p0+p1) */
-        luma = luma + vgetq_lane_f32(prod, 2);                    /* +p2 */
+        luma = TN_GET(prod, 0) + TN_GET(prod, 1); /* (p0+p1) */
+        luma = luma + TN_GET(prod, 2);                    /* +p2 */
         {
             float32x4_t lumav = vdupq_n_f32(luma);
             x2 = vaddq_f32(lumav, vmulq_f32(satv, vsubq_f32(vv, lumav)));
         }
         if (clamp) x2 = vminq_f32(vmaxq_f32(x2, vdupq_n_f32(0.0f)), vdupq_n_f32(1.0f));
-        x2 = vsetq_lane_f32(a3, x2, 3);
-        vst1q_f32(px, x2);
+        x2 = TN_SET(a3, x2, 3);
+        tn_st(px, x2);
     }
 }
 
