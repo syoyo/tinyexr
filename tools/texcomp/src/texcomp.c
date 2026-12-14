@@ -145,9 +145,13 @@ void tc_bc5_options_init(tc_bc5_options *opt) {
     *opt = (tc_bc5_options){0};
 }
 
+/* Safe C 0.5.14 has no ownership rule for assigning this compound literal
+ * outside __unsafe. */
+__unsafe static void tc_astc_options_zero(tc_astc_options *opt) { *opt = (tc_astc_options){0}; }
+
 void tc_astc_options_init(tc_astc_options *opt) {
     if (!opt) return;
-    *opt = (tc_astc_options){0};
+    tc_astc_options_zero(opt);
     opt->block_x = 6;
     opt->block_y = 6;
     opt->quality = 2;

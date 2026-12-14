@@ -737,7 +737,8 @@ exr_result jph_decode_block64_cleanup(const JphCodeblockSeg *seg,
     if (ws)
         return jph_decode_block64_with_workspace(seg, data, data_size, htab,
                                                 out, out_count, out_stride, kmax, a, ws);
-    JphDecodeWorkspace local = {0};
+    JphDecodeWorkspace local;
+    jph_decode_workspace_init(&local);
     exr_result rc = jph_decode_block64_with_workspace(seg, data, data_size, htab,
         out, out_count, out_stride, kmax, a, &local);
     jph_decode_workspace_free(a, &local);

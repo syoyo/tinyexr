@@ -11,6 +11,10 @@
 
 #include "exr_internal.h"
 
+/* Safe C 0.5.14 has no ownership rule for assigning this legacy-header
+ * compound literal outside __unsafe. */
+__unsafe static exr_tonemap_params tm_params_zero(void) { return (exr_tonemap_params){0}; }
+
 static float clamp01(float x) {
     if (!(x > 0.0f)) return 0.0f;
     return x > 1.0f ? 1.0f : x;
@@ -42,7 +46,7 @@ exr_result exr_tonemap_float(float *__counted_by(pixel_count * (size_t)channels)
         return EXR_ERROR_INVALID_ARGUMENT;
 
     /* Defaults. */
-    p = (exr_tonemap_params){0};
+    p = tm_params_zero();
     if (params) p = *params;
     exposure = (p.exposure != 0.0f) ? p.exposure : 1.0f;
     {

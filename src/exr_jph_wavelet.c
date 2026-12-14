@@ -190,7 +190,8 @@ exr_result exr_jph_inverse_53_2d_i32(const exr_allocator *_Nullable a,
     /* Reject overflow before passing the dependent span to the workspace API. */
     if (width > SIZE_MAX / height) return EXR_ERROR_CORRUPT;
     const exr_allocator *alloc = jph_wavelet_allocator(a);
-    JphDecodeWorkspace ws = {0};
+    JphDecodeWorkspace ws;
+    jph_decode_workspace_init(&ws);
     exr_result rc = jph_inverse_53_2d_i32_ws(alloc, data, width, height, levels, &ws, 0);
     jph_decode_workspace_free(alloc, &ws);
     return rc;
@@ -541,7 +542,8 @@ __unsafe static void jph_inverse_job(void *vctx, int job) {
                                                      c->count * sizeof(JphPlane));
     const JphComponent *components = __unsafe_forge_bidi_indexable(
         const JphComponent *, c->components, c->count * sizeof(JphComponent));
-    JphDecodeWorkspace ws = {0};
+    JphDecodeWorkspace ws;
+    jph_decode_workspace_init(&ws);
     exr_result rc = jph_inverse_plane(c->a, &planes[job], components[job].ssiz,
                                       c->num_decomps, c->stop, &ws);
     jph_decode_workspace_free(jph_wavelet_allocator(c->a), &ws);

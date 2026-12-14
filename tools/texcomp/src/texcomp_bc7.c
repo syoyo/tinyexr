@@ -84,9 +84,13 @@ __unsafe static uint8_t *_Owned _Nullable __counted_by(n) bc7_alloc(size_t n) {
     }
 }
 
+/* Safe C 0.5.14 has no ownership rule for assigning this compound literal
+ * outside __unsafe. */
+__unsafe static void tc_bc7_options_zero(tc_bc7_options *opt) { *opt = (tc_bc7_options){0}; }
+
 void tc_bc7_options_init(tc_bc7_options *opt) {
     if (!opt) return;
-    *opt = (tc_bc7_options){0};
+    tc_bc7_options_zero(opt);
     opt->quality = TC_BC7_QUALITY_MEDIUM;
     opt->perceptual = 1;
     opt->quick = 2;

@@ -136,6 +136,13 @@ typedef struct {
 } JphDecodeWorkspace;
 
 void jph_decode_workspace_free(const exr_allocator *a, JphDecodeWorkspace *_Empties ws);
+
+/* Make *ws an empty workspace. Safe C 0.5.14 gives `= {0}` on this nested
+ * owning aggregate no ownership rule, and an owning struct cannot be
+ * returned by value, so it is filled through the pointer. */
+__unsafe static inline void jph_decode_workspace_init(JphDecodeWorkspace *ws) {
+    *ws = (JphDecodeWorkspace){0};
+}
 exr_result jph_prepare_codeblock64(const exr_allocator *a, JphDecodeWorkspace *ws,
     size_t scratch_count, size_t v_n_count, size_t sample_count);
 exr_result jph_prepare_codeblock32(const exr_allocator *a, JphDecodeWorkspace *ws,

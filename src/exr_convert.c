@@ -87,7 +87,7 @@ __unsafe static exr_result cv_luminance_weights(const exr_header *h,
 }
 
 /* Zero a caller's output part (its pointer fields become NULL). */
-static void cv_part_clear(exr_part *p) { *p = (exr_part){0}; }
+__unsafe static void cv_part_clear(exr_part *p) { *p = (exr_part){0}; }
 
 /* Allocate the channel and image arrays of an empty flat part. */
 __unsafe static exr_result cv_part_alloc_arrays(const exr_allocator *a, exr_part *p,

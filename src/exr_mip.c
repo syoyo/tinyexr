@@ -238,8 +238,8 @@ static void downsample(const uint8_t *__counted_by(sbytes) src, size_t sbytes,
 }
 
 /* Zero an output pyramid before filling it (pointer fields become NULL). */
-static void mip_clear(exr_mip_pyramid *p) { *p = (exr_mip_pyramid){0}; }
-static void rip_clear(exr_ripmap_pyramid *p) { *p = (exr_ripmap_pyramid){0}; }
+__unsafe static void mip_clear(exr_mip_pyramid *p) { *p = (exr_mip_pyramid){0}; }
+__unsafe static void rip_clear(exr_ripmap_pyramid *p) { *p = (exr_ripmap_pyramid){0}; }
 
 /* All channels must be full resolution. */
 static int part_sampling_is_one(const exr_part *part, size_t nch) {

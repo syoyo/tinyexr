@@ -60,6 +60,13 @@ typedef struct exr_jph_context_state {
     JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
 } JphContextState;
 
+/* Safe C 0.5.14: these nested owning aggregates are zeroed through a
+ * pointer (`= {0}` has no ownership rule there, and an owning struct cannot
+ * be returned by value). */
+__unsafe static inline void jph_context_state_init(JphContextState *s) {
+    *s = (JphContextState){0};
+}
+
 /* Convert the legacy codec context's borrowed fields at the boundary. */
 __unsafe static const exr_allocator *_Static jph_default_allocator(void) {
     static const exr_allocator empty = {0};
@@ -1244,9 +1251,10 @@ static exr_result jph_decode_deferred_group(const exr_allocator *a, const JphPro
     const uint8_t *__counted_by(tile_size) tile, size_t tile_size,
     const JphCodeblockSeg *__counted_by(count) segs, size_t count, size_t first,
     size_t end) {
-    JphDecodeWorkspace ws = {0};
-    exr_result rc = EXR_SUCCESS;
     if (first > end || end > count) return EXR_ERROR_CORRUPT;
+    JphDecodeWorkspace ws;
+    jph_decode_workspace_init(&ws);
+    exr_result rc = EXR_SUCCESS;
     for (size_t i = first; i < end && rc == EXR_SUCCESS; ++i) {
         const JphCodeblockSeg *seg = &segs[i];
         if (seg->data_offset > tile_size || seg->data_size > tile_size - seg->data_offset) {
@@ -1408,7 +1416,8 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
         jph_context_restore(context, a, state);
         return rc;
     }
-    JphContextState state = {0};
+    JphContextState state;
+    jph_context_state_init(&state);
     rc = jph_decode_with_state(a, jp, &state, window, channels, map, map_count,
                                 tile_data, tile_size, dst, dst_size, collect,
                                 ctx->threads);
@@ -1857,6 +1866,10 @@ typedef struct {
     void *_Unchecked _Nullable gpu_enc_user;
 } JphEncCollect;
 
+__unsafe static inline void jph_enc_collect_init(JphEncCollect *c) {
+    *c = (JphEncCollect){0};
+}
+
 enum { JPH_GPU_ENCODE_STRIDE = 20480 };
 
 struct JphGpuEncOutputs {
@@ -2296,7 +2309,10 @@ exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx,
     if (!ctx || !block || !out || out->data || !fn)
         return EXR_ERROR_INVALID_ARGUMENT;
     const exr_allocator *a = jph_allocator(ctx);
-    JphEncCollect collect = {.gpu_enc_fn = fn, .gpu_enc_user = user};
+    JphEncCollect collect;
+    jph_enc_collect_init(&collect);
+    collect.gpu_enc_fn = fn;
+    collect.gpu_enc_user = user;
     out->size = 0;
     exr_result rc = jph_compress_impl(ctx, block, n, out, &collect);
     out->status = rc;
@@ -2314,7 +2330,8 @@ exr_result exr_jph_collect_encode_blocks(const exr_codec_ctx *ctx,
     out->coeff_count = 0;
     out->coeffs = NULL;
     const exr_allocator *a = jph_allocator(ctx);
-    JphEncCollect collect = {0};
+    JphEncCollect collect;
+    jph_enc_collect_init(&collect);
     exr_result rc = jph_compress_impl(ctx, block, n, NULL, &collect);
     if (rc != EXR_SUCCESS) {
         jph_enc_collect_free(a, &collect);
