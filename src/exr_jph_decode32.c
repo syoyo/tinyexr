@@ -176,6 +176,13 @@ static inline void jph_decode_two_quad32_neon(
  * its top bit then OR'ed with the next byte's first. The scup - 2 bytes down
  * to data[lcup - scup] follow, then 64 zero bytes. Returns the clamp offset
  * for the refill: the bytes written before the padding. */
+static inline uint64_t jph_bswap64(uint64_t v) {
+    v = ((v & UINT64_C(0x00FF00FF00FF00FF)) << 8u) | ((v >> 8u) & UINT64_C(0x00FF00FF00FF00FF));
+    v = ((v & UINT64_C(0x0000FFFF0000FFFF)) << 16u) |
+        ((v >> 16u) & UINT64_C(0x0000FFFF0000FFFF));
+    return (v << 32u) | (v >> 32u);
+}
+
 uint32_t jph_destuff_vlc(const uint8_t *__counted_by(lcup) data, uint32_t lcup,
                          uint32_t scup, uint8_t *__counted_by(cap) dst,
                                 size_t cap) {
@@ -187,6 +194,23 @@ uint32_t jph_destuff_vlc(const uint8_t *__counted_by(lcup) data, uint32_t lcup,
     /* scup <= 4079 bytes fit in JPH_VLC_DBUF_CAP with room for the pad. */
     if (cap < JPH_VLC_DBUF_CAP + 72u) return 0u;
     while (i > end) {
+        /* Eight bytes, none with its low 7 bits all ones, drop no stuffed
+         * bit: they pass through whole, reversed. o <= lcup - i keeps the
+         * store inside dst. */
+        if (i - end >= 8u) {
+            uint64_t v = jph_vlc_load64(data + i - 8u);
+            uint64_t t = ~(v | UINT64_C(0x8080808080808080));
+            if (((t - UINT64_C(0x0101010101010101)) & ~t &
+                 UINT64_C(0x8080808080808080)) == 0u) {
+                uint64_t r = jph_bswap64(v); /* data[i - 1] first */
+                jph_vlc_fill64(dst + o, acc | (r << nb));
+                acc = nb ? r >> (64u - nb) : 0u;
+                unstuff = data[i - 8u] > 0x8Fu;
+                o += 8u;
+                i -= 8u;
+                continue;
+            }
+        }
         d = data[--i];
         acc |= (uint64_t)d << nb;
         nb += 8u - (uint32_t)(unstuff && (d & 0x7Fu) == 0x7Fu);
