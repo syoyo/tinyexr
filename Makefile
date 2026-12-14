@@ -410,7 +410,7 @@ SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_stri
     sandbox/tocio/src/toc_lutfile.c sandbox/tocio/src/toc_clf.c sandbox/tocio/src/toc_csp.c \
     sandbox/tocio/src/toc_lut.c sandbox/tocio/src/toc_interp.c sandbox/tocio/src/toc_interp_simd_x86.c \
     sandbox/tocio/src/toc_interp_simd_neon.c \
-    sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
+    sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
     sandbox/tocio/src/toc_processor.c sandbox/tocio/src/toc_codegen_c.c \
     sandbox/tocio/src/toc_codegen_glsl.c sandbox/tocio/src/toc_codegen_metal.c \
     sandbox/tocio/src/toc_yaml.c sandbox/tocio/src/toc_config.c sandbox/tocio/src/toc_stdio.c
@@ -2321,7 +2321,7 @@ TOC_OBJ      = $(patsubst sandbox/tocio/src/%.c,build/toc-%.o,$(TOC_SRC))
 TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
 # Freestanding core: everything except the optional hosted stdio loader and the
 # hosted JIT (needs OS executable memory).
-TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_stdio_api.c sandbox/tocio/src/toc_jit.c,$(TOC_SRC))
+TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_stdio_api.c sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_api.c,$(TOC_SRC))
 TOC_FS_OBJ   = $(patsubst sandbox/tocio/src/%.c,build/toc-fs-%.o,$(TOC_CORE_SRC))
 TOC_FS_FORBIDDEN = $(FS_FORBIDDEN)|strlen|strnlen|strcmp|strncmp|strchr|strrchr|strstr|strcpy|strncpy|strcat|strdup|strtol|strtoul|atoi|sscanf
 
@@ -2475,7 +2475,7 @@ TOCW_RUNTIME = ['HEAPU8','HEAPF32','HEAP32','UTF8ToString','stringToUTF8','lengt
 # under wasm32) so the module links.
 wasm-tocio: | build
 	$(EMCC) -O3 $(TOC_INC) -w \
-	  $(TOC_CORE_SRC) sandbox/tocio/src/toc_jit.c sandbox/tocio/wasm/toc_wasm.c \
+	  $(TOC_CORE_SRC) sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_api.c sandbox/tocio/wasm/toc_wasm.c \
 	  -s FILESYSTEM=0 -s ALLOW_MEMORY_GROWTH=1 -s MODULARIZE=1 \
 	  -s EXPORT_ES6=1 -s ENVIRONMENT=web,node \
 	  -s "EXPORTED_FUNCTIONS=$(TOCW_EXPORTS)" \
@@ -2490,7 +2490,7 @@ wasm-tocio-test: wasm-tocio
 # Combines the v3 EXR decoder (exrw_decode_rgba) and the tocio engine (incl.
 # toc_jit.c, which compiles to its inert stub under wasm32 -> "JIT outputs GLSL")
 # into build/tocio_demo.mjs for web/tocio/. toc_stdio.c is excluded (no FS).
-TOCDEMO_SRC = $(TOC_CORE_SRC) sandbox/tocio/src/toc_jit.c sandbox/tocio/wasm/toc_wasm.c
+TOCDEMO_SRC = $(TOC_CORE_SRC) sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_api.c sandbox/tocio/wasm/toc_wasm.c
 TOCDEMO_EXPORTS = ['_exrw_decode_rgba','_exrw_free','_tocw_parse','_tocw_free_config','_tocw_processor','_tocw_processor_view','_tocw_free_ops','_tocw_apply','_tocw_emit_glsl','_tocw_jit_glsl','_tocw_emit_c','_tocw_free_str','_tocw_num_colorspaces','_tocw_colorspace_name','_tocw_num_displays','_tocw_display_name','_tocw_num_views','_tocw_view_name','_tocw_role','_malloc','_free']
 TOCDEMO_RUNTIME = ['HEAPU8','HEAPF32','HEAP32','UTF8ToString','stringToUTF8','lengthBytesUTF8']
 .PHONY: wasm-tocio-demo

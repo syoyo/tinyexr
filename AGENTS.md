@@ -263,10 +263,12 @@ Build / test:
   `toc_lutfile.h`, `toc_config.h`, `toc_processor.h`, `toc_codegen.h`).
   `toc_core.c` is the trust base (allocator, arena, op list). Entry points
   with `T **` parameters or the `toc_file_reader` callback live in plain-C
-  forwarders (`toc_*_api.c`) over checked cores; `toc_jit.c` keeps only the
-  OS executable-memory and call-into-code parts (the emitters are strict in
-  `toc_jit_x86.c` / `toc_jit_arm64.c`); `toc_interp_table.c` defines the
-  `toc_simd` table. Number parsing is index-based (`toc_scan_float/int`);
+  forwarders (`toc_*_api.c`) over checked cores; the JIT is strict too
+  (emitters in `toc_jit_x86.c` / `toc_jit_arm64.c`, the object and its OS
+  mapping in `toc_jit.c`, with mmap/mprotect, the icache flush and the
+  code-to-function-pointer step in small `__unsafe` helpers), and
+  `toc_jit_api.c` holds `toc_jit_compile`. `toc_interp_table.c` defines the
+  `toc_simd` table; `toc_freestanding.c` the freestanding mem* symbols. Number parsing is index-based (`toc_scan_float/int`);
   `toc_parse_float/int` are legacy cursor wrappers.
 - `make tocio-fuzz`       — libFuzzer target (`build/toc_fuzz`); replay fixed
   findings with `./build/toc_fuzz sandbox/tocio/tests/fuzz-regression/*`

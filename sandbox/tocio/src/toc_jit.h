@@ -37,6 +37,14 @@ typedef struct toc_jit_code {
 void toc_jit_emit(const toc_op_list *ops, int channels, int host_avx,
                   uint64_t helper, toc_jit_code *code);
 
+/* Compile ops (channels 3 or 4) into a toc_jit (toc_jit.c). a must be
+ * non-NULL; helper is the address of toc_apply_op_pixel. Returns the object
+ * and sets *out_rc to TOC_SUCCESS, or returns NULL with the error. The public
+ * toc_jit_compile (toc_jit_api.c) checks the arguments and forwards here. */
+toc_jit *_Owned _Nullable toc_jit_new(const toc_op_list *ops, int channels,
+                                      const toc_allocator *a, uint64_t helper,
+                                      toc_result *out_rc);
+
 #ifdef __clang__
 #pragma clang assume_nonnull end
 #endif
