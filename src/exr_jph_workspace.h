@@ -61,6 +61,9 @@ typedef struct {
     JphBandGeom band_geom;
     uint32_t plane_row_off;
     uint32_t plane_col_off;
+    /* Where the block's bytes are in the tile, for a deferred decode. */
+    size_t data_offset;
+    size_t data_size;
 } JphCodeblockSeg;
 
 typedef struct {
@@ -160,8 +163,9 @@ exr_result jph_plane_prepare(const exr_allocator *a, JphPlane *plane, JphSize si
 exr_result jph_plane_prepare_ex(const exr_allocator *a, JphPlane *plane, JphSize size,
                                 int use_i32, int zero);
 
+/* Inverse wavelet (one plane per worker when threads > 1), RCT and NLT. */
 exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphProfile *jp,
-    JphPlanes *planes, JphDecodeWorkspace *ws);
+    JphPlanes *planes, JphDecodeWorkspace *ws, int threads);
 
 exr_result jph_inverse_53_2d_i32_ws(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
@@ -181,6 +185,9 @@ exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
 exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
     size_t height, unsigned levels);
+/* Forward 5/3 (bounded int32) on every int32 plane, one plane per worker. */
+exr_result jph_forward_planes_i32_parallel(const exr_allocator *_Nullable a,
+    JphPlane *__counted_by(count) planes, size_t count, unsigned levels, int threads);
 /* The same with its temporary plane kept in *temp between calls. */
 exr_result jph_forward_53_2d_i32_bounded_ws(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,

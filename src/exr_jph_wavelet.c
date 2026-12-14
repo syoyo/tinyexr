@@ -504,26 +504,86 @@ done:
     return rc;
 }
 
+/* Inverse 5/3 of one component plane. */
+static exr_result jph_inverse_plane(const exr_allocator *_Nullable a, JphPlane *plane,
+    uint8_t ssiz, unsigned num_decomps, JphDecodeWorkspace *ws) {
+    if (plane->d32.data) {
+        unsigned depth = (ssiz & 0x7fu) + 1u;
+        return jph_inverse_53_2d_i32_ws(a, plane->d32.data, plane->w, plane->h,
+                                        num_decomps, ws, depth <= 16u);
+    }
+    if (plane->d64.data)
+        return jph_inverse_53_2d_i64(a, plane->d64.data, plane->w, plane->h, num_decomps);
+    return EXR_ERROR_CORRUPT;
+}
+
+typedef struct {
+    const exr_allocator *_Unchecked _Nullable a;
+    JphPlane *_Unchecked planes;
+    const JphComponent *_Unchecked components;
+    size_t count;
+    unsigned num_decomps;
+    exr_result *_Unchecked rcs; /* one per plane */
+} JphInverseCtx;
+
+__unsafe static void jph_inverse_job(void *vctx, int job) {
+    JphInverseCtx *c = (JphInverseCtx *)vctx;
+    JphPlane *planes = __unsafe_forge_bidi_indexable(JphPlane *, c->planes,
+                                                     c->count * sizeof(JphPlane));
+    const JphComponent *components = __unsafe_forge_bidi_indexable(
+        const JphComponent *, c->components, c->count * sizeof(JphComponent));
+    JphDecodeWorkspace ws = {0};
+    exr_result rc = jph_inverse_plane(c->a, &planes[job], components[job].ssiz,
+                                      c->num_decomps, &ws);
+    jph_decode_workspace_free(jph_wavelet_allocator(c->a), &ws);
+    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->count * sizeof(exr_result))[job] = rc;
+}
+
+__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+jph_forward_alloc_results(const exr_allocator *a, size_t count);
+__unsafe static void jph_forward_free_results(const exr_allocator *a,
+                                              exr_result *_Owned _Nullable p);
+
+__unsafe static void jph_inverse_run(int threads, JphInverseCtx *ctx) {
+    exr_parallel_for(threads, (int)ctx->count, jph_inverse_job, ctx);
+}
+
+/* Every plane's inverse 5/3, one plane per worker. */
+static exr_result jph_inverse_planes_parallel(const exr_allocator *_Nullable a,
+    JphPlane *__counted_by(count) planes, const JphComponent *__counted_by(count) components,
+    size_t count, unsigned num_decomps, int threads) {
+    if (count > (size_t)INT32_MAX) return EXR_ERROR_LIMIT_EXCEEDED;
+    const exr_allocator *alloc = jph_wavelet_allocator(a);
+    exr_result *_Owned _Nullable rcs = jph_forward_alloc_results(alloc, count);
+    exr_result *_Nullable results = rcs;
+    exr_result rc = EXR_SUCCESS;
+    if (!results) {
+        rc = EXR_ERROR_OUT_OF_MEMORY;
+    } else {
+        JphInverseCtx ctx = {a, planes, components, count, num_decomps, results};
+        jph_inverse_run(threads, &ctx);
+        for (size_t i = 0; i < count && rc == EXR_SUCCESS; ++i) rc = results[i];
+    }
+    jph_forward_free_results(alloc, rcs);
+    return rc;
+}
+
 exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphProfile *jp,
-    JphPlanes *planes, JphDecodeWorkspace *ws) {
+    JphPlanes *planes, JphDecodeWorkspace *ws, int threads) {
     JphPlane *data = planes->data;
     const JphComponent *components = jp->components;
     if (!data || !components || jp->csiz != planes->count) return EXR_ERROR_CORRUPT;
 
-    for (size_t c = 0; c < planes->count; ++c) {
-        JphPlane *plane = &data[c];
-        exr_result rc;
-        if (plane->d32.data) {
-            unsigned depth = (components[c].ssiz & 0x7fu) + 1u;
-            rc = jph_inverse_53_2d_i32_ws(a, plane->d32.data, plane->w, plane->h,
-                                         jp->num_decomps, ws, depth <= 16u);
-        } else if (plane->d64.data) {
-            rc = jph_inverse_53_2d_i64(a, plane->d64.data, plane->w, plane->h,
-                                      jp->num_decomps);
-        } else {
-            return EXR_ERROR_CORRUPT;
-        }
+    if (threads > 1 && planes->count > 1) {
+        exr_result rc = jph_inverse_planes_parallel(a, data, components, planes->count,
+                                                    jp->num_decomps, threads);
         if (rc != EXR_SUCCESS) return rc;
+    } else {
+        for (size_t c = 0; c < planes->count; ++c) {
+            exr_result rc = jph_inverse_plane(a, &data[c], components[c].ssiz,
+                                              jp->num_decomps, ws);
+            if (rc != EXR_SUCCESS) return rc;
+        }
     }
 
     if (jp->mc_trans) {
@@ -561,4 +621,62 @@ exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphPro
         if (rc != EXR_SUCCESS) return rc;
     }
     return EXR_SUCCESS;
+}
+
+typedef struct {
+    const exr_allocator *_Unchecked _Nullable a;
+    JphPlane *_Unchecked planes;
+    size_t count;
+    unsigned levels;
+    exr_result *_Unchecked rcs; /* one per plane */
+} JphForwardCtx;
+
+static exr_result jph_forward_plane_i32(const exr_allocator *_Nullable a, JphPlane *plane,
+                                        unsigned levels) {
+    if (!plane->d32.data) return EXR_SUCCESS;
+    return jph_forward_53_2d_i32_bounded(a, plane->d32.data, plane->w, plane->h, levels);
+}
+
+__unsafe static void jph_forward_job(void *vctx, int job) {
+    JphForwardCtx *c = (JphForwardCtx *)vctx;
+    JphPlane *planes = __unsafe_forge_bidi_indexable(JphPlane *, c->planes,
+                                                     c->count * sizeof(JphPlane));
+    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->count * sizeof(exr_result))[job] =
+        jph_forward_plane_i32(c->a, &planes[job], c->levels);
+}
+
+__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+jph_forward_alloc_results(const exr_allocator *a, size_t count) {
+    size_t bytes;
+    if (exr_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
+    void *__single raw = exr_calloc(a, count, sizeof(exr_result));
+    return __unsafe_forge_bidi_indexable(exr_result *, raw, bytes);
+}
+
+__unsafe static void jph_forward_free_results(const exr_allocator *a,
+                                              exr_result *_Owned _Nullable p) {
+    exr_free(a, p);
+}
+
+__unsafe static void jph_forward_run(int threads, JphForwardCtx *ctx) {
+    exr_parallel_for(threads, (int)ctx->count, jph_forward_job, ctx);
+}
+
+exr_result jph_forward_planes_i32_parallel(const exr_allocator *_Nullable a,
+    JphPlane *__counted_by(count) planes, size_t count, unsigned levels, int threads) {
+    if (count == 0) return EXR_SUCCESS;
+    if (count > (size_t)INT32_MAX) return EXR_ERROR_LIMIT_EXCEEDED;
+    const exr_allocator *alloc = jph_wavelet_allocator(a);
+    exr_result *_Owned _Nullable rcs = jph_forward_alloc_results(alloc, count);
+    exr_result *_Nullable results = rcs;
+    if (!results) {
+        jph_forward_free_results(alloc, rcs);
+        return EXR_ERROR_OUT_OF_MEMORY;
+    }
+    JphForwardCtx ctx = {a, planes, count, levels, results};
+    jph_forward_run(threads, &ctx);
+    exr_result rc = EXR_SUCCESS;
+    for (size_t i = 0; i < count && rc == EXR_SUCCESS; ++i) rc = results[i];
+    jph_forward_free_results(alloc, rcs);
+    return rc;
 }

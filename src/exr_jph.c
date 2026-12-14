@@ -55,6 +55,7 @@ typedef struct exr_jph_context_state {
     exr_jph_tag_tree inc_tree;
     exr_jph_tag_tree mmsb_tree;
     JphPlanes enc_planes;
+    JphCodeblockList deferred; /* blocks decoded after the packets are parsed */
     JphBuffer_i32 enc_temp;   /* forward wavelet temporary plane */
     JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
 } JphContextState;
@@ -233,7 +234,8 @@ static exr_result jph_parse_precinct_packet(const exr_allocator *a,
                                             exr_jph_bitreader *br,
                                             JphContextState *state,
                                             const JphHtTables *htab, int use_avx2,
-                                            JphCollectState *_Nullable collect) {
+                                            JphCollectState *_Nullable collect,
+                                            int defer) {
     enum { JPH_PREC_LOG = 15 };
     JphBandGeom bands[4];
     JphBandWindow windows[4];
@@ -473,9 +475,14 @@ band_done:
                                                 seg->length0, seg->length1,
                                                 seg->width, seg->height);
         if (rc != EXR_SUCCESS) goto done;
-        if (collect)
+        if (collect) {
             rc = jph_collect_codeblock(a, jp, &state->planes, collect, seg, br->pos, total);
-        else
+        } else if (defer) {
+            JphCodeblockSeg later = *seg;
+            later.data_offset = br->pos;
+            later.data_size = total;
+            rc = jph_codeblock_list_append(a, &state->deferred, later);
+        } else
             rc = jph_decode_codeblock(a, jp, &state->planes, &state->decode_ws, htab, use_avx2, seg,
                                       data + br->pos, total);
         if (rc != EXR_SUCCESS) goto done;
@@ -615,6 +622,7 @@ static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties 
     jph_buffer_free_u8(a, &state->enc_out);
     jph_buffer_free_precinct(a, &state->precincts);
     jph_codeblock_list_free(a, &state->codeblocks);
+    jph_codeblock_list_free(a, &state->deferred);
     exr_jph_tag_tree_free(a, &state->inc_tree);
     exr_jph_tag_tree_free(a, &state->mmsb_tree);
 }
@@ -1081,7 +1089,7 @@ static exr_result jph_parse_tile_packets(const exr_allocator *a,
                                          const JphProfile *jp,
     const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
     JphContextState *state,
-    int use_avx2, JphCollectState *_Nullable collect) {
+    int use_avx2, JphCollectState *_Nullable collect, int defer) {
     exr_jph_bitreader br;
     JphBuffer_precinct *buffer = &state->precincts;
     size_t state_count, state_bytes;
@@ -1127,7 +1135,7 @@ static exr_result jph_parse_tile_packets(const exr_allocator *a,
             uint32_t x = current[index].cur_x;
             uint32_t y = current[index].cur_y;
             rc = jph_parse_precinct_packet(a, jp, best_c, r, x, y,
-                                           &br, state, htab, use_avx2, collect);
+                                           &br, state, htab, use_avx2, collect, defer);
             if (rc != EXR_SUCCESS) goto done;
             JphPrecinctState *updated = state->precincts.data;
             if (!updated) { rc = EXR_ERROR_CORRUPT; goto done; }
@@ -1213,13 +1221,111 @@ done:
     return rc;
 }
 
+/* ------------------------------------------------------------------------
+ * Deferred code blocks decoded in parallel: they write disjoint parts of the
+ * planes, so any order gives the same coefficients.
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+    const exr_allocator *_Unchecked a;
+    const JphProfile *_Unchecked jp;
+    JphPlanes *_Unchecked planes;
+    const JphHtTables *_Unchecked htab;
+    int use_avx2;
+    const uint8_t *_Unchecked tile;
+    size_t tile_size;
+    const JphCodeblockSeg *_Unchecked segs;
+    size_t count, per_group, groups;
+    exr_result *_Unchecked rcs; /* one per group */
+} JphDeferCtx;
+
+static exr_result jph_decode_deferred_group(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, const JphHtTables *htab, int use_avx2,
+    const uint8_t *__counted_by(tile_size) tile, size_t tile_size,
+    const JphCodeblockSeg *__counted_by(count) segs, size_t count, size_t first,
+    size_t end) {
+    JphDecodeWorkspace ws = {0};
+    exr_result rc = EXR_SUCCESS;
+    if (first > end || end > count) return EXR_ERROR_CORRUPT;
+    for (size_t i = first; i < end && rc == EXR_SUCCESS; ++i) {
+        const JphCodeblockSeg *seg = &segs[i];
+        if (seg->data_offset > tile_size || seg->data_size > tile_size - seg->data_offset) {
+            rc = EXR_ERROR_CORRUPT;
+            break;
+        }
+        rc = jph_decode_codeblock(a, jp, planes, &ws, htab, use_avx2, seg,
+                                  tile + seg->data_offset, seg->data_size);
+    }
+    jph_decode_workspace_free(a, &ws);
+    return rc;
+}
+
+__unsafe static void jph_decode_deferred_job(void *vctx, int group) {
+    JphDeferCtx *c = (JphDeferCtx *)vctx;
+    size_t g = (size_t)group, first = g * c->per_group, end = first + c->per_group;
+    if (first > c->count) first = c->count;
+    if (end > c->count) end = c->count;
+    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->groups * sizeof(exr_result))[g] =
+        jph_decode_deferred_group(c->a, c->jp, c->planes, c->htab, c->use_avx2,
+            __unsafe_forge_bidi_indexable(const uint8_t *, c->tile, c->tile_size),
+            c->tile_size,
+            __unsafe_forge_bidi_indexable(const JphCodeblockSeg *, c->segs,
+                                          c->count * sizeof(JphCodeblockSeg)),
+            c->count, first, end);
+}
+
+__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+jph_alloc_group_results(const exr_allocator *a, size_t count) {
+    size_t bytes;
+    if (jph_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
+    void *__single raw = exr_calloc(a, count, sizeof(exr_result));
+    return __unsafe_forge_bidi_indexable(exr_result *, raw, bytes);
+}
+
+__unsafe static void jph_free_group_results(const exr_allocator *a,
+                                            exr_result *_Owned _Nullable p) {
+    exr_free(a, p);
+}
+
+__unsafe static void jph_run_deferred(int threads, JphDeferCtx *ctx) {
+    exr_parallel_for(threads, (int)ctx->groups, jph_decode_deferred_job, ctx);
+}
+
+static exr_result jph_decode_deferred(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, int use_avx2,
+    const uint8_t *__counted_by(tile_size) tile, size_t tile_size,
+    const JphCodeblockList *list, int threads) {
+    size_t count = list->count;
+    const JphCodeblockSeg *segs = list->items;
+    if (!count) return EXR_SUCCESS;
+    if (!segs || count > list->cap || count > (size_t)INT32_MAX) return EXR_ERROR_CORRUPT;
+    /* About four groups per worker balance uneven blocks. */
+    size_t groups = (size_t)threads * 4u;
+    if (groups > count) groups = count;
+    size_t per = (count + groups - 1u) / groups;
+    groups = (count + per - 1u) / per;
+    exr_result *_Owned _Nullable rcs = jph_alloc_group_results(a, groups);
+    exr_result *_Nullable results = rcs;
+    exr_result rc = EXR_SUCCESS;
+    if (!results) {
+        rc = EXR_ERROR_OUT_OF_MEMORY;
+    } else {
+        JphDeferCtx ctx = {a, jp, planes, jph_ht_tables(), use_avx2, tile, tile_size,
+                           segs, count, per, groups, results};
+        jph_run_deferred(threads, &ctx);
+        for (size_t g = 0; g < groups && rc == EXR_SUCCESS; ++g) rc = results[g];
+    }
+    jph_free_group_results(a, rcs);
+    return rc;
+}
+
 static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile *jp,
     JphContextState *state, JphPixelWindow window,
     const exr_channel *__counted_by(count) channels,
     const uint16_t *__counted_by(count) map, size_t count,
     const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
     uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
-    JphCollectState *_Nullable collect) {
+    JphCollectState *_Nullable collect, int threads) {
     int use_avx2 = 0;
 #if defined(EXR_X86)
     use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
@@ -1227,14 +1333,25 @@ static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile
     exr_result rc = jph_prepare_component_planes(a, jp, channels, map, count,
                                                  &state->planes);
     if (rc != EXR_SUCCESS) return rc;
-    rc = jph_parse_tile_packets(a, jp, tile_data, tile_size, state, use_avx2, collect);
+    /* With spare workers, the packets are parsed first and the code blocks
+     * decoded side by side afterwards. */
+    int defer = !collect && threads > 1;
+    state->deferred.count = 0;
+    rc = jph_parse_tile_packets(a, jp, tile_data, tile_size, state, use_avx2, collect,
+                                defer);
     if (rc != EXR_SUCCESS) return rc;
+    if (defer) {
+        rc = jph_decode_deferred(a, jp, &state->planes, use_avx2, tile_data, tile_size,
+                                 &state->deferred, threads);
+        if (rc != EXR_SUCCESS) return rc;
+    }
     if (collect) {
         if (!collect->gpu_fn) return EXR_SUCCESS;
         rc = jph_decode_gpu_tiles(a, jp, &state->planes, tile_data, tile_size, collect);
         if (rc != EXR_SUCCESS) return rc;
     }
-    rc = jph_postprocess_component_planes(a, jp, &state->planes, &state->decode_ws);
+    rc = jph_postprocess_component_planes(a, jp, &state->planes, &state->decode_ws,
+                                          collect ? 1 : threads);
     if (rc != EXR_SUCCESS) return rc;
     JphPlane *data = state->planes.data;
     if (!data || !dst) return EXR_ERROR_CORRUPT;
@@ -1266,13 +1383,15 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
         JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
         if (!state) return EXR_ERROR_OUT_OF_MEMORY;
         rc = jph_decode_with_state(a, jp, state, window, channels, map, map_count,
-                                    tile_data, tile_size, dst, dst_size, collect);
+                                    tile_data, tile_size, dst, dst_size, collect,
+                                    ctx->threads);
         jph_context_restore(context, a, state);
         return rc;
     }
     JphContextState state = {0};
     rc = jph_decode_with_state(a, jp, &state, window, channels, map, map_count,
-                                tile_data, tile_size, dst, dst_size, collect);
+                                tile_data, tile_size, dst, dst_size, collect,
+                                ctx->threads);
     jph_context_clear(a, &state);
     return rc;
 }
@@ -1907,6 +2026,8 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     JphBuffer_u8 kmax_buf = {0};
     int is_rgb = 0;
     JphGpuEncOutputs gpu_out_storage = {0};
+    JphPreparedBlocks prepared = {0};
+    JphPreparedBlocks *prepared_ptr = NULL;
     JphGpuEncOutputs *gpu_out_ptr = NULL;
 
     if (!ctx || !block || (!collect && !out) ||
@@ -1983,8 +2104,16 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     }
 
     uint64_t max_magnitude = 0;
+    /* With spare workers, the int32 planes are transformed side by side. */
+    int forward_done = 0;
+    if (ctx->threads > 1 && count > 1) {
+        rc = jph_forward_planes_i32_parallel(a, planes, count, 5, ctx->threads);
+        if (rc != EXR_SUCCESS) goto done;
+        forward_done = 1;
+    }
     for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
         if (planes[c].d32.data) {
+            if (forward_done) continue;
             rc = jph_forward_53_2d_i32_bounded_ws(a, planes[c].d32.data,
                                                   planes[c].w, planes[c].h, 5,
                                                   wavelet_temp);
@@ -2040,6 +2169,14 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
         gpu_out_ptr = &gpu_out_storage;
     }
     if (!out) { rc = EXR_ERROR_INVALID_ARGUMENT; goto done; }
+    /* With spare workers, encode the code blocks in parallel first; the
+     * packet writer then only assembles them. */
+    if (!gpu_out_ptr && ctx->threads > 1) {
+        rc = jph_prepare_blocks(a, planes, count, cs2f, kmax, 5u, ctx->threads,
+                                &prepared);
+        if (rc != EXR_SUCCESS) goto done;
+        prepared_ptr = &prepared;
+    }
 
     /* Estimate output buffer size */
     if (jph_mul_ovf(n ? n : 1u, 3u, &buf_cap) ||
@@ -2068,12 +2205,13 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
                 cs.h = pl->h;
                 rc = jph_write_packet_for_component_res(a, &writer, pl, cs,
                                                         res, 5u, kmax[cs2f[c]],
-                                                        gpu_out_ptr);
+                                                        gpu_out_ptr, prepared_ptr);
                 if (rc != EXR_SUCCESS) goto done;
             }
         }
 
-        if (gpu_out_ptr && gpu_out_ptr->cursor != gpu_out_ptr->count) {
+        if ((gpu_out_ptr && gpu_out_ptr->cursor != gpu_out_ptr->count) ||
+            (prepared_ptr && prepared_ptr->cursor != prepared_ptr->count)) {
             rc = EXR_ERROR_CORRUPT;
             goto done;
         }
@@ -2095,6 +2233,7 @@ done:
     jph_buffer_free_u16(a, &channel_map);
     jph_buffer_free_u8(a, &kmax_buf);
     jph_gpu_outputs_free(a, &gpu_out_storage);
+    jph_prepared_blocks_free(a, &prepared);
     return rc;
 }
 

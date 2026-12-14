@@ -572,7 +572,19 @@ __unsafe static void wr_cx_init(exr_codec_ctx *cx, const exr_allocator *a,
     cx->num_lines = nl;
     cx->jxl_mantissa_bits = 0; /* see wr_cx_options */
     cx->jxl_distance = 0.0f;
+    cx->threads = 1;
 }
+
+#if defined(EXR_USE_THREADS)
+/* Workers each of n chunks compressed at once may use inside its codec: the
+ * threads the chunks leave idle, shared out. */
+static int wr_inner_threads(uint32_t n) {
+    int t = exr_get_num_threads();
+    if (n == 0u || (uint32_t)t <= n) return 1;
+    /* Rounded up: at most twice the threads run, and none sits idle. */
+    return (int)(((uint32_t)t + n - 1u) / n);
+}
+#endif
 
 /* The codec options a part's header carries. */
 __unsafe static void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
@@ -793,6 +805,7 @@ typedef struct {
     exr_result *_Unchecked _Nullable rc;
     uint32_t n;
     int job_base; /* chunk index of job 0 (1 = chunk 0 done inline; 0 = all parallel) */
+    int inner;    /* workers each chunk's codec may use */
 } sl_enc_ctx;
 
 __unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
@@ -812,6 +825,7 @@ __unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
     wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
                c->h->num_channels, c->xmin, y0, c->width, nlines);
     wr_cx_options(&cx, c->h);
+    cx.threads = c->inner;
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
                      &WR_SPAN(wr_blob, c->payloads, c->n)[ci]);
     exr_free(c->a, block);
@@ -837,6 +851,7 @@ typedef struct {
     exr_result *_Unchecked _Nullable rc;
     uint32_t n;
     int job_base; /* tile index of job 0 (1 = tile 0 done inline; 0 = all parallel) */
+    int inner;    /* workers each tile's codec may use */
 } tl_enc_ctx;
 
 __unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
@@ -862,6 +877,7 @@ __unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
                c->h->num_channels, abs_x0, abs_y0, tile_w, tile_h);
     wr_cx_options(&cx, c->h);
+    cx.threads = c->inner;
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
                      &WR_SPAN(wr_blob, c->payloads, c->n)[idx]);
     exr_free(c->a, block);
@@ -981,7 +997,7 @@ __unsafe static exr_result encode_parallel_scanline(
         ec.a = a; ec.h = h; ec.order = order; ec.sorted = sorted;
         ec.images = (void *const *)pt->images; ec.xmin = xmin; ec.ymin = ymin;
         ec.ymax = ymax; ec.width = pt->width; ec.height = pt->height;
-        ec.lpb = lpb; ec.comp = comp;
+        ec.lpb = lpb; ec.comp = comp; ec.inner = wr_inner_threads(n);
         ec.payloads = payloads; ec.rc = rcs; ec.n = n;
         if (encode_warmup_for_parallel(comp)) {
             /* Lazy inits warmed on this thread: compress every chunk in parallel
@@ -1048,7 +1064,7 @@ __unsafe static exr_result encode_parallel_tiled(
         ec.a = a; ec.h = h; ec.order = order; ec.sorted = sorted;
         ec.images = (void *const *)pt->images; ec.xmin = xmin; ec.ymin = ymin;
         ec.width = pt->width; ec.height = pt->height; ec.tx = tx; ec.ty = ty;
-        ec.nxt = nxt; ec.comp = comp;
+        ec.nxt = nxt; ec.comp = comp; ec.inner = wr_inner_threads(n);
         ec.payloads = payloads; ec.rc = rcs; ec.n = n;
         if (encode_warmup_for_parallel(comp)) {
             ec.job_base = 0;
@@ -1319,6 +1335,7 @@ __unsafe static exr_result wr_encode_flat(exr_context *context,
     wr_cx_init(&cx, a, context, comp, st->sorted,
                h->num_channels, x, y, bw, bh);
     wr_cx_options(&cx, h);
+    cx.threads = exr_get_num_threads(); /* chunks go one at a time here */
     rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, pl);
     exr_free(a, block);
     return rc;

@@ -831,6 +831,9 @@ struct exr_reader {
     /* &codec_context of the reader that opened; a struct copy of the reader
      * (exr_source_part.c's shadow) keeps pointing at the original's. */
     exr_context *codec_cache;
+    /* Workers a codec may use for one chunk; 0: exr_get_num_threads(). Set
+     * while chunks are decoded in parallel. */
+    int codec_threads;
 
     exr_src_kind kind;
     const uint8_t *mem; /* memory path: whole file (may be owned) */
@@ -1018,6 +1021,7 @@ typedef struct exr_codec_ctx {
     int32_t num_lines; /* scanlines in this block */
     int32_t jxl_mantissa_bits; /* JPEG XL compression only; 0: lossless */
     float jxl_distance;        /* JPEG XL compression only; > 0: lossy */
+    int32_t threads; /* workers this block may use inside the codec; 0, 1: none */
 } exr_codec_ctx;
 
 /* Core of exr_reader_block_raw (exr_reader_api.c). */

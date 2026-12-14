@@ -115,7 +115,19 @@ __unsafe static void rd_ctx_init(exr_codec_ctx *ctx, const exr_reader *r,
     ctx->y = y;
     ctx->width = width;
     ctx->num_lines = num_lines;
+    ctx->threads = r->codec_threads > 0 ? r->codec_threads : exr_get_num_threads();
 }
+
+#if defined(EXR_USE_THREADS)
+/* Workers each of n chunks decoded at once may use inside its codec: the
+ * threads the chunks leave idle, shared out. */
+static int rd_inner_threads(uint32_t n) {
+    int t = exr_get_num_threads();
+    if (n == 0u || (uint32_t)t <= n) return 1;
+    /* Rounded up: at most twice the threads run, and none sits idle. */
+    return (int)(((uint32_t)t + n - 1u) / n);
+}
+#endif
 /* Owned int / exr_result scratch arrays (zeroed). */
 __unsafe static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
@@ -1012,9 +1024,11 @@ __unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
                 scanline_job_ctx jc;
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.rc = rcs;
+                r->codec_threads = rd_inner_threads(p->num_chunks);
                 exr_parallel_for(exr_get_num_threads(),
                                  (int)p->num_chunks, decode_scanline_job,
                                  &jc);
+                r->codec_threads = 0;
             }
             for (k = 0; k < p->num_chunks; ++k)
                 if (!EXR_OK(rcs[k])) { first = rcs[k]; break; }
@@ -1238,8 +1252,10 @@ __unsafe static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
                 tile_job_ctx jc;
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.nxt = nxt; jc.rc = rcs;
+                r->codec_threads = rd_inner_threads(p->num_chunks);
                 exr_parallel_for(exr_get_num_threads(),
                                  (int)p->num_chunks, decode_tile_job, &jc);
+                r->codec_threads = 0;
             }
             for (k = 0; k < p->num_chunks; ++k)
                 if (!EXR_OK(rcs[k])) { first = rcs[k]; break; }
