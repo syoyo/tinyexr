@@ -41,6 +41,7 @@ __unsafe static int jph_buffer_size(size_t count, size_t element, size_t *bytes)
         return EXR_SUCCESS; \
     }
 
+JPH_BUFFER_IMPL(uint8_t, u8)
 JPH_BUFFER_IMPL(uint16_t, u16)
 JPH_BUFFER_IMPL(uint32_t, u32)
 JPH_BUFFER_IMPL(uint64_t, u64)
@@ -107,6 +108,7 @@ void jph_decode_workspace_free(const exr_allocator *a, JphDecodeWorkspace *_Empt
     jph_buffer_free_i64(a, &ws->inv53_od64);
     jph_buffer_free_u64(a, &ws->magsgn_bits);
     jph_buffer_free_u64(a, &ws->sigprop_bits);
+    jph_buffer_free_u8(a, &ws->magsgn_dbuf);
     jph_buffer_free_u16(a, &ws->scratch64);
     jph_buffer_free_u64(a, &ws->v_n64);
     jph_buffer_free_u64(a, &ws->signmag64);

@@ -1123,7 +1123,14 @@ exr_result exr_rgba_float_to_part(const exr_allocator *a, const float *rgba,
  * Worker threads are started on first use and kept for later calls. Setting 1
  * stops and joins them (unless a load/save is running at that moment); do that
  * before unloading a shared library that contains TinyEXR. On Apple platforms
- * Grand Central Dispatch owns the threads. */
+ * Grand Central Dispatch owns the threads.
+ *
+ * HTJ2K loads made without an exr_context and with the default allocator keep
+ * their codec buffers for the life of the process, at most one set per worker
+ * thread (this count, at least one), so that repeated loads reuse them. A set
+ * holds the coefficient planes of one chunk: roughly 4 bytes per sample of a
+ * chunk for HALF data and 8 for FLOAT/UINT. Loads with a context keep theirs
+ * in the context instead, until exr_context_destroy. */
 void exr_set_num_threads(int n);
 int exr_get_num_threads(void);
 

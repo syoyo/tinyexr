@@ -13,6 +13,11 @@
 
 #include "exr_internal.h"
 
+/* Plain C: a process-wide mutable object, guarded by its jph_lock. */
+static exr_context exr_jph_shared;
+
+exr_context *exr_jph_shared_cache(void) { return &exr_jph_shared; }
+
 exr_result exr_reader_open_memory_ctx(exr_context *context, const void *data,
                                       size_t size, const exr_allocator *alloc,
                                       exr_reader **out) {
@@ -29,6 +34,9 @@ exr_result exr_reader_open_memory_ctx(exr_context *context, const void *data,
     if (!r) return EXR_ERROR_OUT_OF_MEMORY;
     r->alloc = *alloc;
     r->context = context;
+    r->codec_context.alloc = r->alloc;
+    r->codec_cache = &r->codec_context;
+    r->codec_context.reader_owned = 1;
     r->kind = EXR_SRC_MEMORY;
     r->mem = (const uint8_t *)data;
     r->mem_size = size;
@@ -62,6 +70,9 @@ exr_result exr_reader_open_source_ctx(exr_context *context,
     if (!r) return EXR_ERROR_OUT_OF_MEMORY;
     r->alloc = *alloc;
     r->context = context;
+    r->codec_context.alloc = r->alloc;
+    r->codec_cache = &r->codec_context;
+    r->codec_context.reader_owned = 1;
     r->kind = EXR_SRC_CALLBACK;
     r->src = *src;
     r->file_size = src->total_size;

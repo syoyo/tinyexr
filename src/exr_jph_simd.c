@@ -1467,6 +1467,273 @@ void jph_decode_two_quad32_frwd_avx2(uint32_t *__counted_by(4) row0, uint32_t *_
     jph_store128(row1, _mm256_extracti128_si256(row, 1));
 }
 
+/* ---- Step 2 of a 32-bit cleanup pass from a de-stuffed MagSgn buffer ----
+ * After OpenJPH's destuff_frwd, dfetch and decode_cb_step2_32bit
+ * (BSD-2-Clause, Aous Naman): the MagSgn segment is de-stuffed once into a
+ * flat buffer, so each quad pair's bits are one unaligned load at a bit
+ * position instead of a stateful reader, and the whole step runs in one
+ * function with the quad-pair kernel inlined. The result is the same as
+ * jph_decode_two_quad32_frwd_avx2 over JphFrwdAvx2 for every input: a byte
+ * after 0xFF gives its low 7 bits, and past the end the stream is all ones. */
+
+/* De-stuff `size` MagSgn bytes into dst (cap >= size + 65): the stream bits
+ * packed LSB first, the bits above them in the last byte set, then 64 bytes
+ * of 0xFF. Returns the clamp offset for jph_dfetch: the bytes written. */
+uint32_t jph_destuff_frwd_ff_avx2(const uint8_t *__counted_by(size) src, uint32_t size,
+                                  uint8_t *__counted_by(cap) dst, size_t cap) {
+    size_t s = 0u, o = 0u;
+    uint64_t acc = 0u;   /* partial output byte, low nb bits valid */
+    unsigned nb = 0u;    /* always < 8 */
+    int prev_ff = 0;
+    const __m128i ff = _mm_set1_epi8((char)0xff);
+    if (cap < (size_t)size + 65u) return 0u;
+    while (size - s >= 16u && cap - o >= 24u + 65u) {
+        __m128i v = jph_load128(src + s);
+        uint32_t marks = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, ff));
+        if (marks != 0u || prev_ff) {
+            unsigned k;
+            for (k = 0u; k < 16u; ++k) {
+                uint32_t b = src[s++];
+                if (prev_ff) b &= 0x7fu; /* the stuffed bit */
+                acc |= (uint64_t)b << nb;
+                nb += prev_ff ? 7u : 8u;
+                prev_ff = src[s - 1u] == 0xffu;
+                if (nb >= 8u) {
+                    dst[o++] = (uint8_t)acc;
+                    acc >>= 8u;
+                    nb -= 8u;
+                }
+            }
+            continue;
+        }
+        {
+            uint64_t v0, v1, w0, w1;
+            JPH_VECTOR_COPY(&v0, src + s, 8);
+            JPH_VECTOR_COPY(&v1, src + s + 8u, 8);
+            w0 = acc | (v0 << nb);
+            w1 = (v1 << nb) | (nb ? (v0 >> (64u - nb)) : 0u);
+            JPH_VECTOR_COPY(dst + o, &w0, 8);
+            JPH_VECTOR_COPY(dst + o + 8u, &w1, 8);
+            acc = nb ? (v1 >> (64u - nb)) : 0u;
+            o += 16u;
+            s += 16u;
+        }
+    }
+    while (s < size) {
+        uint32_t b = src[s++];
+        if (prev_ff) b &= 0x7fu;
+        acc |= (uint64_t)b << nb;
+        nb += prev_ff ? 7u : 8u;
+        prev_ff = src[s - 1u] == 0xffu;
+        if (nb >= 8u) {
+            dst[o++] = (uint8_t)acc;
+            acc >>= 8u;
+            nb -= 8u;
+        }
+    }
+    dst[o] = (uint8_t)((uint32_t)acc | (0xffu << nb));
+    {
+        const __m256i pad = _mm256_set1_epi8((char)0xff);
+        jph_store256(dst + o + 1u, pad);
+        jph_store256(dst + o + 33u, pad);
+    }
+    return (uint32_t)o + 1u;
+}
+
+/* 128 stream bits from bit `pos`; at or past the end, ones. */
+static inline __m128i jph_dfetch(const uint8_t *__counted_by(cap) dbuf, size_t cap,
+                                 size_t limit, size_t pos) {
+    size_t off = pos >> 3u;
+    __m128i v, w;
+    int k = (int)(pos & 7u);
+    (void)cap;
+    if (off > limit) off = limit;
+    v = jph_load128(dbuf + off);
+    w = jph_load128(dbuf + off + 8u);
+    return _mm_or_si128(_mm_srl_epi64(v, _mm_cvtsi32_si128(k)),
+                        _mm_sll_epi64(w, _mm_cvtsi32_si128(64 - k)));
+}
+
+/* jph_decode_two_quad32_frwd_avx2 with the bits from jph_dfetch: the two
+ * quads' samples in output order (row0 x4, row1 x4), and in *vn the bottom
+ * samples' v_n (col 0, col 1 of each quad). */
+static inline __m256i jph_two_quad32_dbuf(__m256i inf, __m256i Uq,
+                                          const uint8_t *__counted_by(cap) dbuf, size_t cap,
+                                          size_t limit, size_t *pos, unsigned p,
+                                          __m128i *vn) {
+    __m256i row = _mm256_setzero_si256();
+    __m256i flags = _mm256_and_si256(
+        inf, _mm256_set_epi32(0x8880, 0x4440, 0x2220, 0x1110,
+                              0x8880, 0x4440, 0x2220, 0x1110));
+    __m256i insig = _mm256_cmpeq_epi32(flags, _mm256_setzero_si256());
+    *vn = _mm_setzero_si128();
+    if ((uint32_t)_mm256_movemask_epi8(insig) != UINT32_MAX) {
+        __m256i m_n, inc_sum, ex_sum, ms_vec, byte_idx, bit_idx;
+        __m256i d0, d1, bit_shift, shift, w0, tvn;
+        __m128i ms_vec0, ms_vec1;
+        uint32_t total_mn1, total_mn2;
+        const __m256i ones = _mm256_set1_epi32(1);
+        const __m256i twos = _mm256_set1_epi32(2);
+
+        flags = _mm256_mullo_epi16(
+            flags, _mm256_set_epi16(1, 1, 2, 2, 4, 4, 8, 8,
+                                    1, 1, 2, 2, 4, 4, 8, 8));
+        w0 = _mm256_srli_epi32(flags, 15);
+        m_n = _mm256_sub_epi32(Uq, w0);
+        m_n = _mm256_andnot_si256(insig, m_n);
+
+        inc_sum = m_n;
+        inc_sum = _mm256_add_epi32(inc_sum, _mm256_bslli_epi128(inc_sum, 4));
+        inc_sum = _mm256_add_epi32(inc_sum, _mm256_bslli_epi128(inc_sum, 8));
+        total_mn1 = (uint32_t)_mm256_extract_epi16(inc_sum, 6);
+        total_mn2 = (uint32_t)_mm256_extract_epi16(inc_sum, 14);
+        /* A quad with no bits reads none: all its masks below are empty. */
+        ms_vec0 = jph_dfetch(dbuf, cap, limit, *pos);
+        ms_vec1 = jph_dfetch(dbuf, cap, limit, *pos + total_mn1);
+        *pos += (size_t)total_mn1 + total_mn2;
+        ms_vec = _mm256_inserti128_si256(_mm256_castsi128_si256(ms_vec0),
+                                         ms_vec1, 1);
+        ex_sum = _mm256_bslli_epi128(inc_sum, 4);
+
+        byte_idx = _mm256_srli_epi32(ex_sum, 3);
+        bit_idx = _mm256_and_si256(ex_sum, _mm256_set1_epi32(7));
+        byte_idx = _mm256_shuffle_epi8(
+            byte_idx,
+            _mm256_set_epi32(0x0C0C0C0C, 0x08080808, 0x04040404, 0x00000000,
+                             0x0C0C0C0C, 0x08080808, 0x04040404, 0x00000000));
+        byte_idx = _mm256_add_epi32(byte_idx, _mm256_set1_epi32(0x03020100));
+        d0 = _mm256_shuffle_epi8(ms_vec, byte_idx);
+        byte_idx = _mm256_add_epi32(byte_idx, _mm256_set1_epi32(0x01010101));
+        d1 = _mm256_shuffle_epi8(ms_vec, byte_idx);
+
+        bit_idx = _mm256_or_si256(bit_idx, _mm256_slli_epi32(bit_idx, 16));
+        {
+            __m128i a = _mm_set_epi8(1, 3, 7, 15, 31, 63, 127, -1,
+                                     1, 3, 7, 15, 31, 63, 127, -1);
+            __m256i aa =
+                _mm256_inserti128_si256(_mm256_castsi128_si256(a), a, 1);
+            bit_shift = _mm256_shuffle_epi8(aa, bit_idx);
+        }
+        bit_shift = _mm256_add_epi16(bit_shift, _mm256_set1_epi16(0x0101));
+        d0 = _mm256_mullo_epi16(d0, bit_shift);
+        d0 = _mm256_srli_epi16(d0, 8);
+        d1 = _mm256_mullo_epi16(d1, bit_shift);
+        d1 = _mm256_and_si256(d1, _mm256_set1_epi32((int32_t)0xFF00FF00));
+        d0 = _mm256_or_si256(d0, d1);
+
+        {
+            __m256i Uq_m1 = _mm256_sub_epi32(Uq, ones);
+            Uq_m1 = _mm256_and_si256(
+                Uq_m1, _mm256_set_epi32(0, 0, 0, 0x1F, 0, 0, 0, 0x1F));
+            Uq_m1 = _mm256_shuffle_epi32(Uq_m1, 0);
+            w0 = _mm256_sub_epi32(twos, w0);
+            shift = _mm256_sllv_epi32(w0, Uq_m1);
+        }
+        ms_vec = _mm256_and_si256(d0, _mm256_sub_epi32(shift, ones));
+
+        w0 = _mm256_and_si256(flags, _mm256_set1_epi32(0x800));
+        w0 = _mm256_cmpeq_epi32(w0, _mm256_setzero_si256());
+        w0 = _mm256_andnot_si256(w0, shift);
+        ms_vec = _mm256_or_si256(ms_vec, w0);
+        w0 = _mm256_slli_epi32(ms_vec, 31);
+        ms_vec = _mm256_or_si256(ms_vec, ones);
+        tvn = _mm256_andnot_si256(insig, ms_vec);
+        *vn = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(
+            tvn, _mm256_setr_epi32(1, 3, 5, 7, 1, 3, 5, 7)));
+
+        ms_vec = _mm256_add_epi32(ms_vec, twos);
+        ms_vec = _mm256_slli_epi32(ms_vec, (int)p - 1);
+        ms_vec = _mm256_or_si256(ms_vec, w0);
+        row = _mm256_andnot_si256(insig, ms_vec);
+    }
+    return _mm256_permutevar8x32_epi32(
+        row, _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7));
+}
+
+/* The quad pair at sp: inf and U_q broadcast to each quad's four lanes. */
+static inline __m256i jph_quad_pair_inf(const uint16_t *__counted_by(4) sp) {
+    return _mm256_permutevar8x32_epi32(
+        _mm256_castsi128_si256(jph_load64(sp)),
+        _mm256_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1));
+}
+
+static inline __m256i jph_quad_pair_uq(uint32_t u0, uint32_t u1) {
+    return _mm256_setr_epi32((int)u0, (int)u0, (int)u0, (int)u0,
+                             (int)u1, (int)u1, (int)u1, (int)u1);
+}
+
+/* All of step 2 (MagSgn) for a 32-bit cleanup pass: the rows of quads in
+ * scratch (sstr entries a row, U_q of the first row already complete) to
+ * buf (rows of sstr), with v_n in vns. Two quads (four columns) a step, as
+ * the caller's former loops. Returns 0, or -1 for a U_q above mmsbp2. */
+int jph_step2_32_dbuf_avx2(uint32_t *__counted_by(buf_count) buf, size_t buf_count,
+                           const uint16_t *__counted_by(scratch_count) scratch,
+                           size_t scratch_count,
+                           uint32_t *__counted_by(vn_count) vns, size_t vn_count,
+                           const uint8_t *__counted_by(dcap) dbuf, size_t dcap,
+                           uint32_t limit, uint32_t width, uint32_t height,
+                           uint32_t sstr, uint32_t mmsbp2, unsigned p) {
+    size_t pos = 0u;
+    uint32_t y, x;
+    (void)buf_count;
+    (void)scratch_count;
+    (void)vn_count;
+    /* initial row */
+    {
+        size_t si = 0u, di = 0u, vi = 0u;
+        uint32_t prev_v_n = 0u;
+        for (x = 0u; x < width; x += 4u, si += 4u, di += 4u) {
+            const uint32_t u0 = scratch[si + 1u], u1 = scratch[si + 3u];
+            __m128i vn;
+            __m256i row;
+            if (u0 > mmsbp2 || u1 > mmsbp2) return -1;
+            row = jph_two_quad32_dbuf(jph_quad_pair_inf(scratch + si),
+                                      jph_quad_pair_uq(u0, u1), dbuf, dcap,
+                                      limit, &pos, p, &vn);
+            jph_store128(buf + di, _mm256_castsi256_si128(row));
+            jph_store128(buf + di + sstr, _mm256_extracti128_si256(row, 1));
+            vns[vi] = prev_v_n | (uint32_t)_mm_cvtsi128_si32(vn);
+            vns[vi + 1u] = (uint32_t)_mm_extract_epi32(vn, 1) |
+                           (uint32_t)_mm_extract_epi32(vn, 2);
+            prev_v_n = (uint32_t)_mm_extract_epi32(vn, 3);
+            vi += 2u;
+        }
+        vns[vi] = prev_v_n;
+    }
+    /* the rows below: U_q gains kappa from the row above's v_n */
+    for (y = 2u; y < height; y += 2u) {
+        size_t si = (size_t)(y >> 1u) * sstr, di = (size_t)y * sstr, vi = 0u;
+        uint32_t prev_v_n = 0u;
+        for (x = 0u; x < width; x += 4u, si += 4u, di += 4u) {
+            uint32_t u[2];
+            unsigned qn;
+            __m128i vn;
+            __m256i row;
+            for (qn = 0u; qn < 2u; ++qn) {
+                const uint32_t inf = scratch[si + 2u * qn];
+                uint32_t gamma = inf & 0xF0u;
+                const uint32_t emax_src = vns[vi + qn] | vns[vi + qn + 1u] | 2u;
+                const uint32_t emax = 31u - (uint32_t)__builtin_clz(emax_src);
+                gamma &= gamma - 0x10u;
+                u[qn] = (uint32_t)scratch[si + 2u * qn + 1u] + (gamma ? emax : 1u);
+            }
+            if (u[0] > mmsbp2 || u[1] > mmsbp2) return -1;
+            row = jph_two_quad32_dbuf(jph_quad_pair_inf(scratch + si),
+                                      jph_quad_pair_uq(u[0], u[1]), dbuf, dcap,
+                                      limit, &pos, p, &vn);
+            jph_store128(buf + di, _mm256_castsi256_si128(row));
+            jph_store128(buf + di + sstr, _mm256_extracti128_si256(row, 1));
+            vns[vi] = prev_v_n | (uint32_t)_mm_cvtsi128_si32(vn);
+            vns[vi + 1u] = (uint32_t)_mm_extract_epi32(vn, 1) |
+                           (uint32_t)_mm_extract_epi32(vn, 2);
+            prev_v_n = (uint32_t)_mm_extract_epi32(vn, 3);
+            vi += 2u;
+        }
+        vns[vi] = prev_v_n;
+    }
+    return 0;
+}
+
 static inline uint32_t jph_sigprop_fetch32(const uint64_t *__counted_by(real_bits / 64u + 2u) bits,
                                            uint64_t real_bits,
                                            uint64_t cursor) {
@@ -1866,6 +2133,116 @@ exr_result jph_forward_53_vert_i32_avx2(const int32_t *__counted_by(width * (lh 
                 __m128i hi32 = jph_narrow_i64x4(lv2);
                 jph_store128((ld + c), lo32);
                 jph_store128((ld + c + 4), hi32);
+            }
+            for (; c < rw; ++c)
+                ld[c] = (int32_t)((int64_t)e0[c] +
+                                  jph_sra64_ref((int64_t)hl[c] + (int64_t)hr[c] + 2, 2));
+        }
+    }
+    return EXR_SUCCESS;
+}
+
+/* ---------------------------------------------------------------------------
+ * Forward reversible 5/3 for the all-HALF encode (kmax 20, five levels): its
+ * coefficients stay below 2^24 and every lifting sum below 2^26, so int32
+ * lanes give exactly the int64 results of jph_forward_53_i32 and
+ * jph_forward_53_vert_i32, eight samples a vector. Callers select these only
+ * for that profile; the int64 kernels above stay the general path.
+ * ------------------------------------------------------------------------- */
+
+/* The even (or odd) samples of 16 interleaved int32, in order. */
+static inline __m256i jph_even8_i32(__m256i a, __m256i b) {
+    __m256 s = _mm256_shuffle_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b),
+                                 _MM_SHUFFLE(2, 0, 2, 0));
+    return _mm256_permute4x64_epi64(_mm256_castps_si256(s), _MM_SHUFFLE(3, 1, 2, 0));
+}
+
+static inline __m256i jph_odd8_i32(__m256i a, __m256i b) {
+    __m256 s = _mm256_shuffle_ps(_mm256_castsi256_ps(a), _mm256_castsi256_ps(b),
+                                 _MM_SHUFFLE(3, 1, 3, 1));
+    return _mm256_permute4x64_epi64(_mm256_castps_si256(s), _MM_SHUFFLE(3, 1, 2, 0));
+}
+
+exr_result jph_forward_53_i32_bounded_avx2(const int32_t *__counted_by(n) src, size_t n,
+                                           int32_t *__counted_by(low_count) low, size_t low_count,
+                                           int32_t *__counted_by(high_count) high, size_t high_count) {
+    size_t nl = (n + 1u) / 2u, nh = n / 2u, i;
+    const __m256i two = _mm256_set1_epi32(2);
+
+    if (low_count != nl || high_count != nh) return EXR_ERROR_INVALID_ARGUMENT;
+    if (n == 0u) return EXR_SUCCESS;
+    if (nh == 0u) {
+        low[0] = src[0];
+        return EXR_SUCCESS;
+    }
+
+    /* predict: high[i] = od[i] - floor((ev[i] + ev[i+1]) / 2) */
+    for (i = 0u; 2u * i + 18u <= n; i += 8u) {
+        __m256i a = jph_load256(src + 2u * i), b = jph_load256(src + 2u * i + 8u);
+        __m256i c = jph_load256(src + 2u * i + 2u), d = jph_load256(src + 2u * i + 10u);
+        __m256i e0 = jph_even8_i32(a, b), o = jph_odd8_i32(a, b), e1 = jph_even8_i32(c, d);
+        jph_store256(high + i, _mm256_sub_epi32(
+            o, _mm256_srai_epi32(_mm256_add_epi32(e0, e1), 1)));
+    }
+    for (; i < nh; ++i) {
+        int64_t e0 = src[2u * i];
+        int64_t e1 = (i + 1u < nl) ? src[2u * i + 2u] : e0;
+        high[i] = (int32_t)((int64_t)src[2u * i + 1u] - jph_sra64_ref(e0 + e1, 1));
+    }
+
+    /* update: low[i] = ev[i] + floor((high[i-1] + high[i] + 2) / 4) */
+    low[0] = (int32_t)((int64_t)src[0] +
+                       jph_sra64_ref((int64_t)high[0] + (int64_t)high[0] + 2, 2));
+    for (i = 1u; i + 8u <= nh && 2u * i + 16u <= n; i += 8u) {
+        __m256i e = jph_even8_i32(jph_load256(src + 2u * i),
+                                  jph_load256(src + 2u * i + 8u));
+        __m256i hl = jph_load256(high + i - 1u), hr = jph_load256(high + i);
+        __m256i q = _mm256_srai_epi32(
+            _mm256_add_epi32(_mm256_add_epi32(hl, hr), two), 2);
+        jph_store256(low + i, _mm256_add_epi32(e, q));
+    }
+    for (; i < nl; ++i) {
+        int64_t dl = high[i - 1u];
+        int64_t dr = (i < nh) ? high[i] : high[nh - 1u];
+        low[i] = (int32_t)((int64_t)src[2u * i] + jph_sra64_ref(dl + dr + 2, 2));
+    }
+    return EXR_SUCCESS;
+}
+
+exr_result jph_forward_53_vert_i32_bounded_avx2(const int32_t *__counted_by(width * (lh + hh)) data,
+                                                size_t width, size_t rw, size_t lh, size_t hh,
+                                                int32_t *__counted_by(rw * (lh + hh)) temp) {
+    size_t i, c;
+    const __m256i two = _mm256_set1_epi32(2);
+
+    for (i = 0u; i < hh; ++i) {
+        const int32_t *e0 = data + (2u * i) * width;
+        const int32_t *e1 = data + (2u * (i + 1u < lh ? i + 1u : i)) * width;
+        const int32_t *od = data + (2u * i + 1u) * width;
+        int32_t *hd = temp + (lh + i) * rw;
+        for (c = 0u; c + 8u <= rw; c += 8u) {
+            __m256i q = _mm256_srai_epi32(
+                _mm256_add_epi32(jph_load256(e0 + c), jph_load256(e1 + c)), 1);
+            jph_store256(hd + c, _mm256_sub_epi32(jph_load256(od + c), q));
+        }
+        for (; c < rw; ++c)
+            hd[c] = (int32_t)((int64_t)od[c] -
+                              jph_sra64_ref((int64_t)e0[c] + (int64_t)e1[c], 1));
+    }
+    for (i = 0u; i < lh; ++i) {
+        const int32_t *e0 = data + (2u * i) * width;
+        int32_t *ld = temp + i * rw;
+        if (hh == 0u) {
+            for (c = 0u; c < rw; ++c) ld[c] = e0[c];
+            continue;
+        }
+        {
+            const int32_t *hl = temp + (lh + (i > 0u ? i - 1u : 0u)) * rw;
+            const int32_t *hr = temp + (lh + (i < hh ? i : hh - 1u)) * rw;
+            for (c = 0u; c + 8u <= rw; c += 8u) {
+                __m256i q = _mm256_srai_epi32(_mm256_add_epi32(
+                    _mm256_add_epi32(jph_load256(hl + c), jph_load256(hr + c)), two), 2);
+                jph_store256(ld + c, _mm256_add_epi32(jph_load256(e0 + c), q));
             }
             for (; c < rw; ++c)
                 ld[c] = (int32_t)((int64_t)e0[c] +

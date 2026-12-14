@@ -22,9 +22,12 @@ typedef struct {
 } JphPacketBits;
 
 JphWriter jph_writer_make(uint8_t *__counted_by(size) data, size_t size);
+/* kmax[f] is file channel f's K_max: QCD carries the smallest, and each
+ * component with another one gets a QCC. */
 exr_result jph_write_headers(JphWriter *w, uint32_t width, uint32_t height,
     const exr_channel *__counted_by(count) channels, size_t count,
-    const uint16_t *__counted_by(count) map, int mc_trans, uint32_t kmax, size_t *sot);
+    const uint16_t *__counted_by(count) map, int mc_trans,
+    const uint8_t *__counted_by(count) kmax, size_t *sot);
 exr_result jph_finish_codestream(JphWriter *w, size_t sot);
 exr_result jph_writer_bytes(JphWriter *w, const uint8_t *__counted_by(size) bytes, size_t size);
 

@@ -15,6 +15,7 @@
 #include "exr_internal.h" /* exr_fpnge_deflate / exr_inflate_zlib (internal) */
 #include "exr_jph_block.h"
 #include "exr_jph_entropy_reader.h"
+#include "exr_jph_dbuf.h"
 #include "exr_jph_writer.h"
 
 #include <math.h> /* libm reference for the B44 table-correctness test */
@@ -628,6 +629,188 @@ static void jph_encode_uint_roundtrip(void) {
         printf("  ok: HTJ2K UINT encode round-trips losslessly\n");
     }
     exr_image_free(&dec);
+}
+
+/* OpenEXR (OpenJPH 0.32) splits each HTJ2K tile into one tile-part per
+ * resolution. The fixture is OpenEXR's HTJ2K32 encoding of the image below:
+ * three chunks of six tile-parts each, HALF A,B,G,R and FLOAT Z (its QCC).
+ * It must decode to the source pixels, and broken tile-part sequences must
+ * fail cleanly. */
+static void jph_multi_tile_part_fixture(void) {
+    enum { W = 47, H = 70, N = W * H };
+    static uint16_t h[4][N];
+    static float z[N], f[N];
+    size_t size = 0, sot = 0, sots = 0;
+    uint8_t *file = read_test_file("test/unit/regression/htj2k32_tile_parts_openexr.exr", &size);
+    exr_image img;
+    int ok = file != NULL;
+    for (int c = 0; c < 4; ++c) {
+        for (int i = 0; i < N; ++i)
+            f[i] = (float)(i % W) * 0.031f + (float)(i / W) * 0.017f + (float)c * 0.5f - 1.0f;
+        exr_float_to_half(f, h[c], N);
+    }
+    for (int i = 0; i < N; ++i)
+        z[i] = (float)((i % W) * (i / W)) * 0.25f - 3.0f + 1e-3f * (float)(i % W);
+    memset(&img, 0, sizeof(img));
+    if (ok && exr_load_from_memory(file, size, NULL, &img) == EXR_SUCCESS &&
+        img.num_parts == 1 && img.parts[0].header.num_channels == 5 &&
+        img.parts[0].width == W && img.parts[0].height == H) {
+        for (int c = 0; c < 4; ++c)
+            if (memcmp(img.parts[0].images[c], h[c], sizeof(h[c])) != 0) ok = 0;
+        if (memcmp(img.parts[0].images[4], z, sizeof(z)) != 0) ok = 0;
+        exr_image_free(&img);
+    } else {
+        ok = 0;
+    }
+    CHECK(ok, "HTJ2K multi-tile-part (OpenEXR) fixture decodes to its source");
+    if (ok) printf("  ok: HTJ2K multi-tile-part OpenEXR fixture decodes\n");
+
+    /* The second SOT of the first codestream (Lsot 10, TPsot 1, TNsot 6). */
+    for (size_t i = 0; file && i + 12 <= size; ++i) {
+        if (file[i] == 0xff && file[i + 1] == 0x90 && file[i + 2] == 0 &&
+            file[i + 3] == 10 && file[i + 10] == 1 && file[i + 11] == 6) {
+            sot = i;
+            break;
+        }
+    }
+    for (size_t i = 0; file && i + 12 <= size; ++i)
+        sots += file[i] == 0xff && file[i + 1] == 0x90 && file[i + 2] == 0 && file[i + 3] == 10;
+    CHECK(sot != 0 && sots == 18, "multi-tile-part fixture has 3 x 6 tile-parts");
+    if (sot) {
+        /* TPsot out of order, TNsot changed, Psot too short / past the end,
+         * Isot nonzero, and Psot 0 (runs to EOC) on a non-final part. */
+        /* off 6 sets the whole big-endian Psot (UINT32_MAX: one byte short
+         * of the real length). */
+        static const struct { size_t off; uint32_t val; } edits[] = {
+            {10, 2}, {11, 5}, {11, 1}, {4, 0xff}, {5, 1},
+            {6, 5u}, {6, 0x7fffffffu}, {6, 0u}, {6, UINT32_MAX}};
+        int clean = 1;
+        for (size_t e = 0; e < sizeof(edits) / sizeof(edits[0]); ++e) {
+            uint8_t *bad = (uint8_t *)malloc(size);
+            exr_image out;
+            exr_result rc;
+            if (!bad) { clean = 0; break; }
+            memcpy(bad, file, size);
+            if (edits[e].off == 6) {
+                uint32_t psot = edits[e].val;
+                if (psot == UINT32_MAX) /* one byte short */
+                    psot = ((uint32_t)bad[sot + 6] << 24 | (uint32_t)bad[sot + 7] << 16 |
+                            (uint32_t)bad[sot + 8] << 8 | bad[sot + 9]) - 1u;
+                bad[sot + 6] = (uint8_t)(psot >> 24);
+                bad[sot + 7] = (uint8_t)(psot >> 16);
+                bad[sot + 8] = (uint8_t)(psot >> 8);
+                bad[sot + 9] = (uint8_t)psot;
+            } else {
+                bad[sot + edits[e].off] = (uint8_t)edits[e].val;
+            }
+            memset(&out, 0, sizeof(out));
+            rc = exr_load_from_memory(bad, size, NULL, &out);
+            if (rc == EXR_SUCCESS) { clean = 0; exr_image_free(&out); }
+            free(bad);
+        }
+        CHECK(clean, "broken HTJ2K tile-part sequences are rejected");
+        if (clean) printf("  ok: broken HTJ2K tile-part sequences are rejected\n");
+    }
+    free(file);
+}
+
+/* Mixed HALF and FLOAT/UINT channels with an RGB triplet: the HALF channels
+ * take int32 coefficients with K_max 20 and the others int64 with a QCC, in
+ * both directions of the mix; every case must round-trip bit-exactly. */
+static void jph_encode_mixed_rgb_roundtrip(void) {
+    enum { W = 37, H = 19, N = W * H };
+    static const struct { exr_pixel_type rgb, extra; const char *extra_name; } cases[3] = {
+        {EXR_PIXEL_HALF, EXR_PIXEL_FLOAT, "Z"},
+        {EXR_PIXEL_FLOAT, EXR_PIXEL_HALF, "A"},
+        {EXR_PIXEL_HALF, EXR_PIXEL_UINT, "id"}};
+    uint32_t rng = 0x51debeefu;
+    int ok = 1;
+    for (int k = 0; k < 3 && ok; ++k) {
+        static uint32_t data[4][N]; /* largest sample: 4 bytes */
+        exr_image img, dec;
+        exr_part part;
+        exr_channel ch[4];
+        void *images[4], *buf = NULL;
+        size_t sz = 0, qcc = 0;
+        const char *names[4] = {"B", "G", "R", cases[k].extra_name};
+        exr_pixel_type types[4] = {cases[k].rgb, cases[k].rgb, cases[k].rgb, cases[k].extra};
+        int order[4];
+        exr_result rc;
+        for (int c = 0; c < 4; ++c) {
+            for (int i = 0; i < N; ++i) {
+                rng = rng * 1664525u + 1013904223u;
+                if (types[c] == EXR_PIXEL_HALF) {
+                    uint16_t h = (uint16_t)(rng >> 16);
+                    if ((h & 0x7c00u) == 0x7c00u) h &= 0xbfffu; /* no Inf/NaN */
+                    ((uint16_t *)data[c])[i] = h;
+                } else if (types[c] == EXR_PIXEL_FLOAT) {
+                    uint32_t f = rng;
+                    if ((f & 0x7f800000u) == 0x7f800000u) f &= 0xbfffffffu;
+                    data[c][i] = f;
+                } else {
+                    data[c][i] = rng;
+                }
+            }
+        }
+        /* channels sorted by name */
+        {
+            int n = 0;
+            for (int c = 0; c < 4; ++c) order[n++] = c;
+            for (int a = 0; a < 4; ++a)
+                for (int b = a + 1; b < 4; ++b)
+                    if (strcmp(names[order[b]], names[order[a]]) < 0) {
+                        int t = order[a]; order[a] = order[b]; order[b] = t;
+                    }
+        }
+        memset(&img, 0, sizeof(img));
+        memset(&dec, 0, sizeof(dec));
+        memset(&part, 0, sizeof(part));
+        memset(ch, 0, sizeof(ch));
+        for (int c = 0; c < 4; ++c) {
+            strcpy(ch[c].name, names[order[c]]);
+            ch[c].pixel_type = types[order[c]];
+            ch[c].x_sampling = 1;
+            ch[c].y_sampling = 1;
+            images[c] = data[order[c]];
+        }
+        part.header.part_type = EXR_PART_SCANLINE;
+        part.header.compression = EXR_COMPRESSION_HTJ2K256;
+        part.header.line_order = EXR_LINEORDER_INCREASING_Y;
+        part.header.data_window.max_x = W - 1;
+        part.header.data_window.max_y = H - 1;
+        part.header.display_window = part.header.data_window;
+        part.header.pixel_aspect_ratio = 1.0f;
+        part.header.screen_window_width = 1.0f;
+        part.header.num_channels = 4;
+        part.header.channels = ch;
+        part.width = W;
+        part.height = H;
+        part.images = images;
+        img.num_parts = 1;
+        img.parts = &part;
+        rc = exr_save_to_memory(&buf, &sz, NULL, &img, EXR_COMPRESSION_HTJ2K256);
+        if (!EXR_OK(rc) || !buf) { ok = 0; break; }
+        {
+            const uint8_t *bytes = (const uint8_t *)buf;
+            for (size_t i = 0; i + 4 < sz; ++i) /* QCC, Lqcc 20, the wide comps */
+                qcc += bytes[i] == 0xff && bytes[i + 1] == 0x5d && bytes[i + 2] == 0 &&
+                       bytes[i + 3] == 20 &&
+                       (k != 1 ? bytes[i + 4] == 3 : bytes[i + 4] < 3);
+        }
+        if (qcc != (k == 1 ? 3u : 1u)) ok = 0;
+        rc = exr_load_from_memory(buf, sz, NULL, &dec);
+        free(buf);
+        if (!EXR_OK(rc) || dec.parts[0].header.num_channels != 4) { ok = 0; break; }
+        for (int c = 0; c < 4; ++c) {
+            size_t bytes = (size_t)N * (types[order[c]] == EXR_PIXEL_HALF ? 2u : 4u);
+            if (dec.parts[0].header.channels[c].pixel_type != types[order[c]] ||
+                memcmp(dec.parts[0].images[c], data[order[c]], bytes) != 0)
+                ok = 0;
+        }
+        exr_image_free(&dec);
+    }
+    CHECK(ok, "HTJ2K mixed RGB + HALF/FLOAT/UINT (per-component K_max) round-trips");
+    if (ok) printf("  ok: HTJ2K mixed RGB per-component K_max round-trips\n");
 }
 
 /* Mixed half + float channels in one HTJ2K codestream must encode and then
@@ -3605,6 +3788,95 @@ static void jph_simd_check(void) {
         free(data); free(ts); free(ta);
     }
 
+    /* De-stuffed MagSgn (64-bit cleanup decoder): every fetch at a bit
+     * position must equal JphFrwd64's, as long as the reader holds the bits
+     * asked for, including byte runs of 0xFF that no valid stream has. */
+    {
+        uint8_t src[200], dbuf[200 + 65];
+        uint32_t rng = 0x0ddba11u;
+        int ok = 1;
+        for (int trial = 0; trial < 3000 && ok; ++trial) {
+            uint32_t size, limit;
+            size_t pos = 0u;
+            JphFrwd64 r;
+            rng = rng * 1664525u + 1013904223u;
+            size = rng % 200u;
+            for (uint32_t i = 0; i < size; ++i) {
+                rng = rng * 1664525u + 1013904223u;
+                src[i] = (uint8_t)((rng >> 28) < 6u ? 0xffu : (rng >> 20));
+            }
+            limit = jph_destuff_frwd64(src, size, dbuf, sizeof(dbuf));
+            r = jph_frwd64_make(src, size, 0xffu);
+            for (int k = 0; k < 400 && ok; ++k) {
+                uint64_t want = jph_frwd64_fetch64(&r, 0xffu);
+                uint64_t got = jph_dfetch64(dbuf, sizeof(dbuf), limit, pos);
+                uint32_t n;
+                rng = rng * 1664525u + 1013904223u;
+                n = (rng >> 8) % 58u; /* the reader holds >= 57 bits */
+                if ((want ^ got) & jph_mask64(r.bits)) ok = 0;
+                jph_frwd64_advance(&r, n);
+                pos += n;
+            }
+        }
+        CHECK(ok, "JPH de-stuffed MagSgn == JphFrwd64 reader");
+        if (ok) printf("  ok: JPH de-stuffed MagSgn == JphFrwd64 reader\n");
+    }
+
+    /* bounded int32 forward 5/3 (all-HALF encode): with inputs whose lifting
+     * sums fit in int32, the int32-lane AVX2 row and column kernels must
+     * equal the int64 scalar sources of truth. Covers n == 1, odd/even
+     * lengths and the vector/scalar tail boundaries. */
+    if (caps & EXR_SIMD_AVX2) {
+        const size_t RWMAX = 300u, RHMAX = 64u;
+        uint32_t rng = 0x5eed5a1du;
+        int hok = 1, vok = 1;
+        size_t trial;
+        int32_t *data = (int32_t *)malloc(RWMAX * RHMAX * sizeof(int32_t));
+        int32_t *ts = (int32_t *)malloc(RWMAX * RHMAX * sizeof(int32_t));
+        int32_t *ta = (int32_t *)malloc(RWMAX * RHMAX * sizeof(int32_t));
+        int32_t *l0 = (int32_t *)malloc(RWMAX * sizeof(int32_t));
+        int32_t *h0 = (int32_t *)malloc(RWMAX * sizeof(int32_t));
+        int32_t *l1 = (int32_t *)malloc(RWMAX * sizeof(int32_t));
+        int32_t *h1 = (int32_t *)malloc(RWMAX * sizeof(int32_t));
+        if (data && ts && ta && l0 && h0 && l1 && h1) {
+            for (trial = 0; trial < 4000 && hok && vok; ++trial) {
+                size_t rw, rh, lh, hh, i, n, nl, nh;
+                int bits = 2 + (int)(trial % 27u); /* |x| < 2^28 */
+                rng = rng * 1664525u + 1013904223u;
+                rw = 1u + (rng % RWMAX);
+                rng = rng * 1664525u + 1013904223u;
+                rh = 1u + (rng % RHMAX);
+                lh = (rh + 1u) / 2u;
+                hh = rh / 2u;
+                n = rh * rw;
+                for (i = 0; i < n; ++i) {
+                    rng = rng * 1664525u + 1013904223u;
+                    data[i] = (int32_t)((int64_t)(int32_t)rng >> (32 - bits));
+                }
+                memset(ts, 0x5a, RWMAX * RHMAX * sizeof(int32_t));
+                memset(ta, 0x5a, RWMAX * RHMAX * sizeof(int32_t));
+                jph_forward_53_vert_i32(data, rw, rw, lh, hh, ts);
+                jph_forward_53_vert_i32_bounded_avx2(data, rw, rw, lh, hh, ta);
+                if (memcmp(ts, ta, n * sizeof(int32_t)) != 0) { vok = 0; break; }
+                nl = (rw + 1u) / 2u;
+                nh = rw / 2u;
+                memset(h0, 0x5a, RWMAX * sizeof(int32_t));
+                memset(h1, 0x5a, RWMAX * sizeof(int32_t));
+                jph_forward_53_i32(data, rw, l0, nl, h0, nh);
+                jph_forward_53_i32_bounded_avx2(data, rw, l1, nl, h1, nh);
+                if (memcmp(l0, l1, nl * sizeof(int32_t)) != 0 ||
+                    memcmp(h0, h1, (nh ? nh : 1u) * sizeof(int32_t)) != 0) {
+                    hok = 0;
+                    break;
+                }
+            }
+            CHECK(hok, "JPH bounded forward 5/3 row AVX2 == scalar");
+            CHECK(vok, "JPH bounded forward 5/3 vertical AVX2 == scalar");
+            if (hok && vok) printf("  ok: JPH bounded forward 5/3 AVX2 == scalar\n");
+        }
+        free(data); free(ts); free(ta); free(l0); free(h0); free(l1); free(h1);
+    }
+
     /* int64 inverse 5/3 (float/32-bit decode): AVX2 1D and AVX2 vertical must
      * match their scalar sources of truth, and the row-wise vertical must equal
      * the per-column 1D path. Covers hh==0, even/odd rh, non-mult-of-4 rw. */
@@ -5830,6 +6102,8 @@ int main(void) {
     jph_encode_uint_roundtrip();
     jph_encode_rct_roundtrip();
     jph_encode_mixed_precision_roundtrip();
+    jph_encode_mixed_rgb_roundtrip();
+    jph_multi_tile_part_fixture();
     jph_encode_wide_coefficients();
 
     printf("== JPH SIMD kernels ==\n");

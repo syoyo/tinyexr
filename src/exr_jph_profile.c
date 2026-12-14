@@ -292,33 +292,55 @@ static exr_result jph_parse_sot(const uint8_t *__counted_by(size) src, size_t si
     if (!jph_read_be16(src, size, r, &isot) || !jph_read_be32(src, size, r, &psot) ||
         !jph_read_u8(src, size, r, &tpsot) || !jph_read_u8(src, size, r, &tnsot))
         return EXR_ERROR_CORRUPT;
-    if (isot != 0u || tpsot != 0u || tnsot > 1u) return EXR_ERROR_UNSUPPORTED;
+    if (isot != 0u) return EXR_ERROR_UNSUPPORTED; /* one tile per chunk */
     if (psot != 0u && psot < 14u) return EXR_ERROR_CORRUPT;
+    /* Tile-parts come in order, each naming the same count (0: unknown). */
+    if (tpsot != jp->num_parts || jp->num_parts >= JPH_MAX_TILE_PARTS)
+        return EXR_ERROR_CORRUPT;
+    if (jp->num_parts == 0u) jp->tnsot = tnsot;
+    else if (tnsot != jp->tnsot) return EXR_ERROR_CORRUPT;
+    if (tnsot != 0u && tpsot >= tnsot) return EXR_ERROR_CORRUPT;
     jp->psot = psot;
     jp->saw_sot = 1;
     return EXR_SUCCESS;
 }
 
+/* Record the tile-part body that starts at r->pos (after its SOD). Sets
+ * *more when another tile-part follows; r->pos is then past its SOT marker. */
 static exr_result jph_finish_tile_payload(const uint8_t *__counted_by(size) src,
-                                          size_t size, JphReader *r, JphProfile *jp) {
+                                          size_t size, JphReader *r, JphProfile *jp,
+                                          size_t sot, int *more) {
     size_t start = r->pos, end;
+    *more = 0;
     if (jp->psot) {
-        if (jp->sot_offset > size || jp->psot > size - jp->sot_offset)
+        if (sot > size || jp->psot > size - sot)
             return EXR_ERROR_CORRUPT;
-        end = jp->sot_offset + jp->psot;
+        end = sot + jp->psot;
         if (end < start) return EXR_ERROR_CORRUPT;
         r->pos = end;
         uint16_t marker = 0;
         if (jph_next_marker(src, size, r, &marker) != EXR_SUCCESS)
             return EXR_ERROR_CORRUPT;
-        if (marker != JPH_MARK_EOC) return EXR_ERROR_UNSUPPORTED;
+        if (marker == JPH_MARK_SOT) {
+            /* The next tile-part starts exactly where this one ends. */
+            if (r->pos != end + 2u) return EXR_ERROR_CORRUPT;
+            *more = 1;
+        } else if (marker != JPH_MARK_EOC) {
+            return EXR_ERROR_UNSUPPORTED;
+        }
     } else {
+        /* Psot 0: this tile-part runs to EOC, so it is the last. */
         exr_result rc = jph_find_eoc(src, size, r, &end);
         if (rc != EXR_SUCCESS) return rc;
         if (end < start) return EXR_ERROR_CORRUPT;
     }
-    jp->tile_offset = start;
-    jp->tile_data_size = end - start;
+    jp->parts[jp->num_parts].offset = start;
+    jp->parts[jp->num_parts].size = end - start;
+    jp->num_parts++;
+    if (jp->num_parts == 1u) jp->tile_offset = start;
+    jp->tile_data_size += end - start; /* parts are disjoint within src */
+    if (*more) return EXR_SUCCESS;
+    if (jp->tnsot != 0u && jp->num_parts != jp->tnsot) return EXR_ERROR_CORRUPT;
     return jp->tile_data_size ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
 }
 
@@ -372,13 +394,23 @@ exr_result jph_parse_profile(const exr_allocator *a,
             jp->sot_offset = r.pos - 2;
             rc = jph_parse_sot(src, size, &r, jp);
             if (rc != EXR_SUCCESS) break;
+            {
+            size_t part_sot = jp->sot_offset;
             while (1) {
                 rc = jph_next_marker(src, size, &r, &marker);
                 if (rc != EXR_SUCCESS) break;
                 if (marker == JPH_MARK_SOD) {
+                    int more = 0;
                     jp->saw_sod = 1;
-                    rc = jph_finish_tile_payload(src, size, &r, jp);
+                    rc = jph_finish_tile_payload(src, size, &r, jp, part_sot, &more);
                     if (rc != EXR_SUCCESS) break;
+                    if (more) {
+                        /* The next tile-part's header: SOT, then markers to SOD. */
+                        part_sot = r.pos - 2;
+                        rc = jph_parse_sot(src, size, &r, jp);
+                        if (rc != EXR_SUCCESS) break;
+                        continue;
+                    }
                     done = 1;
                     break;
                 }
@@ -396,6 +428,7 @@ exr_result jph_parse_profile(const exr_allocator *a,
                 }
                 rc = EXR_ERROR_UNSUPPORTED;
                 break;
+            }
             }
             break;
         case JPH_MARK_COC:

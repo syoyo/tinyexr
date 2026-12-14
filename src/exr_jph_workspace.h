@@ -86,6 +86,7 @@ void jph_codeblock_list_free(const exr_allocator *a, JphCodeblockList *_Empties 
     exr_result jph_buffer_reserve_##kind(const exr_allocator *a, \
         JphBuffer_##kind *buffer, size_t count);
 
+JPH_BUFFER(uint8_t, u8)
 JPH_BUFFER(uint16_t, u16)
 JPH_BUFFER(uint32_t, u32)
 JPH_BUFFER(uint64_t, u64)
@@ -125,6 +126,7 @@ typedef struct {
     JphBuffer_i64 inv53_od64;
     JphBuffer_u64 magsgn_bits;
     JphBuffer_u64 sigprop_bits;
+    JphBuffer_u8 magsgn_dbuf;
     JphBuffer_u16 scratch64;
     JphBuffer_u64 v_n64;
     JphBuffer_u64 signmag64;
@@ -168,6 +170,11 @@ exr_result exr_jph_inverse_53_2d_i32(const exr_allocator *_Nullable a,
     size_t height, unsigned levels);
 
 exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels);
+/* The same for planes whose lifting stays inside int32 (the all-HALF encode:
+ * kmax 20, five levels), which lets SIMD use int32 lanes. */
+exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
     size_t height, unsigned levels);
 exr_result jph_forward_53_2d_i64(const exr_allocator *_Nullable a,

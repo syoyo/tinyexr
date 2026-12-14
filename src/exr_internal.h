@@ -425,6 +425,14 @@ void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
                                       const uint32_t *u_q,
                                       JphFrwdAvx2 *magsgn,
                                       unsigned p16);
+uint32_t jph_destuff_frwd_ff_avx2(const uint8_t *src, uint32_t size,
+                                  uint8_t *dst, size_t cap);
+int jph_step2_32_dbuf_avx2(uint32_t *buf, size_t buf_count,
+                           const uint16_t *scratch, size_t scratch_count,
+                           uint32_t *vns, size_t vn_count,
+                           const uint8_t *dbuf, size_t dcap,
+                           uint32_t limit, uint32_t width, uint32_t height,
+                           uint32_t sstr, uint32_t mmsbp2, unsigned p);
 void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
                                      uint32_t *bottom_vn,
                                      const uint16_t *inf_uq,
@@ -456,6 +464,14 @@ exr_result jph_forward_53_i32_avx2(const int32_t *src, size_t n, int32_t *low,
 exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
                                         size_t rw, size_t lh, size_t hh,
                                         int32_t *temp);
+/* Bounded (all-HALF encode) forms of the two above in int32 lanes: equal to
+ * them when every lifting sum fits in int32, as it does for that profile. */
+exr_result jph_forward_53_i32_bounded_avx2(const int32_t *src, size_t n,
+                                           int32_t *low, size_t low_count,
+                                           int32_t *high, size_t high_count);
+exr_result jph_forward_53_vert_i32_bounded_avx2(const int32_t *data, size_t width,
+                                                size_t rw, size_t lh, size_t hh,
+                                                int32_t *temp);
 /* SSE2 int32 quad sample preparation for the HT encode block.
  * Processes 4 samples of a 2x2 quad at once via SSE2 load/shuffle/compute.
  * Updates rho (|=), e_qmax (max), e_q[4], s[4], and max_val in one pass. */
@@ -787,9 +803,34 @@ typedef struct exr_input_buffer {
     uint64_t offset, stamp;
 } exr_input_buffer;
 
+struct exr_piz_workspace;
+struct exr_jph_context_state;
+
+/* Idle HTJ2K codec states kept for reuse; chunk workers share the context, so
+ * jph_lock guards the list and a taken state belongs to its taker alone. */
+#define EXR_JPH_STATE_SLOTS 64
+
+struct exr_context {
+    exr_allocator alloc;
+    exr_atomic_long jph_lock;
+    int32_t jph_count;
+    int32_t reader_owned; /* a reader's own context: no caller context */
+    struct exr_jph_context_state *jph_state[EXR_JPH_STATE_SLOTS];
+    struct exr_piz_workspace *piz_state;
+    uint64_t max_image_bytes;
+    uint64_t max_file_bytes;
+    uint64_t max_header_bytes;
+};
+
 struct exr_reader {
     exr_allocator alloc;
     exr_context *context;
+    /* Codec caches for a reader opened without a context: it lives as long
+     * as the reader (only its allocator and caches are used). */
+    exr_context codec_context;
+    /* &codec_context of the reader that opened; a struct copy of the reader
+     * (exr_source_part.c's shadow) keeps pointing at the original's. */
+    exr_context *codec_cache;
 
     exr_src_kind kind;
     const uint8_t *mem; /* memory path: whole file (may be owned) */
@@ -985,17 +1026,12 @@ exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint32_t idx,
                                       exr_input_range *out_cdata,
                                       size_t *out_csize, exr_codec_ctx *out_ctx);
 
-struct exr_piz_workspace;
-struct exr_jph_context_state;
 
-struct exr_context {
-    exr_allocator alloc;
-    struct exr_jph_context_state *jph_state;
-    struct exr_piz_workspace *piz_state;
-    uint64_t max_image_bytes;
-    uint64_t max_file_bytes;
-    uint64_t max_header_bytes;
-};
+/* Idle HTJ2K states for loads made without a caller context, with the
+ * default allocator: kept for the life of the process, at most one per
+ * worker thread, so repeated loads reuse warm buffers instead of fresh pages.
+ * Only jph_lock-guarded list operations touch it (exr_jph.c). */
+exr_context *exr_jph_shared_cache(void);
 
 /* Codec-specific lifetime hook for the generic public context.  The JPH
  * implementation owns the opaque state and may leave it NULL when unused. */

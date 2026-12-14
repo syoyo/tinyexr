@@ -24,11 +24,25 @@ typedef struct {
     uint8_t qcc_count, qcc_guard_bits;
 } JphComponent;
 
+/* TPsot is one byte, so a tile has at most 255 tile-parts. */
+#define JPH_MAX_TILE_PARTS 255u
+
+/* One tile-part's packet bytes (after its SOD) within the codestream. */
+typedef struct {
+    size_t offset, size;
+} JphTilePart;
+
 typedef struct {
     uint32_t xsiz, ysiz, xosiz, yosiz;
     uint32_t xtsiz, ytsiz, xtosiz, ytosiz;
     uint32_t psot;
+    /* tile_offset/tile_data_size give the packet bytes of a single
+     * tile-part; with several, tile_data_size is their total and parts[]
+     * locates each, in TPsot order (packets never cross tile-parts, so the
+     * bodies joined in that order are the tile's packet stream). */
     size_t sot_offset, tile_offset, tile_data_size;
+    uint32_t num_parts, tnsot;
+    JphTilePart parts[JPH_MAX_TILE_PARTS];
     uint16_t rsiz, csiz;
     JphComponent *_Owned _Nullable __counted_by_or_null(csiz) components;
     uint8_t qcd_exp[16];

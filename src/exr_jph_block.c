@@ -9,6 +9,7 @@
 #include "exr_jph_entropy_reader.h"
 #include "exr_jph_readers.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_dbuf.h"
 
 #if defined(EXR_X86) || defined(EXR_NEON)
 __unsafe static void jph_sigma_row_kernel(uint16_t *__counted_by(dst_count) dst,
@@ -168,16 +169,21 @@ static void jph_extract_coefficients64(int64_t *__counted_by(width) dst,
     }
 }
 
-static inline uint64_t jph_decode_magsgn_sample64_frwd(
-    JphFrwd64 *magsgn, uint32_t inf, uint32_t bit, uint32_t u_q,
-    uint32_t p, uint64_t *v_n) {
+/* A quad's U_q above this would need more than the 57 bits OpenJPH's 64-bit
+ * MagSgn reader is guaranteed to hold (it asserts on such streams). */
+#define JPH_MS64_MAX_UQ 57u
+
+static inline uint64_t jph_decode_magsgn_sample64(
+    const uint8_t *__counted_by(cap) dbuf, size_t cap, uint32_t limit,
+    size_t *pos, uint32_t inf, uint32_t bit, uint32_t u_q, uint32_t p,
+    uint64_t *v_n) {
     uint64_t val = 0u;
     *v_n = 0u;
     if (inf & (1u << (4u + bit))) {
-        uint64_t ms_val = jph_frwd64_fetch64(magsgn, 0xffu);
+        uint64_t ms_val = jph_dfetch64(dbuf, cap, limit, *pos);
         uint32_t m_n = u_q - ((inf >> (12u + bit)) & 1u);
         if (m_n >= 63u) return 0u;
-        jph_frwd64_advance(magsgn, m_n);
+        *pos += m_n;
         val = ms_val << 63u;
         *v_n = ms_val & jph_mask64(m_n);
         *v_n |= (uint64_t)((inf >> (8u + bit)) & 1u) << m_n;
@@ -206,10 +212,13 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
     uint64_t *signmag;
     size_t scratch_count, v_n_count;
     exr_jph_mel_reader mel;
-    JphVlcRev vlc;
-    JphFrwd64 magsgn;
+    uint8_t vlc_buf[JPH_VLC_DBUF_CAP + 72u];
+    uint32_t vlc_bits = 0u, vlc_off = 0u, vlc_limit;
+    uint8_t *msbuf;
+    size_t ms_pos = 0u, mscap;
+    uint32_t ms_limit;
     uint32_t run = 0, c_q;
-    uint64_t vlc_val;
+    uint64_t vlc_val = 0u;
     uint16_t *sp;
     uint64_t *dp;
     uint64_t prev_v_n;
@@ -254,8 +263,16 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
     }
 
     mel = exr_jph_mel_make(data + lcup - scup, (size_t)scup - 1u);
-    vlc = jph_vlc_rev_make(data, lcup, scup, use_avx2);
-    magsgn = jph_frwd64_make(data, lcup - scup, 0xffu);
+    vlc_limit = jph_destuff_vlc(data, lcup, scup, vlc_buf, sizeof(vlc_buf));
+    rc = jph_buffer_reserve_u8(a, &work->magsgn_dbuf, (size_t)(lcup - scup) + 65u);
+    if (rc != EXR_SUCCESS) goto done;
+    msbuf = work->magsgn_dbuf.data;
+    mscap = work->magsgn_dbuf.capacity;
+    if (!msbuf) {
+        rc = EXR_ERROR_OUT_OF_MEMORY;
+        goto done;
+    }
+    ms_limit = jph_destuff_frwd64(data, lcup - scup, msbuf, mscap);
 
     if (exr_jph_mel_get_run(&mel, &run, &i) != EXR_SUCCESS) i = 0;
     run = i ? ((run << 1u) | 1u) : (run << 1u);
@@ -270,7 +287,7 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
             uint32_t q0_suffix_len, q0, q1, idx, u_bias;
             uint32_t cond0, cond1, u_ext;
 
-            vlc_val = jph_vlc_rev_fetch64(&vlc);
+            JPH_VLC_REFILL();
             t0 = htab->vlc_tbl0[c_q + ((uint32_t)vlc_val & 0x7Fu)];
             if (c_q == 0u) {
                 run -= 2u;
@@ -283,7 +300,7 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
             sp[0] = t0;
             x += 2u;
             c_q = ((t0 & 0x10u) << 3u) | ((t0 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance64(&vlc, t0 & 0x7u);
+            JPH_VLC_CONSUME(t0 & 0x7u);
 
             t1 = htab->vlc_tbl0[c_q + ((uint32_t)vlc_val & 0x7Fu)];
             if (c_q == 0u && x < width) {
@@ -298,7 +315,7 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
             sp[2] = t1;
             x += 2u;
             c_q = ((t1 & 0x10u) << 3u) | ((t1 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance64(&vlc, t1 & 0x7u);
+            JPH_VLC_CONSUME(t1 & 0x7u);
 
             uvlc_mode = ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
             if (uvlc_mode == 0xC0u) {
@@ -312,11 +329,11 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
             idx = uvlc_mode + ((uint32_t)vlc_val & 0x3Fu);
             uvlc_entry = htab->uvlc_tbl0[idx];
             u_bias = htab->uvlc_bias[idx];
-            vlc_val = jph_vlc_rev_advance64(&vlc, uvlc_entry & 0x7u);
+            JPH_VLC_CONSUME(uvlc_entry & 0x7u);
             uvlc_entry >>= 3u;
             len = uvlc_entry & 0xFu;
             tmp = (uint32_t)(vlc_val & ((UINT32_C(1) << len) - 1u));
-            vlc_val = jph_vlc_rev_advance64(&vlc, len);
+            JPH_VLC_CONSUME(len);
             uvlc_entry >>= 4u;
             q0_suffix_len = uvlc_entry & 0x7u;
             uvlc_entry >>= 3u;
@@ -326,13 +343,13 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
 
             cond0 = q0 - (u_bias & 0x3u) > 32u;
             u_ext = cond0 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-            vlc_val = jph_vlc_rev_advance64(&vlc, cond0 ? 4u : 0u);
+            JPH_VLC_CONSUME(cond0 ? 4u : 0u);
             q0 += u_ext << 2u;
             sp[1] = (uint16_t)(1u + q0);
 
             cond1 = q1 - (u_bias >> 2u) > 32u;
             u_ext = cond1 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-            vlc_val = jph_vlc_rev_advance64(&vlc, cond1 ? 4u : 0u);
+            JPH_VLC_CONSUME(cond1 ? 4u : 0u);
             q1 += u_ext << 2u;
             sp[3] = (uint16_t)(1u + q1);
             sp += 4u;
@@ -353,7 +370,7 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
 
                 c_q |= ((sp[0 - (int32_t)sstr] & 0xA0u) << 2u);
                 c_q |= ((sp[2 - (int32_t)sstr] & 0x20u) << 4u);
-                vlc_val = jph_vlc_rev_fetch64(&vlc);
+                JPH_VLC_REFILL();
                 t0 = htab->vlc_tbl1[c_q + ((uint32_t)vlc_val & 0x7Fu)];
                 if (c_q == 0u) {
                     run -= 2u;
@@ -371,7 +388,7 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
                 c_q |= sp[0 - (int32_t)sstr] & 0x80u;
                 c_q |= ((sp[2 - (int32_t)sstr] & 0xA0u) << 2u);
                 c_q |= ((sp[4 - (int32_t)sstr] & 0x20u) << 4u);
-                vlc_val = jph_vlc_rev_advance64(&vlc, t0 & 0x7u);
+                JPH_VLC_CONSUME(t0 & 0x7u);
 
                 t1 = htab->vlc_tbl1[c_q + ((uint32_t)vlc_val & 0x7Fu)];
                 if (c_q == 0u && x < width) {
@@ -389,16 +406,16 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
 
                 c_q = ((t1 & 0x40u) << 2u) | ((t1 & 0x80u) << 1u);
                 c_q |= sp[2 - (int32_t)sstr] & 0x80u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, t1 & 0x7u);
+                JPH_VLC_CONSUME(t1 & 0x7u);
 
                 uvlc_entry = htab->uvlc_tbl1[((t0 & 0x8u) << 3u) |
                                              ((t1 & 0x8u) << 4u) |
                                              ((uint32_t)vlc_val & 0x3Fu)];
-                vlc_val = jph_vlc_rev_advance64(&vlc, uvlc_entry & 0x7u);
+                JPH_VLC_CONSUME(uvlc_entry & 0x7u);
                 uvlc_entry >>= 3u;
                 len = uvlc_entry & 0xFu;
                 tmp = (uint32_t)(vlc_val & ((UINT32_C(1) << len) - 1u));
-                vlc_val = jph_vlc_rev_advance64(&vlc, len);
+                JPH_VLC_CONSUME(len);
                 uvlc_entry >>= 4u;
                 q0_suffix_len = uvlc_entry & 0x7u;
                 uvlc_entry >>= 3u;
@@ -408,12 +425,12 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
 
                 cond0 = q0 > 32u;
                 u_ext = cond0 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, cond0 ? 4u : 0u);
+                JPH_VLC_CONSUME(cond0 ? 4u : 0u);
                 sp[1] = (uint16_t)(q0 + (u_ext << 2u));
 
                 cond1 = q1 > 32u;
                 u_ext = cond1 ? ((uint32_t)vlc_val & 0xFu) : 0u;
-                vlc_val = jph_vlc_rev_advance64(&vlc, cond1 ? 4u : 0u);
+                JPH_VLC_CONSUME(cond1 ? 4u : 0u);
                 sp[3] = (uint16_t)(q1 + (u_ext << 2u));
                 sp += 4u;
             }
@@ -431,18 +448,18 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
             uint32_t inf = sp[0];
             uint32_t u_q = sp[1];
             uint64_t v_n;
-            if (u_q > mmsbp2 || u_q > 62u) {
+            if (u_q > mmsbp2 || u_q > JPH_MS64_MAX_UQ) {
                 rc = EXR_ERROR_CORRUPT;
                 goto done;
             }
-            dp[0] = jph_decode_magsgn_sample64_frwd(&magsgn, inf, 0u, u_q, p,
+            dp[0] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 0u, u_q, p,
                                                     &v_n);
             if (1u < height) {
                 dp[width] =
-                    jph_decode_magsgn_sample64_frwd(&magsgn, inf, 1u, u_q, p,
+                    jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 1u, u_q, p,
                                                      &v_n);
             } else {
-                (void)jph_decode_magsgn_sample64_frwd(&magsgn, inf, 1u, u_q,
+                (void)jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 1u, u_q,
                                                       p, &v_n);
             }
             vp[0] = prev_v_n | v_n;
@@ -453,14 +470,12 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
                 ++vp;
                 break;
             }
-            dp[0] = jph_decode_magsgn_sample64_frwd(&magsgn, inf, 2u, u_q, p,
+            dp[0] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 2u, u_q, p,
                                                     &v_n);
             if (1u < height) {
-                dp[width] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 3u, u_q, p, &v_n);
+                dp[width] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 3u, u_q, p, &v_n);
             } else {
-                (void)jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 3u, u_q, p, &v_n);
+                (void)jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 3u, u_q, p, &v_n);
             }
             prev_v_n = v_n;
             ++dp;
@@ -491,18 +506,15 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
                 emax = 63u - (uint32_t)jph_clz64(emax_src);
                 kappa = gamma ? emax : 1u;
                 u_q_eff = u_q + kappa;
-                if (u_q_eff > mmsbp2 || u_q_eff > 62u) {
+                if (u_q_eff > mmsbp2 || u_q_eff > JPH_MS64_MAX_UQ) {
                     rc = EXR_ERROR_CORRUPT;
                     goto done;
                 }
-                dp[0] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 0u, u_q_eff, p, &v_n);
+                dp[0] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 0u, u_q_eff, p, &v_n);
                 if (y + 1u < height) {
-                    dp[width] = jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 1u, u_q_eff, p, &v_n);
+                    dp[width] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 1u, u_q_eff, p, &v_n);
                 } else {
-                    (void)jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 1u, u_q_eff, p, &v_n);
+                    (void)jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 1u, u_q_eff, p, &v_n);
                 }
                 vp[0] = prev_v_n | v_n;
                 prev_v_n = 0u;
@@ -512,14 +524,11 @@ static exr_result jph_decode_block64_with_workspace(const JphCodeblockSeg *seg,
                     ++vp;
                     break;
                 }
-                dp[0] = jph_decode_magsgn_sample64_frwd(
-                    &magsgn, inf, 2u, u_q_eff, p, &v_n);
+                dp[0] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 2u, u_q_eff, p, &v_n);
                 if (y + 1u < height) {
-                    dp[width] = jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 3u, u_q_eff, p, &v_n);
+                    dp[width] = jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 3u, u_q_eff, p, &v_n);
                 } else {
-                    (void)jph_decode_magsgn_sample64_frwd(
-                        &magsgn, inf, 3u, u_q_eff, p, &v_n);
+                    (void)jph_decode_magsgn_sample64(msbuf, mscap, ms_limit, &ms_pos, inf, 3u, u_q_eff, p, &v_n);
                 }
                 prev_v_n = v_n;
                 ++dp;

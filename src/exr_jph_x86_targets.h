@@ -151,6 +151,34 @@ void jph_decode_four_quad16_frwd_avx2(uint32_t *row0, uint32_t *row1,
                                       unsigned p16);
 
 EXR_TARGET("avx2")
+uint32_t jph_destuff_frwd_ff_avx2(const uint8_t *src, uint32_t size,
+                                  uint8_t *dst, size_t cap);
+
+EXR_TARGET("avx2")
+static inline __m128i jph_dfetch(const uint8_t *dbuf, size_t cap,
+                                 size_t limit, size_t pos);
+
+EXR_TARGET("avx2")
+static inline __m256i jph_two_quad32_dbuf(__m256i inf, __m256i Uq,
+                                          const uint8_t *dbuf, size_t cap,
+                                          size_t limit, size_t *pos, unsigned p,
+                                          __m128i *vn);
+
+EXR_TARGET("avx2")
+static inline __m256i jph_quad_pair_inf(const uint16_t *sp);
+
+EXR_TARGET("avx2")
+static inline __m256i jph_quad_pair_uq(uint32_t u0, uint32_t u1);
+
+EXR_TARGET("avx2")
+int jph_step2_32_dbuf_avx2(uint32_t *buf, size_t buf_count,
+                           const uint16_t *scratch, size_t scratch_count,
+                           uint32_t *vns, size_t vn_count,
+                           const uint8_t *dbuf, size_t dcap,
+                           uint32_t limit, uint32_t width, uint32_t height,
+                           uint32_t sstr, uint32_t mmsbp2, unsigned p);
+
+EXR_TARGET("avx2")
 void jph_decode_two_quad32_frwd_avx2(uint32_t *row0, uint32_t *row1,
                                      uint32_t *bottom_vn,
                                      const uint16_t *inf_uq,
@@ -184,6 +212,22 @@ EXR_TARGET("avx2")
 exr_result jph_forward_53_vert_i32_avx2(const int32_t *data, size_t width,
                                         size_t rw, size_t lh, size_t hh,
                                         int32_t *temp);
+
+EXR_TARGET("avx2")
+static inline __m256i jph_even8_i32(__m256i a, __m256i b);
+
+EXR_TARGET("avx2")
+static inline __m256i jph_odd8_i32(__m256i a, __m256i b);
+
+EXR_TARGET("avx2")
+exr_result jph_forward_53_i32_bounded_avx2(const int32_t *src, size_t n,
+                                           int32_t *low, size_t low_count,
+                                           int32_t *high, size_t high_count);
+
+EXR_TARGET("avx2")
+exr_result jph_forward_53_vert_i32_bounded_avx2(const int32_t *data, size_t width,
+                                                size_t rw, size_t lh, size_t hh,
+                                                int32_t *temp);
 
 EXR_TARGET("sse2")
 static inline void jph_prep_quad_body_sse2(__m128i samples, uint32_t shift,

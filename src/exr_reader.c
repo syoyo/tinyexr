@@ -106,7 +106,8 @@ __unsafe static void rd_ctx_init(exr_codec_ctx *ctx, const exr_reader *r,
     size_t n = exr_sc_num_channels(h);
     const exr_channel *chs = exr_sc_channels(h, n);
     ctx->alloc = &r->alloc;
-    ctx->context = r->context;
+    /* Without a caller context, codecs cache in the reader's own. */
+    ctx->context = r->context ? r->context : r->codec_cache;
     ctx->compression = h->compression;
     ctx->num_channels = (int32_t)n;
     ctx->channels = chs;
@@ -155,6 +156,10 @@ __unsafe void exr_reader_close(exr_reader *r) {
     }
     exr_source_operation_free(r);
     exr_source_free(r);
+#ifndef EXR_NO_JPH
+    exr_jph_context_free(&r->codec_context);
+#endif
+    exr_piz_context_free(&r->codec_context);
     if (r->close_source) r->close_source(r->owned_source);
     if (r->free_mem) rd_free_mem(a, r);
     exr_free(a, r);
@@ -969,7 +974,7 @@ typedef struct {
 
 __unsafe static void decode_scanline_job(void *vctx, int job) {
     scanline_job_ctx *jc = (scanline_job_ctx *)vctx;
-    uint32_t ci = (uint32_t)job + 1u; /* chunk 0 is decoded inline first */
+    uint32_t ci = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[ci] =
         decode_scanline_chunk(jc->r, jc->p, jc->part_idx, jc->out, ci);
@@ -1001,15 +1006,14 @@ __unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
         if (rcs) {
             uint32_t k;
             exr_result first = EXR_SUCCESS;
-            /* Decode chunk 0 inline so lazy global inits (SIMD table, B44/JPH
-             * perceptual tables) are warmed by one thread before the fan-out. */
-            rcs[0] = decode_scanline_chunk(r, p, part_idx, out, 0);
-            if (EXR_OK(rcs[0])) {
+            /* Lazy global tables are built once under exr_once, so every
+             * chunk can go to the workers. */
+            {
                 scanline_job_ctx jc;
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.rc = rcs;
                 exr_parallel_for(exr_get_num_threads(),
-                                 (int)(p->num_chunks - 1), decode_scanline_job,
+                                 (int)p->num_chunks, decode_scanline_job,
                                  &jc);
             }
             for (k = 0; k < p->num_chunks; ++k)
@@ -1188,7 +1192,7 @@ typedef struct {
 
 __unsafe static void decode_tile_job(void *vctx, int job) {
     tile_job_ctx *jc = (tile_job_ctx *)vctx;
-    uint32_t idx = (uint32_t)job + 1u; /* tile 0 decoded inline first */
+    uint32_t idx = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[idx] =
         decode_tile_chunk(jc->r, jc->p, jc->part_idx, jc->out, jc->nxt, idx);
@@ -1228,13 +1232,14 @@ __unsafe static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
         if (rcs) {
             uint32_t k;
             exr_result first = EXR_SUCCESS;
-            rcs[0] = decode_tile_chunk(r, p, part_idx, out, nxt, 0); /* warm */
-            if (EXR_OK(rcs[0])) {
+            /* Lazy global tables are built once under exr_once, so every
+             * tile can go to the workers. */
+            {
                 tile_job_ctx jc;
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.nxt = nxt; jc.rc = rcs;
                 exr_parallel_for(exr_get_num_threads(),
-                                 (int)(p->num_chunks - 1), decode_tile_job, &jc);
+                                 (int)p->num_chunks, decode_tile_job, &jc);
             }
             for (k = 0; k < p->num_chunks; ++k)
                 if (!EXR_OK(rcs[k])) { first = rcs[k]; break; }

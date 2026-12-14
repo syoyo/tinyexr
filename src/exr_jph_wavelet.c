@@ -261,11 +261,49 @@ __unsafe static exr_result jph_forward_cols32(
     int32_t *__counted_by(rw * rh) temp) {
     return jph_forward_53_vert_i32_avx2(data, width, rw, rh / 2 + rh % 2, rh / 2, temp);
 }
+
+/* One bounded level: columns into temp, then each row of temp back into data
+ * as its low then high halves. */
+__unsafe static exr_result jph_forward_bounded_level(
+    int32_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh,
+    int32_t *__counted_by(rw * rh) temp) {
+    size_t lw = rw / 2 + rw % 2;
+    exr_result rc = jph_forward_53_vert_i32_bounded_avx2(
+        data, width, rw, rh / 2 + rh % 2, rh / 2, temp);
+    for (size_t y = 0; rc == EXR_SUCCESS && y < rh; ++y)
+        rc = jph_forward_53_i32_bounded_avx2(temp + y * rw, rw, data + y * width, lw,
+                                             data + y * width + lw, rw / 2);
+    return rc;
+}
 #endif
+
+static exr_result jph_forward_53_2d_i32_core(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels, int bounded);
 
 exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
     int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
     size_t height, unsigned levels) {
+    size_t count;
+    /* Checked before data is passed on with its count. */
+    if (width && height && jph_wavelet_bad_size(width, height, &count))
+        return levels > 32 ? EXR_ERROR_INVALID_ARGUMENT : EXR_ERROR_CORRUPT;
+    return jph_forward_53_2d_i32_core(a, data, width, height, levels, 0);
+}
+
+exr_result jph_forward_53_2d_i32_bounded(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels) {
+    size_t count;
+    /* Checked before data is passed on with its count. */
+    if (width && height && jph_wavelet_bad_size(width, height, &count))
+        return levels > 32 ? EXR_ERROR_INVALID_ARGUMENT : EXR_ERROR_CORRUPT;
+    return jph_forward_53_2d_i32_core(a, data, width, height, levels, 1);
+}
+
+static exr_result jph_forward_53_2d_i32_core(const exr_allocator *_Nullable a,
+    int32_t *_Nullable __counted_by_or_null(width * height) data, size_t width,
+    size_t height, unsigned levels, int bounded) {
     if (levels > 32) return EXR_ERROR_INVALID_ARGUMENT;
     if (width == 0 || height == 0 || levels == 0) return EXR_SUCCESS;
     if (!data) return EXR_ERROR_INVALID_ARGUMENT;
@@ -296,10 +334,20 @@ exr_result exr_jph_forward_53_2d_i32(const exr_allocator *_Nullable a,
     int64_t *even = even_buf.data, *odd = odd_buf.data;
 #endif
     size_t rw = width, rh = height;
+#if !defined(EXR_X86)
+    (void)bounded;
+#endif
     for (unsigned level = 0; level < levels; ++level) {
         size_t lw = rw / 2 + rw % 2, hw = rw / 2;
         size_t lh = rh / 2 + rh % 2, hh = rh / 2;
 #if defined(EXR_X86)
+        if (use_simd && bounded) {
+            rc = jph_forward_bounded_level(data, width, rw, rh, temp);
+            if (rc != EXR_SUCCESS) goto done;
+            rw = lw;
+            rh = lh;
+            continue;
+        }
         if (use_simd) rc = jph_forward_cols32(data, width, rw, rh, temp);
         else
 #endif
@@ -465,6 +513,9 @@ exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphPro
             jph_wavelet_bad_size(data[0].w, data[0].h, &count))
             return EXR_ERROR_CORRUPT;
         exr_result rc;
+        if (!data[0].d32.data != !data[1].d32.data ||
+            !data[0].d32.data != !data[2].d32.data)
+            return EXR_ERROR_CORRUPT; /* one coefficient type for the RCT */
         if (data[0].d32.data) {
             rc = exr_jph_inverse_rct_i32(data[0].d32.data, data[1].d32.data,
                                          data[2].d32.data, count);

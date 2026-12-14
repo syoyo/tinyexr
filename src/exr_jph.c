@@ -529,21 +529,45 @@ static void jph_advance_precinct(JphPrecinctState *st) {
     }
 }
 
-/* The legacy context owns this slot. Move its state into the checked
- * destructor before freeing the cached typed buffers. */
+/* The legacy context keeps the idle states. Take one (NULL when there is
+ * none) under its lock: chunk workers share the context. */
 __unsafe static JphContextState *_Owned _Nullable jph_context_take(exr_context *ctx) {
-    JphContextState *state = ctx->jph_state;
-    ctx->jph_state = NULL;
+    JphContextState *state = NULL;
+    exr_input_lock(&ctx->jph_lock);
+    if (ctx->jph_count > 0 && ctx->jph_count <= EXR_JPH_STATE_SLOTS) {
+        state = ctx->jph_state[--ctx->jph_count];
+        ctx->jph_state[ctx->jph_count] = NULL;
+    }
+    exr_input_unlock(&ctx->jph_lock);
     return state;
 }
 
+
+__unsafe static int jph_is_default_allocator(const exr_allocator *a) {
+    const exr_allocator *d = exr_default_allocator();
+    return d && a->alloc == d->alloc && a->free == d->free && a->user == d->user;
+}
+
+/* Where a codec call keeps its state: the process cache for a reader's own
+ * context, else the context itself. */
+__unsafe static exr_context *jph_cache_home(exr_context *ctx, const exr_allocator *a) {
+    if (ctx->reader_owned && jph_is_default_allocator(a)) return exr_jph_shared_cache();
+    return ctx;
+}
+
+__unsafe static int32_t jph_cache_limit(const exr_context *ctx) {
+    if (ctx != exr_jph_shared_cache()) return EXR_JPH_STATE_SLOTS;
+    int n = exr_get_num_threads();
+    if (n < 1) n = 1;
+    if (n > EXR_JPH_STATE_SLOTS) n = EXR_JPH_STATE_SLOTS;
+    return (int32_t)n;
+}
+
 /* Context and codec allocators can be copies of the same callback pair.
- * Do not cache buffers whose owning allocator differs from the context.
- * Chunk workers share the context and the cache slot is not synchronised, so
- * only a serial codec may use it (as exr_piz.c does). */
+ * Do not cache buffers whose owning allocator differs from the context. */
 __unsafe static int jph_context_can_cache(const exr_context *ctx, const exr_allocator *a) {
-    return exr_get_num_threads() <= 1 &&
-           ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
+    if (ctx == exr_jph_shared_cache()) return 1; /* chosen for the default allocator */
+    return ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
            ctx->alloc.user == a->user;
 }
 
@@ -558,11 +582,17 @@ static JphContextState *_Owned _Nullable jph_context_acquire(exr_context *ctx,
     return jph_context_new(a);
 }
 
-__unsafe static JphContextState *_Owned _Nullable jph_context_exchange(
+/* Keep an idle state; hands it back when the list is full. */
+__unsafe static JphContextState *_Owned _Nullable jph_context_give(
     exr_context *ctx, JphContextState *_Owned state) {
-    JphContextState *other = ctx->jph_state;
-    ctx->jph_state = state;
-    return other;
+    JphContextState *rest = state;
+    exr_input_lock(&ctx->jph_lock);
+    if (ctx->jph_count >= 0 && ctx->jph_count < jph_cache_limit(ctx)) {
+        ctx->jph_state[ctx->jph_count++] = state;
+        rest = NULL;
+    }
+    exr_input_unlock(&ctx->jph_lock);
+    return rest;
 }
 
 __unsafe static void jph_context_free_shell(const exr_allocator *a,
@@ -582,41 +612,59 @@ static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties 
 
 void exr_jph_context_free(exr_context *ctx) {
     if (!ctx) return;
-    JphContextState *_Owned _Nullable state = jph_context_take(ctx);
-    if (!state) return;
     const exr_allocator *a = jph_cached_allocator(ctx);
-    jph_context_clear(a, state);
-    jph_context_free_shell(a, state);
-}
-
-/* An allocator or GPU callback can reenter with the same context. If it
- * installed a second cache while this one was checked out, discard that cache
- * using the context allocator before returning the outer state. */
-static void jph_context_restore(exr_context *ctx, const exr_allocator *a,
-    JphContextState *_Owned state) {
-    JphContextState *_Owned _Nullable other = jph_context_exchange(ctx, state);
-    if (other) {
-        jph_context_clear(a, other);
-        jph_context_free_shell(a, other);
+    for (;;) {
+        JphContextState *_Owned _Nullable state = jph_context_take(ctx);
+        if (!state) return;
+        jph_context_clear(a, state);
+        jph_context_free_shell(a, state);
     }
 }
 
+/* Return a state to the context, or free it when the context keeps enough. */
+static void jph_context_restore(exr_context *ctx, const exr_allocator *a,
+    JphContextState *_Owned state) {
+    JphContextState *_Owned _Nullable rest = jph_context_give(ctx, state);
+    if (rest) {
+        jph_context_clear(a, rest);
+        jph_context_free_shell(a, rest);
+    }
+}
+
+/* A component of a HALF channel decodes into int32 coefficients, any other
+ * into int64. With the color transform on, components 0..2 share one type
+ * (int64 unless all three are HALF). */
+static int jph_component_i32(const JphProfile *jp,
+    const exr_channel *__counted_by(count) channels,
+    const uint16_t *__counted_by(count) map, size_t count, size_t c) {
+    if (jp->mc_trans && c < 3u && count >= 3u) {
+        for (size_t k = 0; k < 3u; ++k)
+            if (map[k] >= count || channels[map[k]].pixel_type != EXR_PIXEL_HALF)
+                return 0;
+        return 1;
+    }
+    return c < count && map[c] < count && channels[map[c]].pixel_type == EXR_PIXEL_HALF;
+}
+
 static exr_result jph_prepare_component_planes(const exr_allocator *a,
-    const JphProfile *jp, int use_i32, JphPlanes *planes) {
+    const JphProfile *jp, const exr_channel *__counted_by(count) channels,
+    const uint16_t *__counted_by(count) map, size_t count, JphPlanes *planes) {
     exr_result rc = jph_planes_reserve(a, planes, jp->csiz);
     if (rc != EXR_SUCCESS) return rc;
     JphPlane *list = planes->data;
     if (!list) return EXR_ERROR_OUT_OF_MEMORY;
     for (uint16_t c = 0; c < jp->csiz; ++c) {
         JphSize size = jph_component_size(jp, c);
-        rc = jph_plane_prepare(a, &list[c], size, use_i32);
+        rc = jph_plane_prepare(a, &list[c], size,
+                               jph_component_i32(jp, channels, map, count, c));
         if (rc != EXR_SUCCESS) return rc;
     }
     return EXR_SUCCESS;
 }
 
+/* HALF channels get int32 planes (K_max 20); FLOAT and UINT get int64. */
 static exr_result jph_prepare_encode_planes(const exr_codec_ctx *ctx,
-    const exr_allocator *a, int use_i32, JphPlanes *planes) {
+    const exr_allocator *a, JphPlanes *planes) {
     if (ctx->num_channels <= 0 || ctx->num_channels > UINT16_MAX)
         return EXR_ERROR_INVALID_ARGUMENT;
     exr_result rc = jph_planes_reserve(a, planes, (size_t)ctx->num_channels);
@@ -634,7 +682,8 @@ static exr_result jph_prepare_encode_planes(const exr_codec_ctx *ctx,
         int w = exr_num_samples(ctx->x, x_end, xs);
         int h = exr_num_samples(ctx->y, y_end, ys);
         JphSize size = {(uint32_t)(w > 0 ? w : 1), (uint32_t)(h > 0 ? h : 1)};
-        rc = jph_plane_prepare(a, &list[c], size, use_i32);
+        rc = jph_plane_prepare(a, &list[c], size,
+                               channel->pixel_type == EXR_PIXEL_HALF);
         if (rc != EXR_SUCCESS) return rc;
     }
     return EXR_SUCCESS;
@@ -1159,13 +1208,12 @@ static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile
     const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
     uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
     JphCollectState *_Nullable collect) {
-    int use_i32 = 1, use_avx2 = 0;
-    for (size_t i = 0; i < count; ++i)
-        if (channels[i].pixel_type != EXR_PIXEL_HALF) use_i32 = 0;
+    int use_avx2 = 0;
 #if defined(EXR_X86)
     use_avx2 = (exr_cpu_caps() & EXR_SIMD_AVX2) != 0;
 #endif
-    exr_result rc = jph_prepare_component_planes(a, jp, use_i32, &state->planes);
+    exr_result rc = jph_prepare_component_planes(a, jp, channels, map, count,
+                                                 &state->planes);
     if (rc != EXR_SUCCESS) return rc;
     rc = jph_parse_tile_packets(a, jp, tile_data, tile_size, state, use_avx2, collect);
     if (rc != EXR_SUCCESS) return rc;
@@ -1201,6 +1249,7 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
 
     const exr_allocator *a = jph_allocator(ctx);
     exr_context *context = jph_codec_context(ctx);
+    if (context) context = jph_cache_home(context, a);
     if (context && jph_context_can_cache(context, a)) {
         JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
         if (!state) return EXR_ERROR_OUT_OF_MEMORY;
@@ -1213,6 +1262,34 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
     rc = jph_decode_with_state(a, jp, &state, window, channels, map, map_count,
                                 tile_data, tile_size, dst, dst_size, collect);
     jph_context_clear(a, &state);
+    return rc;
+}
+
+/* Join the tile-part bodies of a multi-part tile and decode them. */
+static exr_result jph_decode_tile_parts(const exr_codec_ctx *ctx, const JphProfile *jp,
+    const uint16_t *__counted_by(map_count) map, size_t map_count,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size) {
+    const exr_allocator *a = jph_allocator(ctx);
+    size_t total = 0, pos = 0;
+    if (jp->num_parts > JPH_MAX_TILE_PARTS) return EXR_ERROR_CORRUPT;
+    for (uint32_t i = 0; i < jp->num_parts; ++i) {
+        const JphTilePart *part = &jp->parts[i];
+        if (part->offset > src_size || part->size > src_size - part->offset ||
+            jph_add_ovf(total, part->size, &total))
+            return EXR_ERROR_CORRUPT;
+    }
+    if (total == 0 || total != jp->tile_data_size) return EXR_ERROR_CORRUPT;
+    uint8_t *_Owned _Nullable joined = exr_safec_malloc_u8(a, total);
+    if (!joined) return EXR_ERROR_OUT_OF_MEMORY;
+    for (uint32_t i = 0; i < jp->num_parts; ++i) {
+        const JphTilePart *part = &jp->parts[i];
+        if (part->size) memcpy(joined + pos, src + part->offset, part->size);
+        pos += part->size;
+    }
+    exr_result rc = jph_decode_tile_payload(ctx, jp, map, map_count, joined, total,
+                                            dst, dst_size, NULL);
+    exr_safec_free(a, joined);
     return rc;
 }
 
@@ -1242,6 +1319,14 @@ static exr_result jph_validate_profile(const exr_codec_ctx *ctx,
     for (c = 0; c < jp.csiz; ++c) {
         rc = jph_validate_siz_component(ctx, &jp, map, map_count, c);
         if (rc != EXR_SUCCESS) goto done;
+    }
+    if (jp.num_parts > 1u) {
+        /* Several tile-parts (OpenEXR writes one per resolution): decode
+         * their bodies joined in order. The GPU seam reads packets in place
+         * from the chunk, so it takes single tile-parts only. */
+        if (collect) { rc = EXR_ERROR_UNSUPPORTED; goto done; }
+        rc = jph_decode_tile_parts(ctx, &jp, map, map_count, src, src_size, dst, dst_size);
+        goto done;
     }
     if (jp.tile_offset > src_size || jp.tile_data_size > src_size - jp.tile_offset) {
         rc = EXR_ERROR_CORRUPT;
@@ -1778,8 +1863,9 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     uint32_t c;
     exr_result rc;
     int mc_trans = 0;
-    uint32_t kmax = 20u;
+    uint32_t wide_kmax = 33u;
     JphBuffer_u16 channel_map = {0};
+    JphBuffer_u8 kmax_buf = {0};
     int is_rgb = 0;
     JphGpuEncOutputs gpu_out_storage = {0};
     JphGpuEncOutputs *gpu_out_ptr = NULL;
@@ -1803,12 +1889,6 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
             ch->y_sampling < 0 || ch->y_sampling > 255) {
             return EXR_ERROR_INVALID_ARGUMENT;
         }
-        /* FLOAT and UINT use int64 coefficients and at least 33 magnitude
-         * bits. QCD carries one Kmax for all components in the chunk. */
-        if (ch->pixel_type == EXR_PIXEL_FLOAT ||
-            ch->pixel_type == EXR_PIXEL_UINT) {
-            kmax = 33u;
-        }
     }
 
     /* Detect an RGB triplet and build the codestream->file channel map so the
@@ -1823,7 +1903,15 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
 
     exr_jph_warmup_encode_tables();
 
-    rc = jph_prepare_encode_planes(ctx, a, kmax == 20u, plane_set);
+    /* Each channel's K_max: 20 for HALF (int32 coefficients), at least 33
+     * for FLOAT and UINT (int64), as OpenEXR writes them; the header gives
+     * the wide ones a QCC. */
+    rc = jph_buffer_reserve_u8(a, &kmax_buf, count);
+    if (rc != EXR_SUCCESS) goto done;
+    uint8_t *kmax = kmax_buf.data;
+    if (!kmax) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
+
+    rc = jph_prepare_encode_planes(ctx, a, plane_set);
     if (rc != EXR_SUCCESS) goto done;
 
     JphPlane *planes = plane_set->data;
@@ -1833,78 +1921,64 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     rc = jph_pixels_to_planes(window, channels, count, planes, block, n);
     if (rc != EXR_SUCCESS) goto done;
 
-    if (kmax == 20u) {
-        uint16_t nch = (uint16_t)ctx->num_channels;
-        /* Forward RCT int32 on the detected R/G/B planes (codestream comps
-         * 0,1,2 = file channels cs2f[0..2]). */
-        if (is_rgb) {
-            uint16_t ri = cs2f[0], gi = cs2f[1], bi = cs2f[2];
-            size_t cr = (size_t)planes[ri].w * planes[ri].h;
+    /* The int32 planes already hold NLT-mapped samples. */
+    for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
+        if (planes[c].d32.data || channels[c].pixel_type == EXR_PIXEL_UINT) continue;
+        size_t samples = (size_t)planes[c].w * planes[c].h;
+        rc = jph_apply_nlt_type3_i64(planes[c].d64.data, samples, 32u);
+        if (rc != EXR_SUCCESS) goto done;
+    }
+
+    /* Forward RCT on the detected R/G/B planes (codestream comps 0,1,2 =
+     * file channels cs2f[0..2]); the detection guarantees one type. */
+    if (is_rgb) {
+        uint16_t ri = cs2f[0], gi = cs2f[1], bi = cs2f[2];
+        size_t cr = (size_t)planes[ri].w * planes[ri].h;
+        if (planes[ri].d32.data)
             rc = exr_jph_forward_rct_i32(planes[ri].d32.data, planes[gi].d32.data,
                                          planes[bi].d32.data, cr);
-            if (rc != EXR_SUCCESS) {
-                goto done;
-            }
-        }
-
-        /* Forward 5/3 wavelet int32 */
-        for (c = 0; c < nch; ++c) {
-            rc = exr_jph_forward_53_2d_i32(a, planes[c].d32.data,
-                                           planes[c].w, planes[c].h, 5);
-            if (rc != EXR_SUCCESS) {
-                goto done;
-            }
-        }
-
-    } else {
-        for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-            size_t count = (size_t)planes[c].w * planes[c].h;
-            const exr_channel *ch = &channels[c];
-            if (ch->pixel_type != EXR_PIXEL_UINT) {
-                uint32_t bit_depth = ch->pixel_type == EXR_PIXEL_HALF ? 16u : 32u;
-                rc = jph_apply_nlt_type3_i64(planes[c].d64.data, count, bit_depth);
-                if (rc != EXR_SUCCESS) goto done;
-            }
-        }
-
-        /* Forward RCT int64 on the detected R/G/B planes (codestream comps
-         * 0,1,2 = file channels cs2f[0..2]); matching type/sampling is
-         * guaranteed by the RGB detection. */
-        if (is_rgb) {
-            uint16_t ri = cs2f[0], gi = cs2f[1], bi = cs2f[2];
-            size_t count0 = (size_t)planes[ri].w * planes[ri].h;
+        else
             rc = jph_forward_rct_i64(planes[ri].d64.data, planes[gi].d64.data,
-                                     planes[bi].d64.data, count0);
-            if (rc != EXR_SUCCESS) goto done;
-        }
+                                     planes[bi].d64.data, cr);
+        if (rc != EXR_SUCCESS) goto done;
+    }
 
-        uint64_t max_magnitude = 0;
-        for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
-            rc = jph_forward_53_2d_i64(a, planes[c].d64.data, planes[c].w,
-                                       planes[c].h, 5);
+    uint64_t max_magnitude = 0;
+    for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
+        if (planes[c].d32.data) {
+            rc = jph_forward_53_2d_i32_bounded(a, planes[c].d32.data,
+                                               planes[c].w, planes[c].h, 5);
             if (rc != EXR_SUCCESS) goto done;
-
-            /* Color and wavelet transforms can produce coefficients whose
-             * magnitude needs more than 33 bits. Size QCD before packing. */
-            size_t samples;
-            const int64_t *coefficients = planes[c].d64.data;
-            if (!coefficients || jph_mul_ovf(planes[c].w, planes[c].h, &samples) ||
-                samples > planes[c].d64.capacity) {
-                rc = EXR_ERROR_CORRUPT;
-                goto done;
-            }
-            for (size_t i = 0; i < samples; ++i) {
-                uint64_t magnitude = jph_abs_i64_to_u64(coefficients[i]);
-                if (magnitude > max_magnitude) max_magnitude = magnitude;
-            }
+            continue;
         }
+        rc = jph_forward_53_2d_i64(a, planes[c].d64.data, planes[c].w,
+                                   planes[c].h, 5);
+        if (rc != EXR_SUCCESS) goto done;
+
+        /* Color and wavelet transforms can produce coefficients whose
+         * magnitude needs more than 33 bits. Size K_max before packing. */
+        size_t samples;
+        const int64_t *coefficients = planes[c].d64.data;
+        if (!coefficients || jph_mul_ovf(planes[c].w, planes[c].h, &samples) ||
+            samples > planes[c].d64.capacity) {
+            rc = EXR_ERROR_CORRUPT;
+            goto done;
+        }
+        for (size_t i = 0; i < samples; ++i) {
+            uint64_t magnitude = jph_abs_i64_to_u64(coefficients[i]);
+            if (magnitude > max_magnitude) max_magnitude = magnitude;
+        }
+    }
+    {
         uint32_t required = 64u - (uint32_t)jph_clz64(max_magnitude);
         if (required > JPH_MAX_ENCODE_KMAX) {
             rc = EXR_ERROR_UNSUPPORTED;
             goto done;
         }
-        if (required > kmax) kmax = required;
+        if (required > wide_kmax) wide_kmax = required;
     }
+    for (c = 0; c < (uint32_t)ctx->num_channels; ++c)
+        kmax[c] = (uint8_t)(planes[c].d32.data ? 20u : wide_kmax);
 
     /* GPU encode seam: collect each code-block's coefficient tile + dims (in
      * res->comp->band->y->x order, matching the packet writer). */
@@ -1915,7 +1989,8 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
                 JphSize cs;
                 cs.w = pl->w;
                 cs.h = pl->h;
-                rc = jph_collect_packet_blocks(a, pl, cs, res, 5u, kmax, collect);
+                rc = jph_collect_packet_blocks(a, pl, cs, res, 5u, kmax[cs2f[c]],
+                                               collect);
                 if (rc != EXR_SUCCESS) goto done;
             }
         }
@@ -1950,7 +2025,7 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
                 cs.w = pl->w;
                 cs.h = pl->h;
                 rc = jph_write_packet_for_component_res(a, &writer, pl, cs,
-                                                        res, 5u, kmax,
+                                                        res, 5u, kmax[cs2f[c]],
                                                         gpu_out_ptr);
                 if (rc != EXR_SUCCESS) goto done;
             }
@@ -1977,6 +2052,7 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
 done:
     exr_safec_free(a, buf);
     jph_buffer_free_u16(a, &channel_map);
+    jph_buffer_free_u8(a, &kmax_buf);
     jph_gpu_outputs_free(a, &gpu_out_storage);
     return rc;
 }

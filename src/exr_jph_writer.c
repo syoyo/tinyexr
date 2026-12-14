@@ -66,17 +66,34 @@ exr_result jph_writer_bytes(JphWriter *w, const uint8_t *__counted_by(size) byte
     return EXR_SUCCESS;
 }
 
+/* Sqcd/Sqcc and the 16 band exponents for a reversible K_max. */
+static void jph_put_quant(JphWriter *w, uint32_t kmax) {
+    uint32_t guard = kmax > 30 ? kmax - 29 : 1;
+    uint32_t exponent = kmax > 30 ? 30 : kmax;
+    jph_put_u8(w, (uint8_t)(guard << 5));
+    for (size_t b = 0; b < 16; ++b) jph_put_u8(w, (uint8_t)(exponent << 3));
+}
+
 exr_result jph_write_headers(JphWriter *w, uint32_t width, uint32_t height,
     const exr_channel *__counted_by(count) channels, size_t count,
-    const uint16_t *__counted_by(count) map, int mc_trans, uint32_t kmax, size_t *sot) {
-    if (count == 0 || count > (UINT16_MAX - 38u) / 3u || kmax == 0 || kmax > 36)
+    const uint16_t *__counted_by(count) map, int mc_trans,
+    const uint8_t *__counted_by(count) kmax, size_t *sot) {
+    uint32_t kdef = 36u;
+    size_t nqcc = 0u;
+    if (count == 0 || count > (UINT16_MAX - 38u) / 3u)
         return EXR_ERROR_INVALID_ARGUMENT;
     for (size_t c = 0; c < count; ++c) {
         if (map[c] >= count) return EXR_ERROR_CORRUPT;
+        if (kmax[c] == 0 || kmax[c] > 36) return EXR_ERROR_INVALID_ARGUMENT;
+        if (kmax[c] < kdef) kdef = kmax[c];
     }
+    for (size_t c = 0; c < count; ++c) nqcc += kmax[c] != kdef;
+    size_t cbytes = count < 257u ? 1u : 2u;
 
-    /* HT wrapper, SOC, SIZ, CAP, COD, QCD, per-component NLT, and SOT/SOD. */
-    size_t header_size = 8u + 2u + 40u + 10u + 14u + 21u + 14u + count * 13u;
+    /* HT wrapper, SOC, SIZ, CAP, COD, QCD, QCCs, per-component NLT, and
+     * SOT/SOD. count <= 21833, so this cannot overflow. */
+    size_t header_size = 8u + 2u + 40u + 10u + 14u + 21u + 14u + count * 13u +
+                         nqcc * (21u + cbytes);
     if (w->pos > w->size || header_size > w->size - w->pos)
         return EXR_ERROR_CORRUPT;
 
@@ -126,10 +143,15 @@ exr_result jph_write_headers(JphWriter *w, uint32_t width, uint32_t height,
 
     jph_put_be16(w, 0xff5c); /* QCD */
     jph_put_be16(w, 19);
-    uint32_t guard = kmax > 30 ? kmax - 29 : 1;
-    uint32_t exponent = kmax > 30 ? 30 : kmax;
-    jph_put_u8(w, (uint8_t)(guard << 5));
-    for (size_t b = 0; b < 16; ++b) jph_put_u8(w, (uint8_t)(exponent << 3));
+    jph_put_quant(w, kdef);
+    for (size_t c = 0; c < count; ++c) {
+        if (kmax[map[c]] == kdef) continue;
+        jph_put_be16(w, 0xff5d); /* QCC */
+        jph_put_be16(w, (uint16_t)(19u + cbytes));
+        if (cbytes == 1u) jph_put_u8(w, (uint8_t)c);
+        else jph_put_be16(w, (uint16_t)c);
+        jph_put_quant(w, kmax[map[c]]);
+    }
 
     for (size_t c = 0; c < count; ++c) {
         exr_pixel_type type = channels[map[c]].pixel_type;

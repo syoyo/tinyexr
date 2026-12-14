@@ -9,6 +9,7 @@
 #include "exr_jph_entropy_reader.h"
 #include "exr_jph_readers.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_dbuf.h"
 
 #if defined(EXR_X86)
 /* Bounded calls through the legacy SIMD interface. The caller rounds each
@@ -18,6 +19,25 @@ __unsafe static void jph_decode_two_quad32_frwd_checked(
     uint32_t *__counted_by(4) bottom_vn, const uint16_t *__counted_by(4) inf_uq,
     const uint32_t *__counted_by(2) u_q, JphFrwdAvx2 *reader, unsigned p) {
     jph_decode_two_quad32_frwd_avx2(row0, row1, bottom_vn, inf_uq, u_q, reader, p);
+}
+
+/* The whole 32-bit MagSgn step from the de-stuffed buffer. */
+__unsafe static int jph_step2_32_dbuf_checked(
+    uint32_t *__counted_by(buf_count) buf, size_t buf_count,
+    const uint16_t *__counted_by(scratch_count) scratch, size_t scratch_count,
+    uint32_t *__counted_by(vn_count) vns, size_t vn_count,
+    const uint8_t *__counted_by(dcap) dbuf, size_t dcap, uint32_t limit,
+    uint32_t width, uint32_t height, uint32_t sstr, uint32_t mmsbp2,
+    unsigned p) {
+    return jph_step2_32_dbuf_avx2(buf, buf_count, scratch, scratch_count, vns,
+                                  vn_count, dbuf, dcap, limit, width, height,
+                                  sstr, mmsbp2, p);
+}
+
+__unsafe static uint32_t jph_destuff_frwd_checked(
+    const uint8_t *__counted_by(size) src, uint32_t size,
+    uint8_t *__counted_by(cap) dst, size_t cap) {
+    return jph_destuff_frwd_ff_avx2(src, size, dst, cap);
 }
 
 __unsafe static void jph_decode_four_quad16_frwd_checked(
@@ -149,6 +169,76 @@ static inline void jph_decode_two_quad32_neon(
 }
 #endif
 
+/* De-stuff the VLC segment (read backward from data[lcup - 2]) into dst, as
+ * jph_vlc_rev_make and jph_vlc_rev_read produce it: the first byte gives its
+ * upper 4 bits (3 if they end in 111); after that a byte gives 7 bits when
+ * the byte read before it is above 0x8F and its own low 7 bits are all ones,
+ * its top bit then OR'ed with the next byte's first. The scup - 2 bytes down
+ * to data[lcup - scup] follow, then 64 zero bytes. Returns the clamp offset
+ * for the refill: the bytes written before the padding. */
+uint32_t jph_destuff_vlc(const uint8_t *__counted_by(lcup) data, uint32_t lcup,
+                         uint32_t scup, uint8_t *__counted_by(cap) dst,
+                                size_t cap) {
+    size_t i = (size_t)lcup - 2u, end = (size_t)lcup - scup, o = 0u;
+    uint32_t d = data[i];
+    uint64_t acc = d >> 4u;
+    uint32_t nb = 4u - ((acc & 7u) == 7u);
+    uint32_t unstuff = (d | 0x0Fu) > 0x8Fu;
+    /* scup <= 4079 bytes fit in JPH_VLC_DBUF_CAP with room for the pad. */
+    if (cap < JPH_VLC_DBUF_CAP + 72u) return 0u;
+    while (i > end) {
+        d = data[--i];
+        acc |= (uint64_t)d << nb;
+        nb += 8u - (uint32_t)(unstuff && (d & 0x7Fu) == 0x7Fu);
+        unstuff = d > 0x8Fu;
+        if (nb >= 8u) {
+            dst[o++] = (uint8_t)acc;
+            acc >>= 8u;
+            nb -= 8u;
+        }
+    }
+    dst[o] = (uint8_t)acc;
+    for (size_t k = 0u; k < 64u; k += 8u) jph_vlc_fill64(dst + o + 1u + k, 0u);
+    return (uint32_t)o + 1u;
+}
+
+uint32_t jph_destuff_frwd64(const uint8_t *__counted_by(size) src, uint32_t size,
+                            uint8_t *__counted_by(cap) dst, size_t cap) {
+    size_t o = 0u;
+    uint64_t acc = 0u; /* partial output byte, low nb bits valid */
+    uint32_t nb = 0u, drop = 0u;
+    size_t s = 0u;
+    if (cap < (size_t)size + 65u) return 0u;
+    while (s < size) {
+        uint32_t b;
+        /* Eight bytes with no 0xFF, after a byte that was not one, pass
+         * through whole; o <= s keeps the store inside dst. */
+        if (!drop && size - s >= 8u) {
+            uint64_t v = jph_vlc_load64(src + s), nv = ~v;
+            if (((nv - UINT64_C(0x0101010101010101)) & ~nv &
+                 UINT64_C(0x8080808080808080)) == 0u) {
+                jph_vlc_fill64(dst + o, acc | (v << nb));
+                acc = nb ? v >> (64u - nb) : 0u;
+                o += 8u;
+                s += 8u;
+                continue;
+            }
+        }
+        b = src[s++] & (0xffu >> drop);
+        acc |= (uint64_t)b << nb;
+        nb += 8u - drop;
+        drop = b == 0xffu;
+        if (nb >= 8u) {
+            dst[o++] = (uint8_t)acc;
+            acc >>= 8u;
+            nb -= 8u;
+        }
+    }
+    dst[o] = (uint8_t)((uint32_t)acc | (0xffu << nb));
+    for (size_t k = 0u; k < 64u; k += 8u) jph_vlc_fill64(dst + o + 1u + k, ~(uint64_t)0u);
+    return (uint32_t)o + 1u;
+}
+
 /* Decode a single HT codeblock and write the resulting signed coefficient
  * samples into `out` (int64; 32-bit components can exceed int32), indexed by
  * row*stride + col. kmax is the band's K_max (for shift normalization). */
@@ -177,18 +267,25 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
     size_t scratch_count, v_n_count, buf_count;
     uint32_t buf_rows;
     exr_jph_mel_reader mel;
-    JphVlcRev vlc;
     JphMagSgn magsgn = {0};
 #if defined(EXR_X86)
     JphFrwdAvx2 magsgn_frwd = {.data = data, .size = data_size};
 #endif
-    uint32_t run = 0, vlc_val, c_q;
+    uint32_t run = 0, c_q;
+    /* The VLC segment, de-stuffed backward once (at most scup - 1 < 4095
+     * bytes), read through a 56..63-bit window refilled once a quad pair:
+     * a pair consumes at most 7 + 7 + 30 bits. Past the end it reads 0s. */
+    uint8_t vlc_buf[JPH_VLC_DBUF_CAP + 72u];
+    uint64_t vlc_val = 0u;
+    uint32_t vlc_bits = 0u, vlc_off = 0u, vlc_limit = 0u;
     uint16_t *sp;
     uint32_t *dp;
     int64_t prev_v_n;
     int use_four16 = 0;
     int use_frwd16 = 0;
     int use_frwd32 = 0;
+    int step2_done = 0;
+    uint32_t dbuf_limit = 0u;
     int i;
     exr_result rc;
     (void)i;
@@ -265,9 +362,21 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
                (size_t)(buf_rows - height) * sstr * sizeof(uint32_t));
 
     mel = exr_jph_mel_make(data + lcup - scup, (size_t)scup - 1u);
-    vlc = jph_vlc_rev_make(data, lcup, scup, jph_reverse_use_avx2());
+    vlc_limit = jph_destuff_vlc(data, lcup, scup, vlc_buf, sizeof(vlc_buf));
 #if defined(EXR_X86)
-    if (use_frwd16 || use_frwd32) {
+    if (use_frwd32) {
+        /* De-stuffed once; step 2 then reads it at bit positions. */
+        size_t dcap = (size_t)(lcup - scup) + 65u;
+        rc = jph_buffer_reserve_u8(a, &work->magsgn_dbuf, dcap);
+        if (rc != EXR_SUCCESS) goto done;
+        if (!work->magsgn_dbuf.data) {
+            rc = EXR_ERROR_OUT_OF_MEMORY;
+            goto done;
+        }
+        dbuf_limit = jph_destuff_frwd_checked(data, lcup - scup,
+                                              work->magsgn_dbuf.data,
+                                              work->magsgn_dbuf.capacity);
+    } else if (use_frwd16) {
         magsgn_frwd = jph_frwd_make_ff_avx2(data, lcup - scup);
     } else
 #endif
@@ -295,7 +404,7 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
             uint32_t uvlc_mode, uvlc_entry, len, tmp;
             uint32_t q0_suffix_len, q0, q1;
 
-            vlc_val = jph_vlc_rev_fetch(&vlc);
+            JPH_VLC_REFILL();
             t0 = htab->vlc_tbl0[c_q + (vlc_val & 0x7Fu)];
 
             if (c_q == 0u) {
@@ -310,10 +419,9 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
             sp[0] = t0;
             x += 2u;
             c_q = ((t0 & 0x10u) << 3u) | ((t0 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance(&vlc, t0 & 0x7u);
+            JPH_VLC_CONSUME(t0 & 0x7u);
 
             t1 = 0u;
-            vlc_val = jph_vlc_rev_fetch(&vlc);
             t1 = htab->vlc_tbl0[c_q + (vlc_val & 0x7Fu)];
             if (c_q == 0u && x < width) {
                 run -= 2u;
@@ -328,7 +436,7 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
             sp[2] = t1;
             x += 2u;
             c_q = ((t1 & 0x10u) << 3u) | ((t1 & 0xE0u) << 2u);
-            vlc_val = jph_vlc_rev_advance(&vlc, t1 & 0x7u);
+            JPH_VLC_CONSUME(t1 & 0x7u);
 
             uvlc_mode = ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
             if (uvlc_mode == 0xC0u) {
@@ -341,11 +449,11 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
                 }
             }
             uvlc_entry = htab->uvlc_tbl0[uvlc_mode + (vlc_val & 0x3Fu)];
-            vlc_val = jph_vlc_rev_advance(&vlc, uvlc_entry & 0x7u);
+            JPH_VLC_CONSUME(uvlc_entry & 0x7u);
             uvlc_entry >>= 3u;
             len = uvlc_entry & 0xFu;
-            tmp = vlc_val & ((1u << len) - 1u);
-            vlc_val = jph_vlc_rev_advance(&vlc, len);
+            tmp = (uint32_t)vlc_val & ((1u << len) - 1u);
+            JPH_VLC_CONSUME(len);
             uvlc_entry >>= 4u;
             q0_suffix_len = uvlc_entry & 0x7u;
             uvlc_entry >>= 3u;
@@ -375,7 +483,7 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
                 c_q |= ((sp[0 - (int32_t)sstr] & 0xA0u) << 2u);
                 c_q |= ((sp[2 - (int32_t)sstr] & 0x20u) << 4u);
 
-                vlc_val = jph_vlc_rev_fetch(&vlc);
+                JPH_VLC_REFILL();
                 t0 = htab->vlc_tbl1[c_q + (vlc_val & 0x7Fu)];
 
                 if (c_q == 0u) {
@@ -397,10 +505,9 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
                 c_q |= ((sp[2 - (int32_t)sstr] & 0xA0u) << 2u);
                 c_q |= ((sp[4 - (int32_t)sstr] & 0x20u) << 4u);
 
-                vlc_val = jph_vlc_rev_advance(&vlc, t0 & 0x7u);
+                JPH_VLC_CONSUME(t0 & 0x7u);
 
                 t1 = 0u;
-                vlc_val = jph_vlc_rev_fetch(&vlc);
                 t1 = htab->vlc_tbl1[c_q + (vlc_val & 0x7Fu)];
                 if (c_q == 0u && x < width) {
                     run -= 2u;
@@ -419,17 +526,17 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
 
                 c_q = ((t1 & 0x40u) << 2u) | ((t1 & 0x80u) << 1u);
                 c_q |= sp[2 - (int32_t)sstr] & 0x80u;
-                vlc_val = jph_vlc_rev_advance(&vlc, t1 & 0x7u);
+                JPH_VLC_CONSUME(t1 & 0x7u);
 
                 {
                     uint32_t uvlc_mode =
                         ((t0 & 0x8u) << 3u) | ((t1 & 0x8u) << 4u);
                             uvlc_entry = htab->uvlc_tbl1[uvlc_mode + (vlc_val & 0x3Fu)];
-                    vlc_val = jph_vlc_rev_advance(&vlc, uvlc_entry & 0x7u);
+                    JPH_VLC_CONSUME(uvlc_entry & 0x7u);
                     uvlc_entry >>= 3u;
                     len = uvlc_entry & 0xFu;
-                    tmp = vlc_val & ((1u << len) - 1u);
-                    vlc_val = jph_vlc_rev_advance(&vlc, len);
+                    tmp = (uint32_t)vlc_val & ((1u << len) - 1u);
+                    JPH_VLC_CONSUME(len);
                     uvlc_entry >>= 4u;
                     q0_suffix_len = uvlc_entry & 0x7u;
                     uvlc_entry >>= 3u;
@@ -445,8 +552,26 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
         }
     }
 
+#if defined(EXR_X86)
+    if (use_frwd32) {
+        uint8_t *dbuf = work->magsgn_dbuf.data;
+        if (!dbuf) {
+            rc = EXR_ERROR_OUT_OF_MEMORY;
+            goto done;
+        }
+        if (jph_step2_32_dbuf_checked(buf, work->buf32.capacity, scratch,
+                                      work->scratch.capacity, v_n_scratch,
+                                      work->v_n32.capacity, dbuf,
+                                      work->magsgn_dbuf.capacity, dbuf_limit,
+                                      width, height, sstr, mmsbp2, p) != 0) {
+            rc = EXR_ERROR_CORRUPT;
+            goto done;
+        }
+        step2_done = 1;
+    }
+#endif
     /* Step 2: decode MagSgn for the initial row */
-    {
+    if (!step2_done) {
         uint32_t x = 0u;
         uint32_t *vp = v_n_scratch;
         prev_v_n = 0;
@@ -588,7 +713,7 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
     }
 
     /* Non-initial rows of MagSgn */
-    {
+    if (!step2_done) {
         uint32_t y;
         for (y = 2u; y < height; y += 2u) {
             uint32_t x = 0u;
