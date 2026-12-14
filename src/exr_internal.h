@@ -385,6 +385,11 @@ exr_result jph_inverse_53_vert_i32_avx2(const int32_t *temp, size_t rw,
 exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
                                                size_t lh, size_t hh,
                                                int32_t *data, size_t width);
+/* One even / odd row of the bounded vertical inverse, in place. */
+void jph_inv53_even_row_i32_avx2(int32_t *lo, const int32_t *hl, const int32_t *hr,
+                                 size_t n);
+void jph_inv53_odd_row_i32_avx2(int32_t *hi, const int32_t *e0, const int32_t *e1,
+                                size_t n);
 /* AVX2 inverse reversible 5/3 1D (int64, float/32-bit decode path); bit-identical
  * to jph_inverse_53_i64. ev/od are caller scratch (>= low/high counts). */
 exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,

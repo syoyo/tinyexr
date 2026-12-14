@@ -712,6 +712,45 @@ exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *__counted_by(rw *
     return EXR_SUCCESS;
 }
 
+/* One row of jph_inverse_53_vert_i32_bounded_avx2, for a decode that streams
+ * the finest level row by row. Even output row in place over the low row:
+ * lo -= (hl + hr + 2) >> 2. Odd output row in place over the high row:
+ * hi += (e0 + e1) >> 1. The column tails use the same int64 expressions as
+ * that kernel, so every column gives the same value for any input. */
+void jph_inv53_even_row_i32_avx2(int32_t *__counted_by(n) lo,
+                                 const int32_t *__counted_by(n) hl,
+                                 const int32_t *__counted_by(n) hr, size_t n) {
+    size_t c;
+    __m256i two = _mm256_set1_epi32(2);
+    for (c = 0u; c + 8u <= n; c += 8u) {
+        __m256i dl = jph_load256((hl + c));
+        __m256i dr = jph_load256((hr + c));
+        __m256i lov = jph_load256((lo + c));
+        __m256i q = _mm256_srai_epi32(
+            _mm256_add_epi32(_mm256_add_epi32(dl, dr), two), 2);
+        jph_store256((lo + c), _mm256_sub_epi32(lov, q));
+    }
+    for (; c < n; ++c)
+        lo[c] = (int32_t)((int64_t)lo[c] -
+                          jph_sra64_ref((int64_t)hl[c] + (int64_t)hr[c] + 2, 2));
+}
+
+void jph_inv53_odd_row_i32_avx2(int32_t *__counted_by(n) hi,
+                                const int32_t *__counted_by(n) e0,
+                                const int32_t *__counted_by(n) e1, size_t n) {
+    size_t c;
+    for (c = 0u; c + 8u <= n; c += 8u) {
+        __m256i a = jph_load256((e0 + c));
+        __m256i b = jph_load256((e1 + c));
+        __m256i hv = jph_load256((hi + c));
+        __m256i q = _mm256_srai_epi32(_mm256_add_epi32(a, b), 1);
+        jph_store256((hi + c), _mm256_add_epi32(hv, q));
+    }
+    for (; c < n; ++c)
+        hi[c] = (int32_t)((int64_t)hi[c] +
+                          jph_sra64_ref((int64_t)e0[c] + (int64_t)e1[c], 1));
+}
+
 /* ---------------------------------------------------------------------------
  * Inverse reversible 5/3 1D lifting (int64, the float/32-bit decode path).
  * Bit-identical to jph_inverse_53_i64. Pure int64 -- no narrowing or range

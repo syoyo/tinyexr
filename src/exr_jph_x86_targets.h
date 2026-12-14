@@ -100,6 +100,14 @@ exr_result jph_inverse_53_vert_i32_bounded_avx2(const int32_t *temp, size_t rw,
                                                int32_t *data, size_t width);
 
 EXR_TARGET("avx2")
+void jph_inv53_even_row_i32_avx2(int32_t *lo, const int32_t *hl, const int32_t *hr,
+                                 size_t n);
+
+EXR_TARGET("avx2")
+void jph_inv53_odd_row_i32_avx2(int32_t *hi, const int32_t *e0, const int32_t *e1,
+                                size_t n);
+
+EXR_TARGET("avx2")
 exr_result jph_inverse_53_i64_avx2(const int64_t *low, size_t low_count,
                                    const int64_t *high, size_t high_count,
                                    int64_t *out, size_t out_count,

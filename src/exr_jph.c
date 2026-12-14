@@ -1319,6 +1319,21 @@ static exr_result jph_decode_deferred(const exr_allocator *a, const JphProfile *
     return rc;
 }
 
+/* Every channel HALF at full resolution, and every plane the window's size:
+ * the chunk the fused finest-level stage handles. */
+static int jph_full_half_window(JphPixelWindow window,
+    const exr_channel *__counted_by(count) channels, size_t count, const JphPlanes *planes) {
+    const JphPlane *data = planes->data;
+    if (!data || planes->count != count || window.width <= 0 || window.lines <= 0) return 0;
+    for (size_t c = 0; c < count; ++c) {
+        if (channels[c].pixel_type != EXR_PIXEL_HALF || channels[c].x_sampling != 1 ||
+            channels[c].y_sampling != 1 || data[c].w != (uint32_t)window.width ||
+            data[c].h != (uint32_t)window.lines)
+            return 0;
+    }
+    return 1;
+}
+
 static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile *jp,
     JphContextState *state, JphPixelWindow window,
     const exr_channel *__counted_by(count) channels,
@@ -1349,6 +1364,11 @@ static exr_result jph_decode_with_state(const exr_allocator *a, const JphProfile
         if (!collect->gpu_fn) return EXR_SUCCESS;
         rc = jph_decode_gpu_tiles(a, jp, &state->planes, tile_data, tile_size, collect);
         if (rc != EXR_SUCCESS) return rc;
+    }
+    if (!collect && dst && jph_full_half_window(window, channels, count, &state->planes)) {
+        rc = jph_inverse_fused_half(a, jp, &state->planes, &state->decode_ws, threads, map,
+                                    count, dst, dst_size);
+        if (rc != EXR_ERROR_UNSUPPORTED) return rc;
     }
     rc = jph_postprocess_component_planes(a, jp, &state->planes, &state->decode_ws,
                                           collect ? 1 : threads);

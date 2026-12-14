@@ -163,6 +163,16 @@ exr_result jph_plane_prepare(const exr_allocator *a, JphPlane *plane, JphSize si
 exr_result jph_plane_prepare_ex(const exr_allocator *a, JphPlane *plane, JphSize size,
                                 int use_i32, int zero);
 
+/* All of jph_postprocess_component_planes + jph_planes_to_pixels for chunks
+ * of full-size HALF channels on the bounded int32 path, with the finest
+ * wavelet level fused with RCT, NLT and the pack (AVX2). map gives each
+ * component's channel; dst holds count channels of w HALF samples a line.
+ * EXR_ERROR_UNSUPPORTED, before any change, when the chunk does not qualify. */
+exr_result jph_inverse_fused_half(const exr_allocator *a, const JphProfile *jp,
+    JphPlanes *planes, JphDecodeWorkspace *ws, int threads,
+    const uint16_t *__counted_by(count) map, size_t count,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+
 /* Inverse wavelet (one plane per worker when threads > 1), RCT and NLT. */
 exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, JphDecodeWorkspace *ws, int threads);

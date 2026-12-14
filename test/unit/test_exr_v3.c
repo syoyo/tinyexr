@@ -823,6 +823,94 @@ static void jph_threads_match_serial(void) {
     CHECK(pixels_ok, "HTJ2K decodes losslessly with any thread count");
 }
 
+/* All-HALF chunks take the fused finest-level decode (wavelet, RCT, NLT and
+ * pack in row bands, the bands on workers for large chunks). It must stay
+ * lossless for RGB (RCT) and non-RGB parts, odd sizes, a last chunk of one
+ * line (whole-plane path) or of five, and any thread count. */
+static void jph_fused_half_roundtrip(void) {
+    static const struct { int w, h, n; const char *names[4]; } cases[4] = {
+        {1103, 517, 4, {"A", "B", "G", "R"}},
+        {1100, 513, 3, {"B", "G", "R", NULL}},
+        {37, 19, 3, {"B", "G", "R", NULL}},
+        {641, 262, 2, {"A", "Y", NULL, NULL}}};
+    static const exr_compression comps[2] = {EXR_COMPRESSION_HTJ2K256,
+                                             EXR_COMPRESSION_HTJ2K32};
+    static const int threads[3] = {1, 4, 16};
+    int saved = exr_get_num_threads();
+    uint32_t rng = 0x2545f491u;
+    int ok = 1;
+    for (int ci = 0; ci < 4 && ok; ++ci) {
+        int W = cases[ci].w, H = cases[ci].h, n = cases[ci].n;
+        size_t N = (size_t)W * (size_t)H;
+        uint16_t *data[4] = {NULL, NULL, NULL, NULL};
+        void *images[4];
+        exr_channel ch[4];
+        memset(ch, 0, sizeof(ch));
+        for (int c = 0; c < n; ++c) {
+            data[c] = (uint16_t *)malloc(N * 2u);
+            if (!data[c]) { ok = 0; break; }
+            for (size_t i = 0; i < N; ++i) {
+                int x = (int)(i % (size_t)W), y = (int)(i / (size_t)W);
+                rng = rng * 1664525u + 1013904223u;
+                uint16_t h = (uint16_t)(0x3400u + ((x * 5 + y * 9 + c * 77) & 0x7ffu) +
+                                        ((rng >> 29) & 3u));
+                if ((rng & 0x7f00u) == 0u) h = (uint16_t)((rng >> 16) & 0xbbffu);
+                data[c][i] = h; /* never Inf/NaN: exponent bits below 0x7c00 */
+            }
+            strcpy(ch[c].name, cases[ci].names[c]);
+            ch[c].pixel_type = EXR_PIXEL_HALF;
+            ch[c].x_sampling = 1;
+            ch[c].y_sampling = 1;
+            images[c] = data[c];
+        }
+        for (int k = 0; k < 2 && ok; ++k) {
+            exr_image img;
+            exr_part part;
+            void *buf = NULL;
+            size_t sz = 0;
+            memset(&img, 0, sizeof(img));
+            memset(&part, 0, sizeof(part));
+            part.header.part_type = EXR_PART_SCANLINE;
+            part.header.compression = comps[k];
+            part.header.line_order = EXR_LINEORDER_INCREASING_Y;
+            part.header.data_window.max_x = W - 1;
+            part.header.data_window.max_y = H - 1;
+            part.header.display_window = part.header.data_window;
+            part.header.pixel_aspect_ratio = 1.0f;
+            part.header.screen_window_width = 1.0f;
+            part.header.num_channels = n;
+            part.header.channels = ch;
+            part.width = W;
+            part.height = H;
+            part.images = images;
+            img.num_parts = 1;
+            img.parts = &part;
+            exr_set_num_threads(1);
+            if (!EXR_OK(exr_save_to_memory(&buf, &sz, NULL, &img, comps[k])) || !buf) {
+                ok = 0;
+                break;
+            }
+            for (int ti = 0; ti < 3 && ok; ++ti) {
+                exr_image dec;
+                memset(&dec, 0, sizeof(dec));
+                exr_set_num_threads(threads[ti]);
+                if (!EXR_OK(exr_load_from_memory(buf, sz, NULL, &dec)) ||
+                    dec.num_parts != 1 || dec.parts[0].header.num_channels != n) {
+                    ok = 0;
+                } else {
+                    for (int c = 0; c < n; ++c)
+                        if (memcmp(dec.parts[0].images[c], data[c], N * 2u) != 0) ok = 0;
+                }
+                exr_image_free(&dec);
+            }
+            free(buf);
+        }
+        for (int c = 0; c < n; ++c) free(data[c]);
+    }
+    exr_set_num_threads(saved);
+    CHECK(ok, "HTJ2K all-HALF parts decode losslessly through the fused stage");
+}
+
 static void jph_encode_mixed_rgb_roundtrip(void) {
     enum { W = 37, H = 19, N = W * H };
     static const struct { exr_pixel_type rgb, extra; const char *extra_name; } cases[3] = {
@@ -6269,6 +6357,7 @@ int main(void) {
     jph_encode_wide_coefficients();
     jph_encode_block_avx2_matches_scalar();
     jph_threads_match_serial();
+    jph_fused_half_roundtrip();
 
     printf("== JPH SIMD kernels ==\n");
     jph_simd_check();
