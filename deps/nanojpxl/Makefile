@@ -17,7 +17,7 @@ LIB_SRCS := src/nanojpxl_bits.c src/nanojpxl_entropy.c src/nanojpxl_modular.c \
             src/nanojpxl_filter.c
 LIB_OBJS := $(LIB_SRCS:src/%.c=$(BUILD)/%.o)
 HEADERS := nanojpxl.h nanojpxl_exr.h src/nanojpxl_internal.h \
-           src/nanojpxl_vardct.h src/nanojpxl_math.h
+           src/nanojpxl_vardct.h src/nanojpxl_math.h src/nanojpxl_safec.h
 
 all: $(BUILD)/libnanojpxl.a
 
@@ -144,7 +144,49 @@ bench: $(BUILD)/bench $(BUILD)/bench-corpus/.stamp
 
 FORCE:
 
+# Strict Safe C (safe-c-project/safe-c): every library source is checked with
+# -fsafe-c; other compilers see the annotations as empty (src/nanojpxl_safec.h).
+SAFE_C_DIR ?= /mnt/data/local/safe-c-linux-x86_64
+SAFECC ?= $(SAFE_C_DIR)/bin/safecc
+SAFECLANG ?= $(SAFE_C_DIR)/bin/clang
+SAFE_OBJS := $(LIB_SRCS:src/%.c=$(BUILD)/safec/%.o)
+# The tests leave trailing fields of their tables to zero.
+SAFE_TEST = $(SAFECLANG) -O1 -g -std=c11 -Wall -Wextra -Werror \
+            -Wno-missing-field-initializers -I. -Isrc
+
+safe-c-check:
+	@for f in $(LIB_SRCS); do \
+	  echo "SAFE-C $$f"; \
+	  $(SAFECC) -std=c11 -Wall -Wextra -Werror -I. -Isrc -ferror-limit=0 \
+	    -fsyntax-only $$f || exit 1; \
+	done
+	@echo "safe-c-check: OK"
+
+# Compiling runs the ownership checks too, which -fsyntax-only does not.
+$(BUILD)/safec/%.o: src/%.c $(HEADERS)
+	@mkdir -p $(BUILD)/safec
+	$(SAFECC) -std=c11 -Wall -Wextra -Werror -I. -Isrc -O2 -g -c $< -o $@
+
+$(BUILD)/libnanojpxl-safec.a: $(SAFE_OBJS)
+	$(AR) rcs $@ $^
+
+safe-c-lib: $(BUILD)/libnanojpxl-safec.a
+
+# The unit, EXR and lossy suites against the strict archive (a span violation
+# traps).
+safe-c-test: $(BUILD)/libnanojpxl-safec.a
+	$(SAFE_TEST) -DNANOJPXL_WITH_LIBJXL test/test_nanojpxl.c \
+	  $(BUILD)/libnanojpxl-safec.a -ljxl -o $(BUILD)/test_nanojpxl_safec
+	./$(BUILD)/test_nanojpxl_safec
+	$(SAFE_TEST) test/test_exr.c $(BUILD)/libnanojpxl-safec.a \
+	  -o $(BUILD)/test_exr_safec
+	./$(BUILD)/test_exr_safec
+	$(SAFE_TEST) test/test_lossy.c $(BUILD)/libnanojpxl-safec.a -ljxl \
+	  -o $(BUILD)/test_lossy_safec
+	./$(BUILD)/test_lossy_safec $(LOSSY_FILES)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-exr test-lossy fuzz-lossy c11-gate freestanding-gate fuzz fuzz-diff lean-check lean-diff lean-vectors clean bench bench-corpus FORCE
+.PHONY: all test test-exr test-lossy fuzz-lossy c11-gate freestanding-gate fuzz fuzz-diff lean-check lean-diff lean-vectors clean bench bench-corpus FORCE \
+        safe-c-check safe-c-lib safe-c-test

@@ -32,6 +32,7 @@ typedef struct {
     nj_gabor gab;
     nj_epf epf;
 } frame_info;
+NJ_ZERO_FN(frame_info_zero, frame_info)
 
 /* ---- headers ---- */
 
@@ -72,7 +73,7 @@ static nanojpxl_result read_image_header(nj_br *br, uint32_t *width,
 
     info->channels = 3;
     info->intensity_target = 255.0f;
-    nj_memcpy(info->opsin_inv, opsin_inv, sizeof(opsin_inv));
+    nj_copy_f32(info->opsin_inv, opsin_inv, 9);
     for (i = 0; i < 3; ++i) info->opsin_bias[i] = -0.0037930732552754493f;
     info->quant_bias[0] = 1.0f - 0.05465007330715401f;
     info->quant_bias[1] = 1.0f - 0.07005449891748593f;
@@ -136,7 +137,7 @@ static void default_filters(frame_info *fh) {
         fh->gab.weights[i][0] = 0.115169525f;
         fh->gab.weights[i][1] = 0.061248592f;
     }
-    nj_memcpy(fh->epf.sharp_lut, sharp, sizeof(sharp));
+    nj_copy_f32(fh->epf.sharp_lut, sharp, 8);
     fh->epf.channel_scale[0] = 40.0f;
     fh->epf.channel_scale[1] = 5.0f;
     fh->epf.channel_scale[2] = 3.5f;
@@ -175,7 +176,7 @@ static void read_filters(nj_br *br, frame_info *fh) {
 static nanojpxl_result read_frame_header(nj_br *br, frame_info *fh) {
     uint32_t i, name, num_ds;
     uint64_t flags;
-    nj_memset(fh, 0, sizeof(*fh));
+    frame_info_zero(fh);
     fh->x_qm_scale = 3;
     fh->b_qm_scale = 2;
     fh->num_passes = 1;
@@ -222,18 +223,19 @@ typedef struct {
     uint32_t bw, bh;     /* blocks */
     uint32_t cfl_w, cfl_h;
     size_t ps;           /* floats between rows of a plane */
-    float *lf[3];        /* one value a block: X, Y, B */
-    int32_t *lfq[3];
-    float *coeff[3];     /* coefficients, then samples */
-    float *epf_sigma;
-    int32_t *x_from_y, *b_from_y;
-    nj_block_info *block_info;
+    nj_fplanes lf;       /* one value a block: X, Y, B */
+    nj_iplanes lfq;
+    nj_fplanes coeff;    /* coefficients, then samples */
+    nj_buf_f32 epf_sigma;
+    nj_buf_i32 x_from_y, b_from_y;
+    nj_buf_blk block_info;
     nj_quantizer quantizer;
     nj_lf_chan_corr chan_corr;
     nj_hf_block_ctx block_ctx;
     nj_dequant_matrices dm;
     nj_natural_orders orders;
 } vardct;
+NJ_ZERO_FN(vardct_zero, vardct)
 
 static uint32_t div_up(uint32_t a, uint32_t b) {
     return (uint32_t)(((uint64_t)a + b - 1) / b);
@@ -258,31 +260,35 @@ static nanojpxl_result alloc_frame(nj_ctx *ctx, vardct *v, uint32_t w,
     blocks = (size_t)v->bw * v->bh;
     if (!nj_size_mul(v->ps, (size_t)v->bh * 8, &samples))
         return NANOJPXL_ERROR_UNSUPPORTED;
+    v->lf.len = blocks;
+    v->lfq.len = blocks;
+    v->coeff.len = samples;
     for (c = 0; c < 3; ++c) {
-        v->lf[c] = (float *)nj_calloc(ctx, blocks, sizeof(float));
-        v->lfq[c] = (int32_t *)nj_calloc(ctx, blocks, sizeof(int32_t));
-        v->coeff[c] = (float *)nj_calloc(ctx, samples, sizeof(float));
-        if (!v->lf[c] || !v->lfq[c] || !v->coeff[c])
+        v->lf.p[c] = nj_alloc_f32(ctx, blocks);
+        v->lfq.p[c] = nj_alloc_i32(ctx, blocks);
+        v->coeff.p[c] = nj_alloc_f32(ctx, samples);
+        if (!v->lf.p[c] || !v->lfq.p[c] || !v->coeff.p[c])
             return NANOJPXL_ERROR_WORKSPACE;
     }
-    v->block_info =
-        (nj_block_info *)nj_calloc(ctx, blocks, sizeof(*v->block_info));
-    v->epf_sigma = (float *)nj_calloc(ctx, blocks, sizeof(float));
-    v->x_from_y = (int32_t *)nj_calloc(ctx, (size_t)v->cfl_w * v->cfl_h,
-                                       sizeof(int32_t));
-    v->b_from_y = (int32_t *)nj_calloc(ctx, (size_t)v->cfl_w * v->cfl_h,
-                                       sizeof(int32_t));
-    if (!v->block_info || !v->epf_sigma || !v->x_from_y || !v->b_from_y)
+    if (nj_buf_alloc_blk(ctx, &v->block_info, blocks) != 0 ||
+        nj_buf_alloc_f32(ctx, &v->epf_sigma, blocks) != 0 ||
+        nj_buf_alloc_i32(ctx, &v->x_from_y, (size_t)v->cfl_w * v->cfl_h) !=
+            0 ||
+        nj_buf_alloc_i32(ctx, &v->b_from_y, (size_t)v->cfl_w * v->cfl_h) != 0)
         return NANOJPXL_ERROR_WORKSPACE;
-    for (i = 0; i < blocks; ++i) v->block_info[i].dct_select = NJ_BLK_UNINIT;
+    {
+        nj_block_info *bi = nj_blks(&v->block_info);
+        for (i = 0; i < blocks; ++i) bi[i].dct_select = NJ_BLK_UNINIT;
+    }
     return NANOJPXL_OK;
 }
 
 /* The quantised LF image of one LF group. */
 static nanojpxl_result read_lf(nj_ctx *ctx, nj_br *br, vardct *v,
-                               const float m_lf[3], uint32_t index, uint32_t w,
-                               uint32_t h, uint32_t bx0, uint32_t by0,
-                               nj_ma_config *global) {
+                               const float *__counted_by(3) m_lf,
+                               uint32_t index, uint32_t w, uint32_t h,
+                               uint32_t bx0, uint32_t by0,
+                               nj_ma_config *NJ_NULLABLE global) {
     /* planes are X, Y, B; the stream has Y, X, B */
     static const int stream_of[3] = {1, 0, 2};
     const uint32_t extra_precision = nj_br_read(br, 2);
@@ -290,45 +296,53 @@ static nanojpxl_result read_lf(nj_ctx *ctx, nj_br *br, vardct *v,
     nanojpxl_result r;
     uint32_t x, y;
     int i;
-    nj_memset(chans, 0, sizeof(chans));
     for (i = 0; i < 3; ++i) {
+        nj_mchan_zero(&chans[i]);
         chans[i].w = w;
         chans[i].h = h;
         chans[i].stride = w;
-        chans[i].data =
-            (int32_t *)nj_calloc(ctx, (size_t)w * h, sizeof(int32_t));
+        chans[i].len = (size_t)w * h;
+        chans[i].data = nj_alloc_i32(ctx, chans[i].len);
         if (!chans[i].data) return NANOJPXL_ERROR_WORKSPACE;
     }
     r = nj_decode_plain(ctx, br, global, 1 + index, chans, 3);
     if (r != NANOJPXL_OK) return r;
     for (i = 0; i < 3; ++i) {
         const nj_mchan *src = &chans[stream_of[i]];
-        nj_copy_lf_dequant(v->lf[i] + (size_t)by0 * v->bw + bx0, v->bw, src,
-                           &v->quantizer, m_lf[i], (int)extra_precision);
+        const int32_t *in = nj_chan_data(src);
+        int32_t *lfq = nj_iplane(&v->lfq, i);
+        nj_copy_lf_dequant(nj_fplane(&v->lf, i) + (size_t)by0 * v->bw + bx0,
+                           v->bw, src, &v->quantizer, m_lf[i],
+                           (int)extra_precision);
         for (y = 0; y < h; ++y)
             for (x = 0; x < w; ++x)
-                v->lfq[i][(size_t)(by0 + y) * v->bw + bx0 + x] =
-                    src->data[(size_t)y * w + x];
+                lfq[(size_t)(by0 + y) * v->bw + bx0 + x] =
+                    in[(size_t)y * w + x];
     }
     return NANOJPXL_OK;
 }
 
 static void merge_hf_meta(vardct *v, const nj_hf_meta *m, uint32_t bx0,
                           uint32_t by0) {
+    nj_block_info *vbi = nj_blks(&v->block_info);
+    float *vsig = nj_f32s(&v->epf_sigma);
+    int32_t *vx = nj_i32s(&v->x_from_y), *vb = nj_i32s(&v->b_from_y);
+    const nj_block_info *mbi = nj_blks(&m->block_info);
+    const float *msig = nj_f32s(&m->epf_sigma);
+    const int32_t *mx = nj_i32s(&m->x_from_y), *mb = nj_i32s(&m->b_from_y);
     uint32_t x, y;
     for (y = 0; y < m->bh && by0 + y < v->bh; ++y)
         for (x = 0; x < m->bw && bx0 + x < v->bw; ++x) {
             const size_t to = (size_t)(by0 + y) * v->bw + bx0 + x;
-            const float sigma = m->epf_sigma[(size_t)y * m->bw + x];
-            v->block_info[to] = m->block_info[(size_t)y * m->bw + x];
-            v->epf_sigma[to] =
-                sigma >= 0.3f ? NJ_EPF_INV_SIGMA_NUM / sigma : 0.0f;
+            const float sigma = msig[(size_t)y * m->bw + x];
+            vbi[to] = mbi[(size_t)y * m->bw + x];
+            vsig[to] = sigma >= 0.3f ? NJ_EPF_INV_SIGMA_NUM / sigma : 0.0f;
         }
     for (y = 0; y < m->cfl_h && by0 / 8 + y < v->cfl_h; ++y)
         for (x = 0; x < m->cfl_w && bx0 / 8 + x < v->cfl_w; ++x) {
             const size_t to = (size_t)(by0 / 8 + y) * v->cfl_w + bx0 / 8 + x;
-            v->x_from_y[to] = m->x_from_y[(size_t)y * m->cfl_w + x];
-            v->b_from_y[to] = m->b_from_y[(size_t)y * m->cfl_w + x];
+            vx[to] = mx[(size_t)y * m->cfl_w + x];
+            vb[to] = mb[(size_t)y * m->cfl_w + x];
         }
 }
 
@@ -341,31 +355,32 @@ static void finish_blocks(vardct *v, const image_info *info,
     qm_scale[0] = nj_powf(0.8f, (float)fh->x_qm_scale - 2.0f);
     qm_scale[1] = 1.0f;
     qm_scale[2] = nj_powf(0.8f, (float)fh->b_qm_scale - 2.0f);
+    const nj_block_info *binfo = nj_blks(&v->block_info);
     for (c = 0; c < 3; ++c)
         for (by = 0; by < v->bh; ++by)
             for (bx = 0; bx < v->bw; ++bx) {
-                const nj_block_info *bi =
-                    &v->block_info[(size_t)by * v->bw + bx];
+                const nj_block_info *bi = &binfo[(size_t)by * v->bw + bx];
                 if (bi->dct_select >= NJ_TR_COUNT) continue;
                 if (!(bi->hf_nonzero_mask & (1u << c))) continue;
                 nj_dequant_varblock(
-                    v->coeff[c] + (size_t)(by * 8) * v->ps + bx * 8, v->ps,
-                    bi->dct_select, bi->hf_mul, c, &v->dm, &v->quantizer,
-                    qm_scale[c], info->quant_bias[c],
+                    nj_fplane(&v->coeff, c) + (size_t)(by * 8) * v->ps +
+                        bx * 8,
+                    v->ps, bi->dct_select, bi->hf_mul, c, &v->dm,
+                    &v->quantizer, qm_scale[c], info->quant_bias[c],
                     info->quant_bias_numerator);
             }
-    nj_cfl_hf(v->coeff[0], v->coeff[1], v->coeff[2], v->ps, v->bw * 8,
-              v->bh * 8, v->x_from_y, v->b_from_y, v->cfl_w, &v->chan_corr, 0);
+    nj_cfl_hf(&v->coeff, v->ps, v->bw * 8, v->bh * 8, nj_i32s(&v->x_from_y),
+              nj_i32s(&v->b_from_y), v->cfl_w, &v->chan_corr, 0);
     for (c = 0; c < 3; ++c)
         for (by = 0; by < v->bh; ++by)
             for (bx = 0; bx < v->bw; ++bx) {
-                const nj_block_info *bi =
-                    &v->block_info[(size_t)by * v->bw + bx];
+                const nj_block_info *bi = &binfo[(size_t)by * v->bw + bx];
                 float *blk;
                 if (bi->dct_select >= NJ_TR_COUNT) continue;
-                blk = v->coeff[c] + (size_t)(by * 8) * v->ps + bx * 8;
-                nj_fill_varblock_lf(blk, v->ps, bi->dct_select, v->lf[c],
-                                    v->bw, bx, by);
+                blk = nj_fplane(&v->coeff, c) + (size_t)(by * 8) * v->ps +
+                      bx * 8;
+                nj_fill_varblock_lf(blk, v->ps, bi->dct_select,
+                                    nj_fplane(&v->lf, c), v->bw, bx, by);
                 /* X and B take a multiple of Y's coefficients */
                 if (!(bi->hf_nonzero_mask & ((1u << c) | (1u << 1))))
                     nj_transform_varblock_lf_only(blk, v->ps, bi->dct_select);
@@ -375,8 +390,9 @@ static void finish_blocks(vardct *v, const image_info *info,
 }
 
 /* XYB to linear sRGB, or to its luminance for a gray image. */
-static void write_output(const vardct *v, const image_info *info, float *dst,
-                         uint32_t w, uint32_t h, size_t stride) {
+static void write_output(const vardct *v, const image_info *info,
+                         float *__bidi_indexable dst, uint32_t w, uint32_t h,
+                         size_t stride) {
     const float scale = 255.0f / info->intensity_target;
     const float *m = info->opsin_inv, *bias = info->opsin_bias;
     float cbrt_bias[3];
@@ -384,9 +400,9 @@ static void write_output(const vardct *v, const image_info *info, float *dst,
     int k;
     for (k = 0; k < 3; ++k) cbrt_bias[k] = nj_cbrtf(bias[k]);
     for (y = 0; y < h; ++y) {
-        const float *px = v->coeff[0] + (size_t)y * v->ps;
-        const float *py = v->coeff[1] + (size_t)y * v->ps;
-        const float *pb = v->coeff[2] + (size_t)y * v->ps;
+        const float *px = nj_fplane(&v->coeff, 0) + (size_t)y * v->ps;
+        const float *py = nj_fplane(&v->coeff, 1) + (size_t)y * v->ps;
+        const float *pb = nj_fplane(&v->coeff, 2) + (size_t)y * v->ps;
         float *out = dst + (size_t)y * stride;
         for (x = 0; x < w; ++x) {
             const float gl = py[x] + px[x] - cbrt_bias[0];
@@ -409,69 +425,63 @@ static void write_output(const vardct *v, const image_info *info, float *dst,
     }
 }
 
-static nanojpxl_result decode_frame(nj_ctx *ctx, float *dst, uint32_t width,
-                                    uint32_t height, uint32_t channels,
-                                    size_t stride, const void *src,
-                                    size_t src_size) {
-    nj_stream s;
-    nj_br br;
+static nanojpxl_result decode_frame(nj_ctx *ctx, nj_br *br,
+                                    float *__bidi_indexable dst,
+                                    uint32_t width, uint32_t height,
+                                    uint32_t channels, size_t stride) {
     nj_toc toc;
     image_info info;
     frame_info fh;
     vardct v;
     nj_ma_config global;
-    nj_hf_pass *passes;
+    nj_buf_hf_pass passes;
     uint32_t w, h, num_groups, num_lf_groups, groups_per_row, lf_per_row;
     uint32_t num_presets, i, p, g;
     const uint32_t dim = 256; /* VarDCT groups */
     float m_lf[3] = {1.0f / 32.0f, 1.0f / 4.0f, 1.0f / 2.0f};
-    float *planes[3];
     size_t pixels;
     nanojpxl_result r;
-    int has_global = 0, c;
+    int has_global = 0;
 
     REQUIRE(nj_size_mul(width, height, &pixels) && pixels <= MAX_PIXELS,
             NANOJPXL_ERROR_UNSUPPORTED);
-    r = nj_open_stream((const uint8_t *)src, src_size, ctx, &s);
-    if (r != NANOJPXL_OK) return r;
-    nj_br_init(&br, s.data, s.size);
-    r = read_image_header(&br, &w, &h, &info);
+    r = read_image_header(br, &w, &h, &info);
     if (r != NANOJPXL_OK) return r;
     REQUIRE(w == width && h == height && info.channels == channels,
             NANOJPXL_ERROR_CORRUPT);
-    nj_br_zero_pad_to_byte(&br);
-    r = read_frame_header(&br, &fh);
+    nj_br_zero_pad_to_byte(br);
+    r = read_frame_header(br, &fh);
     if (r != NANOJPXL_OK) return r;
 
     groups_per_row = div_up(w, dim);
     num_groups = groups_per_row * div_up(h, dim);
     lf_per_row = div_up(div_up(w, 8), dim);
     num_lf_groups = lf_per_row * div_up(div_up(h, 8), dim);
-    r = nj_read_toc(ctx, &br,
+    r = nj_read_toc(ctx, br,
                     num_groups == 1 && fh.num_passes == 1
                         ? 1u
                         : 2u + num_lf_groups + num_groups * fh.num_passes,
                     &toc);
     if (r != NANOJPXL_OK) return r;
 
-    nj_memset(&v, 0, sizeof(v));
+    vardct_zero(&v);
     r = alloc_frame(ctx, &v, w, h);
     if (r != NANOJPXL_OK) return r;
 
     /* ----- LF global ----- */
-    r = nj_enter_section(&br, &s, &toc, 0);
+    r = nj_enter_section(br, &toc, 0);
     if (r != NANOJPXL_OK) return r;
-    if (!nj_br_bool(&br))
-        for (i = 0; i < 3; ++i) m_lf[i] = nj_br_f16(&br);
-    nj_quantizer_read(&br, &v.quantizer);
-    if (nj_hf_block_ctx_read(ctx, &br, &v.block_ctx) != 0) return failed(ctx);
-    nj_lf_chan_corr_read(&br, &v.chan_corr);
-    WELL_FORMED(!br.err && v.quantizer.global_scale && v.quantizer.quant_lf);
-    nj_memset(&global, 0, sizeof(global));
-    if (nj_br_bool(&br)) {
+    if (!nj_br_bool(br))
+        for (i = 0; i < 3; ++i) m_lf[i] = nj_br_f16(br);
+    nj_quantizer_read(br, &v.quantizer);
+    if (nj_hf_block_ctx_read(ctx, br, &v.block_ctx) != 0) return failed(ctx);
+    nj_lf_chan_corr_read(br, &v.chan_corr);
+    WELL_FORMED(!br->err && v.quantizer.global_scale && v.quantizer.quant_lf);
+    nj_ma_config_zero(&global);
+    if (nj_br_bool(br)) {
         const size_t limit =
             (size_t)NJ_MIN(1024 + pixels * 3 / 16, (size_t)1 << 22);
-        if (nj_ma_config_read(ctx, &br, &global, limit) != 0)
+        if (nj_ma_config_read(ctx, br, &global, limit) != 0)
             return failed(ctx);
         has_global = 1;
     }
@@ -484,32 +494,42 @@ static nanojpxl_result decode_frame(nj_ctx *ctx, float *dst, uint32_t width,
         const uint32_t bh = NJ_MIN(dim, v.bh - by0);
         static const uint32_t no_subsampling[3] = {0, 0, 0};
         nj_hf_meta meta;
-        r = nj_enter_section(&br, &s, &toc, 1 + i);
+        int rc;
+        r = nj_enter_section(br, &toc, 1 + i);
         if (r != NANOJPXL_OK) return r;
-        r = read_lf(ctx, &br, &v, m_lf, i, bw, bh, bx0, by0,
-                    has_global ? &global : NULL);
+        if (has_global)
+            r = read_lf(ctx, br, &v, m_lf, i, bw, bh, bx0, by0, &global);
+        else
+            r = read_lf(ctx, br, &v, m_lf, i, bw, bh, bx0, by0, NULL);
         if (r != NANOJPXL_OK) return r;
-        if (nj_hf_meta_read(ctx, &br, &meta, num_lf_groups, i, bw * 8, bh * 8,
-                            no_subsampling, has_global ? &global : NULL,
-                            &fh.epf, v.quantizer.global_scale) != 0)
-            return failed(ctx);
+        if (has_global)
+            rc = nj_hf_meta_read(ctx, br, &meta, num_lf_groups, i, bw * 8,
+                                 bh * 8, no_subsampling, &global, &fh.epf,
+                                 v.quantizer.global_scale);
+        else
+            rc = nj_hf_meta_read(ctx, br, &meta, num_lf_groups, i, bw * 8,
+                                 bh * 8, no_subsampling, NULL, &fh.epf,
+                                 v.quantizer.global_scale);
+        if (rc != 0) return failed(ctx);
         merge_hf_meta(&v, &meta, bx0, by0);
     }
 
     /* ----- HF global ----- */
-    r = nj_enter_section(&br, &s, &toc, 1 + num_lf_groups);
+    r = nj_enter_section(br, &toc, 1 + num_lf_groups);
     if (r != NANOJPXL_OK) return r;
-    if (nj_dequant_matrices_read(ctx, &br, &v.dm, num_lf_groups,
-                                 has_global ? &global : NULL) != 0)
+    if ((has_global ? nj_dequant_matrices_read(ctx, br, &v.dm, num_lf_groups,
+                                               &global)
+                    : nj_dequant_matrices_read(ctx, br, &v.dm, num_lf_groups,
+                                               NULL)) != 0)
         return failed(ctx);
     num_presets =
-        nj_br_read(&br, (int)nj_bitlen(num_groups > 1 ? num_groups - 1 : 0)) +
+        nj_br_read(br, (int)nj_bitlen(num_groups > 1 ? num_groups - 1 : 0)) +
         1;
-    passes = (nj_hf_pass *)nj_calloc(ctx, fh.num_passes, sizeof(*passes));
-    if (!passes) return NANOJPXL_ERROR_WORKSPACE;
+    if (nj_buf_alloc_hf_pass(ctx, &passes, fh.num_passes) != 0)
+        return NANOJPXL_ERROR_WORKSPACE;
     for (p = 0; p < fh.num_passes; ++p)
-        if (nj_hf_pass_read(ctx, &br, &passes[p], &v.block_ctx, num_presets,
-                            &v.orders) != 0)
+        if (nj_hf_pass_read(ctx, br, &nj_hf_passs(&passes)[p], &v.block_ctx,
+                            num_presets, &v.orders) != 0)
             return failed(ctx);
 
     /* ----- pass groups ----- */
@@ -518,78 +538,96 @@ static nanojpxl_result decode_frame(nj_ctx *ctx, float *dst, uint32_t width,
             const uint32_t bx0 = (g % groups_per_row) * (dim / 8);
             const uint32_t by0 = (g / groups_per_row) * (dim / 8);
             nj_hf_coeff_params hp;
-            nj_mchan lfq[3];
-            float *out[3];
-            size_t strides[3];
-            r = nj_enter_section(&br, &s, &toc,
+            r = nj_enter_section(br, &toc,
                                  2 + num_lf_groups + p * num_groups + g);
             if (r != NANOJPXL_OK) return r;
-            nj_memset(&hp, 0, sizeof(hp));
             hp.num_hf_presets = num_presets;
-            hp.bc = &v.block_ctx;
-            hp.block_info = v.block_info + (size_t)by0 * v.bw + bx0;
             hp.bi_w = NJ_MIN(dim / 8, v.bw - bx0);
             hp.bi_h = NJ_MIN(dim / 8, v.bh - by0);
+            hp.bi_origin = (size_t)by0 * v.bw + bx0;
             hp.bi_stride = v.bw;
-            for (c = 0; c < 3; ++c) {
-                nj_memset(&lfq[c], 0, sizeof(lfq[c]));
-                lfq[c].data = v.lfq[c] + (size_t)by0 * v.bw + bx0;
-                lfq[c].stride = v.bw;
-                lfq[c].w = hp.bi_w;
-                lfq[c].h = hp.bi_h;
-                hp.lf_quant[c] = &lfq[c];
-                out[c] = v.coeff[c] + (size_t)(by0 * 8) * v.ps + bx0 * 8;
-                strides[c] = v.ps;
-            }
-            hp.pass = &passes[p];
+            hp.out_origin = (size_t)(by0 * 8) * v.ps + bx0 * 8;
+            hp.out_stride = v.ps;
             hp.coeff_shift = fh.shift[p];
-            hp.no = &v.orders;
-            if (nj_write_hf_coeff(ctx, &br, &hp, out, strides) != 0)
+            hp.discard_mask = 0;
+            if (nj_write_hf_coeff(ctx, br, &hp, &v.block_ctx,
+                                  &nj_hf_passs(&passes)[p], &v.orders,
+                                  nj_blks(&v.block_info), v.block_info.size,
+                                  &v.lfq, &v.coeff) != 0)
                 return failed(ctx);
         }
 
     /* ----- reconstruction ----- */
-    nj_cfl_lf(v.lf[0], v.lf[1], v.lf[2], v.bw, v.bh, v.bw, &v.chan_corr);
+    nj_cfl_lf(&v.lf, v.bw, v.bh, v.bw, &v.chan_corr);
     if (!fh.skip_smoothing &&
-        nj_adaptive_lf_smoothing(ctx, v.lf, v.bw, v.bh, v.bw, m_lf,
+        nj_adaptive_lf_smoothing(ctx, &v.lf, v.bw, v.bh, v.bw, m_lf,
                                  &v.quantizer) != 0)
         return failed(ctx);
     for (i = 0; i < (size_t)v.bw * v.bh; ++i) {
-        const uint8_t t = v.block_info[i].dct_select;
+        const uint8_t t = nj_blks(&v.block_info)[i].dct_select;
         if (t < NJ_TR_COUNT &&
             nj_dequant_matrices_ensure(ctx, &v.dm, t) != 0)
             return failed(ctx);
     }
     finish_blocks(&v, &info, &fh);
-    for (c = 0; c < 3; ++c) planes[c] = v.coeff[c];
-    if (fh.gab.enabled && nj_apply_gabor(ctx, planes, 3, w, h, v.ps,
-                                         (const float (*)[2])fh.gab.weights) != 0)
+    if (fh.gab.enabled &&
+        nj_apply_gabor(ctx, &v.coeff, 3, w, h, v.ps, &fh.gab) != 0)
         return failed(ctx);
-    if (fh.epf.enabled) {
-        if (nj_apply_epf(ctx, planes, 0, w, h, v.ps, v.epf_sigma, v.bw,
-                         &fh.epf) != 0)
-            return failed(ctx);
-        for (c = 0; c < 3; ++c) v.coeff[c] = planes[c];
-    }
+    if (fh.epf.enabled &&
+        nj_apply_epf(ctx, &v.coeff, 0, w, h, v.ps, nj_f32s(&v.epf_sigma), v.bw,
+                     &fh.epf) != 0)
+        return failed(ctx);
     write_output(&v, &info, dst, w, h, stride);
     return NANOJPXL_OK;
 }
 
+/* Decode src into dst. */
+static nanojpxl_result decode_image(nj_ctx *ctx, float *__bidi_indexable dst,
+                                    uint32_t width, uint32_t height,
+                                    uint32_t channels, size_t stride,
+                                    const uint8_t *__counted_by(src_size) src,
+                                    size_t src_size) {
+    nj_stream s;
+    nanojpxl_result r = nj_open_stream(src, src_size, &s);
+    if (r != NANOJPXL_OK) return r;
+    if (s.boxes > 1) {
+        nj_buf_u8 joined;
+        REQUIRE(nj_buf_alloc_raw_u8(ctx, &joined, s.total) == 0,
+                NANOJPXL_ERROR_WORKSPACE);
+        nj_join_stream(src, src_size, nj_u8s(&joined), s.total);
+        {
+            const uint8_t *js = nj_u8s(&joined);
+            nj_br br = NJ_BR_INIT(js, s.total);
+            return decode_frame(ctx, &br, dst, width, height, channels,
+                                stride);
+        }
+    }
+    {
+        nj_br br = NJ_BR_INIT(src + s.off, s.total);
+        return decode_frame(ctx, &br, dst, width, height, channels, stride);
+    }
+}
+
 /* ---- public ---- */
 
-nanojpxl_result nanojpxl_info_lossy(const void *src, size_t src_size,
-                                    uint32_t *width, uint32_t *height,
-                                    uint32_t *channels) {
+nanojpxl_result nanojpxl_info_lossy(
+    const void *NJ_NULLABLE __sized_by(src_size) src, size_t src_size,
+    uint32_t *NJ_NULLABLE width, uint32_t *NJ_NULLABLE height,
+    uint32_t *NJ_NULLABLE channels) {
+    const uint8_t *in = nj_dbytes_c(src, src_size);
     nj_stream s;
-    nj_br br;
     image_info info;
     nanojpxl_result r;
     REQUIRE(src && width && height && channels,
             NANOJPXL_ERROR_INVALID_ARGUMENT);
-    r = nj_open_stream((const uint8_t *)src, src_size, NULL, &s);
+    r = nj_open_stream(in, src_size, &s);
     if (r != NANOJPXL_OK) return r;
-    nj_br_init(&br, s.data, s.size);
-    r = read_image_header(&br, width, height, &info);
+    /* joining boxes needs a workspace */
+    REQUIRE(s.boxes == 1, NANOJPXL_ERROR_UNSUPPORTED);
+    {
+        nj_br br = NJ_BR_INIT(in + s.off, s.total);
+        r = read_image_header(&br, width, height, &info);
+    }
     if (r == NANOJPXL_OK) *channels = info.channels;
     return r;
 }
@@ -607,11 +645,18 @@ size_t nanojpxl_decode_lossy_workspace_size(uint32_t width, uint32_t height) {
     return fixed + n * 48;
 }
 
-nanojpxl_result nanojpxl_decode_lossy(float *dst, uint32_t width,
-                                      uint32_t height, uint32_t channels,
-                                      size_t stride, const void *src,
-                                      size_t src_size, void *workspace,
-                                      size_t workspace_size) {
+/* The caller's output: rows of stride floats, the last width * channels. */
+__unsafe static inline float *__bidi_indexable
+lossy_plane(float *NJ_NULLABLE p, size_t n) {
+    return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float));
+}
+
+nanojpxl_result nanojpxl_decode_lossy(
+    float *NJ_NULLABLE dst, uint32_t width, uint32_t height, uint32_t channels,
+    size_t stride, const void *NJ_NULLABLE __sized_by(src_size) src,
+    size_t src_size, void *NJ_NULLABLE __sized_by(workspace_size) workspace,
+    size_t workspace_size) {
+    uint8_t *ws = nj_dbytes(workspace, workspace_size);
     nj_ctx ctx;
     nanojpxl_result r;
     size_t misalign;
@@ -622,13 +667,16 @@ nanojpxl_result nanojpxl_decode_lossy(float *dst, uint32_t width,
             NANOJPXL_ERROR_INVALID_ARGUMENT);
     misalign = (size_t)(-(uintptr_t)workspace & 15u);
     REQUIRE(workspace_size > misalign, NANOJPXL_ERROR_WORKSPACE);
-    ctx.base = (uint8_t *)workspace + misalign;
     ctx.cap = (workspace_size - misalign) & ~(size_t)15u;
+    ctx.base = ws + misalign;
     ctx.used = 0;
     ctx.out_of_memory = 0;
     NJ_POISON(ctx.base, ctx.cap);
-    r = decode_frame(&ctx, dst, width, height, channels, stride, src,
-                     src_size);
+    r = decode_image(&ctx,
+                     lossy_plane(dst, (size_t)(height - 1) * stride +
+                                          (size_t)width * channels),
+                     width, height, channels, stride,
+                     nj_dbytes_c(src, src_size), src_size);
     NJ_UNPOISON(ctx.base, ctx.cap);
     return r;
 }

@@ -11,35 +11,25 @@
  */
 #include "nanojpxl_internal.h"
 
-void nj_br_init(nj_br *br, const uint8_t *data, size_t len) {
-    br->data = data;
-    br->len = len;
-    br->byte_pos = 0;
-    br->buf = 0;
-    br->nbits = 0;
-    br->err = 0;
+/* Little-endian; compilers make it one load. */
+static inline uint64_t rd64(const uint8_t *__counted_by(8) p) {
+    return (uint64_t)p[0] | (uint64_t)p[1] << 8 | (uint64_t)p[2] << 16 |
+           (uint64_t)p[3] << 24 | (uint64_t)p[4] << 32 |
+           (uint64_t)p[5] << 40 | (uint64_t)p[6] << 48 |
+           (uint64_t)p[7] << 56;
 }
 
 void nj_br_refill(nj_br *br) {
-    if (br->byte_pos + 8 <= br->len) {
-        uint64_t bits;
+    if (br->byte_pos + 8 <= br->end) {
+        const uint64_t bits = rd64(br->data + br->byte_pos);
         int read_bytes;
-        const uint8_t *p = br->data + br->byte_pos;
-#if defined(__GNUC__) || defined(__clang__)
-        __builtin_memcpy(&bits, p, sizeof(bits)); /* one load, no call */
-#else
-        nj_memcpy(&bits, p, sizeof(bits));
-#endif
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-        bits = __builtin_bswap64(bits);
-#endif
         br->buf |= bits << br->nbits;
         read_bytes = (63 - br->nbits) >> 3;
         br->nbits |= 56;
         br->byte_pos += (size_t)read_bytes;
         return;
     }
-    while (br->nbits < 56 && br->byte_pos < br->len) {
+    while (br->nbits < 56 && br->byte_pos < br->end) {
         br->buf |= (uint64_t)br->data[br->byte_pos] << br->nbits;
         br->nbits += 8;
         br->byte_pos++;
@@ -109,8 +99,8 @@ void nj_br_skip(nj_br *br, size_t n) {
     n -= (size_t)br->nbits;
     br->buf = 0;
     br->nbits = 0;
-    if (n > (br->len - br->byte_pos) * 8) {
-        br->byte_pos = br->len;
+    if (n > (br->end - br->byte_pos) * 8) {
+        br->byte_pos = br->end;
         br->err = 1;
         return;
     }
@@ -131,7 +121,6 @@ void nj_br_skip(nj_br *br, size_t n) {
 float nj_br_f16(nj_br *br) {
     const uint32_t v = nj_br_read(br, 16);
     const uint32_t sign = (v >> 15) << 31, e = (v >> 10) & 31, m = v & 1023;
-    uint32_t bits;
     float f;
     if (e == 31) {
         br->err = 1;
@@ -141,7 +130,5 @@ float nj_br_f16(nj_br *br) {
         f = (float)m * (1.0f / 16777216.0f);
         return sign ? -f : f;
     }
-    bits = sign | (e + 112) << 23 | m << 13;
-    nj_memcpy(&f, &bits, 4);
-    return f;
+    return nj_bits_f32(sign | (e + 112) << 23 | m << 13);
 }

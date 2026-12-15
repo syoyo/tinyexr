@@ -79,7 +79,8 @@ static const uint16_t order_block_sizes[13][2] = {
 
 /* Coefficients are visited LF-block first, then along anti-diagonals. The
    `x < lbw && y < lbw` test (lbw twice) mirrors libjxl exactly. */
-static void fill_natural_order(uint32_t bw, uint32_t bh, uint16_t *out) {
+static void fill_natural_order(uint32_t bw, uint32_t bh,
+                               uint16_t *__bidi_indexable out) {
     uint32_t y_scale = bw / bh;
     uint32_t lbw = bw / 8, lbh = bh / 8;
     uint32_t idx = 0, dist;
@@ -107,26 +108,23 @@ static void fill_natural_order(uint32_t bw, uint32_t bh, uint16_t *out) {
     }
 }
 
-static const uint16_t *nj_natural_order(nj_ctx *ctx, nj_natural_orders *no,
-                                  int order_id) {
+/* Builds natural order `order_id` if it is not built yet; -1 without
+   memory. */
+static int nj_natural_order(nj_ctx *ctx, nj_natural_orders *no, int order_id) {
     uint32_t bw, bh;
-    if (order_id < 0 || order_id >= 13) return NULL;
-    if (no->order[order_id]) return no->order[order_id];
+    if (order_id < 0 || order_id >= 13) return -1;
+    if (no->order[order_id].data) return 0;
     bw = order_block_sizes[order_id][0];
     bh = order_block_sizes[order_id][1];
-    no->order[order_id] =
-        (uint16_t *)nj_calloc(ctx, (size_t)bw * bh * 2, sizeof(uint16_t));
-    if (!no->order[order_id]) return NULL;
-    fill_natural_order(bw, bh, no->order[order_id]);
-    return no->order[order_id];
+    if (nj_buf_alloc_u16(ctx, &no->order[order_id], (size_t)bw * bh * 2) != 0)
+        return -1;
+    fill_natural_order(bw, bh, nj_u16s(&no->order[order_id]));
+    return 0;
 }
 
 void nj_natural_orders_free(nj_ctx *ctx, nj_natural_orders *no) {
-    int i;
-    for (i = 0; i < 13; i++) {
-        nj_free(ctx, no->order[i]);
-        no->order[i] = NULL;
-    }
+    (void)ctx;
+    nj_natural_orders_zero(no);
 }
 
 /* ===================================================================== */
@@ -165,13 +163,11 @@ static const uint8_t default_block_ctx_map[39] = {
 int nj_hf_block_ctx_read(nj_ctx *ctx, nj_br *br, nj_hf_block_ctx *bc) {
     uint32_t bsize = 1, i, c;
 
-    nj_memset(bc, 0, sizeof(*bc));
+    nj_hf_block_ctx_zero(bc);
     if (nj_br_bool(br)) {
         bc->num_block_clusters = 15;
-        bc->block_ctx_map_len = 39;
-        bc->block_ctx_map = (uint8_t *)nj_malloc(ctx, 39);
-        if (!bc->block_ctx_map) return -1;
-        nj_memcpy(bc->block_ctx_map, default_block_ctx_map, 39);
+        if (nj_buf_alloc_raw_u8(ctx, &bc->map, 39) != 0) return -1;
+        nj_copy_u8(nj_u8s(&bc->map), default_block_ctx_map, 39);
         return 0;
     }
 
@@ -195,10 +191,8 @@ int nj_hf_block_ctx_read(nj_ctx *ctx, nj_br *br, nj_hf_block_ctx *bc) {
         return -1;
     }
 
-    bc->block_ctx_map_len = bsize * 39;
-    bc->block_ctx_map = (uint8_t *)nj_calloc(ctx, bc->block_ctx_map_len, 1);
-    if (!bc->block_ctx_map) return -1;
-    if (nj_read_clusters(ctx, br, bc->block_ctx_map_len, bc->block_ctx_map,
+    if (nj_buf_alloc_u8(ctx, &bc->map, (size_t)bsize * 39) != 0) return -1;
+    if (nj_read_clusters(ctx, br, bsize * 39, nj_u8s(&bc->map),
                           &bc->num_block_clusters) != 0)
         return -1;
     /* libjxl's limit (entropy_coder.cc). */
@@ -210,8 +204,9 @@ int nj_hf_block_ctx_read(nj_ctx *ctx, nj_br *br, nj_hf_block_ctx *bc) {
 }
 
 void nj_hf_block_ctx_free(nj_ctx *ctx, nj_hf_block_ctx *bc) {
-    nj_free(ctx, bc->block_ctx_map);
-    bc->block_ctx_map = NULL;
+    (void)ctx;
+    bc->map.data = NULL;
+    bc->map.size = 0;
 }
 
 /* ===================================================================== */
@@ -240,22 +235,6 @@ static const float dct4_params[3][4] = {
     {112.0f, -0.25f, -0.25f, -0.5f}
 };
 
-/* One channel's parameter list for a DCT-family matrix. */
-typedef struct {
-    float v[32];
-    uint32_t n;
-} nj_dq_params;
-
-typedef struct nj_dq_encoding {
-    int mode;            /* 0 dct, 1 hornuss, 2 dct2, 3 dct4, 4 dct4x8,
-                            5 afv, 7 raw */
-    nj_dq_params dct[3];
-    nj_dq_params dct4x4[3];
-    float fixed[3][9];
-    float denominator;
-    int32_t *raw[3];
-} nj_dq_encoding;
-
 static void dq_seq(nj_dq_encoding *e, float a, float b, float c) {
     int i;
     e->mode = 0;
@@ -270,13 +249,14 @@ static void dq_seq(nj_dq_encoding *e, float a, float b, float c) {
     }
 }
 
-static void dq_set_dct(nj_dq_encoding *e, const float *c0, uint32_t n0,
-                       const float *c1, uint32_t n1, const float *c2,
+static void dq_set_dct(nj_dq_encoding *e, const float *__counted_by(n0) c0,
+                       uint32_t n0, const float *__counted_by(n1) c1,
+                       uint32_t n1, const float *__counted_by(n2) c2,
                        uint32_t n2) {
     e->mode = 0;
-    nj_memcpy(e->dct[0].v, c0, n0 * sizeof(float)); e->dct[0].n = n0;
-    nj_memcpy(e->dct[1].v, c1, n1 * sizeof(float)); e->dct[1].n = n1;
-    nj_memcpy(e->dct[2].v, c2, n2 * sizeof(float)); e->dct[2].n = n2;
+    nj_copy_f32(e->dct[0].v, c0, n0); e->dct[0].n = n0;
+    nj_copy_f32(e->dct[1].v, c1, n1); e->dct[1].n = n1;
+    nj_copy_f32(e->dct[2].v, c2, n2); e->dct[2].n = n2;
 }
 
 static void dq_default(nj_dq_encoding *e, int tr) {
@@ -321,7 +301,7 @@ static void dq_default(nj_dq_encoding *e, int tr) {
                                      -0.7f, -0.4f, -0.5f};
     int c, i;
 
-    nj_memset(e, 0, sizeof(*e));
+    nj_dq_encoding_zero(e);
     switch (tr) {
         case NJ_TR_DCT8: dq_set_dct(e, d8_0, 6, d8_1, 6, d8_2, 6); break;
         case NJ_TR_HORNUSS:
@@ -345,7 +325,7 @@ static void dq_default(nj_dq_encoding *e, int tr) {
             for (c = 0; c < 3; c++) {
                 e->fixed[c][0] = 1.0f;
                 e->fixed[c][1] = 1.0f;
-                nj_memcpy(e->dct[c].v, dct4_params[c], 4 * sizeof(float));
+                nj_copy_f32(e->dct[c].v, dct4_params[c], 4);
                 e->dct[c].n = 4;
             }
             break;
@@ -362,7 +342,7 @@ static void dq_default(nj_dq_encoding *e, int tr) {
             e->mode = 4;
             for (c = 0; c < 3; c++) {
                 e->fixed[c][0] = 1.0f;
-                nj_memcpy(e->dct[c].v, dct4x8_params[c], 4 * sizeof(float));
+                nj_copy_f32(e->dct[c].v, dct4x8_params[c], 4);
                 e->dct[c].n = 4;
             }
             break;
@@ -375,9 +355,9 @@ static void dq_default(nj_dq_encoding *e, int tr) {
             e->mode = 5;
             for (c = 0; c < 3; c++) {
                 for (i = 0; i < 9; i++) e->fixed[c][i] = p[c][i];
-                nj_memcpy(e->dct[c].v, dct4x8_params[c], 4 * sizeof(float));
+                nj_copy_f32(e->dct[c].v, dct4x8_params[c], 4);
                 e->dct[c].n = 4;
-                nj_memcpy(e->dct4x4[c].v, dct4_params[c], 4 * sizeof(float));
+                nj_copy_f32(e->dct4x4[c].v, dct4_params[c], 4);
                 e->dct4x4[c].n = 4;
             }
             break;
@@ -393,7 +373,8 @@ static void dq_default(nj_dq_encoding *e, int tr) {
     }
 }
 
-static float dq_interpolate(float pos, float max, const float *bands, int len) {
+static float dq_interpolate(float pos, float max,
+                            const float *__bidi_indexable bands, int len) {
     float scaled_pos, frac;
     int idx;
     float a, b;
@@ -412,8 +393,9 @@ static float dq_mult(float x) {
     return x > 0.0f ? 1.0f + x : 1.0f / (1.0f - x);
 }
 
-static int dct_quant_weights(const float *params, uint32_t n, uint32_t width,
-                             uint32_t height, float *out) {
+static int dct_quant_weights(const float *__bidi_indexable params, uint32_t n,
+                             uint32_t width, uint32_t height,
+                             float *__bidi_indexable out) {
     float bands[32];
     uint32_t i, x, y;
     float last = params[0];
@@ -442,156 +424,155 @@ static const float afv_freqs[16] = {
     12.971662f
 };
 
-/* Builds the reciprocal dequant weights of one matrix (all 3 channels). */
-static int dq_into_matrix(nj_ctx *ctx, struct nj_dq_encoding *e, int tr,
-                          float *out[3]) {
-    uint32_t width, height, n;
-    int c;
+/* The reciprocal dequant weights of one channel of a matrix, n samples of
+   width x height at out. */
+static int dq_into_channel(nj_ctx *ctx, const nj_dq_encoding *e, int c,
+                           uint32_t width, uint32_t height,
+                           float *__counted_by(n) out, uint32_t n) {
     uint32_t i, x, y;
-
-    nj_tr_matrix_size(tr, &width, &height);
-    n = width * height;
-    for (c = 0; c < 3; c++) {
-        out[c] = (float *)nj_calloc(ctx, n, sizeof(float));
-        if (!out[c]) return -1;
-    }
-
+    (void)ctx;
     switch (e->mode) {
         case 0:
-            for (c = 0; c < 3; c++) {
-                if (dct_quant_weights(e->dct[c].v, e->dct[c].n, width, height,
-                                      out[c]) != 0)
-                    return -1;
-            }
+            if (dct_quant_weights(e->dct[c].v, e->dct[c].n, width, height,
+                                  out) != 0)
+                return -1;
             break;
         case 1:
-            for (c = 0; c < 3; c++) {
-                for (i = 0; i < 64; i++) out[c][i] = e->fixed[c][0];
-                out[c][0] = 1.0f;
-                out[c][1] = e->fixed[c][1];
-                out[c][8] = e->fixed[c][1];
-                out[c][9] = e->fixed[c][2];
-            }
+            for (i = 0; i < 64; i++) out[i] = e->fixed[c][0];
+            out[0] = 1.0f;
+            out[1] = e->fixed[c][1];
+            out[8] = e->fixed[c][1];
+            out[9] = e->fixed[c][2];
             break;
         case 2:
-            for (c = 0; c < 3; c++) {
-                out[c][0] = 1.0f;
-                for (i = 0; i < 6; i++) {
-                    uint32_t shift = i / 2;
-                    uint32_t dim = 1u << shift;
-                    float val = e->fixed[c][i];
-                    if (i % 2 == 0) {
-                        for (y = 0; y < dim; y++) {
-                            for (x = dim; x < dim * 2; x++) {
-                                out[c][y * 8 + x] = val;
-                                out[c][x * 8 + y] = val;
-                            }
-                        }
-                    } else {
-                        for (y = dim; y < dim * 2; y++) {
-                            for (x = dim; x < dim * 2; x++) out[c][y * 8 + x] = val;
+            out[0] = 1.0f;
+            for (i = 0; i < 6; i++) {
+                uint32_t shift = i / 2;
+                uint32_t dim = 1u << shift;
+                float val = e->fixed[c][i];
+                if (i % 2 == 0) {
+                    for (y = 0; y < dim; y++) {
+                        for (x = dim; x < dim * 2; x++) {
+                            out[y * 8 + x] = val;
+                            out[x * 8 + y] = val;
                         }
                     }
-                }
-            }
-            break;
-        case 3:
-            for (c = 0; c < 3; c++) {
-                float mat[16];
-                if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 4, 4, mat) != 0)
-                    return -1;
-                for (y = 0; y < 4; y++) {
-                    for (x = 0; x < 4; x++) {
-                        float v = mat[y * 4 + x];
-                        out[c][y * 16 + x * 2] = v;
-                        out[c][y * 16 + x * 2 + 1] = v;
-                        out[c][(y * 2 + 1) * 8 + x * 2] = v;
-                        out[c][(y * 2 + 1) * 8 + x * 2 + 1] = v;
-                    }
-                }
-                out[c][1] /= e->fixed[c][0];
-                out[c][8] /= e->fixed[c][0];
-                out[c][9] /= e->fixed[c][1];
-            }
-            break;
-        case 4:
-            for (c = 0; c < 3; c++) {
-                float mat[32];
-                if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 8, 4, mat) != 0)
-                    return -1;
-                for (y = 0; y < 4; y++) {
-                    nj_memcpy(out[c] + (y * 2) * 8, mat + y * 8, 8 * sizeof(float));
-                    nj_memcpy(out[c] + (y * 2 + 1) * 8, mat + y * 8, 8 * sizeof(float));
-                }
-                out[c][8] /= e->fixed[c][0];
-            }
-            break;
-        case 5:
-            for (c = 0; c < 3; c++) {
-                float w48[32], w44[16], bands[4];
-                float prev;
-                if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 8, 4, w48) != 0)
-                    return -1;
-                if (dct_quant_weights(e->dct4x4[c].v, e->dct4x4[c].n, 4, 4, w44) != 0)
-                    return -1;
-                bands[0] = e->fixed[c][5];
-                prev = bands[0];
-                for (i = 1; i < 4; i++) {
-                    bands[i] = prev * dq_mult(e->fixed[c][5 + i]);
-                    prev = bands[i];
-                }
-                for (y = 0; y < 4; y++) {
-                    for (x = 0; x < 4; x++) {
-                        float v;
-                        if (x == 0 && y == 0) v = 1.0f;
-                        else if (x == 0 && y == 1) v = e->fixed[c][2];
-                        else if (x == 1 && y == 0) v = e->fixed[c][3];
-                        else if (x == 1 && y == 1) v = e->fixed[c][4];
-                        else {
-                            v = dq_interpolate(afv_freqs[y * 4 + x] - afv_freqs[2],
-                                               afv_freqs[15] - afv_freqs[2] + 1e-6f,
-                                               bands, 4);
-                        }
-                        out[c][16 * y + 2 * x] = v;
-                    }
-                }
-                for (y = 0; y < 4; y++) {
-                    float *row0 = out[c] + y * 16;
-                    float *row1 = row0 + 8;
-                    for (x = 0; x < 8; x++) {
-                        row1[x] = (y == 0 && x == 0) ? e->fixed[c][0] : w48[y * 8 + x];
-                    }
-                    for (x = 0; x < 4; x++) {
-                        row0[x * 2 + 1] =
-                            (y == 0 && x == 0) ? e->fixed[c][1] : w44[y * 4 + x];
+                } else {
+                    for (y = dim; y < dim * 2; y++) {
+                        for (x = dim; x < dim * 2; x++) out[y * 8 + x] = val;
                     }
                 }
             }
             break;
-        default:   /* raw */
-            for (c = 0; c < 3; c++) {
-                for (i = 0; i < n; i++) out[c][i] = (float)e->raw[c][i] * e->denominator;
+        case 3: {
+            float mat[16];
+            if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 4, 4, mat) != 0)
+                return -1;
+            for (y = 0; y < 4; y++) {
+                for (x = 0; x < 4; x++) {
+                    float v = mat[y * 4 + x];
+                    out[y * 16 + x * 2] = v;
+                    out[y * 16 + x * 2 + 1] = v;
+                    out[(y * 2 + 1) * 8 + x * 2] = v;
+                    out[(y * 2 + 1) * 8 + x * 2 + 1] = v;
+                }
+            }
+            out[1] /= e->fixed[c][0];
+            out[8] /= e->fixed[c][0];
+            out[9] /= e->fixed[c][1];
+            break;
+        }
+        case 4: {
+            float mat[32];
+            if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 8, 4, mat) != 0)
+                return -1;
+            for (y = 0; y < 4; y++) {
+                for (x = 0; x < 8; x++) {
+                    out[(y * 2) * 8 + x] = mat[y * 8 + x];
+                    out[(y * 2 + 1) * 8 + x] = mat[y * 8 + x];
+                }
+            }
+            out[8] /= e->fixed[c][0];
+            break;
+        }
+        case 5: {
+            float w48[32], w44[16], bands[4];
+            float prev;
+            if (dct_quant_weights(e->dct[c].v, e->dct[c].n, 8, 4, w48) != 0)
+                return -1;
+            if (dct_quant_weights(e->dct4x4[c].v, e->dct4x4[c].n, 4, 4, w44) != 0)
+                return -1;
+            bands[0] = e->fixed[c][5];
+            prev = bands[0];
+            for (i = 1; i < 4; i++) {
+                bands[i] = prev * dq_mult(e->fixed[c][5 + i]);
+                prev = bands[i];
+            }
+            for (y = 0; y < 4; y++) {
+                for (x = 0; x < 4; x++) {
+                    float v;
+                    if (x == 0 && y == 0) v = 1.0f;
+                    else if (x == 0 && y == 1) v = e->fixed[c][2];
+                    else if (x == 1 && y == 0) v = e->fixed[c][3];
+                    else if (x == 1 && y == 1) v = e->fixed[c][4];
+                    else {
+                        v = dq_interpolate(afv_freqs[y * 4 + x] - afv_freqs[2],
+                                           afv_freqs[15] - afv_freqs[2] + 1e-6f,
+                                           bands, 4);
+                    }
+                    out[16 * y + 2 * x] = v;
+                }
+            }
+            for (y = 0; y < 4; y++) {
+                const uint32_t row0 = y * 16, row1 = row0 + 8;
+                for (x = 0; x < 8; x++) {
+                    out[row1 + x] =
+                        (y == 0 && x == 0) ? e->fixed[c][0] : w48[y * 8 + x];
+                }
+                for (x = 0; x < 4; x++) {
+                    out[row0 + x * 2 + 1] =
+                        (y == 0 && x == 0) ? e->fixed[c][1] : w44[y * 4 + x];
+                }
             }
             break;
+        }
+        default: { /* raw */
+            const int32_t *raw = nj_i32s(&e->raw[c]);
+            for (i = 0; i < n; i++) out[i] = (float)raw[i] * e->denominator;
+            break;
+        }
     }
 
     if (e->mode != 7) {
-        for (c = 0; c < 3; c++) {
-            for (i = 0; i < n; i++) out[c][i] = 1.0f / out[c][i];
-        }
+        for (i = 0; i < n; i++) out[i] = 1.0f / out[i];
     }
-    for (c = 0; c < 3; c++) {
-        for (i = 0; i < n; i++) {
-            if (!(out[c][i] < 1e8f) || !(out[c][i] > 0.0f)) {
-                NJ_ERR(ctx, "vardct: bad dequant matrix element");
-                return -1;
-            }
+    for (i = 0; i < n; i++) {
+        if (!(out[i] < 1e8f) || !(out[i] > 0.0f)) {
+            NJ_ERR(ctx, "vardct: bad dequant matrix element");
+            return -1;
         }
     }
     return 0;
 }
 
-static int read_dct_params(nj_ctx *ctx, nj_br *br, nj_dq_params p[3]) {
+/* Builds the reciprocal dequant weights of one matrix (all 3 channels). */
+static int dq_into_matrix(nj_ctx *ctx, const nj_dq_encoding *e, int tr,
+                          nj_buf_f32 *__counted_by(3) out) {
+    uint32_t width, height, n;
+    int c;
+    nj_tr_matrix_size(tr, &width, &height);
+    n = width * height;
+    for (c = 0; c < 3; c++) {
+        if (nj_buf_alloc_f32(ctx, &out[c], n) != 0) return -1;
+        if (dq_into_channel(ctx, e, c, width, height, nj_f32s(&out[c]), n) !=
+            0)
+            return -1;
+    }
+    return 0;
+}
+
+static int read_dct_params(nj_ctx *ctx, nj_br *br,
+                           nj_dq_params *__counted_by(3) p) {
     uint32_t n = nj_br_read(br, 4) + 1;
     uint32_t c, i;
     if (n > 32) {
@@ -606,10 +587,10 @@ static int read_dct_params(nj_ctx *ctx, nj_br *br, nj_dq_params p[3]) {
     return 0;
 }
 
-static void read_fixed(nj_br *br, float out[3][9], int n) {
+static void read_fixed(nj_br *br, nj_dq_encoding *e, int n) {
     int c, i;
     for (c = 0; c < 3; c++) {
-        for (i = 0; i < n; i++) out[c][i] = nj_br_f16(br);
+        for (i = 0; i < n; i++) e->fixed[c][i] = nj_br_f16(br);
     }
 }
 
@@ -623,15 +604,14 @@ static const uint8_t dq_slot_tr[17] = {
 
 int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
                               nj_dequant_matrices *dm, uint32_t num_lf_groups,
-                              nj_ma_config *global_ma) {
+                              nj_ma_config *NJ_NULLABLE global_ma) {
     int all_default;
     uint32_t slot;
     int rc = -1;
     nj_dq_encoding *e;
 
-    nj_memset(dm, 0, sizeof(*dm));
-    dm->enc = (struct nj_dq_encoding *)nj_calloc(ctx, 17, sizeof(*dm->enc));
-    if (!dm->enc) return -1;
+    nj_dequant_matrices_zero(dm);
+    if (nj_buf_alloc_dq_enc(ctx, &dm->enc, 17) != 0) return -1;
     all_default = nj_br_bool(br);
 
     for (slot = 0; slot < 17; slot++) {
@@ -639,7 +619,7 @@ int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
         uint32_t mw, mh;
 
         nj_tr_matrix_size(tr, &mw, &mh);
-        e = &dm->enc[slot];
+        e = &nj_dq_encs(&dm->enc)[slot];
 
         if (all_default) {
             dq_default(e, tr);
@@ -652,7 +632,7 @@ int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
                 NJ_ERR(ctx, "vardct: invalid dequant encoding mode");
                 goto done;
             }
-            nj_memset(e, 0, sizeof(*e));
+            nj_dq_encoding_zero(e);
             switch (mode) {
                 case 0: dq_default(e, tr); break;
                 /* libjxl scales both by 64 after reading (quant_weights.cc,
@@ -662,7 +642,7 @@ int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
                 case 2: {
                     int ci, i, nw = mode == 1 ? 3 : 6;
                     e->mode = (int)mode;
-                    read_fixed(br, e->fixed, nw);
+                    read_fixed(br, e, nw);
                     for (ci = 0; ci < 3; ci++) {
                         for (i = 0; i < nw; i++) e->fixed[ci][i] *= 64.0f;
                     }
@@ -670,18 +650,18 @@ int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
                 }
                 case 3:
                     e->mode = 3;
-                    read_fixed(br, e->fixed, 2);
+                    read_fixed(br, e, 2);
                     if (read_dct_params(ctx, br, e->dct) != 0) goto done;
                     break;
                 case 4:
                     e->mode = 4;
-                    read_fixed(br, e->fixed, 1);
+                    read_fixed(br, e, 1);
                     if (read_dct_params(ctx, br, e->dct) != 0) goto done;
                     break;
                 case 5: {
                     int ci, i;
                     e->mode = 5;
-                    read_fixed(br, e->fixed, 9);
+                    read_fixed(br, e, 9);
                     for (ci = 0; ci < 3; ci++) {
                         for (i = 0; i < 6; i++) e->fixed[ci][i] *= 64.0f;
                     }
@@ -698,20 +678,23 @@ int nj_dequant_matrices_read(nj_ctx *ctx, nj_br *br,
                     int k;
                     e->mode = 7;
                     e->denominator = nj_br_f16(br);
-                    nj_memset(chans, 0, sizeof(chans));
                     for (k = 0; k < 3; k++) {
+                        nj_mchan_zero(&chans[k]);
                         chans[k].w = mw;
                         chans[k].h = mh;
                         chans[k].stride = mw;
-                        chans[k].data = (int32_t *)nj_calloc(
-                            ctx, (size_t)mw * mh, sizeof(int32_t));
+                        chans[k].len = (size_t)mw * mh;
+                        chans[k].data = nj_alloc_i32(ctx, chans[k].len);
                         if (!chans[k].data) goto done;
                     }
                     if (nj_decode_plain(ctx, br, global_ma,
                                         1 + num_lf_groups * 3 + slot, chans,
                                         3) != NANOJPXL_OK)
                         goto done;
-                    for (k = 0; k < 3; k++) e->raw[k] = chans[k].data;
+                    for (k = 0; k < 3; k++) {
+                        e->raw[k].data = chans[k].data;
+                        e->raw[k].size = chans[k].len;
+                    }
                     break;
                 }
             }
@@ -737,37 +720,35 @@ int nj_dequant_matrices_ensure(nj_ctx *ctx, nj_dequant_matrices *dm,
     uint32_t mw, mh, i, x, y;
     int c;
 
-    if (slot < 0 || slot >= 17 || !dm->enc) return -1;
-    if (dm->matrix[slot][0]) return 0;
+    if (slot < 0 || slot >= 17 || !dm->enc.data || dm->enc.size < 17)
+        return -1;
+    if (dm->matrix[slot][0].data) return 0;
 
     nj_tr_matrix_size(tr, &mw, &mh);
-    if (dq_into_matrix(ctx, &dm->enc[slot], tr, dm->matrix[slot]) != 0) return -1;
+    if (dq_into_matrix(ctx, &nj_dq_encs(&dm->enc)[slot], tr, dm->matrix[slot]) !=
+        0)
+        return -1;
     /* The transposed copy is what varblocks with need_transpose use. */
     for (c = 0; c < 3; c++) {
-        dm->matrix_tr[slot][c] =
-            (float *)nj_calloc(ctx, (size_t)mw * mh, sizeof(float));
-        if (!dm->matrix_tr[slot][c]) return -1;
+        const float *m;
+        float *t;
+        if (nj_buf_alloc_f32(ctx, &dm->matrix_tr[slot][c], (size_t)mw * mh) !=
+            0)
+            return -1;
+        m = nj_f32s(&dm->matrix[slot][c]);
+        t = nj_f32s(&dm->matrix_tr[slot][c]);
         for (i = 0; i < mw * mh; i++) {
             x = i % mh;
             y = i / mh;
-            dm->matrix_tr[slot][c][i] = dm->matrix[slot][c][x * mw + y];
+            t[i] = m[x * mw + y];
         }
     }
     return 0;
 }
 
 void nj_dequant_matrices_free(nj_ctx *ctx, nj_dequant_matrices *dm) {
-    int i, c;
-    for (i = 0; i < 17; i++) {
-        for (c = 0; c < 3; c++) {
-            nj_free(ctx, dm->matrix[i][c]);
-            nj_free(ctx, dm->matrix_tr[i][c]);
-            dm->matrix[i][c] = NULL;
-            dm->matrix_tr[i][c] = NULL;
-        }
-    }
-    nj_free(ctx, dm->enc);
-    dm->enc = NULL;
+    (void)ctx;
+    nj_dequant_matrices_zero(dm);
 }
 
 /* ===================================================================== */
@@ -783,8 +764,8 @@ int nj_hf_pass_read(nj_ctx *ctx, nj_br *br, nj_hf_pass *hp,
     uint32_t idx;
     int rc = -1;
 
-    nj_memset(hp, 0, sizeof(*hp));
-    nj_memset(&perm_dec, 0, sizeof(perm_dec));
+    nj_hf_pass_zero(hp);
+    nj_dec_zero(&perm_dec);
 
     used_orders = nj_br_u32(br, 0x5F, 0, 0x13, 0, 0x00, 0, 0, 13);
     if (used_orders != 0) {
@@ -799,30 +780,29 @@ int nj_hf_pass_read(nj_ctx *ctx, nj_br *br, nj_hf_pass *hp,
             uint32_t bh = order_block_sizes[idx][1];
             uint32_t size = bw * bh;
             uint32_t skip = size / 64;
-            const uint16_t *nat = nj_natural_order(ctx, no, (int)idx);
-            uint32_t *perm;
+            nj_buf_u32 pb;
             int c;
-            if (!nat) goto done;
-            perm = (uint32_t *)nj_calloc(ctx, size, sizeof(uint32_t));
-            if (!perm) goto done;
+            if (nj_natural_order(ctx, no, (int)idx) != 0) goto done;
+            if (nj_buf_alloc_u32(ctx, &pb, size) != 0) goto done;
             for (c = 0; c < 3; c++) {
+                const uint16_t *nat;
+                const uint32_t *perm;
+                uint16_t *ord;
                 uint32_t i;
-                if (nj_read_permutation(ctx, &perm_dec, br, size, skip, perm) != 0) {
-                    nj_free(ctx, perm);
+                if (nj_read_permutation(ctx, &perm_dec, br, size, skip,
+                                        nj_u32s(&pb)) != 0)
                     goto done;
-                }
-                hp->order[idx][c] =
-                    (uint16_t *)nj_calloc(ctx, (size_t)size * 2, sizeof(uint16_t));
-                if (!hp->order[idx][c]) {
-                    nj_free(ctx, perm);
+                if (nj_buf_alloc_u16(ctx, &hp->order[idx][c],
+                                     (size_t)size * 2) != 0)
                     goto done;
-                }
+                nat = nj_u16s(&no->order[idx]);
+                perm = nj_u32s(&pb);
+                ord = nj_u16s(&hp->order[idx][c]);
                 for (i = 0; i < size; i++) {
-                    hp->order[idx][c][i * 2] = nat[perm[i] * 2];
-                    hp->order[idx][c][i * 2 + 1] = nat[perm[i] * 2 + 1];
+                    ord[i * 2] = nat[perm[i] * 2];
+                    ord[i * 2 + 1] = nat[perm[i] * 2 + 1];
                 }
             }
-            nj_free(ctx, perm);
         }
         used_orders >>= 1;
     }
@@ -850,15 +830,8 @@ done:
 }
 
 void nj_hf_pass_free(nj_ctx *ctx, nj_hf_pass *hp) {
-    int i, c;
-    for (i = 0; i < 13; i++) {
-        for (c = 0; c < 3; c++) {
-            nj_free(ctx, hp->order[i][c]);
-            hp->order[i][c] = NULL;
-        }
-    }
-    if (hp->have_dist) nj_dec_free(&hp->dist);
-    hp->have_dist = 0;
+    (void)ctx;
+    nj_hf_pass_zero(hp);
 }
 
 /* ===================================================================== */
@@ -884,23 +857,29 @@ static const uint32_t coeff_num_nonzero_context[63] = {
 #define NJ_COEFF_ADD(dst, v) ((dst) = (int32_t)((uint32_t)(dst) + (uint32_t)(v)))
 
 int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
-                       const nj_hf_coeff_params *p, float *out[3],
-                       size_t stride[3]) {
-    const nj_hf_block_ctx *bc = p->bc;
-    nj_dec *dist = &p->pass->dist;
+                       const nj_hf_coeff_params *p,
+                       const nj_hf_block_ctx *bc, nj_hf_pass *pass,
+                       nj_natural_orders *no,
+                       nj_block_info *__counted_by(nbi) block_info, size_t nbi,
+                       const nj_iplanes *NJ_NULLABLE lf_quant,
+                       const nj_fplanes *out) {
+    nj_dec *dist = &pass->dist;
+    const uint8_t *bcmap = nj_u8s(&bc->map);
     uint32_t lf_idx_mul = (bc->nlf[0] + 1) * (bc->nlf[1] + 1) * (bc->nlf[2] + 1);
     uint32_t hf_idx_mul = bc->nqf + 1;
     int hshifts[3], vshifts[3];
     uint32_t ctx_size, cluster_base;
     uint32_t hfp_bits, hfp;
-    uint32_t *nz_all = NULL;
-    uint32_t *nz_row[3];
+    nj_buf_u32 nzb;
+    uint32_t *nz_all;
+    size_t nz_row[3]; /* each channel's row of nz_all */
     uint32_t nz_len[3];
     uint32_t order0_offsets[3][64];
     uint8_t order0_ready[3] = {0, 0, 0};
     uint32_t x, y;
     int c, rc = -1;
 
+    (void)nbi; /* bounds block_info */
     for (c = 0; c < 3; c++) {
         hshifts[c] = vshifts[c] = 0;
     }
@@ -927,18 +906,18 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                 (p->bi_w + ((1u << hshifts[c]) - 1)) >> hshifts[c];
             nz_total += nz_len[c] ? nz_len[c] : 1;
         }
-        nz_all = (uint32_t *)nj_calloc(ctx, nz_total, sizeof(uint32_t));
-        if (!nz_all) goto done;
-        nz_row[0] = nz_all;
+        if (nj_buf_alloc_u32(ctx, &nzb, nz_total) != 0) return -1;
+        nz_row[0] = 0;
         for (c = 1; c < 3; c++) {
             nz_row[c] = nz_row[c - 1] + (nz_len[c - 1] ? nz_len[c - 1] : 1);
         }
     }
 
+    nz_all = nj_u32s(&nzb);
     for (y = 0; y < p->bi_h; y++) {
         for (x = 0; x < p->bi_w; x++) {
             nj_block_info *bi =
-                &p->block_info[(size_t)y * p->bi_stride + x];
+                &block_info[p->bi_origin + (size_t)y * p->bi_stride + x];
             uint32_t bw8, bh8, num_blocks, num_blocks_log, order_id;
             uint32_t lf_idx = 0, hf_idx = 0;
             int32_t qf;
@@ -952,7 +931,7 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
             order_id = (uint32_t)nj_tr_order_id(bi->dct_select);
             need_transpose = nj_tr_need_transpose(bi->dct_select);
 
-            if (p->lf_quant[0]) {
+            if (lf_quant) {
                 static const int order[3] = {0, 2, 1};
                 int k;
                 for (k = 0; k < 3; k++) {
@@ -962,8 +941,9 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                     uint32_t sy = y >> vshifts[cc];
                     int32_t q;
                     lf_idx *= bc->nlf[cc] + 1;
-                    if (sx >= p->lf_quant[cc]->w || sy >= p->lf_quant[cc]->h) continue;
-                    q = p->lf_quant[cc]->data[(size_t)sy * p->lf_quant[cc]->stride + sx];
+                    if (sx >= p->bi_w || sy >= p->bi_h) continue;
+                    q = nj_iplane(lf_quant, cc)[p->bi_origin +
+                                                (size_t)sy * p->bi_stride + sx];
                     for (i = 0; i < bc->nlf[cc]; i++) {
                         if (q > bc->lf_thresholds[cc][i]) lf_idx++;
                     }
@@ -985,33 +965,36 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                 uint32_t non_zeros, non_zeros_val;
                 uint32_t dx8;
                 uint32_t is_prev_nonzero;
-                const uint16_t *ord;
-                const uint32_t *coeff_offsets = NULL;
-                int32_t *coeff_out = NULL;
-                size_t coeff_stride = 0;
+                int have_ord = 0;   /* coefficients are stored */
+                int use_offsets = 0; /* through order0_offsets[cc] */
+                size_t coeff_stride = p->out_stride;
+                size_t coeff_at; /* the block's first sample */
                 uint32_t coeff_ctx_base;
                 uint32_t k;
+                const uint32_t *nzr;
 
                 if (hshift != 0 || vshift != 0) {
                     if ((sx << hshift) != x || (sy << vshift) != y) continue;
-                    if (p->block_info[(size_t)sy * p->bi_stride + sx].dct_select >=
-                        NJ_TR_COUNT)
+                    if (block_info[p->bi_origin + (size_t)sy * p->bi_stride +
+                                   sx]
+                            .dct_select >= NJ_TR_COUNT)
                         continue;
                 }
 
                 idx = (ch_idx * hf_idx_mul + hf_idx) * lf_idx_mul + lf_idx;
-                if (idx >= bc->block_ctx_map_len) {
+                if (idx >= bc->map.size) {
                     NJ_ERR(ctx, "vardct: block context out of range");
                     goto done;
                 }
-                block_ctx = bc->block_ctx_map[idx];
+                block_ctx = bcmap[idx];
 
+                nzr = nz_all + nz_row[cc];
                 if (sy == 0) {
-                    predicted = (sx == 0) ? 32 : nz_row[cc][sx - 1];
+                    predicted = (sx == 0) ? 32 : nzr[sx - 1];
                 } else if (sx == 0) {
-                    predicted = nz_row[cc][sx];
+                    predicted = nzr[sx];
                 } else {
-                    predicted = (nz_row[cc][sx] + nz_row[cc][sx - 1] + 1) >> 1;
+                    predicted = (nzr[sx] + nzr[sx - 1] + 1) >> 1;
                 }
                 nz_ctx = block_ctx +
                          (predicted >= 8 ? 4 + predicted / 2 : predicted) *
@@ -1019,10 +1002,12 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
 
                 if (dist->lz77_enabled) {
                     non_zeros = nj_dec_read_clustered(
-                        dist, br, dist->clusters[cluster_base + nz_ctx], 0);
+                        dist, br, nj_dec_clusters(dist)[cluster_base + nz_ctx],
+                        0);
                 } else {
                     non_zeros = nj_dec_read_clustered_no_lz77(
-                        dist, br, dist->clusters[cluster_base + nz_ctx]);
+                        dist, br,
+                        nj_dec_clusters(dist)[cluster_base + nz_ctx]);
                 }
                 if (non_zeros > (63u << num_blocks_log)) {
                     NJ_ERR(ctx, "vardct: non_zeros too large");
@@ -1030,28 +1015,31 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                 }
                 non_zeros_val = (non_zeros + num_blocks - 1) >> num_blocks_log;
                 for (dx8 = 0; dx8 < bw8 && sx + dx8 < nz_len[cc]; dx8++) {
-                    nz_row[cc][sx + dx8] = non_zeros_val;
+                    nz_all[nz_row[cc] + sx + dx8] = non_zeros_val;
                 }
                 if (non_zeros == 0) continue;
                 bi->hf_nonzero_mask |= (uint8_t)(1u << cc);
 
                 is_prev_nonzero = (non_zeros <= num_blocks * 4) ? 1 : 0;
-                ord = NULL;
+                coeff_at = p->out_origin + (size_t)(sy * 8) * coeff_stride +
+                           sx * 8;
                 if (!(p->discard_mask & (1u << cc))) {
-                    ord = p->pass->order[order_id][cc];
-                    if (!ord) ord = nj_natural_order(ctx, p->no, (int)order_id);
-                    if (!ord) goto done;
-                    coeff_stride = stride[cc];
-                    coeff_out = (int32_t *)out[cc] +
-                        (size_t)(sy * 8) * coeff_stride + sx * 8;
+                    /* a coefficient order the pass does not permute is the
+                       natural one */
+                    if (!pass->order[order_id][cc].data) {
+                        if (nj_natural_order(ctx, no, (int)order_id) != 0)
+                            goto done;
+                        pass->order[order_id][cc].data = no->order[order_id].data;
+                        pass->order[order_id][cc].size = no->order[order_id].size;
+                    }
+                    have_ord = 1;
                     if (num_blocks == 1 && order_id == 0) {
                         if (!order0_ready[cc]) {
+                            const uint16_t *ord =
+                                nj_u16s(&pass->order[order_id][cc]);
                             uint32_t oi;
                             for (oi = 0; oi < 64; oi++) {
-                                uint32_t oxy, odx, ody;
-                                nj_memcpy(&oxy, ord + oi * 2, sizeof(oxy));
-                                odx = oxy & 0xffffu;
-                                ody = oxy >> 16;
+                                uint32_t odx = ord[oi * 2], ody = ord[oi * 2 + 1];
                                 if (need_transpose) {
                                     uint32_t t = odx; odx = ody; ody = t;
                                 }
@@ -1060,12 +1048,12 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                             }
                             order0_ready[cc] = 1;
                         }
-                        coeff_offsets = order0_offsets[cc];
+                        use_offsets = 1;
                     }
                 }
 
                 coeff_ctx_base = block_ctx * 458 + 37 * bc->num_block_clusters;
-                if (coeff_offsets && p->coeff_shift == 0 &&
+                if (use_offsets && p->coeff_shift == 0 &&
                     !dist->lz77_enabled && !dist->use_prefix) {
                     /* The ANS form of the loop below, which is most of a
                        VarDCT decode (about half of a JPEG transcode's). Going
@@ -1079,10 +1067,14 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                        modular_decode_grad_wp_nec does for Modular. The
                        symbols and values are the same; only where the state
                        lives changes. */
-                    nj_br lbr = *br;
+                    nj_br lbr = NJ_BR_COPY(br);
                     uint32_t state = dist->state;
                     const uint8_t *clusters =
-                        dist->clusters + cluster_base + coeff_ctx_base;
+                        nj_dec_clusters(dist) + cluster_base + coeff_ctx_base;
+                    const nj_ans_hist *ans = nj_dec_ans(dist);
+                    const nj_int_config *configs = nj_dec_configs(dist);
+                    int32_t *coeff_out = nj_fplane_bits(out, cc) + coeff_at;
+                    const uint32_t *offsets = order0_offsets[cc];
                     int bad = 0;
                     for (k = 1; k < 64; k++) {
                         uint32_t nzi = non_zeros - 1;
@@ -1098,27 +1090,27 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                             break;
                         }
                         cl = clusters[coeff_ctx];
-                        ucoeff = nj_ans_read_symbol(&dist->ans[cl], &lbr,
-                                                     &state);
-                        if (ucoeff >= dist->configs[cl].split) {
-                            ucoeff = nj_dec_hybrid_uint(
-                                &lbr, &dist->configs[cl], ucoeff);
+                        ucoeff = nj_ans_read_symbol(&ans[cl], &lbr, &state);
+                        if (ucoeff >= configs[cl].split) {
+                            ucoeff = nj_dec_hybrid_uint(&lbr, &configs[cl],
+                                                        ucoeff);
                         }
                         coeff = (int32_t)((ucoeff >> 1) ^
                                           (((~ucoeff) & 1u) - 1u));
-                        NJ_COEFF_ADD(coeff_out[coeff_offsets[k]], coeff);
+                        NJ_COEFF_ADD(coeff_out[offsets[k]], coeff);
                         is_prev_nonzero = ucoeff != 0;
                         non_zeros -= is_prev_nonzero;
                         if (non_zeros == 0) break;
                     }
-                    *br = lbr;
+                    nj_br_store(br, &lbr);
                     dist->state = state;
                     if (bad) {
                         NJ_ERR(ctx, "vardct: too many zeros in varblock");
                         goto done;
                     }
-                } else if (coeff_offsets && p->coeff_shift == 0 &&
+                } else if (use_offsets && p->coeff_shift == 0 &&
                            !dist->lz77_enabled) {
+                    int32_t *coeff_out = nj_fplane_bits(out, cc) + coeff_at;
                     for (k = 1; k < 64; k++) {
                         uint32_t nzi = non_zeros - 1;
                         uint32_t fi = k - 1;
@@ -1134,20 +1126,21 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         ucoeff = nj_dec_read_clustered_no_lz77(
                             dist, br,
-                            dist->clusters[cluster_base + coeff_ctx_base +
-                                           coeff_ctx]);
+                            nj_dec_clusters(dist)[cluster_base +
+                                                  coeff_ctx_base + coeff_ctx]);
                         /* Match libjxl's branchless hot loop: adding zero is
                            cheaper than a hard-to-predict branch on sparse
                            coefficients, and the boolean updates both state
                            variables without a second branch. */
                         coeff = (int32_t)((ucoeff >> 1) ^
                                           (((~ucoeff) & 1u) - 1u));
-                        NJ_COEFF_ADD(coeff_out[coeff_offsets[k]], coeff);
+                        NJ_COEFF_ADD(coeff_out[order0_offsets[cc][k]], coeff);
                         is_prev_nonzero = ucoeff != 0;
                         non_zeros -= is_prev_nonzero;
                         if (non_zeros == 0) break;
                     }
-                } else if (coeff_offsets) {
+                } else if (use_offsets) {
+                    int32_t *coeff_out = nj_fplane_bits(out, cc) + coeff_at;
                     for (k = 1; k < 64; k++) {
                         uint32_t nzi = non_zeros - 1;
                         uint32_t fi = k - 1;
@@ -1163,8 +1156,8 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         ucoeff = nj_dec_read_clustered(
                             dist, br,
-                            dist->clusters[cluster_base + coeff_ctx_base +
-                                           coeff_ctx],
+                            nj_dec_clusters(dist)[cluster_base +
+                                                  coeff_ctx_base + coeff_ctx],
                             0);
                         if (ucoeff == 0) {
                             is_prev_nonzero = 0;
@@ -1172,7 +1165,7 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         coeff = (int32_t)((uint32_t)nj_unpack_signed(ucoeff)
                                           << p->coeff_shift);
-                        NJ_COEFF_ADD(coeff_out[coeff_offsets[k]], coeff);
+                        NJ_COEFF_ADD(coeff_out[order0_offsets[cc][k]], coeff);
                         is_prev_nonzero = 1;
                         non_zeros--;
                         if (non_zeros == 0) break;
@@ -1190,7 +1183,7 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                              coeff_freq_context[fi]) * 2 + is_prev_nonzero;
                         uint32_t ucoeff;
                         int32_t coeff;
-                        uint32_t dx, dy, xy;
+                        uint32_t dx, dy;
 
                         if (coeff_ctx >= 458) {
                             NJ_ERR(ctx, "vardct: too many zeros in varblock");
@@ -1198,8 +1191,8 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         ucoeff = nj_dec_read_clustered(
                             dist, br,
-                            dist->clusters[cluster_base + coeff_ctx_base +
-                                           coeff_ctx],
+                            nj_dec_clusters(dist)[cluster_base +
+                                                  coeff_ctx_base + coeff_ctx],
                             0);
                         if (ucoeff == 0) {
                             is_prev_nonzero = 0;
@@ -1207,14 +1200,18 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         coeff = (int32_t)((uint32_t)nj_unpack_signed(ucoeff)
                                           << p->coeff_shift);
-                        if (ord) {
-                            nj_memcpy(&xy, ord + k * 2, sizeof(xy));
-                            dx = xy & 0xffffu;
-                            dy = xy >> 16;
+                        if (have_ord) {
+                            const uint16_t *ord =
+                                nj_u16s(&pass->order[order_id][cc]);
+                            dx = ord[k * 2];
+                            dy = ord[k * 2 + 1];
                             if (need_transpose) {
                                 uint32_t t = dx; dx = dy; dy = t;
                             }
-                            NJ_COEFF_ADD(coeff_out[(size_t)dy * coeff_stride + dx], coeff);
+                            NJ_COEFF_ADD(nj_fplane_bits(out, cc)
+                                             [coeff_at +
+                                              (size_t)dy * coeff_stride + dx],
+                                         coeff);
                         }
                         is_prev_nonzero = 1;
                         non_zeros--;
@@ -1228,7 +1225,7 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         uint32_t coeff_ctx;
                         uint32_t ucoeff;
                         int32_t coeff;
-                        uint32_t dx, dy, xy;
+                        uint32_t dx, dy;
 
                         if (nzi > 62 || fi > 62) {
                             NJ_ERR(ctx,
@@ -1244,8 +1241,8 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         ucoeff = nj_dec_read_clustered(
                             dist, br,
-                            dist->clusters[cluster_base + coeff_ctx_base +
-                                           coeff_ctx],
+                            nj_dec_clusters(dist)[cluster_base +
+                                                  coeff_ctx_base + coeff_ctx],
                             0);
                         if (ucoeff == 0) {
                             is_prev_nonzero = 0;
@@ -1253,17 +1250,21 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
                         }
                         coeff = (int32_t)((uint32_t)nj_unpack_signed(ucoeff)
                                           << p->coeff_shift);
-                        if (ord) {
-                            nj_memcpy(&xy, ord + k * 2, sizeof(xy));
-                            dx = xy & 0xffffu;
-                            dy = xy >> 16;
+                        if (have_ord) {
+                            const uint16_t *ord =
+                                nj_u16s(&pass->order[order_id][cc]);
+                            dx = ord[k * 2];
+                            dy = ord[k * 2 + 1];
                             if (need_transpose) {
                                 uint32_t t = dx; dx = dy; dy = t;
                             }
                             /* Coefficients accumulate as integers, stored in
                                the float plane's bit pattern until
                                dequantization. */
-                            NJ_COEFF_ADD(coeff_out[(size_t)dy * coeff_stride + dx], coeff);
+                            NJ_COEFF_ADD(nj_fplane_bits(out, cc)
+                                             [coeff_at +
+                                              (size_t)dy * coeff_stride + dx],
+                                         coeff);
                         }
                         is_prev_nonzero = 1;
                         non_zeros--;
@@ -1291,7 +1292,6 @@ int nj_write_hf_coeff(nj_ctx *ctx, nj_br *br,
     rc = 0;
 
 done:
-    nj_free(ctx, nz_all);
     return rc;
 }
 
@@ -1300,12 +1300,8 @@ done:
 /* ===================================================================== */
 
 void nj_hf_meta_free(nj_ctx *ctx, nj_hf_meta *m) {
-    if (!m) return;
-    nj_free(ctx, m->x_from_y);
-    nj_free(ctx, m->b_from_y);
-    nj_free(ctx, m->block_info);
-    nj_free(ctx, m->epf_sigma);
-    nj_memset(m, 0, sizeof(*m));
+    (void)ctx;
+    nj_hf_meta_zero(m);
 }
 
 /* Reads the per-LF-group varblock metadata: four Modular channels holding
@@ -1315,7 +1311,9 @@ void nj_hf_meta_free(nj_ctx *ctx, nj_hf_meta *m) {
 int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
                      uint32_t num_lf_groups, uint32_t lf_group_idx,
                      uint32_t lf_width, uint32_t lf_height,
-                     const uint32_t jpeg_upsampling[3], nj_ma_config *global_ma, const nj_epf *epf,
+                     const uint32_t *__counted_by(3) jpeg_upsampling,
+                     nj_ma_config *NJ_NULLABLE global_ma,
+                     const nj_epf *NJ_NULLABLE epf,
                      uint32_t quantizer_global_scale) {
     uint32_t bw = (lf_width + 7) / 8;
     uint32_t bh = (lf_height + 7) / 8;
@@ -1328,7 +1326,7 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
     float epf_quant_mul = 0.0f;
     int rc = -1;
 
-    nj_memset(m, 0, sizeof(*m));
+    nj_hf_meta_zero(m);
     for (i = 0; i < 3; i++) {
         if (jpeg_upsampling[i] == 1 || jpeg_upsampling[i] == 2) h_up = 1;
         if (jpeg_upsampling[i] == 1 || jpeg_upsampling[i] == 3) v_up = 1;
@@ -1342,7 +1340,7 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
         return -1;
     }
 
-    nj_memset(chans, 0, sizeof(chans));
+    for (i = 0; i < 4; i++) nj_mchan_zero(&chans[i]);
     chans[0].w = chans[1].w = cfl_w;
     chans[0].h = chans[1].h = cfl_h;
     chans[2].w = nb_blocks;
@@ -1351,8 +1349,8 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
     chans[3].h = bh;
     for (i = 0; i < 4; i++) {
         chans[i].stride = chans[i].w;
-        chans[i].data = (int32_t *)nj_calloc(ctx, (size_t)chans[i].w * chans[i].h,
-                                              sizeof(int32_t));
+        chans[i].len = (size_t)chans[i].w * chans[i].h;
+        chans[i].data = nj_alloc_i32(ctx, chans[i].len);
         if (!chans[i].data) return -1;
     }
     if (nj_decode_plain(ctx, br, global_ma, 1 + 2 * num_lf_groups + lf_group_idx,
@@ -1363,31 +1361,41 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
     m->cfl_h = cfl_h;
     m->bw = bw;
     m->bh = bh;
-    m->x_from_y = (int32_t *)nj_calloc(ctx, (size_t)cfl_w * cfl_h, sizeof(int32_t));
-    m->b_from_y = (int32_t *)nj_calloc(ctx, (size_t)cfl_w * cfl_h, sizeof(int32_t));
-    m->block_info =
-        (nj_block_info *)nj_calloc(ctx, (size_t)bw * bh, sizeof(nj_block_info));
-    m->epf_sigma = (float *)nj_calloc(ctx, (size_t)bw * bh, sizeof(float));
-    if (!m->x_from_y || !m->b_from_y || !m->block_info || !m->epf_sigma) goto done;
+    if (nj_buf_alloc_i32(ctx, &m->x_from_y, (size_t)cfl_w * cfl_h) != 0 ||
+        nj_buf_alloc_i32(ctx, &m->b_from_y, (size_t)cfl_w * cfl_h) != 0 ||
+        nj_buf_alloc_blk(ctx, &m->block_info, (size_t)bw * bh) != 0 ||
+        nj_buf_alloc_f32(ctx, &m->epf_sigma, (size_t)bw * bh) != 0)
+        goto done;
 
-    for (y = 0; y < cfl_h; y++) {
-        for (x = 0; x < cfl_w; x++) {
-            m->x_from_y[(size_t)y * cfl_w + x] =
-                chans[0].data[(size_t)y * chans[0].stride + x];
-            m->b_from_y[(size_t)y * cfl_w + x] =
-                chans[1].data[(size_t)y * chans[1].stride + x];
+    {
+        int32_t *xfy = nj_i32s(&m->x_from_y), *bfy = nj_i32s(&m->b_from_y);
+        const int32_t *c0 = nj_chan_data(&chans[0]);
+        const int32_t *c1 = nj_chan_data(&chans[1]);
+        nj_block_info *bi = nj_blks(&m->block_info);
+        for (y = 0; y < cfl_h; y++) {
+            for (x = 0; x < cfl_w; x++) {
+                xfy[(size_t)y * cfl_w + x] =
+                    c0[(size_t)y * chans[0].stride + x];
+                bfy[(size_t)y * cfl_w + x] =
+                    c1[(size_t)y * chans[1].stride + x];
+            }
         }
+        for (i = 0; i < (int)(bw * bh); i++)
+            bi[i].dct_select = NJ_BLK_UNINIT;
     }
-    for (i = 0; i < (int)(bw * bh); i++) m->block_info[i].dct_select = NJ_BLK_UNINIT;
 
     if (epf && epf->enabled) {
         epf_quant_mul = epf->quant_mul * 65536.0f / (float)quantizer_global_scale;
     }
 
     for (y = 0; y < bh; y++) {
+        nj_block_info *binfo = nj_blks(&m->block_info);
+        float *sigma = nj_f32s(&m->epf_sigma);
+        const int32_t *c2 = nj_chan_data(&chans[2]);
+        const int32_t *c3 = nj_chan_data(&chans[3]);
         x = 0;
         while (x < bw) {
-            nj_block_info *cur = &m->block_info[(size_t)y * bw + x];
+            nj_block_info *cur = &binfo[(size_t)y * bw + x];
             uint32_t dw, dh, dx, dy;
             int32_t dct_select, hf_mul;
             float sigma_base = 0.0f;
@@ -1397,10 +1405,10 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
                 NJ_ERR(ctx, "vardct: block info does not fill the LF group");
                 goto done;
             }
-            dct_select = chans[2].data[data_idx];
+            dct_select = c2[data_idx];
             /* The quant field is clamped, not validated: libjxl stores
                1 + clamp(raw, 0, 255) (dec_modular.cc, kQuantMax). */
-            hf_mul = chans[2].data[chans[2].stride + data_idx];
+            hf_mul = c2[chans[2].stride + data_idx];
             if (hf_mul < 0) hf_mul = 0;
             if (hf_mul > 255) hf_mul = 255;
             hf_mul += 1;
@@ -1427,7 +1435,7 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
                         NJ_ERR(ctx, "vardct: varblock does not fit the LF group");
                         goto done;
                     }
-                    b = &m->block_info[(size_t)(y + dy) * bw + (x + dx)];
+                    b = &binfo[(size_t)(y + dy) * bw + (x + dx)];
                     if (b->dct_select != NJ_BLK_UNINIT) {
                         NJ_ERR(ctx, "vardct: varblocks overlap");
                         goto done;
@@ -1441,13 +1449,13 @@ int nj_hf_meta_read(nj_ctx *ctx, nj_br *br, nj_hf_meta *m,
                     /* Validated whether or not EPF is on, as in libjxl. */
                     if (x + dx < chans[3].w && y + dy < chans[3].h) {
                         int32_t sharp =
-                            chans[3].data[(size_t)(y + dy) * chans[3].stride + (x + dx)];
+                            c3[(size_t)(y + dy) * chans[3].stride + (x + dx)];
                         if (sharp < 0 || sharp >= 8) {
                             NJ_ERR(ctx, "vardct: bad EPF sharpness");
                             goto done;
                         }
-                        if (sigma_base != 0.0f) {
-                            m->epf_sigma[(size_t)(y + dy) * bw + (x + dx)] =
+                        if (sigma_base != 0.0f && epf) {
+                            sigma[(size_t)(y + dy) * bw + (x + dx)] =
                                 sigma_base * epf->sharp_lut[sharp];
                         }
                     }
@@ -1468,15 +1476,16 @@ done:
 /* LF dequantization and smoothing                                        */
 /* ===================================================================== */
 
-void nj_copy_lf_dequant(float *dst, size_t dstride, const nj_mchan *src,
-                         const nj_quantizer *q, float m_lf,
-                         int extra_precision) {
+void nj_copy_lf_dequant(float *__bidi_indexable dst, size_t dstride,
+                         const nj_mchan *src, const nj_quantizer *q,
+                         float m_lf, int extra_precision) {
     int precision_scale = 1 << (9 - extra_precision);
     double scale_inv = (double)q->global_scale * (double)q->quant_lf;
     float scale = (float)((double)m_lf * precision_scale / scale_inv);
+    const int32_t *data = nj_chan_data(src);
     uint32_t x, y;
     for (y = 0; y < src->h; y++) {
-        const int32_t *row = src->data + (size_t)y * src->stride;
+        const int32_t *row = data + (size_t)y * src->stride;
         float *out = dst + (size_t)y * dstride;
         for (x = 0; x < src->w; x++) out[x] = (float)row[x] * scale;
     }
@@ -1490,15 +1499,19 @@ void nj_copy_lf_dequant(float *dst, size_t dstride, const nj_mchan *src,
    per channel, where this used to precompute the sums for the whole image
    (three planes of width x height floats). The sums are the same additions
    in the same order, so the output is unchanged. */
-int nj_adaptive_lf_smoothing(nj_ctx *ctx, float *plane[3], uint32_t width,
-                              uint32_t height, size_t stride,
-                              const float m_lf[3], const nj_quantizer *q) {
+int nj_adaptive_lf_smoothing(nj_ctx *ctx, const nj_fplanes *plane,
+                              uint32_t width, uint32_t height, size_t stride,
+                              const float *__counted_by(3) m_lf,
+                              const nj_quantizer *q) {
     const float scale_self = 0.052262735f;
     const float scale_side = 0.2034514f;
     const float scale_diag = 0.03348292f;
     double scale_inv = (double)q->global_scale * (double)q->quant_lf;
     float lf[3];
-    float *buf, *up[3], *next_up[3], *ud[3];
+    nj_buf_f32 bb;
+    float *buf;
+    /* rows of buf: up, next up and up + down sums of each channel */
+    size_t up[3], next_up[3], ud[3];
     size_t n;
     uint32_t x, y;
     int c;
@@ -1507,38 +1520,42 @@ int nj_adaptive_lf_smoothing(nj_ctx *ctx, float *plane[3], uint32_t width,
     for (c = 0; c < 3; c++) lf[c] = (float)(512.0 * (double)m_lf[c] / scale_inv);
 
     if (!nj_size_mul(width, 9, &n)) return -1;
-    buf = (float *)nj_malloc(ctx, n * sizeof(float));
-    if (!buf) return -1;
+    if (nj_buf_alloc_raw_f32(ctx, &bb, n) != 0) return -1;
+    buf = nj_f32s(&bb);
     for (c = 0; c < 3; c++) {
-        up[c] = buf + (size_t)width * (3 * c);
-        next_up[c] = buf + (size_t)width * (3 * c + 1);
-        ud[c] = buf + (size_t)width * (3 * c + 2);
+        const float *pc = nj_fplane(plane, c);
+        up[c] = (size_t)width * (3 * c);
+        next_up[c] = (size_t)width * (3 * c + 1);
+        ud[c] = (size_t)width * (3 * c + 2);
         /* Row 0 is never smoothed, but keep the loop uniform. */
-        nj_memcpy(up[c], plane[c], (size_t)width * sizeof(float));
+        for (x = 0; x < width; x++) buf[up[c] + x] = pc[x];
     }
 
     for (y = 0; y + 2 < height; y++) {
-        float *row[3];
+        size_t row[3]; /* of each plane */
         float prev[3];
         for (c = 0; c < 3; c++) {
-            const float *down = plane[c] + (size_t)(y + 2) * stride;
-            float *t;
-            row[c] = plane[c] + (size_t)(y + 1) * stride;
-            for (x = 0; x < width; x++) ud[c][x] = up[c][x] + down[x];
+            float *pc = nj_fplane(plane, c);
+            const size_t down = (size_t)(y + 2) * stride;
+            size_t t;
+            row[c] = (size_t)(y + 1) * stride;
+            for (x = 0; x < width; x++)
+                buf[ud[c] + x] = buf[up[c] + x] + pc[down + x];
             /* Row y + 1 as it was, for the row below to read as its up. */
-            nj_memcpy(next_up[c], row[c], (size_t)width * sizeof(float));
+            for (x = 0; x < width; x++) buf[next_up[c] + x] = pc[row[c] + x];
             t = up[c];
             up[c] = next_up[c];
             next_up[c] = t;
-            prev[c] = row[c][0];
+            prev[c] = pc[row[c]];
         }
         for (x = 1; x + 1 < width; x++) {
             float self[3], wa[3], gap = 0.5f, gap_scale;
             for (c = 0; c < 3; c++) {
-                float side = prev[c] + row[c][x + 1] + ud[c][x];
-                float diag = ud[c][x - 1] + ud[c][x + 1];
+                const float *pc = nj_fplane(plane, c);
+                float side = prev[c] + pc[row[c] + x + 1] + buf[ud[c] + x];
+                float diag = buf[ud[c] + x - 1] + buf[ud[c] + x + 1];
                 float gap_t;
-                self[c] = row[c][x];
+                self[c] = pc[row[c] + x];
                 wa[c] = self[c] * scale_self + side * scale_side + diag * scale_diag;
                 gap_t = nj_fabsf(wa[c] - self[c]) / lf[c];
                 if (gap_t > gap) gap = gap_t;
@@ -1546,21 +1563,24 @@ int nj_adaptive_lf_smoothing(nj_ctx *ctx, float *plane[3], uint32_t width,
             gap_scale = 3.0f - 4.0f * gap;
             if (gap_scale < 0.0f) gap_scale = 0.0f;
             for (c = 0; c < 3; c++) {
-                row[c][x] = (wa[c] - self[c]) * gap_scale + self[c];
+                float *pc = nj_fplane(plane, c);
+                pc[row[c] + x] = (wa[c] - self[c]) * gap_scale + self[c];
                 prev[c] = self[c];
             }
         }
     }
-    nj_free(ctx, buf);
     return 0;
 }
 
-void nj_cfl_lf(float *x, float *y, float *b, uint32_t w, uint32_t h,
-                size_t stride, const nj_lf_chan_corr *corr) {
+void nj_cfl_lf(const nj_fplanes *p, uint32_t w, uint32_t h, size_t stride,
+                const nj_lf_chan_corr *corr) {
     float kx = corr->base_correlation_x +
                ((float)((int32_t)corr->x_factor_lf - 128) / (float)corr->colour_factor);
     float kb = corr->base_correlation_b +
                ((float)((int32_t)corr->b_factor_lf - 128) / (float)corr->colour_factor);
+    float *x = nj_fplane(p, 0);
+    const float *y = nj_fplane(p, 1);
+    float *b = nj_fplane(p, 2);
     uint32_t i, j;
     for (j = 0; j < h; j++) {
         float *rx = x + (size_t)j * stride;
@@ -1581,8 +1601,9 @@ void nj_cfl_lf(float *x, float *y, float *b, uint32_t w, uint32_t h,
    applying the quantization bias, the dequant matrix and the global scale. */
 /* Declared for the batched VarDCT path in decode.c, which is compiled out
    together with this kernel (NJ_HAVE_BATCH_DCT8), so this is never called. */
-void nj_dequant_varblock(float *coeff, size_t stride, int tr, int32_t hf_mul,
-                          int channel, const nj_dequant_matrices *dm,
+void nj_dequant_varblock(float *__bidi_indexable coeff, size_t stride, int tr,
+                          int32_t hf_mul, int channel,
+                          const nj_dequant_matrices *dm,
                           const nj_quantizer *q, float qm_scale,
                           float quant_bias, float quant_bias_numerator) {
     uint32_t bw, bh, w, h, x, y;
@@ -1594,8 +1615,10 @@ void nj_dequant_varblock(float *coeff, size_t stride, int tr, int32_t hf_mul,
     w = bw * 8;
     h = bh * 8;
     mul = 65536.0f / ((float)q->global_scale * (float)hf_mul) * qm_scale;
-    matrix = nj_tr_need_transpose(tr) ? dm->matrix_tr[slot][channel]
-                                       : dm->matrix[slot][channel];
+    if (nj_tr_need_transpose(tr))
+        matrix = nj_f32s(&dm->matrix_tr[slot][channel]);
+    else
+        matrix = nj_f32s(&dm->matrix[slot][channel]);
 
 
     for (y = 0; y < h; y++) {
@@ -1603,7 +1626,7 @@ void nj_dequant_varblock(float *coeff, size_t stride, int tr, int32_t hf_mul,
         const float *mrow = matrix + (size_t)y * w;
         x = 0;
         for (; x < w; x++) {
-            int32_t qn = *(int32_t *)&row[x];
+            int32_t qn = (int32_t)nj_f32_bits(row[x]);
             float v = (float)qn;
             if (nj_fabsf(v) <= 1.0f) v *= quant_bias;
             else v -= quant_bias_numerator / v;
@@ -1614,9 +1637,13 @@ void nj_dequant_varblock(float *coeff, size_t stride, int tr, int32_t hf_mul,
     }
 }
 
-void nj_cfl_hf(float *cx, float *cy, float *cb, size_t stride, uint32_t gw,
-                uint32_t gh, const int32_t *x_from_y, const int32_t *b_from_y,
+void nj_cfl_hf(const nj_fplanes *p, size_t stride, uint32_t gw, uint32_t gh,
+                const int32_t *__bidi_indexable x_from_y,
+                const int32_t *__bidi_indexable b_from_y,
                 uint32_t cfl_stride, const nj_lf_chan_corr *corr, int skip_x) {
+    float *cx = nj_fplane(p, 0);
+    const float *cy = nj_fplane(p, 1);
+    float *cb = nj_fplane(p, 2);
     uint32_t x, y, x0;
     /* The two correlation factors are indexed by x / 64, so they are constant
        over each run of 64 columns -- but the loop was recomputing them per
@@ -1646,7 +1673,8 @@ void nj_cfl_hf(float *cx, float *cy, float *cb, size_t stride, uint32_t gw,
 
 /* ----- the small non-DCT varblock transforms ----- */
 
-static void idct2_in_place(float *block, size_t stride, int size) {
+static void idct2_in_place(float *__bidi_indexable block, size_t stride,
+                           int size) {
     float scratch[64];
     int num = size / 2;
     int x, y;
@@ -1663,18 +1691,18 @@ static void idct2_in_place(float *block, size_t stride, int size) {
         }
     }
     for (y = 0; y < size; y++) {
-        nj_memcpy(block + (size_t)y * stride, scratch + (size_t)y * size,
-               (size_t)size * sizeof(float));
+        for (x = 0; x < size; x++)
+            block[(size_t)y * stride + x] = scratch[y * size + x];
     }
 }
 
-static void transform_dct2(float *b, size_t s) {
+static void transform_dct2(float *__bidi_indexable b, size_t s) {
     idct2_in_place(b, s, 2);
     idct2_in_place(b, s, 4);
     idct2_in_place(b, s, 8);
 }
 
-static void transform_dct4(float *b, size_t s) {
+static void transform_dct4(float *__bidi_indexable b, size_t s) {
     float scratch[64];
     int x, y, ix, iy;
     idct2_in_place(b, s, 2);
@@ -1701,7 +1729,7 @@ static void transform_dct4(float *b, size_t s) {
     }
 }
 
-static void transform_hornuss(float *b, size_t s) {
+static void transform_hornuss(float *__bidi_indexable b, size_t s) {
     float scratch[64];
     int x, y, ix, iy, i;
     idct2_in_place(b, s, 2);
@@ -1733,7 +1761,8 @@ static void transform_hornuss(float *b, size_t s) {
     }
 }
 
-static void transform_dct4x8(float *b, size_t s, int transposed) {
+static void transform_dct4x8(float *__bidi_indexable b, size_t s,
+                             int transposed) {
     float scratch[64];
     int idx, x, y, ix, iy;
     float c0 = b[0], c1 = b[s];
@@ -1754,7 +1783,7 @@ static void transform_dct4x8(float *b, size_t s, int transposed) {
         }
     } else {
         for (y = 0; y < 8; y++) {
-            nj_memcpy(b + (size_t)y * s, scratch + y * 8, 8 * sizeof(float));
+            for (x = 0; x < 8; x++) b[(size_t)y * s + x] = scratch[y * 8 + x];
         }
     }
 }
@@ -1858,7 +1887,7 @@ static const float nj_afv_basis[16][16] = {
     },
 };
 
-static void transform_afv(float *b, size_t s, int n) {
+static void transform_afv(float *__bidi_indexable b, size_t s, int n) {
     int flip_x = n % 2, flip_y = n / 2;
     float coeff_afv[16], samples_afv[16];
     float scratch_4x4[16], scratch_4x8[32];
@@ -1912,14 +1941,15 @@ static void transform_afv(float *b, size_t s, int n) {
         }
     }
     for (iy = 0; iy < 4; iy++) {
-        nj_memcpy(b + (size_t)((1 - flip_y) * 4 + iy) * s, scratch_4x8 + iy * 8,
-               8 * sizeof(float));
+        for (ix = 0; ix < 8; ix++)
+            b[(size_t)((1 - flip_y) * 4 + iy) * s + ix] = scratch_4x8[iy * 8 + ix];
     }
 }
 
 /* Runs the inverse transform of one varblock, after its DC has been filled
    in from the LF image. */
-void nj_transform_varblock(float *coeff, size_t stride, int tr) {
+void nj_transform_varblock(float *__bidi_indexable coeff, size_t stride,
+                           int tr) {
     uint32_t bw, bh;
     nj_tr_select_size(tr, &bw, &bh);
     switch (tr) {
@@ -1941,7 +1971,8 @@ void nj_transform_varblock(float *coeff, size_t stride, int tr) {
 /* The same for a varblock that has no HF coefficients, only the LF corner
    nj_fill_varblock_lf wrote. Only the plain DCTs larger than 8x8 have a
    shortcut for that. */
-void nj_transform_varblock_lf_only(float *coeff, size_t stride, int tr) {
+void nj_transform_varblock_lf_only(float *__bidi_indexable coeff,
+                                   size_t stride, int tr) {
     uint32_t bw, bh;
     nj_tr_select_size(tr, &bw, &bh);
     switch (tr) {
@@ -1965,9 +1996,9 @@ void nj_transform_varblock_lf_only(float *coeff, size_t stride, int tr) {
 
 /* Writes the varblock's DC coefficients from the LF image. For multi-block
    transforms the LF samples are themselves DCT'd and rescaled. */
-void nj_fill_varblock_lf(float *coeff, size_t stride, int tr,
-                          const float *lf, size_t lf_stride, uint32_t lf_x,
-                          uint32_t lf_y) {
+void nj_fill_varblock_lf(float *__bidi_indexable coeff, size_t stride, int tr,
+                          const float *__bidi_indexable lf, size_t lf_stride,
+                          uint32_t lf_x, uint32_t lf_y) {
     uint32_t bw, bh, x, y;
     int logbw, logbh;
 

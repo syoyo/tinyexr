@@ -28,8 +28,10 @@ static uint32_t nj_mirror(int64_t offset, uint32_t len) {
 }
 
 
-int nj_apply_gabor(nj_ctx *ctx, float *plane[3], int nchan, uint32_t w,
-                    uint32_t h, size_t stride, const float weights[3][2]) {
+int nj_apply_gabor(nj_ctx *ctx, const nj_fplanes *plane, int nchan,
+                    uint32_t w, uint32_t h, size_t stride,
+                    const nj_gabor *gab) {
+    nj_buf_f32 rb;
     float *ring;
     int c;
     if (w == 0 || h == 0) return 0;
@@ -40,48 +42,68 @@ int nj_apply_gabor(nj_ctx *ctx, float *plane[3], int nchan, uint32_t w,
        in place, where this used to fill a full w*h scratch plane and copy it
        back -- three full passes over the image per channel, in DRAM, against
        one row-sized buffer that stays in L1. */
-    ring = (float *)nj_malloc(ctx, (size_t)w * 2 * sizeof(float));
-    if (!ring) return -1;
+    if (nj_buf_alloc_raw_f32(ctx, &rb, (size_t)w * 2) != 0) return -1;
+    ring = nj_f32s(&rb);
 
     for (c = 0; c < nchan; c++) {
-        float w0 = weights[c][0], w1 = weights[c][1];
+        float *pc = nj_fplane(plane, c);
+        float w0 = gab->weights[c][0], w1 = gab->weights[c][1];
         float gw = 1.0f / (1.0f + w0 * 4.0f + w1 * 4.0f);
         uint32_t x, y;
         for (y = 0; y < h; y++) {
-            /* Clamping depends only on the row, so resolve the three row
-               pointers once instead of calling sample_clamped -- four
-               branches -- eight times per sample. */
-            float *cur = ring + (size_t)(y & 1u) * w;
-            const float *rn, *rc, *rs;
-            float *dst = plane[c] + (size_t)y * stride;
+            /* Clamping depends only on the row, so resolve the three rows
+               once instead of calling sample_clamped -- four branches --
+               eight times per sample. rn and rc are in the ring, rs in the
+               plane, or the ring when it is the last row. */
+            const size_t cur = (size_t)(y & 1u) * w;
+            const size_t rn = y > 0 ? (size_t)((y - 1) & 1u) * w : cur;
+            const size_t rs = (size_t)(y + 1) * stride;
+            float *dst = pc + (size_t)y * stride;
+            uint32_t xlo = w > 1 ? 1 : 0, xhi = w > 1 ? w - 1 : 0;
             /* Save row y before it is overwritten; row y-1 is still in the
                other half of the ring from the previous iteration. */
-            nj_memcpy(cur, dst, (size_t)w * sizeof(float));
-            rc = cur;
-            rn = y > 0 ? ring + (size_t)((y - 1) & 1u) * w : cur;
-            rs = y + 1 < h ? plane[c] + (size_t)(y + 1) * stride : cur;
-            uint32_t xlo = w > 1 ? 1 : 0, xhi = w > 1 ? w - 1 : 0;
-
-            for (x = 0; x < xlo; x++) {
-                uint32_t xm = 0, xp = (w > 1) ? 1 : 0;
-                dst[x] = (rc[x] + (rn[x] + rs[x] + rc[xm] + rc[xp]) * w0 +
-                          (rn[xm] + rn[xp] + rs[xm] + rs[xp]) * w1) * gw;
-            }
-            x = xlo;
-            for (; x < xhi; x++) {
-                dst[x] = (rc[x] +
-                          (rn[x] + rs[x] + rc[x - 1] + rc[x + 1]) * w0 +
-                          (rn[x - 1] + rn[x + 1] + rs[x - 1] + rs[x + 1]) * w1) * gw;
-            }
-            for (x = xhi; x < w; x++) {
-                uint32_t xm = x > 0 ? x - 1 : 0;
-                uint32_t xp = x + 1 < w ? x + 1 : w - 1;
-                dst[x] = (rc[x] + (rn[x] + rs[x] + rc[xm] + rc[xp]) * w0 +
-                          (rn[xm] + rn[xp] + rs[xm] + rs[xp]) * w1) * gw;
-            }
+            for (x = 0; x < w; x++) ring[cur + x] = dst[x];
+            /* RS(i): sample i of the row below, the plane's or, on the last
+               row, this row's saved copy */
+#define NJ_GABOR_ROW(RS)                                                    \
+    do {                                                                    \
+        for (x = 0; x < xlo; x++) {                                         \
+            uint32_t xm = 0, xp = (w > 1) ? 1 : 0;                          \
+            dst[x] = (ring[cur + x] +                                       \
+                      (ring[rn + x] + RS(x) + ring[cur + xm] +              \
+                       ring[cur + xp]) * w0 +                               \
+                      (ring[rn + xm] + ring[rn + xp] + RS(xm) + RS(xp)) *   \
+                          w1) * gw;                                         \
+        }                                                                   \
+        x = xlo;                                                            \
+        for (; x < xhi; x++) {                                              \
+            dst[x] = (ring[cur + x] +                                       \
+                      (ring[rn + x] + RS(x) + ring[cur + x - 1] +           \
+                       ring[cur + x + 1]) * w0 +                            \
+                      (ring[rn + x - 1] + ring[rn + x + 1] + RS(x - 1) +    \
+                       RS(x + 1)) * w1) * gw;                               \
+        }                                                                   \
+        for (x = xhi; x < w; x++) {                                         \
+            uint32_t xm = x > 0 ? x - 1 : 0;                                \
+            uint32_t xp = x + 1 < w ? x + 1 : w - 1;                        \
+            dst[x] = (ring[cur + x] +                                       \
+                      (ring[rn + x] + RS(x) + ring[cur + xm] +              \
+                       ring[cur + xp]) * w0 +                               \
+                      (ring[rn + xm] + ring[rn + xp] + RS(xm) + RS(xp)) *   \
+                          w1) * gw;                                         \
+        }                                                                   \
+    } while (0)
+#define NJ_RS_PLANE(i) pc[rs + (i)]
+#define NJ_RS_RING(i) ring[cur + (i)]
+            if (y + 1 < h)
+                NJ_GABOR_ROW(NJ_RS_PLANE);
+            else
+                NJ_GABOR_ROW(NJ_RS_RING);
+#undef NJ_RS_PLANE
+#undef NJ_RS_RING
+#undef NJ_GABOR_ROW
         }
     }
-    nj_free(ctx, ring);
     return 0;
 }
 
@@ -117,9 +139,9 @@ static const int8_t epf_dist_2[1][2] = {{0,0}};
    every neighbour it reads is a fixed sample offset from its centre. Those
    offsets depend only on the pass, so they are tabulated once per pass. */
 static NJ_INLINE_HINT int epf_pass_impl(
-    float *in[3], float *out[3], uint32_t w, uint32_t h, size_t stride,
-    const float *sigma, uint32_t sigma_stride, const nj_epf *epf, int step,
-    float *vsad_cache, float *fwd_cache, const uint8_t *copy_map,
+    const nj_fplanes *in, const nj_fplanes *out, uint32_t w, uint32_t h,
+    size_t stride, const float *__bidi_indexable sigma, uint32_t sigma_stride,
+    const nj_epf *epf, int step, const uint8_t *__bidi_indexable copy_map,
     size_t copy_stride, uint32_t y_begin, uint32_t y_end, const int gray) {
     const int8_t (*kernel)[2];
     const int8_t (*dist_off)[2];
@@ -130,8 +152,8 @@ static NJ_INLINE_HINT int epf_pass_impl(
     float step_mul, border_mul;
     uint32_t x, y;
     int c, k, d;
-    (void)vsad_cache;
-    (void)fwd_cache;
+    /* in and out may be rings: sample i of the plane is at i - bias */
+    const size_t ib = in->bias, ob = out->bias;
 
     if (step == 0) {
         kernel = epf_kernel_2; nkernel = 12;
@@ -175,7 +197,7 @@ static NJ_INLINE_HINT int epf_pass_impl(
             if (sigma_val == 0.0f) {
                 if (copy_row[x / 8]) {
                     for (c = 0; c < NJ_EPF_NCH(gray); c++)
-                        out[c][row + x] = in[c][row + x];
+                        nj_fplane(out, c)[row + x - ob] = nj_fplane(in, c)[row + x - ib];
                 }
                 x++;
                 continue;
@@ -196,7 +218,7 @@ static NJ_INLINE_HINT int epf_pass_impl(
                    offset off the centre sample. */
                 for (k = 0; k < nkernel; k++) soff[k] = row + x + koff[k];
                 for (c = 0; c < NJ_EPF_NCH(gray); c++) {
-                    const float *p = in[c] + row + x;
+                    const float *p = nj_fplane(in, c) + (row + x - ib);
                     float cs = cscale[c];
                     float cen[5];
                     for (d = 0; d < ndist; d++) cen[d] = p[doff[d]];
@@ -234,14 +256,14 @@ static NJ_INLINE_HINT int epf_pass_impl(
                               nj_mirror(kx, w);
                 }
                 for (c = 0; c < NJ_EPF_NCH(gray); c++) {
-                    const float *p = in[c];
+                    const float *p = nj_fplane(in, c);
                     float cs = cscale[c];
                     float cen[5];
-                    for (d = 0; d < ndist; d++) cen[d] = p[bo[d]];
+                    for (d = 0; d < ndist; d++) cen[d] = p[bo[d] - ib];
                     for (k = 0; k < nkernel; k++) {
                         float acc = 0.0f;
                         for (d = 0; d < ndist; d++)
-                            acc += nj_fabsf(p[ao[k][d]] - cen[d]);
+                            acc += nj_fabsf(p[ao[k][d] - ib] - cen[d]);
                         dist[k] += cs * acc;
                         if (gray) {
                             dist[k] += cscale[1] * acc;
@@ -251,20 +273,21 @@ static NJ_INLINE_HINT int epf_pass_impl(
                 }
             }
 
-            for (c = 0; c < NJ_EPF_NCH(gray); c++) sum[c] = in[c][row + x];
+            for (c = 0; c < NJ_EPF_NCH(gray); c++)
+                sum[c] = nj_fplane(in, c)[row + x - ib];
             sum_weights = 1.0f;
             for (k = 0; k < nkernel; k++) {
                 float weight = 1.0f + dist[k] * neg_inv_sigma;
                 if (weight < 0.0f) weight = 0.0f;
                 sum_weights += weight;
                 for (c = 0; c < NJ_EPF_NCH(gray); c++)
-                    sum[c] += weight * in[c][soff[k]];
+                    sum[c] += weight * nj_fplane(in, c)[soff[k] - ib];
             }
             /* One reciprocal and three multiplies, as libjxl does, rather
                than three divisions. */
             inv_w = 1.0f / sum_weights;
             for (c = 0; c < NJ_EPF_NCH(gray); c++)
-                out[c][row + x] = sum[c] * inv_w;
+                nj_fplane(out, c)[row + x - ob] = sum[c] * inv_w;
             x++;
         }
     }
@@ -274,61 +297,52 @@ static NJ_INLINE_HINT int epf_pass_impl(
 /* The two forms of a pass (see the note above epf_row8 for `gray`): the
    three-channel one compiles exactly as before, the gray one reads and
    writes channel 0 only. */
-static int epf_pass(float *in[3], float *out[3], uint32_t w, uint32_t h,
-                    size_t stride, const float *sigma, uint32_t sigma_stride,
-                    const nj_epf *epf, int step, float *vsad_cache,
-                    float *fwd_cache, const uint8_t *copy_map,
+static int epf_pass(const nj_fplanes *in, const nj_fplanes *out, uint32_t w,
+                    uint32_t h, size_t stride,
+                    const float *__bidi_indexable sigma, uint32_t sigma_stride,
+                    const nj_epf *epf, int step,
+                    const uint8_t *__bidi_indexable copy_map,
                     size_t copy_stride, uint32_t y_begin, uint32_t y_end,
                     int gray) {
     if (gray)
         return epf_pass_impl(in, out, w, h, stride, sigma, sigma_stride, epf,
-                             step, vsad_cache, fwd_cache, copy_map,
-                             copy_stride, y_begin, y_end, 1);
+                             step, copy_map, copy_stride, y_begin, y_end, 1);
     return epf_pass_impl(in, out, w, h, stride, sigma, sigma_stride, epf, step,
-                         vsad_cache, fwd_cache, copy_map, copy_stride, y_begin,
-                         y_end, 0);
+                         copy_map, copy_stride, y_begin, y_end, 0);
 }
 
 /* Copies the filtered blocks of row y of `src` over `dst`. */
-static void epf_copy_active_row(float *dst[3], float *src[3], int nch,
-                                uint32_t w, uint32_t y, size_t stride,
-                                const float *sigma, uint32_t sigma_stride) {
+static void epf_copy_active_row(const nj_fplanes *dst, const nj_fplanes *src,
+                                int nch, uint32_t w, uint32_t y, size_t stride,
+                                const float *__bidi_indexable sigma,
+                                uint32_t sigma_stride) {
     const float *sigma_row = sigma + (size_t)(y / 8) * sigma_stride;
     uint32_t bw = (w + 7) / 8, x;
     size_t row = (size_t)y * stride;
     int c;
     for (x = 0; x < bw; x++) {
-        uint32_t n;
+        uint32_t n, i;
         if (sigma_row[x] == 0.0f) continue;
         n = NJ_MIN(8u, w - x * 8);
         for (c = 0; c < nch; c++) {
-            nj_memcpy(dst[c] + row + x * 8, src[c] + row + x * 8,
-                   n * sizeof(float));
+            float *d = nj_fplane(dst, c) + (row + x * 8 - dst->bias);
+            const float *s = nj_fplane(src, c) + (row + x * 8 - src->bias);
+            for (i = 0; i < n; i++) d[i] = s[i];
         }
     }
 }
 
 /* A few rows of three planes that stand in for a full-size image. The passes
-   address a sample as plane + y * stride + x, so `p` is the buffer biased
-   back by the row its first slot currently holds: rows base .. base + rows - 1
-   are real, and writing the row past them slides the newest `keep` rows to
-   the front. The bias is applied as an integer because the biased pointer
-   itself lies outside the allocation. */
+   address a sample as y * stride + x and subtract the ring's bias of `base`
+   rows: rows base .. base + rows - 1 are real, and writing the row past them
+   slides the newest `keep` rows to the front. */
 #define NJ_EPF_RING_ROWS 48u
 typedef struct {
-    float *buf[3];
-    float *p[3];
+    nj_fplanes p;     /* bias: base * stride */
     uint32_t base, keep;
     int nch;          /* channels held: 3, or 1 for gray */
 } epf_ring;
-
-static void epf_ring_bias(epf_ring *r, size_t stride) {
-    int c;
-    for (c = 0; c < r->nch; c++) {
-        r->p[c] = (float *)((uintptr_t)r->buf[c] -
-                            (uintptr_t)r->base * stride * sizeof(float));
-    }
-}
+NJ_ZERO_FN(epf_ring_zero, epf_ring)
 
 static int epf_ring_init(nj_ctx *ctx, epf_ring *r, size_t stride,
                          uint32_t keep, int nch) {
@@ -336,30 +350,32 @@ static int epf_ring_init(nj_ctx *ctx, epf_ring *r, size_t stride,
     int c;
     /* One spare row: the kernels load a vector that may start in the last
        columns of a row and run on into the next. */
-    if (!nj_size_mul(stride, (NJ_EPF_RING_ROWS + 1) * sizeof(float), &n))
-        return -1;
+    if (!nj_size_mul(stride, NJ_EPF_RING_ROWS + 1, &n)) return -1;
     r->nch = nch;
+    r->p.len = n;
     for (c = 0; c < nch; c++) {
-        r->buf[c] = (float *)nj_malloc(ctx, n);
-        if (!r->buf[c]) return -1;
+        r->p.p[c] = nj_alloc_raw_f32(ctx, n);
+        if (!r->p.p[c]) return -1;
     }
     r->base = 0;
     r->keep = keep;
-    epf_ring_bias(r, stride);
+    r->p.bias = 0;
     return 0;
 }
 
 /* Makes row y writable. Rows are written in order. */
 static void epf_ring_advance(epf_ring *r, uint32_t y, size_t stride) {
+    const size_t from = (size_t)(NJ_EPF_RING_ROWS - r->keep) * stride;
+    const size_t n = (size_t)r->keep * stride;
+    size_t i;
     int c;
     if (y - r->base < NJ_EPF_RING_ROWS) return;
     for (c = 0; c < r->nch; c++) {
-        nj_memmove(r->buf[c],
-                r->buf[c] + (size_t)(NJ_EPF_RING_ROWS - r->keep) * stride,
-                (size_t)r->keep * stride * sizeof(float));
+        float *b = nj_fplane(&r->p, c);
+        for (i = 0; i < n; i++) b[i] = b[from + i];
     }
     r->base = y - r->keep;
-    epf_ring_bias(r, stride);
+    r->p.bias = (size_t)r->base * stride;
 }
 
 /* The passes used to run one after another over three full-size scratch
@@ -381,21 +397,20 @@ static void epf_ring_advance(epf_ring *r, uint32_t y, size_t stride) {
  *
  * Each lag is the larger of what the pass ahead still reads from the buffer
  * being overwritten (its pad) and how far ahead the pass behind reads. */
-int nj_apply_epf(nj_ctx *ctx, float *plane[3], int gray, uint32_t w,
-                  uint32_t h, size_t stride, const float *sigma,
-                  uint32_t sigma_stride, const nj_epf *epf) {
+int nj_apply_epf(nj_ctx *ctx, const nj_fplanes *plane, int gray, uint32_t w,
+                  uint32_t h, size_t stride,
+                  const float *__bidi_indexable sigma, uint32_t sigma_stride,
+                  const nj_epf *epf) {
     static const uint32_t step_pad[3] = {3, 2, 1};
     epf_ring ring_a, ring_b;
-    float *vsad_cache = NULL;
-    float *fwd_cache = NULL;
-    uint8_t *copy_map = NULL;
+    nj_buf_u8 cm;
+    const uint8_t *copy_map;
     const uint32_t bw = (w + 7) / 8, bh = (h + 7) / 8;
     int steps[3], nsteps = 0, i;
     uint32_t lag[4], t, t_end;
-    int c, rc = -1;
 
-    nj_memset(&ring_a, 0, sizeof(ring_a));
-    nj_memset(&ring_b, 0, sizeof(ring_b));
+    epf_ring_zero(&ring_a);
+    epf_ring_zero(&ring_b);
     if (!epf->enabled || w == 0 || h == 0) return 0;
 
     if (epf->iters == 3) steps[nsteps++] = 0;
@@ -407,10 +422,10 @@ int nj_apply_epf(nj_ctx *ctx, float *plane[3], int gray, uint32_t w,
        behind the newest row the reader of a ring still looks. */
     if (nsteps > 1 &&
         epf_ring_init(ctx, &ring_a, stride, 6, NJ_EPF_NCH(gray)) != 0)
-        goto done;
+        return -1;
     if ((nsteps & 1) &&
         epf_ring_init(ctx, &ring_b, stride, 3, NJ_EPF_NCH(gray)) != 0)
-        goto done;
+        return -1;
 
     /* Row 0 of the map is all zeros, for a pass whose unfiltered blocks are
        already where they belong; the rest marks, per block, an unfiltered
@@ -419,11 +434,12 @@ int nj_apply_epf(nj_ctx *ctx, float *plane[3], int gray, uint32_t w,
     {
         size_t n;
         uint32_t x, y;
-        if (!nj_size_mul(bw, (size_t)bh + 1, &n)) goto done;
-        copy_map = (uint8_t *)nj_calloc(ctx, n, 1);
-        if (!copy_map) goto done;
+        uint8_t *map;
+        if (!nj_size_mul(bw, (size_t)bh + 1, &n)) return -1;
+        if (nj_buf_alloc_u8(ctx, &cm, n) != 0) return -1;
+        map = nj_u8s(&cm);
         for (y = 0; y < bh; y++) {
-            uint8_t *halo = copy_map + (size_t)(y + 1) * bw;
+            uint8_t *halo = map + (size_t)(y + 1) * bw;
             uint32_t y0 = y ? y - 1 : 0, y1 = NJ_MIN(y + 1, bh - 1);
             for (x = 0; x < bw; x++) {
                 uint32_t x0 = x ? x - 1 : 0, x1 = NJ_MIN(x + 1, bw - 1);
@@ -438,6 +454,7 @@ int nj_apply_epf(nj_ctx *ctx, float *plane[3], int gray, uint32_t w,
         }
     }
 
+    copy_map = nj_u8s(&cm);
     lag[0] = 0;
     for (i = 1; i < nsteps; i++) {
         lag[i] = lag[i - 1] +
@@ -451,31 +468,30 @@ int nj_apply_epf(nj_ctx *ctx, float *plane[3], int gray, uint32_t w,
             uint32_t y = t - lag[i];
             int to_plane = (i & 1) != 0;
             int last = i + 1 == nsteps;
-            epf_ring *dst = last ? &ring_b : &ring_a;
+            int r;
             if (t < lag[i] || y >= h) continue;
-            if (!to_plane) epf_ring_advance(dst, y, stride);
-            /* Only a ring that a later pass reads needs the rim. */
-            if (epf_pass(to_plane ? ring_a.p : plane,
-                         to_plane ? plane : dst->p, w, h, stride, sigma,
-                         sigma_stride, epf, steps[i], vsad_cache, fwd_cache,
-                         (!to_plane && !last) ? copy_map + bw : copy_map,
-                         (!to_plane && !last) ? bw : 0, y, y + 1, gray) != 0)
-                goto done;
+            if (to_plane) {
+                r = epf_pass(&ring_a.p, plane, w, h, stride, sigma,
+                             sigma_stride, epf, steps[i], copy_map, 0, y,
+                             y + 1, gray);
+            } else if (last) {
+                epf_ring_advance(&ring_b, y, stride);
+                r = epf_pass(plane, &ring_b.p, w, h, stride, sigma,
+                             sigma_stride, epf, steps[i], copy_map, 0, y,
+                             y + 1, gray);
+            } else {
+                /* Only a ring that a later pass reads needs the rim. */
+                epf_ring_advance(&ring_a, y, stride);
+                r = epf_pass(plane, &ring_a.p, w, h, stride, sigma,
+                             sigma_stride, epf, steps[i], copy_map + bw, bw,
+                             y, y + 1, gray);
+            }
+            if (r != 0) return -1;
         }
         if ((nsteps & 1) && t >= lag[nsteps] && t - lag[nsteps] < h) {
-            epf_copy_active_row(plane, ring_b.p, NJ_EPF_NCH(gray), w,
+            epf_copy_active_row(plane, &ring_b.p, NJ_EPF_NCH(gray), w,
                                 t - lag[nsteps], stride, sigma, sigma_stride);
         }
     }
-    rc = 0;
-
-done:
-    nj_free(ctx, vsad_cache);
-    nj_free(ctx, fwd_cache);
-    nj_free(ctx, copy_map);
-    for (c = 0; c < 3; c++) {
-        nj_free(ctx, ring_a.buf[c]);
-        nj_free(ctx, ring_b.buf[c]);
-    }
-    return rc;
+    return 0;
 }

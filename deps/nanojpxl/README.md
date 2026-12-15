@@ -145,6 +145,16 @@ distinct values: 667 KB lossless, 637 KB at 6 bits, 445 KB at 4).
 - `make fuzz-lossy FUZZ_SECONDS=...`: libFuzzer on the lossy decoder.
 - `make fuzz FUZZ_SECONDS=...`: libFuzzer with ASan and UBSan. ASan builds put
   red zones between workspace blocks, so overruns inside the workspace show up.
+- `make safe-c-check safe-c-test`: strict Safe C (`-fsafe-c`) over the library
+  sources, and the unit, EXR and lossy suites against the strict build
+  (`SAFE_C_DIR` points at a safe-c release).
+
+The library is written in the checked subset of Safe C
+(safe-c-project/safe-c). Buffers are passed as counted spans, and the
+decoder's arena memory sits in `_Unchecked` struct fields read only through
+span accessors (`NJ_SPAN_FN`), so every access is bounds-checked when built
+with `safecc`. Other compilers see the annotations as empty
+(`src/nanojpxl_safec.h`): the code stays plain C11, with the same output.
 - The decoder gave pixels identical to the input on 620 libjxl 0.11.1 files
   (efforts 1 to 9); see `BASELINE.md`.
 - On 320 libjxl float16 and float32 files (efforts 2, 3, 4, 7, 9) it gave the

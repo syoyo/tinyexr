@@ -18,31 +18,29 @@
 
 #define NJ_SQRT2 1.4142135623730951f
 
-/* 1 / (2 nj_cos((2k+1)pi/(2n))) for k < n/2, tabulated for n = 4..32 and
-   computed on demand for the larger sizes. */
-static const float sec_half_4[2] = {0.541196100146197f, 1.3065629648763764f};
+/* 1 / (2 nj_cos((2k+1)pi/(2n))) for k < n/2: n = 8 here, the larger sizes in
+   sec_half_big. */
 static const float sec_half_8[4] = {
     0.5097955791041592f, 0.6013448869350453f, 0.8999762231364156f,
     2.5629154477415055f
 };
-static const float sec_half_16[8] = {
+
+/* Half-tables for n = 16 to 256: (float)(1 / (2 nj_cos((2k+1) pi / 2n))),
+   k < n/2, the one for n at n/2 - 8. Precomputed rather than filled in on
+   first use, so there is no shared mutable state for two contexts on two
+   threads to race on. */
+static const float sec_half_big[8 + 16 + 32 + 64 + 128] = {
+    /* n = 16 */
     0.5024192861881557f, 0.5224986149396889f, 0.5669440348163577f,
     0.6468217833599901f, 0.7881546234512502f, 1.060677685990347f,
-    1.7224470982383342f, 5.101148618689155f
-};
-static const float sec_half_32[16] = {
+    1.7224470982383342f, 5.101148618689155f,
+    /* n = 32 */
     0.5006029982351963f, 0.5054709598975436f, 0.5154473099226246f,
     0.5310425910897841f, 0.5531038960344445f, 0.5829349682061339f,
     0.6225041230356648f, 0.6748083414550057f, 0.7445362710022984f,
     0.8393496454155268f, 0.9725682378619608f, 1.1694399334328847f,
     1.4841646163141662f, 2.057781009953411f, 3.407608418468719f,
-    10.190008123548033f
-};
-
-/* Half-tables for n = 64, 128 and 256: (float)(1 / (2 nj_cos((2k+1) pi / 2n))),
-   k < n/2. Precomputed rather than filled in on first use, so there is no
-   shared mutable state for two contexts on two threads to race on. */
-static const float sec_half_big[32 + 64 + 128] = {
+    10.190008123548033f,
     /* n = 64 */
     0.500150621f, 0.501358449f, 0.50378871f, 0.507471144f,
     0.51245147f, 0.518792689f, 0.526577294f, 0.535909832f,
@@ -104,22 +102,6 @@ static const float sec_half_big[32 + 64 + 128] = {
     11.6446276f, 16.300024f, 27.1639786f, 81.4878387f
 };
 
-static const float *sec_half(int n) {
-    switch (n) {
-        /* Every caller handles n <= 8 itself, so these two never run -- but
-           without them sec_half_4 is referenced only from the x86 kernels,
-           and a build for anything else (arm64) fails on an unused variable
-           under -Werror. */
-        case 4: return sec_half_4;
-        case 8: return sec_half_8;
-        case 16: return sec_half_16;
-        case 32: return sec_half_32;
-        default: break;
-    }
-    if (n == 64) return sec_half_big;
-    if (n == 128) return sec_half_big + 32;
-    return sec_half_big + 32 + 64;
-}
 
 /* Precomputed for c = 0..31, b = 256. */
 static const float nj_scale_f_tbl[32] = {
@@ -140,7 +122,8 @@ float nj_scale_f(int c, int logb) {
     return nj_scale_f_tbl[(c << logb) & 31];
 }
 
-static void dct4(const float in[4], float out[4], int inverse) {
+static void dct4(const float *__counted_by(4) in, float *__counted_by(4) out,
+                 int inverse) {
     const float sec0 = 0.5411961f, sec1 = 1.306563f;
     if (!inverse) {
         float sum03 = in[0] + in[3];
@@ -168,7 +151,8 @@ static void dct4(const float in[4], float out[4], int inverse) {
 }
 
 /* In-place 1D DCT over n samples; scratch must hold n floats. */
-static void dct_1d(float *io, int n, float *scratch, int inverse) {
+static void dct_1d(float *__bidi_indexable io, int n,
+                   float *__bidi_indexable scratch, int inverse) {
     int i;
     if (n <= 1) return;
     if (n == 2) {
@@ -180,13 +164,13 @@ static void dct_1d(float *io, int n, float *scratch, int inverse) {
     }
     if (n == 4) {
         float in[4], out[4];
-        nj_memcpy(in, io, sizeof(in));
+        for (i = 0; i < 4; i++) in[i] = io[i];
         dct4(in, out, inverse);
-        nj_memcpy(io, out, sizeof(out));
+        for (i = 0; i < 4; i++) io[i] = out[i];
         return;
     }
     if (n == 8) {
-        const float *sec = sec_half_8;
+        const float *__bidi_indexable sec = sec_half_8;
         float in0[4], in1[4], out0[4], out1[4];
         if (!inverse) {
             for (i = 0; i < 4; i++) {
@@ -217,10 +201,10 @@ static void dct_1d(float *io, int n, float *scratch, int inverse) {
     }
 
     {
-        const float *sec = sec_half(n);
         int half = n / 2;
-        float *in0 = scratch;
-        float *in1 = scratch + half;
+        const float *__bidi_indexable sec = sec_half_big + (half - 8);
+        float *__bidi_indexable in0 = scratch;
+        float *__bidi_indexable in1 = scratch + half;
         if (!inverse) {
             for (i = 0; i < half; i++) {
                 in0[i] = (io[i] + io[n - i - 1]) / 2.0f;
@@ -261,7 +245,7 @@ static void dct_1d(float *io, int n, float *scratch, int inverse) {
    pass of an all-zero row leaves it zero, so those rows are skipped; a block
    that received no HF coefficients has only its LF corner filled in, an
    eighth of its rows. */
-static void dct_2d_rows(float *data, size_t stride, int w, int h, int inverse,
+static void dct_2d_rows(float *__bidi_indexable data, size_t stride, int w, int h, int inverse,
                         int nz_rows) {
     float mul = inverse ? 1.0f : 0.5f;
     float scratch[256];
@@ -305,8 +289,8 @@ static void dct_2d_rows(float *data, size_t stride, int w, int h, int inverse,
 
     if (h == 2) {
         /* Vertical butterfly first, then the two rows. */
-        float *row0 = data;
-        float *row1 = data + stride;
+        float *__bidi_indexable row0 = data;
+        float *__bidi_indexable row1 = data + stride;
         for (x = 0; x < w; x++) {
             float v0 = row0[x], v1 = row1[x];
             row0[x] = (v0 + v1) * mul;
@@ -328,10 +312,10 @@ static void dct_2d_rows(float *data, size_t stride, int w, int h, int inverse,
     }
 }
 
-void nj_dct_2d(float *data, size_t stride, int w, int h, int inverse) {
+void nj_dct_2d(float *__bidi_indexable data, size_t stride, int w, int h, int inverse) {
     dct_2d_rows(data, stride, w, h, inverse, h);
 }
 
-void nj_idct_2d_lf_only(float *data, size_t stride, int w, int h) {
+void nj_idct_2d_lf_only(float *__bidi_indexable data, size_t stride, int w, int h) {
     dct_2d_rows(data, stride, w, h, 1, h / 8);
 }

@@ -19,6 +19,11 @@
 #ifndef NANOJPXL_EXR_H_
 #define NANOJPXL_EXR_H_
 
+#ifdef __SAFE_C__
+/* The public API keeps plain C types; the strict definitions add the spans. */
+#pragma clang safe_c legacy
+#endif
+
 #include "nanojpxl.h"
 
 #ifdef __cplusplus

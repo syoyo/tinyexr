@@ -82,6 +82,21 @@ freestanding-gate lean-check lean-diff`. An encoder change must be mirrored in
 `lean/NanoJpxl/Encode.lean` (`lean-diff` compares bytes; regenerate with
 `lean-vectors`). See its README.
 
+The library sources are strict Safe C: `make -C deps/nanojpxl safe-c-check
+safe-c-test` (the unit, EXR and lossy suites against
+`build/libnanojpxl-safec.a`). `src/nanojpxl_safec.h` empties the annotations
+for other compilers (use `NJ_NULLABLE`, not `_Nullable`); the public headers
+stay `safe_c legacy` and the definitions add the spans. Arena memory lives in
+`_Unchecked NJ_NULLABLE` struct fields with their count beside them, read only
+through the `__unsafe` span accessors made by `NJ_SPAN_FN` (or the `nj_buf_*`
+holders); struct copies and zeroing go through `NJ_STRUCT_COPY_FN` /
+`NJ_ZERO_FN`. The bit reader `nj_br` and the encoder's writer are `_View`s
+built by initializers; VarDCT planes are `nj_fplanes` read through
+`nj_fplane` (its `bias` addresses the EPF row rings like full planes). Keep
+the codec free of external symbols under clang too: a large struct assignment
+becomes a `memcpy` call (`huff_copy` in the encoder). With a JPEG XL flag,
+TinyEXR's `safe-c-lib` builds the codec strict as its own objects.
+
 ## deps/nanozstd (Zstandard codec)
 
 First-party codec, built into TinyEXR with `EXR_ZSTD=nanozstd`

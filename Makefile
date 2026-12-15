@@ -169,7 +169,8 @@ EXR_JXL_ENCODER ?= nanojpxl
 NANOJPXL_PARTS = bits entropy modular decode encode lossy vardct dct filter
 NANOJPXL_SRC = $(NANOJPXL_PARTS:%=deps/nanojpxl/src/nanojpxl_%.c)
 NANOJPXL_HDR = deps/nanojpxl/nanojpxl.h deps/nanojpxl/src/nanojpxl_internal.h \
-               deps/nanojpxl/src/nanojpxl_vardct.h deps/nanojpxl/src/nanojpxl_math.h
+               deps/nanojpxl/src/nanojpxl_vardct.h deps/nanojpxl/src/nanojpxl_math.h \
+               deps/nanojpxl/src/nanojpxl_safec.h
 ifneq (,$(filter 1,$(EXR_ENABLE_JXL_DECODE) $(EXR_ENABLE_JXL_ENCODE)))
   V3_INC      += -Ideps/nanojpxl
   LD_OBJ      += $(NANOJPXL_PARTS:%=build/nanojpxl_%.o)
@@ -523,7 +524,16 @@ $(patsubst deps/nanozstd/src/%.c,$(SAFEC_V3_DIR)/%.o,$(NANOZSTD_SAFEC_SRC)): \
 $(SAFEC_V3_DIR)/plain-tinyexr_nanozstd.o: $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h build/.zstd-flags | $(SAFEC_V3_DIR)
 	$(SAFECLANG) $(V3_CSTD) $(V3_INC) -DTINYEXR_NANOZSTD_LINKED -O2 -g -w -c $< -o $@
 
-build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(SAFEC_ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags build/.jxl-flags | build
+# So is nanojpxl's, when a JPEG XL flag builds it in.
+NANOJPXL_SAFEC_OBJ = $(NANOJPXL_PARTS:%=$(SAFEC_V3_DIR)/nanojpxl_%.o)
+SAFEC_LD_OBJ = $(filter-out build/nanojpxl_%.o,$(LD_OBJ)) \
+               $(if $(filter build/nanojpxl_%.o,$(LD_OBJ)),$(NANOJPXL_SAFEC_OBJ))
+
+$(NANOJPXL_SAFEC_OBJ): $(SAFEC_V3_DIR)/nanojpxl_%.o: deps/nanojpxl/src/nanojpxl_%.c $(NANOJPXL_HDR) | $(SAFEC_V3_DIR)
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) -Ideps/nanojpxl -Ideps/nanojpxl/src $(SAFE_CFLAGS) \
+	  -O2 -g -c $< -o $@
+
+build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(SAFEC_ZSTD_OBJ) $(SAFEC_LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags build/.jxl-flags | build
 	rm -f $@
 	$(AR) rcs $@ $(filter %.o,$^)
 

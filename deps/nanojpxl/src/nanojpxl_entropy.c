@@ -11,7 +11,11 @@
  */
 #include "nanojpxl_internal.h"
 
-static void nj_dec_free(nj_dec *dec) { nj_memset(dec, 0, sizeof(*dec)); }
+NJ_ALLOC_FNS(pfx_entry, nj_pfx_entry)
+NJ_ALLOC_FNS(ans_bucket, nj_ans_bucket)
+NJ_ALLOC_FNS(int_config, nj_int_config)
+NJ_ALLOC_FNS(pfx_hist, nj_pfx_hist)
+NJ_ALLOC_FNS(ans_hist, nj_ans_hist)
 
 uint32_t nj_bitlen(uint32_t x) {
     uint32_t n = 0;
@@ -42,19 +46,20 @@ static void pfx_single_into(nj_pfx_hist *h, uint16_t sym) {
     h->root_bits = 0;
     h->root_mask = 0;
     h->single_symbol = (int)sym;
-    h->root[0].bits = pfx_entry(sym, 0, 0);
+    nj_pfx_root(h)[0].bits = pfx_entry(sym, 0, 0);
     h->sub = NULL;
+    h->sub_len = 0;
 }
 
 static int pfx_single(nj_ctx *ctx, nj_pfx_hist *h, uint16_t sym) {
-    h->root = (nj_pfx_entry *)nj_calloc(ctx, 1, sizeof(nj_pfx_entry));
+    h->root = nj_alloc_pfx_entry(ctx, 1);
     if (!h->root) return -1;
     pfx_single_into(h, sym);
     return 0;
 }
 
-static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
-                     uint32_t n) {
+static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h,
+                     const uint8_t *__counted_by(n) lens, uint32_t n) {
     uint32_t count[NJ_PFX_MAX_BITS + 1];
     uint32_t next_code[NJ_PFX_MAX_BITS + 2];
     uint32_t sub_off[1 << NJ_PFX_ROOT_BITS];
@@ -63,8 +68,9 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
     uint32_t code, i, sym;
     int len, max_len = 0, root_bits;
     uint32_t root_size, root_mask;
+    nj_pfx_entry *root, *sub;
 
-    nj_memset(count, 0, sizeof(count));
+    nj_zero_u32(count, NJ_PFX_MAX_BITS + 1);
     for (sym = 0; sym < n; sym++) {
         if (lens[sym] > NJ_PFX_MAX_BITS) return -1;
         if (lens[sym]) {
@@ -87,10 +93,10 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
     root_size = 1u << root_bits;
     root_mask = root_size - 1;
 
-    nj_memset(sub_maxlen, 0, sizeof(sub_maxlen));
+    nj_zero_u8(sub_maxlen, 1 << NJ_PFX_ROOT_BITS);
     {
         uint32_t nc[NJ_PFX_MAX_BITS + 2];
-        nj_memcpy(nc, next_code, sizeof(nc));
+        nj_copy_u32(nc, next_code, NJ_PFX_MAX_BITS + 2);
         for (len = 1; len <= max_len; len++) {
             for (sym = 0; sym < n; sym++) {
                 uint32_t rev, prefix;
@@ -107,19 +113,22 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
         if (sub_maxlen[i]) sub_total += 1u << (sub_maxlen[i] - root_bits);
     }
 
-    h->root = (nj_pfx_entry *)nj_calloc(ctx, root_size, sizeof(nj_pfx_entry));
+    h->root = nj_alloc_pfx_entry(ctx, root_size);
     if (!h->root) return -1;
     if (sub_total) {
-        h->sub = (nj_pfx_entry *)nj_calloc(ctx, sub_total, sizeof(nj_pfx_entry));
+        h->sub = nj_alloc_pfx_entry(ctx, sub_total);
         if (!h->sub) return -1;
     }
+    h->sub_len = sub_total;
     h->root_bits = root_bits;
     h->root_mask = root_mask;
     h->single_symbol = -1;
+    root = nj_pfx_root(h);
+    sub = nj_pfx_sub(h);
 
     for (i = 0; i < root_size; i++) {
         if (!sub_maxlen[i]) continue;
-        h->root[i].bits = pfx_entry(
+        root[i].bits = pfx_entry(
             sub_off[i], (1u << (sub_maxlen[i] - root_bits)) - 1, 1);
     }
 
@@ -131,7 +140,7 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
             if (len <= root_bits) {
                 step = 1u << len;
                 for (k = rev; k < root_size; k += step) {
-                    h->root[k].bits = pfx_entry(sym, (uint32_t)len, 0);
+                    root[k].bits = pfx_entry(sym, (uint32_t)len, 0);
                 }
             } else {
                 uint32_t prefix = rev & root_mask;
@@ -139,7 +148,7 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
                 uint32_t sub_size = 1u << (sub_maxlen[prefix] - root_bits);
                 step = 1u << (len - root_bits);
                 for (k = hi; k < sub_size; k += step) {
-                    nj_pfx_entry *e = &h->sub[sub_off[prefix] + k];
+                    nj_pfx_entry *e = &sub[sub_off[prefix] + k];
                     e->bits = pfx_entry(sym, (uint32_t)len, 0);
                 }
             }
@@ -150,11 +159,11 @@ static int pfx_build(nj_ctx *ctx, nj_pfx_hist *h, const uint8_t *lens,
 
 static NJ_INLINE_HINT uint32_t pfx_read(const nj_pfx_hist *h, nj_br *br) {
     uint32_t peeked = nj_br_peek(br, NJ_PFX_MAX_BITS);
-    uint32_t e = h->root[peeked & h->root_mask].bits;
+    uint32_t e = nj_pfx_root(h)[peeked & h->root_mask].bits;
     if (e >> 24) {
         uint32_t sym = e & 0xffff;
         uint32_t mask = (e >> 16) & 0xff;
-        e = h->sub[sym + ((peeked >> h->root_bits) & mask)].bits;
+        e = nj_pfx_sub(h)[sym + ((peeked >> h->root_bits) & mask)].bits;
     }
     nj_br_consume(br, (int)((e >> 16) & 0xff));
     return e & 0xffff;
@@ -166,9 +175,9 @@ static int pfx_parse_simple(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
     uint32_t nsym = nj_br_read(br, 2) + 1;
     uint32_t syms[4];
     uint8_t code_len[4];
+    nj_buf_u8 lb;
     uint8_t *lens;
     uint32_t i;
-    int rc;
 
     if (nsym == 1) {
         uint32_t s = nj_br_read(br, alphabet_bits);
@@ -188,18 +197,13 @@ static int pfx_parse_simple(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
             code_len[0] = 2; code_len[1] = 2; code_len[2] = 2; code_len[3] = 2;
         }
     }
-    lens = (uint8_t *)nj_calloc(ctx, alphabet_size, 1);
-    if (!lens) return -1;
+    if (nj_buf_alloc_u8(ctx, &lb, alphabet_size) != 0) return -1;
+    lens = nj_u8s(&lb);
     for (i = 0; i < nsym; i++) {
-        if (syms[i] >= alphabet_size) {
-            nj_free(ctx, lens);
-            return -1;
-        }
+        if (syms[i] >= alphabet_size) return -1;
         lens[syms[i]] = code_len[i];
     }
-    rc = pfx_build(ctx, h, lens, alphabet_size);
-    nj_free(ctx, lens);
-    return rc;
+    return pfx_build(ctx, h, lens, alphabet_size);
 }
 
 static const uint8_t pfx_code_length_order[18] = {
@@ -211,17 +215,21 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
     uint8_t clcl[18];
     nj_pfx_entry cl_root[1 << NJ_PFX_ROOT_BITS];
     nj_pfx_hist clh;
-    uint8_t *lens = NULL;
+    nj_buf_u8 lb;
+    uint8_t *lens;
     uint32_t bitacc = 0;
     int nonzero_count = 0, nonzero_sym = 0;
     uint32_t i;
     uint32_t repeat_count = 0;
     uint8_t repeat_sym = 0, prev_sym = 8, last_nonzero_sym = 8;
     uint32_t last_repeat_count = 0;
-    int rc = -1;
 
-    nj_memset(clcl, 0, sizeof(clcl));
-    nj_memset(&clh, 0, sizeof(clh));
+    nj_zero_u8(clcl, 18);
+    clh.sub = NULL;
+    clh.root_bits = 0;
+    clh.root_mask = 0;
+    clh.sub_len = 0;
+    clh.single_symbol = 0;
     clh.root = cl_root;
 
     for (i = hskip; i < 18; i++) {
@@ -256,7 +264,7 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
         uint32_t count[NJ_PFX_MAX_BITS + 1];
         int len, max_len = 0;
         uint32_t next_code[NJ_PFX_MAX_BITS + 2], code = 0, sym, k, step;
-        nj_memset(count, 0, sizeof(count));
+        nj_zero_u32(count, NJ_PFX_MAX_BITS + 1);
         for (sym = 0; sym < 18; sym++) {
             if (clcl[sym]) {
                 count[clcl[sym]]++;
@@ -271,7 +279,7 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
         clh.root_mask = (1u << max_len) - 1;
         clh.single_symbol = -1;
         clh.sub = NULL;
-        nj_memset(cl_root, 0, sizeof(nj_pfx_entry) * ((size_t)1 << max_len));
+        for (k = 0; k < (1u << max_len); k++) cl_root[k].bits = 0;
         for (len = 1; len <= max_len; len++) {
             for (sym = 0; sym < 18; sym++) {
                 uint32_t rev;
@@ -285,8 +293,8 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
         }
     }
 
-    lens = (uint8_t *)nj_calloc(ctx, alphabet_size, 1);
-    if (!lens) return -1;
+    if (nj_buf_alloc_u8(ctx, &lb, alphabet_size) != 0) return -1;
+    lens = nj_u8s(&lb);
 
     bitacc = 0;
     for (i = 0; i < alphabet_size; i++) {
@@ -295,7 +303,7 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
             repeat_count--;
         } else {
             uint32_t sym = pfx_read(&clh, br);
-            if (br->err) goto done;
+            if (br->err) return -1;
             if (sym == 0) {
 
             } else if (sym <= 15) {
@@ -329,16 +337,12 @@ static int pfx_parse_complex(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
         if (lens[i] != 0) {
             uint32_t shift = lens[i] >= NJ_PFX_MAX_BITS ? 0 : (NJ_PFX_MAX_BITS - lens[i]);
             bitacc += 1u << shift;
-            if (bitacc > (1u << NJ_PFX_MAX_BITS)) goto done;
+            if (bitacc > (1u << NJ_PFX_MAX_BITS)) return -1;
             if (bitacc == (1u << NJ_PFX_MAX_BITS) && repeat_count == 0) break;
         }
     }
-    if (bitacc != (1u << NJ_PFX_MAX_BITS) || repeat_count > 0) goto done;
-    rc = pfx_build(ctx, h, lens, alphabet_size);
-
-done:
-    nj_free(ctx, lens);
-    return rc;
+    if (bitacc != (1u << NJ_PFX_MAX_BITS) || repeat_count > 0) return -1;
+    return pfx_build(ctx, h, lens, alphabet_size);
 }
 
 static int pfx_parse(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
@@ -347,6 +351,7 @@ static int pfx_parse(nj_ctx *ctx, nj_br *br, nj_pfx_hist *h,
 
     h->root = NULL;
     h->sub = NULL;
+    h->sub_len = 0;
     h->single_symbol = -1;
 
     if (alphabet_size == 1) return pfx_single(ctx, h, 0);
@@ -406,9 +411,12 @@ static int ans_parse(nj_ctx *ctx, nj_br *br, nj_ans_hist *h,
     uint32_t underfull[NJ_ANS_MAX_TABLE], overfull[NJ_ANS_MAX_TABLE];
     uint32_t nunder = 0, nover = 0;
 
+    nj_ans_bucket *buckets;
+
     h->buckets = NULL;
+    h->nbuckets = 0;
     if (log_alphabet_size > 8) return -1;
-    nj_memset(dist, 0, table_size * sizeof(dist[0]));
+    for (i = 0; i < table_size; i++) dist[i] = 0;
 
     if (nj_br_bool(br)) {
         if (nj_br_bool(br)) {
@@ -513,9 +521,10 @@ static int ans_parse(nj_ctx *ctx, nj_br *br, nj_ans_hist *h,
 
     h->log_bucket_size = log_bucket_size;
     h->bucket_mask = bucket_size - 1;
-    h->buckets = (nj_ans_bucket *)nj_calloc(ctx, table_size,
-                                              sizeof(nj_ans_bucket));
+    h->buckets = nj_alloc_ans_bucket(ctx, table_size);
     if (!h->buckets) return -1;
+    h->nbuckets = table_size;
+    buckets = nj_ans_buckets(h);
 
     for (i = 0; i < table_size; i++) {
         if (dist[i] == NJ_ANS_TAB_SIZE) { single_sym = (int32_t)i; break; }
@@ -523,11 +532,11 @@ static int ans_parse(nj_ctx *ctx, nj_br *br, nj_ans_hist *h,
     if (single_sym >= 0) {
 
         for (i = 0; i < table_size; i++) {
-            h->buckets[i].dist = dist[i];
-            h->buckets[i].alias_symbol = (uint8_t)single_sym;
-            h->buckets[i].alias_offset = (uint16_t)(bucket_size * i);
-            h->buckets[i].alias_cutoff = 0;
-            h->buckets[i].alias_dist_xor = (uint16_t)(dist[i] ^ NJ_ANS_TAB_SIZE);
+            buckets[i].dist = dist[i];
+            buckets[i].alias_symbol = (uint8_t)single_sym;
+            buckets[i].alias_offset = (uint16_t)(bucket_size * i);
+            buckets[i].alias_cutoff = 0;
+            buckets[i].alias_dist_xor = (uint16_t)(dist[i] ^ NJ_ANS_TAB_SIZE);
         }
         return 0;
     }
@@ -551,17 +560,17 @@ static int ans_parse(nj_ctx *ctx, nj_br *br, nj_ans_hist *h,
     }
 
     for (i = 0; i < table_size; i++) {
-        h->buckets[i].dist = dist[i];
+        buckets[i].dist = dist[i];
         if (cutoff[i] == bucket_size) {
-            h->buckets[i].alias_symbol = (uint8_t)i;
-            h->buckets[i].alias_offset = 0;
-            h->buckets[i].alias_cutoff = 0;
-            h->buckets[i].alias_dist_xor = 0;
+            buckets[i].alias_symbol = (uint8_t)i;
+            buckets[i].alias_offset = 0;
+            buckets[i].alias_cutoff = 0;
+            buckets[i].alias_dist_xor = 0;
         } else {
-            h->buckets[i].alias_symbol = (uint8_t)alias_sym[i];
-            h->buckets[i].alias_offset = (uint16_t)(alias_off[i] - cutoff[i]);
-            h->buckets[i].alias_cutoff = (uint8_t)cutoff[i];
-            h->buckets[i].alias_dist_xor =
+            buckets[i].alias_symbol = (uint8_t)alias_sym[i];
+            buckets[i].alias_offset = (uint16_t)(alias_off[i] - cutoff[i]);
+            buckets[i].alias_cutoff = (uint8_t)cutoff[i];
+            buckets[i].alias_dist_xor =
                 (uint16_t)(dist[i] ^ dist[alias_sym[i]]);
         }
     }
@@ -611,7 +620,8 @@ static int int_config_parse(nj_br *br, nj_int_config *cfg,
 
 
 int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
-                      uint8_t *clusters, uint32_t *num_clusters_out) {
+                     uint8_t *__counted_by(num_dist) clusters,
+                     uint32_t *num_clusters_out) {
     uint32_t i;
     uint32_t num_clusters = 0;
     uint8_t seen[256];
@@ -627,7 +637,7 @@ int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
     } else {
         int use_mtf = nj_br_bool(br);
         nj_dec sub;
-        nj_memset(&sub, 0, sizeof(sub));
+        nj_dec_zero(&sub);
         if (num_dist <= 2) {
             if (nj_br_bool(br)) {
                 NJ_ERR(ctx, "context map: LZ77 not allowed");
@@ -663,13 +673,13 @@ int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
                 uint32_t idx = clusters[i];
                 uint8_t v = mtf[idx];
                 clusters[i] = v;
-                nj_memmove(mtf + 1, mtf, idx);
+                nj_move_u8(mtf, 256, 1, 0, idx);
                 mtf[0] = v;
             }
         }
     }
 
-    nj_memset(seen, 0, sizeof(seen));
+    nj_zero_u8(seen, 256);
     for (i = 0; i < num_dist; i++) {
         if (clusters[i] + 1u > num_clusters) num_clusters = clusters[i] + 1u;
         seen[clusters[i]] = 1;
@@ -687,32 +697,37 @@ int nj_read_clusters(nj_ctx *ctx, nj_br *br, uint32_t num_dist,
 static int dec_parse_inner(nj_ctx *ctx, nj_dec *dec, nj_br *br,
                            uint32_t num_dist) {
     uint32_t log_alphabet_size;
-    uint32_t i;
+    uint32_t i, num_clusters = 0;
+    nj_int_config *configs;
 
     dec->ctx = ctx;
     dec->num_dist = num_dist;
-    dec->clusters = (uint8_t *)nj_calloc(ctx, num_dist, 1);
+    dec->clusters = nj_alloc_u8(ctx, num_dist);
     if (!dec->clusters) return -1;
-    if (nj_read_clusters(ctx, br, num_dist, dec->clusters, &dec->num_clusters) != 0)
+    if (nj_read_clusters(ctx, br, num_dist, nj_dec_clusters(dec),
+                         &num_clusters) != 0)
         return -1;
+    dec->num_clusters = num_clusters;
 
     dec->use_prefix = nj_br_bool(br);
     log_alphabet_size = dec->use_prefix ? 15 : nj_br_read(br, 2) + 5;
 
-    dec->configs = (nj_int_config *)nj_calloc(ctx, dec->num_clusters,
-                                                sizeof(nj_int_config));
+    dec->configs = nj_alloc_int_config(ctx, dec->num_clusters);
     if (!dec->configs) return -1;
+    configs = nj_dec_configs(dec);
     for (i = 0; i < dec->num_clusters; i++) {
-        if (int_config_parse(br, &dec->configs[i], log_alphabet_size) != 0) {
+        if (int_config_parse(br, &configs[i], log_alphabet_size) != 0) {
             NJ_ERR(ctx, "invalid hybrid uint config");
             return -1;
         }
     }
 
     if (dec->use_prefix) {
-        uint32_t *counts = (uint32_t *)nj_calloc(ctx, dec->num_clusters,
-                                                  sizeof(uint32_t));
-        if (!counts) return -1;
+        nj_buf_u32 cb;
+        uint32_t *counts;
+        nj_pfx_hist *pfx;
+        if (nj_buf_alloc_u32(ctx, &cb, dec->num_clusters) != 0) return -1;
+        counts = nj_u32s(&cb);
         for (i = 0; i < dec->num_clusters; i++) {
             uint32_t count = 1;
             if (nj_br_bool(br)) {
@@ -720,29 +735,27 @@ static int dec_parse_inner(nj_ctx *ctx, nj_dec *dec, nj_br *br,
                 count = 1 + (1u << n) + nj_br_read(br, n);
             }
             if (count > (1u << 15)) {
-                nj_free(ctx, counts);
                 NJ_ERR(ctx, "prefix alphabet too large");
                 return -1;
             }
             counts[i] = count;
         }
-        dec->pfx = (nj_pfx_hist *)nj_calloc(ctx, dec->num_clusters,
-                                              sizeof(nj_pfx_hist));
-        if (!dec->pfx) { nj_free(ctx, counts); return -1; }
+        dec->pfx = nj_alloc_pfx_hist(ctx, dec->num_clusters);
+        if (!dec->pfx) return -1;
+        pfx = nj_dec_pfx(dec);
         for (i = 0; i < dec->num_clusters; i++) {
-            if (pfx_parse(ctx, br, &dec->pfx[i], counts[i]) != 0) {
-                nj_free(ctx, counts);
+            if (pfx_parse(ctx, br, &pfx[i], counts[i]) != 0) {
                 NJ_ERR(ctx, "invalid prefix histogram");
                 return -1;
             }
         }
-        nj_free(ctx, counts);
     } else {
-        dec->ans = (nj_ans_hist *)nj_calloc(ctx, dec->num_clusters,
-                                              sizeof(nj_ans_hist));
+        nj_ans_hist *ans;
+        dec->ans = nj_alloc_ans_hist(ctx, dec->num_clusters);
         if (!dec->ans) return -1;
+        ans = nj_dec_ans(dec);
         for (i = 0; i < dec->num_clusters; i++) {
-            if (ans_parse(ctx, br, &dec->ans[i], log_alphabet_size) != 0) {
+            if (ans_parse(ctx, br, &ans[i], log_alphabet_size) != 0) {
                 NJ_ERR(ctx, "invalid ANS histogram");
                 return -1;
             }
@@ -760,7 +773,7 @@ void nj_dec_begin(nj_dec *dec, nj_br *br) {
 }
 
 int nj_dec_init(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t num_dist) {
-    nj_memset(dec, 0, sizeof(*dec));
+    nj_dec_zero(dec);
     dec->ctx = ctx;
     dec->lz77_enabled = nj_br_bool(br);
     if (dec->lz77_enabled) {
@@ -782,14 +795,18 @@ int nj_dec_init(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t num_dist) {
 
 static int lz77_ensure_window(nj_dec *dec) {
     if (dec->window) return 0;
-    dec->window = (uint32_t *)nj_malloc(
-        dec->ctx, (size_t)NJ_LZ77_WINDOW_SIZE * sizeof(uint32_t));
+    if (!dec->ctx) return -1;
+    dec->window = nj_alloc_raw_u32(nj_dec_arena(dec), NJ_LZ77_WINDOW_SIZE);
     return dec->window ? 0 : -1;
 }
 
 static uint32_t dec_read_symbol(nj_dec *dec, nj_br *br, uint32_t cluster) {
-    if (dec->use_prefix) return pfx_read(&dec->pfx[cluster], br);
-    return nj_ans_read_symbol(&dec->ans[cluster], br, &dec->state);
+    uint32_t state, sym;
+    if (dec->use_prefix) return pfx_read(&nj_dec_pfx(dec)[cluster], br);
+    state = dec->state;
+    sym = nj_ans_read_symbol(&nj_dec_ans(dec)[cluster], br, &state);
+    dec->state = state;
+    return sym;
 }
 
 uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
@@ -800,19 +817,19 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
 
     if (!dec->lz77_enabled) {
         uint32_t token = dec_read_symbol(dec, br, cluster);
-        return nj_read_uint(br, &dec->configs[cluster], token);
+        return nj_read_uint(br, &nj_dec_configs(dec)[cluster], token);
     }
 
     if (lz77_ensure_window(dec) != 0) { dec->err = 1; return 0; }
 
     if (dec->num_to_copy > 0) {
-        r = dec->window[dec->copy_pos & NJ_LZ77_WINDOW_MASK];
+        r = nj_dec_window(dec)[dec->copy_pos & NJ_LZ77_WINDOW_MASK];
         dec->copy_pos++;
         dec->num_to_copy--;
     } else {
         uint32_t token = dec_read_symbol(dec, br, cluster);
         if (token >= dec->min_symbol) {
-            uint32_t lz_cluster = dec->clusters[dec->num_dist - 1];
+            uint32_t lz_cluster = nj_dec_clusters(dec)[dec->num_dist - 1];
             uint32_t num_to_copy, distance;
             if (dec->num_decoded == 0) {
                 NJ_ERR(dec->ctx, "LZ77 repeat before any symbol");
@@ -827,7 +844,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
             dec->num_to_copy = num_to_copy + dec->min_length;
 
             token = dec_read_symbol(dec, br, lz_cluster);
-            distance = nj_read_uint(br, &dec->configs[lz_cluster], token);
+            distance = nj_read_uint(br, &nj_dec_configs(dec)[lz_cluster], token);
             if (dist_multiplier == 0) {
 
             } else if (distance < 120) {
@@ -843,14 +860,14 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
             if (distance > dec->num_decoded) distance = dec->num_decoded;
             dec->copy_pos = dec->num_decoded - distance;
 
-            r = dec->window[dec->copy_pos & NJ_LZ77_WINDOW_MASK];
+            r = nj_dec_window(dec)[dec->copy_pos & NJ_LZ77_WINDOW_MASK];
             dec->copy_pos++;
             dec->num_to_copy--;
         } else {
-            r = nj_read_uint(br, &dec->configs[cluster], token);
+            r = nj_read_uint(br, &nj_dec_configs(dec)[cluster], token);
         }
     }
-    dec->window[dec->num_decoded & NJ_LZ77_WINDOW_MASK] = r;
+    nj_dec_window(dec)[dec->num_decoded & NJ_LZ77_WINDOW_MASK] = r;
     dec->num_decoded++;
     return r;
 }
@@ -858,7 +875,7 @@ uint32_t nj_dec_read_clustered(nj_dec *dec, nj_br *br, uint32_t cluster,
 static uint32_t nj_dec_read_mult(nj_dec *dec, nj_br *br, uint32_t ctx_idx,
                            uint32_t dist_multiplier) {
     if (ctx_idx >= dec->num_dist) { dec->err = 1; return 0; }
-    return nj_dec_read_clustered(dec, br, dec->clusters[ctx_idx],
+    return nj_dec_read_clustered(dec, br, nj_dec_clusters(dec)[ctx_idx],
                                   dist_multiplier);
 }
 
@@ -878,28 +895,26 @@ static uint32_t perm_context(uint32_t x) {
 }
 
 int nj_read_permutation(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t size,
-                         uint32_t skip, uint32_t *out) {
-    uint32_t *lehmer = NULL;
-    uint32_t *tree = NULL;
-    uint8_t *used = NULL;
+                        uint32_t skip, uint32_t *__counted_by(size) out) {
+    nj_buf_u32 lb = {NULL, 0}, tb;
+    nj_buf_u8 ub;
+    uint32_t *lehmer, *tree;
+    uint8_t *used;
     uint32_t end, i, n, padded, log2n, k;
     uint32_t prev = 0;
-    int rc = -1;
 
     end = nj_dec_read(dec, br, perm_context(size));
     if (end > size - skip || br->err) {
         NJ_ERR(ctx, "invalid permutation length");
         return -1;
     }
-    if (end) {
-        lehmer = (uint32_t *)nj_calloc(ctx, end, sizeof(uint32_t));
-        if (!lehmer) return -1;
-    }
+    if (end && nj_buf_alloc_u32(ctx, &lb, end) != 0) return -1;
+    lehmer = nj_u32s(&lb);
     for (i = 0; i < end; i++) {
         lehmer[i] = nj_dec_read(dec, br, perm_context(prev));
         if (lehmer[i] >= size - skip - i || br->err) {
             NJ_ERR(ctx, "invalid permutation entry");
-            goto done;
+            return -1;
         }
         prev = lehmer[i];
     }
@@ -913,14 +928,16 @@ int nj_read_permutation(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t size,
 
     if (n > ((uint32_t)1 << 30)) {
         NJ_ERR(ctx, "invalid permutation length");
-        goto done;
+        return -1;
     }
     log2n = 0;
     while (((uint32_t)1 << log2n) < n) log2n++;
     padded = (uint32_t)1 << log2n;
-    tree = (uint32_t *)nj_malloc(ctx, (size_t)padded * sizeof(uint32_t));
-    used = (uint8_t *)nj_calloc(ctx, n, 1);
-    if (!tree || !used) goto done;
+    if (nj_buf_alloc_raw_u32(ctx, &tb, padded) != 0 ||
+        nj_buf_alloc_u8(ctx, &ub, n) != 0)
+        return -1;
+    tree = nj_u32s(&tb);
+    used = nj_u8s(&ub);
     for (i = 0; i < padded; i++) tree[i] = (i + 1) & (0u - (i + 1));
 
     for (i = 0; i < end; i++) {
@@ -937,7 +954,7 @@ int nj_read_permutation(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t size,
         }
         if (next >= n) {
             NJ_ERR(ctx, "invalid permutation entry");
-            goto done;
+            return -1;
         }
         out[skip + i] = skip + next;
         used[next] = 1;
@@ -948,13 +965,7 @@ int nj_read_permutation(nj_ctx *ctx, nj_dec *dec, nj_br *br, uint32_t size,
     for (i = 0; i < n; i++) {
         if (!used[i]) out[k++] = skip + i;
     }
-    rc = 0;
-
-done:
-    nj_free(ctx, lehmer);
-    nj_free(ctx, tree);
-    nj_free(ctx, used);
-    return rc;
+    return 0;
 }
 
 /* Allocate the LZ77 window before any scoped allocation of the caller. */
@@ -966,28 +977,32 @@ int nj_dec_is_rle(const nj_dec *dec, uint32_t dist_multiplier) {
     uint32_t c;
     if (!dec->use_prefix) return 0;
     if (!dec->lz77_enabled) return 1;
-    c = dec->clusters[dec->num_dist - 1];
+    c = nj_dec_clusters(dec)[dec->num_dist - 1];
     /* special distance 1 is (1, 0): the previous value */
-    return dist_multiplier != 0 && dec->pfx[c].single_symbol == 1 &&
-           dec->configs[c].split > 1;
+    return dist_multiplier != 0 && nj_dec_pfx(dec)[c].single_symbol == 1 &&
+           nj_dec_configs(dec)[c].split > 1;
 }
 
 int nj_dec_gradient(nj_dec *dec, nj_br *br_in, uint32_t cluster,
                     uint32_t multiplier, nj_rle *state, nj_mchan *ch) {
     const nj_pfx_hist *hist;
-    const nj_int_config cfg = dec->configs[cluster];
+    nj_int_config cfg;
     const uint32_t min_symbol =
         dec->lz77_enabled ? dec->min_symbol : 0xffffffffu;
-    nj_br br = *br_in; /* a local copy stays in registers */
+    nj_br br = NJ_BR_COPY(br_in); /* a local copy stays in registers */
     nj_rle s = *state;
     const uint32_t w = ch->w;
+    const size_t stride = ch->stride;
+    int32_t *data = nj_chan_data(ch);
     uint32_t x, y;
 
     if (cluster >= dec->num_clusters) return -1;
-    hist = &dec->pfx[cluster];
+    cfg = nj_dec_configs(dec)[cluster];
+    hist = &nj_dec_pfx(dec)[cluster];
     for (y = 0; y < ch->h; ++y) {
-        int32_t *row = ch->data + (size_t)y * ch->stride;
-        const int32_t *up = y ? row - ch->stride : NULL;
+        int32_t *row = data + (size_t)y * stride;
+        /* the row above, when y > 0 */
+        const int32_t *up = data + (size_t)(y ? y - 1 : 0) * stride;
         int32_t west = 0, nw = 0;
         for (x = 0; x < w; ++x) {
             int32_t n, pred;
@@ -1008,7 +1023,7 @@ int nj_dec_gradient(nj_dec *dec, nj_br *br_in, uint32_t cluster,
                 }
             }
             ++s.decoded;
-            if (up) {
+            if (y) {
                 n = up[x];
                 if (x == 0) west = nw = n;
             } else {
@@ -1023,7 +1038,7 @@ int nj_dec_gradient(nj_dec *dec, nj_br *br_in, uint32_t cluster,
         }
         if (br.err) return -1;
     }
-    *br_in = br;
+    nj_br_store(br_in, &br);
     *state = s;
     return 0;
 }
