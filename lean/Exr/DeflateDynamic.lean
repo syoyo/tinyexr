@@ -138,6 +138,24 @@ def decodeZlibDynamic (data : List UInt8) : Option (List UInt8) :=
         ((trailer.getD 2 0).toNat <<< 8) ||| (trailer.getD 3 0).toNat
       if Zip.adler32 out == UInt32.ofNat want then some out else none
 
+/-- Model the public decoder's output capacity after validating the stream.
+    This specifies the result, rather than the C decoder's allocation strategy. -/
+def decodeZlibBounded (data : List UInt8) (capacity : Nat) : Option (List UInt8) := do
+  let out ← decodeZlibDynamic data
+  if out.length ≤ capacity then some out else none
+
+theorem decodeZlibBounded_length (data : List UInt8) (capacity : Nat)
+    (out : List UInt8) (h : decodeZlibBounded data capacity = some out) :
+    out.length ≤ capacity := by
+  unfold decodeZlibBounded at h
+  cases hd : decodeZlibDynamic data with
+  | none => simp [hd] at h
+  | some value =>
+    by_cases hc : value.length ≤ capacity
+    · simp [hd, hc] at h
+      simpa [h] using hc
+    · simp [hd, hc] at h
+
 theorem clAlphabetOrder_length : clAlphabetOrder.length = 19 := by decide
 theorem clAlphabetOrder_nodup : clAlphabetOrder.Nodup := by decide
 

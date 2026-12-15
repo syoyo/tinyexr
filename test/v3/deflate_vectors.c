@@ -46,6 +46,18 @@ static uint32_t adler(const uint8_t *p, size_t n) {
     for (size_t i = 0; i < n; ++i) { a = (a + p[i]) % 65521; b = (b + a) % 65521; }
     return (b << 16) | a;
 }
+/* Rejections are compared with the Lean bounded decoder. */
+static void emit_reject(const uint8_t *src, size_t size, size_t cap) {
+    uint8_t dec[4096];
+    size_t got = 0;
+    if (exr_inflate_zlib(src, size, dec, cap, &got) == EXR_SUCCESS) {
+        fprintf(stderr, "in-tree inflate accepted invalid input or capacity\n");
+        exit(1);
+    }
+    printf("R %zu ", cap);
+    for (size_t i = 0; i < size; ++i) printf("%02x", src[i]);
+    putchar('\n');
+}
 static void emit(const uint8_t *src, const uint8_t *raw, size_t n) {
     uint8_t dec[4096];
     size_t decsz = sizeof(dec);
@@ -53,11 +65,25 @@ static void emit(const uint8_t *src, const uint8_t *raw, size_t n) {
     if (ofs + 4 > (int)sizeof(out)) return;
     out[ofs++] = (uint8_t)(a >> 24); out[ofs++] = (uint8_t)(a >> 16);
     out[ofs++] = (uint8_t)(a >> 8); out[ofs++] = (uint8_t)a;
-    if (exr_inflate_zlib(src, (size_t)ofs, dec, sizeof(dec), &decsz) != EXR_SUCCESS) return;
+    if (exr_inflate_zlib(src, (size_t)ofs, dec, n, &decsz) != EXR_SUCCESS ||
+        decsz != n || memcmp(dec, raw, n) != 0) {
+        fprintf(stderr, "in-tree inflate mismatch at exact capacity %zu\n", n);
+        exit(1);
+    }
+    if (n && exr_inflate_zlib(src, (size_t)ofs, dec, n - 1, &decsz) == EXR_SUCCESS) {
+        fprintf(stderr, "in-tree inflate accepted undersized output %zu\n", n - 1);
+        exit(1);
+    }
+    decsz = n;
     for (int i = 0; i < ofs; ++i) printf("%02x", src[i]);
     putchar(' ');
     for (size_t i = 0; i < decsz; ++i) printf("%02x", dec[i]);
     putchar('\n');
+    if (n) emit_reject(src, (size_t)ofs, n - 1);
+    out[ofs - 1] ^= 1;
+    emit_reject(src, (size_t)ofs, sizeof(dec));
+    out[ofs - 1] ^= 1;
+    emit_reject(src, (size_t)ofs - 1, sizeof(dec));
 }
 static void begin(void) {
     ofs = 0; bits = 0; buf = 0;
@@ -144,7 +170,24 @@ int main(void) {
         align();
         emit(out, raw, sizeof(raw));
     }
-    /* dynamic-Huffman blocks produced by the real in-tree encoder */
+    /* Long fixed stream with 258-byte matches and trailing literals. Exact
+     * and short destination capacities exercise the fast-to-exact boundary. */
+    {
+        uint8_t raw[782];
+        memset(raw, 'A', sizeof(raw));
+        begin();
+        putbits(1, 1); putbits(1, 2);
+        putcode(fixed_code('A'), fixed_len('A'));
+        for (int i = 0; i < 3; ++i) {
+            putcode(fixed_code(285), fixed_len(285));
+            putcode(0, 5); /* distance 1 */
+        }
+        for (int i = 0; i < 7; ++i) putcode(fixed_code('A'), fixed_len('A'));
+        putcode(fixed_code(256), fixed_len(256));
+        align();
+        emit(out, raw, sizeof(raw));
+    }
+    /* Streams produced by the real in-tree encoder. */
     {
         static const char *texts[] = {
             "The quick brown fox jumps over the lazy dog, again and again",
@@ -160,7 +203,14 @@ int main(void) {
             uint8_t *comp = compressed.data;
             size_t cs = compressed.size;
             if (cs < 3) { free(comp); continue; }
-            if (((comp[2] >> 1) & 3) != 2) { free(comp); continue; } /* need BTYPE=2 */
+            uint8_t dec[4096];
+            size_t got = 0;
+            if (exr_inflate_zlib(comp, cs, dec, n, &got) != EXR_SUCCESS ||
+                got != n || memcmp(dec, raw, n) != 0) {
+                fprintf(stderr, "in-tree inflate mismatch on dynamic block\n");
+                free(comp);
+                return 1;
+            }
             for (size_t i = 0; i < cs; ++i) printf("%02x", comp[i]);
             putchar(' ');
             for (size_t i = 0; i < n; ++i) printf("%02x", raw[i]);

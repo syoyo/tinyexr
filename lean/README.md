@@ -26,7 +26,7 @@ make codec-diff     # Lean codec vectors vs tinyexr v3 codecs
 make lean-validation-test # gate failure, metadata, seeded and strict-mode regressions
 make lean-axiom-check # transitive first-party theorem axiom audit
 make jph-diff        # HTJ2K wrapper markers/geometry: C vs Lean (4 fixtures)
-make deflate-diff    # DEFLATE stored/fixed/dynamic-Huffman payloads: C vs Lean (9 vectors)
+make deflate-diff DEFLATE=intree  # DEFLATE payloads: in-tree C vs Lean
 make header-validate-diff # shared reader/writer header validation: C vs Lean (240 vectors)
 make reader-state-diff # reader error latch / part ownership: C vs Lean (6 vectors)
 make image-budget-diff # flat-plane byte budget: C vs Lean (240 vectors)
@@ -71,6 +71,7 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Tocio/MatrixModel.lean` / `Tocio/LutModel.lean` | Rational-algebra laws: matrix identity/associativity/inverse cancellation and LUT node exactness / interpolation bounds. |
 | `Exr/HeaderValidate.lean` | Shared header-validation predicate used by reader and writer (fields enumerated by the differential vectors). |
 | `Exr/DeflateEncoder.lean` | Executable scalar model of the in-tree DEFLATE encoder's 4-byte Fibonacci hash and common-prefix match length; `hash4_lt` bounds hashed chain entries by the selected table width. |
+| `Exr/DeflateFastBounds.lean` | Arithmetic bounds for fast-loop writes and two refills, and an abstract bit-cursor model for refill and consumption. These do not prove the C implementation, table invariants, or equivalence of the fast and exact loops. |
 | `Exr/Deflate.lean` | Bit-level DEFLATE decoder: stored, fixed and dynamic-Huffman blocks, LZ77 overlap copy, canonical code construction and zlib framing/Adler validation. Encoder-side parsing is modelled separately in `Exr/DeflateEncoder.lean` and `Exr/DeflateLzParse.lean`. |
 | `Exr/Jph.lean` | Wrapper-level HTJ2K model: marker scanner, SIZ geometry/tile count, COD/QCD profile checks and the marker-walk validator; entropy decoder out of scope. |
 | `Exr/Version.lean` | magic `0x01312F76`; version field with the five legal flag combinations (tiled / long names / non-image / multipart); `ofBits`/`toBits` round trip and injectivity. |
@@ -161,7 +162,7 @@ full Lean model and differential gates. No duplicate resizer model is planned.
 | --- | --- | --- | --- |
 | magic + version flags (5 combos) | `Exr/Version.lean` | `ofBits_toBits`, `toBits_injective` | `lean-diff` (every corpus file) |
 | HTJ2K wrapper markers and tile geometry | `Exr/Jph.lean` | `jphProfileValid_saw`, `jphTileCount_single` | `jph-diff` |
-| DEFLATE stored/fixed/dynamic-Huffman decode | `Exr/Deflate.lean`, `Exr/DeflateDynamic.lean` | canonical alphabet order/nodup; LZ77 overlap and zlib framing checks | `deflate-diff` |
+| DEFLATE stored/fixed/dynamic-Huffman decode | `Exr/Deflate.lean`, `Exr/DeflateDynamic.lean` | canonical alphabet order/nodup; bounded output specification and zlib framing checks | `deflate-diff` (including capacity and malformed-stream cases) |
 | DEFLATE encoder LZ77 model | `Exr/DeflateEncoder.lean` | `hash4_lt`, `matchLen_le`, `matchLen_prefix`; exact hash/match-length vectors and token-stream validity | `deflate-enc-diff` |
 | reader error latch and part ownership | `Exr/ReaderState.lean` | `retry_latched`, `appendPart_capSafe`, `retry_preserves_ownership` | `reader-state-diff` |
 | flat-plane byte budget guard | `Exr/ImageBudget.lean` | `budgetReject_mono` | `image-budget-diff` |

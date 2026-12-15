@@ -22,7 +22,11 @@ def parseBytes (s : String) : List UInt8 :=
 
 def checkLine (line : String) : Bool :=
   let f := fields line
-  if f.length < 2 then true else
+  if f.head? == some "R" then
+    if f.length != 3 then false else
+      (Exr.decodeZlibBounded (parseBytes (f.getD 2 ""))
+        ((f.getD 1 "").toNat?.getD 0)).isNone
+  else if f.length != 2 then false else
   match Exr.decodeZlibDynamic (parseBytes (f.getD 0 "")) with
   | some out => out == parseBytes (f.getD 1 "")
   | none => false
