@@ -253,16 +253,47 @@ typedef struct {
     int is_multipart, nch;
 } deep_p2_ctx;
 
-__unsafe static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
-    exr_reader *r = __unsafe_forge_single(exr_reader *, c->r);
-    const exr_header *h = __unsafe_forge_single(const exr_header *, c->h);
-    exr_part *out = __unsafe_forge_single(exr_part *, c->out);
+__unsafe static exr_reader *dp_p2_reader(const deep_p2_ctx *c) {
+    return __unsafe_forge_single(exr_reader *, c->r);
+}
+__unsafe static const exr_header *dp_p2_header(const deep_p2_ctx *c) {
+    return __unsafe_forge_single(const exr_header *, c->h);
+}
+__unsafe static exr_part *dp_p2_out(const deep_p2_ctx *c) {
+    return __unsafe_forge_single(exr_part *, c->out);
+}
+static exr_result *__counted_by(n)
+dp_p2_rcs(const deep_p2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
+                                         n * sizeof(exr_result)); }
+}
+
+static const uint64_t *__counted_by(n)
+dp_p2_offsets(const deep_p2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->offsets, n * sizeof(uint64_t)); }
+}
+static const uint64_t *__counted_by(n)
+dp_p2_starts(const deep_p2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->starts, n * sizeof(uint64_t)); }
+}
+static const uint64_t *__counted_by(n)
+dp_p2_totals(const deep_p2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->totals, n * sizeof(uint64_t)); }
+}
+
+static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
+    exr_reader *r = dp_p2_reader(c);
+    const exr_header *h = dp_p2_header(c);
+    exr_part *out = dp_p2_out(c);
     const exr_allocator *a = &r->alloc;
-    const uint64_t *offsets = dp_u64(c->offsets, c->nchunks);
-    const uint64_t *starts = dp_u64(c->starts, c->nchunks);
-    const uint64_t *totals = dp_u64(c->totals, c->nchunks);
-    exr_result *rcs = __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
-                                                    c->nchunks * sizeof(exr_result));
+    const uint64_t *offsets = dp_p2_offsets(c, c->nchunks);
+    const uint64_t *starts = dp_p2_starts(c, c->nchunks);
+    const uint64_t *totals = dp_p2_totals(c, c->nchunks);
+    exr_result *rcs = dp_p2_rcs(c, c->nchunks);
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     uint64_t off = offsets[ci];
     size_t hsz = c->is_multipart ? 32 : 28;
@@ -287,7 +318,7 @@ __unsafe static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     if (!sbuf) { rcs[ci] = EXR_ERROR_OUT_OF_MEMORY; return; }
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
-    if (rc == EXR_SUCCESS)
+    if (rc == EXR_SUCCESS && packed)
         rc = deep_decompress(a, h->compression,
                              dp_layout_counts(h, width, lines, counts,
                                  (size_t)y * (size_t)width,
@@ -886,16 +917,42 @@ typedef struct {
     int is_multipart, nch, width, height, tx, ty, nxt;
 } deep_t2_ctx;
 
-__unsafe static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
-    exr_reader *r = __unsafe_forge_single(exr_reader *, c->r);
-    const exr_header *h = __unsafe_forge_single(const exr_header *, c->h);
-    exr_part *out = __unsafe_forge_single(exr_part *, c->out);
+__unsafe static exr_reader *dp_t2_reader(const deep_t2_ctx *c) {
+    return __unsafe_forge_single(exr_reader *, c->r);
+}
+__unsafe static const exr_header *dp_t2_header(const deep_t2_ctx *c) {
+    return __unsafe_forge_single(const exr_header *, c->h);
+}
+__unsafe static exr_part *dp_t2_out(const deep_t2_ctx *c) {
+    return __unsafe_forge_single(exr_part *, c->out);
+}
+static exr_result *__counted_by(n)
+dp_t2_rcs(const deep_t2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
+                                         n * sizeof(exr_result)); }
+}
+
+static const uint64_t *__counted_by(n)
+dp_t2_offsets(const deep_t2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->offsets, n * sizeof(uint64_t)); }
+}
+static const uint64_t *__counted_by(n)
+dp_t2_prefix(const deep_t2_ctx *c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->prefix, n * sizeof(uint64_t)); }
+}
+
+static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
+    exr_reader *r = dp_t2_reader(c);
+    const exr_header *h = dp_t2_header(c);
+    exr_part *out = dp_t2_out(c);
     const exr_allocator *a = &r->alloc;
-    const uint64_t *offsets = dp_u64(c->offsets, c->nchunks);
-    const uint64_t *prefix = dp_u64(c->prefix, c->npix);
+    const uint64_t *offsets = dp_t2_offsets(c, c->nchunks);
+    const uint64_t *prefix = dp_t2_prefix(c, c->npix);
     const int32_t *counts = dp_counts(out, c->npix);
-    exr_result *rcs = __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
-                                                    c->nchunks * sizeof(exr_result));
+    exr_result *rcs = dp_t2_rcs(c, c->nchunks);
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     int txi = (int)(idx % (uint32_t)c->nxt), tyi = (int)(idx / (uint32_t)c->nxt);
     int tw = (c->tx < c->width - txi * c->tx) ? c->tx : (c->width - txi * c->tx);
@@ -930,7 +987,7 @@ __unsafe static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     if (!sbuf) { rcs[idx] = EXR_ERROR_OUT_OF_MEMORY; return; }
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
-    if (rc == EXR_SUCCESS)
+    if (rc == EXR_SUCCESS && packed)
         rc = deep_decompress(a, h->compression,
                              dp_layout_counts(h, tw, th, counts,
                                  (size_t)(tyi * c->ty) * (size_t)c->width +

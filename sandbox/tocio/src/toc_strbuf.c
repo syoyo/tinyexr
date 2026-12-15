@@ -33,7 +33,20 @@ __unsafe static char *_Nullable __counted_by(cap) sb_alloc(toc_sb *sb, size_t ca
     }
 }
 
-__unsafe static int sb_reserve(toc_sb *sb, size_t extra) {
+__unsafe static char *_Nullable sb_buf_ptr(const toc_sb *sb) {
+    return sb->buf;
+}
+__unsafe static void sb_set_buf(toc_sb *sb, char *_Nullable buf, size_t cap) {
+    sb->buf = buf;
+    sb->cap = cap;
+}
+__unsafe static void sb_free_buf(toc_sb *sb) {
+    toc_free(&sb->alloc, sb->buf);
+    sb->buf = NULL;
+    sb->cap = 0;
+}
+
+static int sb_reserve(toc_sb *sb, size_t extra) {
     size_t need;
     if (sb->oom) return 0;
     if (extra > SIZE_MAX - sb->len - 1) { sb->oom = 1; return 0; }
@@ -49,12 +62,11 @@ __unsafe static int sb_reserve(toc_sb *sb, size_t extra) {
         if (ncap < need) { sb->oom = 1; return 0; }
         n = sb_alloc(sb, ncap);
         if (!n) { sb->oom = 1; return 0; }
-        if (sb->buf) {
+        if (sb_buf_ptr(sb)) {
             memcpy(n, sb_buffer(sb), sb->len);
-            toc_free(&sb->alloc, sb->buf);
+            sb_free_buf(sb);
         }
-        sb->buf = n;
-        sb->cap = ncap;
+        sb_set_buf(sb, n, ncap);
     }
     return 1;
 }

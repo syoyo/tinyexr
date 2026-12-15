@@ -35,17 +35,20 @@ __unsafe static void cfg_set_root(toc_config *cfg, toc_node *root) {
 }
 
 /* A zeroed config from `a`, its allocator and empty arena set, or NULL. */
-__unsafe static toc_config *_Owned _Nullable cfg_alloc(const toc_allocator *a) {
-    void *__single raw = toc_malloc(a, sizeof(toc_config));
-    toc_config *cfg;
-    if (!raw) return NULL;
-    __unsafe {
-        cfg = (toc_config *)raw;
-        *cfg = (toc_config){0};
-    }
-    cfg->alloc = *a;
-    toc_arena_init(&cfg->ar, a);
+__unsafe static toc_config *_Owned _Nullable cfg_alloc_raw(const toc_allocator *a) {
+    toc_config *cfg = (toc_config *)toc_malloc(a, sizeof(toc_config));
+    if (cfg) *cfg = (toc_config){0};
     return cfg;
+}
+__unsafe static void cfg_arena_init(toc_config *cfg, const toc_allocator *a) {
+    toc_arena_init(&cfg->ar, a);
+}
+static toc_config *_Owned _Nullable cfg_alloc(const toc_allocator *a) {
+    toc_config *_Owned _Nullable cfg = cfg_alloc_raw(a);
+    if (!cfg) return NULL;
+    cfg->alloc = *a;
+    cfg_arena_init(cfg, a);
+    return _Take(cfg);
 }
 /* Give a config's memory back to the allocator it came from. */
 __unsafe static void cfg_release(const toc_allocator *a, toc_config *_Owned cfg) {

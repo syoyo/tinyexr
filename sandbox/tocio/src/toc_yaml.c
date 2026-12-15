@@ -130,58 +130,69 @@ static int needs_grow(size_t n) { return n == 0 || (n & (n - 1)) == 0; }
 
 /* The pointer array of the arena that holds slot n: `old` (which has more
  * than n slots when n is not 0 or a power of two), or a new one of 2n (1)
- * slots holding a copy of the n in use. NULL when out of memory. The legacy
- * arrays carry no bounds: each span here is sized by the slots the growth
- * rule guarantees. */
-__unsafe static void *_Nullable grow_ptrs(toc_arena *ar, void *_Nullable old, size_t n) {
+ * slots holding a copy of the n in use. 0 when out of memory. Arrays travel
+ * as uintptr_t here: the three slot types are unrelated pointer types and
+ * Safe C has no rule for converting between them and void *. */
+__unsafe static uintptr_t grow_ptrs(toc_arena *ar, uintptr_t old, size_t n) {
     void *__single raw;
     size_t ncap = n ? n * 2 : 1, bytes;
     if (!needs_grow(n)) return old;
-    if (toc_mul_ovf(ncap, sizeof(void *), &bytes)) return NULL;
+    if (toc_mul_ovf(ncap, sizeof(void *), &bytes)) return 0;
     raw = toc_arena_alloc(ar, bytes);
-    if (!raw) return NULL;
+    if (!raw) return 0;
     if (n) {
-        __unsafe {
-            memcpy(__unsafe_forge_bidi_indexable(char *, raw, bytes),
-                   __unsafe_forge_bidi_indexable(const char *, old, n * sizeof(void *)),
-                   n * sizeof(void *));
-        }
+        memcpy(__unsafe_forge_bidi_indexable(char *, raw, bytes),
+               __unsafe_forge_bidi_indexable(const char *, (void *)old, n * sizeof(void *)),
+               n * sizeof(void *));
     }
-    return raw;
+    return (uintptr_t)raw;
 }
 /* Store v in slot n of a pointer array that holds more than n slots. */
-__unsafe static void ptrs_set(void *arr, size_t n, void *v) {
-    __unsafe {
-        void *__single *slots =
-            __unsafe_forge_bidi_indexable(void *__single *, arr, (n + 1) * sizeof(void *));
-        slots[n] = v;
-    }
+__unsafe static void ptrs_set(uintptr_t arr, size_t n, uintptr_t v) {
+    void *__single *slots =
+        __unsafe_forge_bidi_indexable(void *__single *, (void *)arr, (n + 1) * sizeof(void *));
+    slots[n] = __unsafe_forge_single(void *, (void *)v);
+}
+__unsafe static uintptr_t seq_items_addr(const toc_node *seq) {
+    return (uintptr_t)seq->items;
+}
+__unsafe static uintptr_t map_keys_addr(const toc_node *map) {
+    return (uintptr_t)map->keys;
+}
+__unsafe static uintptr_t map_vals_addr(const toc_node *map) {
+    return (uintptr_t)map->vals;
 }
 
-__unsafe static int seq_push(toc_arena *ar, toc_node *seq, toc_node *item) {
-    void *__single items = grow_ptrs(ar, (void *)seq->items, seq->n_items);
+__unsafe static void seq_set_items(toc_node *seq, uintptr_t items) {
+    seq->items = __unsafe_forge_single(toc_node **, (void *)items);
+}
+__unsafe static void map_set_keys(toc_node *map, uintptr_t keys) {
+    map->keys = __unsafe_forge_single(const char **, (void *)keys);
+}
+__unsafe static void map_set_vals(toc_node *map, uintptr_t vals) {
+    map->vals = __unsafe_forge_single(toc_node **, (void *)vals);
+}
+
+static int seq_push(toc_arena *ar, toc_node *seq, toc_node *item) {
+    uintptr_t items = grow_ptrs(ar, seq_items_addr(seq), seq->n_items);
     if (!items) return 0;
-    __unsafe {
-        seq->items = (toc_node **)items;
-        ptrs_set(items, seq->n_items, (void *)item);
-    }
+    seq_set_items(seq, items);
+    ptrs_set(items, seq->n_items, (uintptr_t)item);
     seq->n_items++;
     return 1;
 }
 
-__unsafe static int map_push(toc_arena *ar, toc_node *map,
-                             const char *__null_terminated key, toc_node *val) {
-    void *__single keys = grow_ptrs(ar, (void *)map->keys, map->n_pairs);
-    void *__single vals;
+static int map_push(toc_arena *ar, toc_node *map,
+                    const char *__null_terminated key, toc_node *val) {
+    uintptr_t keys = grow_ptrs(ar, map_keys_addr(map), map->n_pairs);
+    uintptr_t vals;
     if (!keys) return 0;
-    vals = grow_ptrs(ar, (void *)map->vals, map->n_pairs);
+    vals = grow_ptrs(ar, map_vals_addr(map), map->n_pairs);
     if (!vals) return 0;
-    __unsafe {
-        map->keys = (const char **)keys;
-        map->vals = (toc_node **)vals;
-        ptrs_set(keys, map->n_pairs, (void *)key);
-        ptrs_set(vals, map->n_pairs, (void *)val);
-    }
+    map_set_keys(map, keys);
+    map_set_vals(map, vals);
+    ptrs_set(keys, map->n_pairs, (uintptr_t)key);
+    ptrs_set(vals, map->n_pairs, (uintptr_t)val);
     map->n_pairs++;
     return 1;
 }

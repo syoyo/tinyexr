@@ -19,14 +19,33 @@ allocate_channels(const exr_allocator *a, size_t count) {
     }
 }
 
+__unsafe static int chs_name_cmp(const char *__counted_by(EXR_MAX_NAME) a,
+                                 const char *__counted_by(EXR_MAX_NAME) b) {
+    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
+                      __unsafe_forge_null_terminated(const char *, b));
+}
+
+__unsafe static void chs_free(const exr_allocator *a, exr_channel *_Owned _Nullable p) {
+    exr_free(a, p);
+}
+
 /* Parse a "chlist" attribute value into a channel array (sorted as stored). */
-__unsafe exr_result exr_parse_chlist(const exr_allocator *a,
+exr_result exr_parse_chlist(const exr_allocator *a,
     const uint8_t *__counted_by(size) data, uint32_t size, exr_channel_list *out) {
-    exr_channel *_Owned _Nullable chans = NULL;
-    int32_t count = 0, cap = 0;
+    int32_t cap = 0;
+    exr_channel *_Owned _Nullable __counted_by(cap) chans = NULL;
+    int32_t count = 0;
     uint32_t pos = 0;
+    char last[EXR_MAX_NAME];
+    int have_last = 0;
 
     out->count = 0;
+    {
+        int32_t init_cap = 4;
+        chans = allocate_channels(a, (size_t)init_cap);
+        cap = init_cap;
+    }
+    if (!chans) return EXR_ERROR_OUT_OF_MEMORY;
 
     while (pos < size) {
         uint32_t name_start, name_len;
@@ -73,19 +92,21 @@ __unsafe exr_result exr_parse_chlist(const exr_allocator *a,
             if (ncap <= cap || ncap > EXR_MAX_CHANNELS) goto corrupt;
             exr_channel *_Owned _Nullable nc = allocate_channels(a, (size_t)ncap);
             if (!nc) {
-                exr_safec_free(a, chans);
+                chs_free(a, _Take(chans));
                 return EXR_ERROR_OUT_OF_MEMORY;
             }
             if (chans) {
                 for (int32_t i = 0; i < count; ++i) nc[i] = chans[i];
-                exr_safec_free(a, chans);
+                chs_free(a, _Take(chans));
             }
             chans = nc;
             cap = ncap;
         }
-        if (count > 0 && exr_strcmp(chans[count - 1].name, ch.name) >= 0)
+        if (have_last && chs_name_cmp(last, ch.name) >= 0)
             goto corrupt;
         chans[count++] = ch;
+        memcpy(last, ch.name, EXR_MAX_NAME);
+        have_last = 1;
     }
 
     if (count == 0) goto corrupt;
@@ -95,6 +116,6 @@ __unsafe exr_result exr_parse_chlist(const exr_allocator *a,
     return EXR_SUCCESS;
 
 corrupt:
-    exr_safec_free(a, chans);
+    chs_free(a, _Take(chans));
     return EXR_ERROR_CORRUPT;
 }

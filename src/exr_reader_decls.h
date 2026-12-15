@@ -35,6 +35,17 @@ typedef struct {
 
 /* The bodies of exr_reader_parse_header and exr_reader_read_part (the public
  * names are declared in exr.h). */
+exr_result exr_reader_decode_deep_counts_core(exr_reader *r, int32_t part,
+                                                uint32_t idx, int32_t *counts,
+                                                size_t counts_capacity,
+                                                uint64_t *out_total_samples);
+exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t part,
+                                               uint32_t idx, exr_buffer *chan_dst,
+                                               size_t channel_count);
+exr_result exr_reader_decode_block_core(exr_reader *r, int32_t part, uint32_t idx,
+                                          void *dst, size_t dst_size);
+exr_result exr_reader_block_info_core(exr_reader *r, int32_t part, uint32_t idx,
+                                       exr_block_info *out);
 exr_result exr_reader_parse(exr_reader *r);
 exr_result exr_reader_read_part_core(exr_reader *r, int32_t part, exr_part *out);
 exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,

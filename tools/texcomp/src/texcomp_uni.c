@@ -13,6 +13,8 @@
 #include "safec.h"
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_spans.h"
+#include "texcomp_contracts.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -27,13 +29,45 @@ uni_blocks(const uint8_t *uni, size_t size) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, uni, size); }
 }
 
+/* Legacy entry points without ownership contracts; each wrapper is the
+ * audited call site (bounds are checked by the callers below). */
+__unsafe static tc_result uni_astc_compress(const uint8_t *rgba, uint32_t width,
+                                            uint32_t height, size_t stride,
+                                            const tc_astc_options *ao, uint8_t *out,
+                                            size_t out_size) {
+    return tc_astc_compress_rgba8(rgba, width, height, stride, ao, out, out_size);
+}
+__unsafe static tc_result uni_bc7_compress(const uint8_t *rgba, uint32_t width,
+                                           uint32_t height, size_t stride,
+                                           const tc_bc7_options *bo, uint8_t *out,
+                                           size_t out_size) {
+    return tc_bc7_compress_rgba8(rgba, width, height, stride, bo, out, out_size);
+}
+__unsafe static tc_result uni_bc1_compress(const uint8_t *rgba, uint32_t width,
+                                           uint32_t height, size_t stride,
+                                           const tc_bc1_options *b1o, uint8_t *out,
+                                           size_t out_size) {
+    return tc_bc1_compress_rgba8(rgba, width, height, stride, b1o, out, out_size);
+}
+__unsafe static tc_result uni_etc2_compress(const uint8_t *rgba, uint32_t width,
+                                            uint32_t height, size_t stride,
+                                            const tc_etc2_options *eo, uint8_t *out,
+                                            size_t out_size) {
+    return tc_etc2_compress_rgba8(rgba, width, height, stride, eo, out, out_size);
+}
+__unsafe static int uni_decode_block(const uint8_t *__counted_by(n) blocks, size_t n,
+                                     size_t off, uint8_t *tmp) {
+    (void)n; /* bound only under Safe C; off + 16 <= n by the loop */
+    return tc_astc_decode_block_rgba8(blocks + off, 4, 4, tmp);
+}
+
 size_t tc_uni_compressed_size(uint32_t width, uint32_t height) {
     size_t bx = ((size_t)width + 3u) >> 2, by = ((size_t)height + 3u) >> 2;
     return bx * by * TC_UNI_BLOCK_BYTES;
 }
 
 /* ---- encode: route through the public UASTC encoder ---- */
-__unsafe tc_result tc_uni_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_uni_compress_rgba8(const uint8_t *rgba, uint32_t width,
                                 uint32_t height, size_t stride, uint8_t *out,
                                 size_t out_size) {
     tc_astc_options ao;
@@ -44,11 +78,11 @@ __unsafe tc_result tc_uni_compress_rgba8(const uint8_t *rgba, uint32_t width,
     ao.block_x = 4u;
     ao.block_y = 4u;
     ao.uastc = 1;
-    return tc_astc_compress_rgba8(rgba, width, height, stride, &ao, out, out_size);
+    return uni_astc_compress(rgba, width, height, stride, &ao, out, out_size);
 }
 
 /* ---- decode: UASTC block decode ---- */
-__unsafe tc_result tc_uni_decompress_rgba8(const uint8_t *uni, uint32_t width,
+tc_result tc_uni_decompress_rgba8(const uint8_t *uni, uint32_t width,
                                   uint32_t height, size_t stride, uint8_t *__counted_by(out_size) out,
                                   size_t out_size) {
     uint32_t bx, by, xx;
@@ -58,12 +92,12 @@ __unsafe tc_result tc_uni_decompress_rgba8(const uint8_t *uni, uint32_t width,
     if (stride < (size_t)width * 4u || out_size < (size_t)height * stride)
         return TC_ERROR_INVALID_ARGUMENT;
     blocks = uni_blocks(uni, tc_uni_compressed_size(width, height));
+    size_t nblocks = tc_uni_compressed_size(width, height);
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
             uint8_t tmp[16 * 4];
             uint32_t py, i;
-            const uint8_t *b = blocks + off;
-            if (!tc_astc_decode_block_rgba8(b, 4, 4, tmp)) return TC_ERROR_CORRUPT;
+            if (!uni_decode_block(blocks, nblocks, off, tmp)) return TC_ERROR_CORRUPT;
             for (py = 0; py < 4; ++py) {
                 uint32_t y = by + py;
                 if (y >= height) continue;
@@ -93,7 +127,7 @@ tc_result tc_uni_transcode_astc(const uint8_t *uni, uint32_t width,
 
 /* ---- transcode: BC7, BC1, ETC2 == decode UASTC -> target encode ---- */
 
-__unsafe tc_result tc_uni_transcode_bc7(const uint8_t *uni, uint32_t width,
+tc_result tc_uni_transcode_bc7(const uint8_t *uni, uint32_t width,
                                uint32_t height, uint8_t *out, size_t out_size) {
     uint8_t *_Owned _Nullable rgba;
     tc_bc7_options bo;
@@ -109,14 +143,14 @@ __unsafe tc_result tc_uni_transcode_bc7(const uint8_t *uni, uint32_t width,
     r = tc_uni_decompress_rgba8(uni, width, height, (size_t)width * 4u, rgba, n);
     if (r == TC_SUCCESS) {
         tc_bc7_options_init(&bo);
-        r = tc_bc7_compress_rgba8(rgba, width, height, (size_t)width * 4u, &bo,
+        r = uni_bc7_compress(rgba, width, height, (size_t)width * 4u, &bo,
                                   out, out_size);
     }
     free(rgba);
     return r;
 }
 
-__unsafe tc_result tc_uni_transcode_bc1(const uint8_t *uni, uint32_t width,
+tc_result tc_uni_transcode_bc1(const uint8_t *uni, uint32_t width,
                                uint32_t height, uint8_t *out, size_t out_size) {
     uint8_t *_Owned _Nullable rgba;
     tc_bc1_options b1o;
@@ -132,14 +166,14 @@ __unsafe tc_result tc_uni_transcode_bc1(const uint8_t *uni, uint32_t width,
     r = tc_uni_decompress_rgba8(uni, width, height, (size_t)width * 4u, rgba, n);
     if (r == TC_SUCCESS) {
         tc_bc1_options_init(&b1o);
-        r = tc_bc1_compress_rgba8(rgba, width, height, (size_t)width * 4u, &b1o,
+        r = uni_bc1_compress(rgba, width, height, (size_t)width * 4u, &b1o,
                                   out, out_size);
     }
     free(rgba);
     return r;
 }
 
-__unsafe tc_result tc_uni_transcode_etc2(const uint8_t *uni, uint32_t width,
+tc_result tc_uni_transcode_etc2(const uint8_t *uni, uint32_t width,
                                 uint32_t height, int alpha, uint8_t *out,
                                 size_t out_size) {
     uint8_t *_Owned _Nullable rgba;
@@ -157,7 +191,7 @@ __unsafe tc_result tc_uni_transcode_etc2(const uint8_t *uni, uint32_t width,
     if (r == TC_SUCCESS) {
         tc_etc2_options_init(&eo);
         eo.alpha = alpha ? 1 : 0;
-        r = tc_etc2_compress_rgba8(rgba, width, height, (size_t)width * 4u, &eo,
+        r = uni_etc2_compress(rgba, width, height, (size_t)width * 4u, &eo,
                                    out, out_size);
     }
     free(rgba);

@@ -90,7 +90,7 @@ exr_result exr_reader_block_raw(exr_reader *r, int32_t part, uint32_t idx,
                                 size_t *out_csize, exr_codec_ctx *out_ctx) {
     exr_input_range range = {0};
     exr_result rc;
-    if (!out_cdata) return EXR_ERROR_INVALID_ARGUMENT;
+    if (!out_cdata || !out_ctx) return EXR_ERROR_INVALID_ARGUMENT;
     rc = exr_reader_block_raw_range(r, part, idx, out_bi, &range, out_csize,
                                     out_ctx);
     if (rc == EXR_SUCCESS) *out_cdata = range.data;

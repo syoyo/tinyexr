@@ -67,6 +67,11 @@ exr_sc_part_plane(const exr_part *p, int32_t c, size_t bytes) {
     (void)bytes; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, src, src ? bytes : 0); }
 }
+/* Store an owned attribute list into the part header (the part then owns it). */
+__unsafe static inline void exr_sc_part_set_attrs(exr_int_part *p, exr_attr_list *list) {
+    p->header.attrs = list;
+}
+
 /* Store an owned plane into images[c] (the part then owns it). */
 __unsafe static inline void exr_sc_part_set_image(exr_part *p, int32_t c,
                                                   void *_Nullable plane) {

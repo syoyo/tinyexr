@@ -73,11 +73,44 @@ __unsafe static exr_attr *__counted_by(n) rd_items(const exr_attr_list *l, size_
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(exr_attr *, l->items, n * sizeof(exr_attr)); }
 }
-/* at->data holds at->size bytes; callers check at->size >= n. */
-__unsafe static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, at->data, n); }
+__unsafe static int rd_has_items(const exr_attr_list *l) {
+    return l->items != NULL;
 }
+/* at->data holds at->size bytes; callers check at->size >= n. */
+__unsafe static const uint8_t *_Nullable rd_attr_ptr(const exr_attr *at) {
+    return at ? at->data : NULL;
+}
+static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n) {
+    const uint8_t *p = rd_attr_ptr(at);
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+}
+/* Trust-base pieces of exr_attr_list_append: forge the destination span for
+ * the slot copy, free the old slot array, store the new one, and fill a slot
+ * with the owned name/type/data allocations. */
+__unsafe static void attr_items_copy(exr_attr *dst, uint32_t ncap,
+                                     const exr_attr *__counted_by(n) src, uint32_t n) {
+    exr_attr *__bidi_indexable d =
+        __unsafe_forge_bidi_indexable(exr_attr *, dst, ncap * sizeof(exr_attr));
+    (void)ncap; /* bound only under Safe C */
+    uint32_t k;
+    for (k = 0; k < n; ++k) d[k] = src[k];
+}
+__unsafe static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
+    exr_free(a, list->items);
+}
+__unsafe static void attr_list_set_items(exr_attr_list *list, exr_attr *items) {
+    list->items = items;
+}
+__unsafe static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
+                                     uint8_t *_Owned _Nullable tn,
+                                     uint8_t *_Owned _Nullable dt, uint32_t size) {
+    slot->name = (char *)nm;
+    slot->type_name = (char *)tn;
+    slot->data = dt;
+    slot->size = size;
+}
+
 /* Attribute name/type strings are NUL-terminated by construction. */
 __unsafe static int rd_streq(const char *a, const char *b) {
     return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
@@ -237,9 +270,9 @@ static exr_result cur_string(const uint8_t *__counted_by(size) buf, size_t size,
     return EXR_SUCCESS;
 }
 
-/* Trust base: grows the legacy attribute array and stores fresh owned
- * name/type/data allocations into its slots. */
-__unsafe exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
+/* Grows the legacy attribute array and stores fresh owned name/type/data
+ * allocations into its slots (forge/free/store audited in the helpers above). */
+exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
                                          const char *__counted_by(name_len) name,
                                          size_t name_len,
                                          const char *__counted_by(type_len) type,
@@ -247,36 +280,34 @@ __unsafe exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *
                                          const uint8_t *__counted_by(size) data,
                                          uint32_t size) {
     exr_attr *slot;
-    char *nm, *tn;
-    uint8_t *dt;
+    uint8_t *_Owned _Nullable nm;
+    uint8_t *_Owned _Nullable tn;
+    uint8_t *_Owned _Nullable dt;
     if (list->count >= EXR_MAX_ATTRIBUTES) return EXR_ERROR_CORRUPT;
     if (list->count == list->capacity) {
-        uint32_t ncap, k;
+        uint32_t ncap;
         exr_attr *ni;
         if (list->capacity >= EXR_MAX_ATTRIBUTES) return EXR_ERROR_CORRUPT;
         ncap = list->capacity ? list->capacity * 2 : 8;
         if (ncap <= list->capacity || ncap > EXR_MAX_ATTRIBUTES)
             return EXR_ERROR_CORRUPT;
-        ni = (exr_attr *)exr_calloc(a, ncap, sizeof(exr_attr));
+        ni = exr_safec_calloc_attrs(a, ncap);
         if (!ni) return EXR_ERROR_OUT_OF_MEMORY;
-        if (list->items) {
-            exr_attr *__bidi_indexable dst =
-                __unsafe_forge_bidi_indexable(exr_attr *, ni, ncap * sizeof(exr_attr));
-            const exr_attr *src = rd_items(list, list->count);
-            for (k = 0; k < list->count; ++k) dst[k] = src[k];
-            exr_free(a, list->items);
+        if (rd_has_items(list)) {
+            attr_items_copy(ni, ncap, rd_items(list, list->count), list->count);
+            attr_items_free(a, list);
         }
-        list->items = ni;
+        attr_list_set_items(list, ni);
         list->capacity = ncap;
     }
     slot = &rd_items(list, list->capacity)[list->count];
-    nm = (char *)exr_malloc(a, name_len + 1);
-    tn = (char *)exr_malloc(a, type_len + 1);
-    dt = (uint8_t *)exr_malloc(a, size ? size : 1);
+    nm = exr_safec_malloc_u8(a, name_len + 1);
+    tn = exr_safec_malloc_u8(a, type_len + 1);
+    dt = exr_safec_malloc_u8(a, size ? size : 1);
     if (!nm || !tn || !dt) {
-        exr_free(a, nm);
-        exr_free(a, tn);
-        exr_free(a, dt);
+        exr_safec_free(a, nm);
+        exr_safec_free(a, tn);
+        exr_safec_free(a, dt);
         return EXR_ERROR_OUT_OF_MEMORY;
     }
     {
@@ -288,10 +319,7 @@ __unsafe exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *
         tv[type_len] = 0;
         if (size) memcpy(rd_bytes(dt, size), data, size);
     }
-    slot->name = nm;
-    slot->type_name = tn;
-    slot->data = dt;
-    slot->size = size;
+    attr_store_slot(slot, nm, tn, dt, size);
     list->count++;
     return EXR_SUCCESS;
 }
@@ -339,16 +367,16 @@ __unsafe static exr_result attr_list_sort_unique(const exr_allocator *a,
 
 /* Parse one header's attribute list (until empty-name terminator) from
  * buf[*pos..size). */
-__unsafe static exr_result parse_one_header(exr_reader *r,
+static exr_result parse_one_header(exr_reader *r,
                                             const uint8_t *__counted_by(size) buf,
                                             size_t size, size_t *pos,
                                             exr_int_part *part) {
     const exr_allocator *a = &r->alloc;
     exr_attr_list *list;
 
-    list = (exr_attr_list *)exr_calloc(a, 1, sizeof(*list));
+    list = exr_safec_calloc_attr_list(a);
     if (!list) return EXR_ERROR_OUT_OF_MEMORY;
-    part->header.attrs = list;
+    exr_sc_part_set_attrs(part, list);
 
     for (;;) {
         size_t name_at, type_at, name_len, type_len;
@@ -392,12 +420,19 @@ __unsafe static exr_result parse_one_header(exr_reader *r,
     return attr_list_sort_unique(a, list);
 }
 
-__unsafe static int attr_schema(const exr_attr *a, const char *type, uint32_t size) {
-    return a && rd_streq(a->type_name, type) && a->size == size;
+__unsafe static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_terminated type) {
+    if (!at) return 0;
+    return rd_streq(at->type_name, type) ? 1 : 0;
+}
+static int attr_schema(const exr_attr *_Nullable a, const char *__null_terminated type,
+                       uint32_t size) {
+    if (!a) return 0;
+    if (!rd_attr_type_is(a, type)) return 0;
+    return a->size == size ? 1 : 0;
 }
 
 /* Interpret the standard attributes into header fields. */
-__unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
+static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     const exr_allocator *a = &r->alloc;
     exr_header *h = &part->header;
     const exr_attr *at;
@@ -406,22 +441,26 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
 
     /* channels */
     at = exr_sc_find_attr(h, "channels");
-    if (!at || !rd_streq(at->type_name, "chlist")) return EXR_ERROR_CORRUPT;
+    if (!at || !rd_attr_type_is(at, "chlist")) return EXR_ERROR_CORRUPT;
     {
         exr_channel_list list = {0};
         exr_result rc = exr_parse_chlist(a, rd_attr_data(at, at->size), at->size, &list);
-        if (rc != EXR_SUCCESS) return rc;
-        h->channels = list.channels;
+        if (rc != EXR_SUCCESS) { (void)_Take(list.channels); return rc; }
+        h->channels = _Take(list.channels);
         h->num_channels = list.count;
     }
 
     at = exr_sc_find_attr(h, "compression");
-    if (!attr_schema(at, "compression", 1) ||
-        !exr_compression_known(at->data[0])) return EXR_ERROR_CORRUPT;
-    h->compression = (exr_compression)at->data[0];
+    if (!at || !attr_schema(at, "compression", 1)) return EXR_ERROR_CORRUPT;
+    {
+        uint8_t comp_b;
+        memcpy(&comp_b, rd_attr_data(at, 1), 1);
+        if (!exr_compression_known(comp_b)) return EXR_ERROR_CORRUPT;
+        h->compression = (exr_compression)comp_b;
+    }
 
     at = exr_sc_find_attr(h, "dataWindow");
-    if (attr_schema(at, "box2i", 16)) {
+    if (at && attr_schema(at, "box2i", 16)) {
         h->data_window.min_x = exr_rd_i32(rd_attr_data(at, at->size));
         h->data_window.min_y = exr_rd_i32(rd_attr_data(at, at->size) + 4);
         h->data_window.max_x = exr_rd_i32(rd_attr_data(at, at->size) + 8);
@@ -430,7 +469,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     else return EXR_ERROR_CORRUPT;
 
     at = exr_sc_find_attr(h, "displayWindow");
-    if (attr_schema(at, "box2i", 16)) {
+    if (at && attr_schema(at, "box2i", 16)) {
         h->display_window.min_x = exr_rd_i32(rd_attr_data(at, at->size));
         h->display_window.min_y = exr_rd_i32(rd_attr_data(at, at->size) + 4);
         h->display_window.max_x = exr_rd_i32(rd_attr_data(at, at->size) + 8);
@@ -438,22 +477,22 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     } else return EXR_ERROR_CORRUPT;
 
     at = exr_sc_find_attr(h, "lineOrder");
-    if (!attr_schema(at, "lineOrder", 1) || at->data[0] > 2)
+    if (!at || !attr_schema(at, "lineOrder", 1) || rd_attr_data(at, 1)[0] > 2)
         return EXR_ERROR_CORRUPT;
-    h->line_order = (exr_line_order)at->data[0];
+    h->line_order = (exr_line_order)rd_attr_data(at, 1)[0];
 
     at = exr_sc_find_attr(h, "pixelAspectRatio");
-    if (!attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
+    if (!at || !attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
     h->pixel_aspect_ratio = exr_rd_f32(rd_attr_data(at, at->size));
 
     at = exr_sc_find_attr(h, "screenWindowCenter");
-    if (attr_schema(at, "v2f", 8)) {
+    if (at && attr_schema(at, "v2f", 8)) {
         h->screen_window_center_x = exr_rd_f32(rd_attr_data(at, at->size));
         h->screen_window_center_y = exr_rd_f32(rd_attr_data(at, at->size) + 4);
     } else return EXR_ERROR_CORRUPT;
 
     at = exr_sc_find_attr(h, "screenWindowWidth");
-    if (!attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
+    if (!at || !attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
     h->screen_window_width = exr_rd_f32(rd_attr_data(at, at->size));
 
     /* chromaticities: 8 floats (red/green/blue/white xy). Used to derive
@@ -483,7 +522,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
 
     /* name */
     at = exr_sc_find_attr(h, "name");
-    if (at && !rd_streq(at->type_name, "string"))
+    if (at && !rd_attr_type_is(at, "string"))
         return EXR_ERROR_CORRUPT;
     if (at && at->size > 0) {
         uint32_t n = at->size;
@@ -494,7 +533,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
 
     /* part type: from "type" attribute, else from version flags */
     at = exr_sc_find_attr(h, "type");
-    if (at && !rd_streq(at->type_name, "string"))
+    if (at && !rd_attr_type_is(at, "string"))
         return EXR_ERROR_CORRUPT;
     if (at && at->size > 0) {
         const uint8_t *t = rd_attr_data(at, at->size);
@@ -923,7 +962,7 @@ static int nsamp(int64_t lo, int64_t hi, int s) {
     return exr_num_samples(lo, hi, s);
 }
 
-__unsafe static exr_result check_flat_output_limit(const exr_reader *r,
+static exr_result check_flat_output_limit(const exr_reader *r,
                                           const exr_header *h, int x0, int y0,
                                           int width, int height) {
     uint64_t limit = exr_reader_image_limit(r);
@@ -1894,8 +1933,8 @@ exr_result exr_reader_num_blocks(exr_reader *r, int32_t part, uint32_t *out) {
     return EXR_SUCCESS;
 }
 
-exr_result exr_reader_block_info(exr_reader *r, int32_t part, uint32_t idx,
-                                 exr_block_info *out) {
+exr_result exr_reader_block_info_core(exr_reader *r, int32_t part, uint32_t idx,
+                                    exr_block_info *out) {
     exr_result rc;
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
     rc = exr_reader_parse(r);
@@ -1913,7 +1952,7 @@ exr_result exr_reader_block_info(exr_reader *r, int32_t part, uint32_t idx,
  * on the device for ZIP/ZIPS/RLE. May return EXR_WOULD_BLOCK in streaming mode. */
 /* Core of exr_reader_block_raw (exr_reader_api.c): the chunk bytes are
  * returned through an exr_input_range instead of a `const uint8_t **`. */
-__unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint32_t idx,
+exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint32_t idx,
                                                exr_block_info *out_bi,
                                                exr_input_range *out_cdata,
                                                size_t *out_csize,
@@ -1927,9 +1966,10 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     size_t hdr_size;
     uint64_t want;
     int32_t data_size;
-    exr_codec_ctx ctx = {0};
 
-    if (!r || !out_bi || !out_cdata || !out_csize || !out_ctx)
+    /* out_ctx is a _View: it may not be tested whole, so callers must pass
+     * non-null (the plain-C forwarder in exr_reader_api.c checks). */
+    if (!r || !out_bi || !out_cdata || !out_csize)
         return EXR_ERROR_INVALID_ARGUMENT;
     rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
@@ -1975,16 +2015,20 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     cdata = rd_fetch(r, want, (size_t)data_size, &rc);
     if (!cdata) return rc;
 
-    rd_ctx_init(&ctx, r, h, bi.x0, bi.y0, bi.width, bi.height);
+    rd_ctx_init(out_ctx, r, h, bi.x0, bi.y0, bi.width, bi.height);
 
     *out_bi = bi;
     out_cdata->data = cdata;
     *out_csize = (size_t)data_size;
-    *out_ctx = ctx;
     return EXR_SUCCESS;
 }
 
-exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_t idx,
+exr_result exr_reader_block_info(exr_reader *r, int32_t part, uint32_t idx,
+                                 exr_block_info *out) {
+    return exr_reader_block_info_core(r, part, idx, out);
+}
+
+exr_result exr_reader_decode_block_core(exr_reader *r, int32_t part, uint32_t idx,
                                             void *dst, size_t dst_size) {
     exr_block_info bi;
     exr_input_range cdata = {0};
@@ -1999,6 +2043,11 @@ exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_t idx,
     return exr_decompress_block(&ctx, rd_range_bytes(&cdata, csize), csize,
                                 rd_bytes(dst, bi.uncompressed_size),
                                 bi.uncompressed_size);
+}
+
+exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_t idx,
+                                   void *dst, size_t dst_size) {
+    return exr_reader_decode_block_core(r, part, idx, dst, dst_size);
 }
 
 exr_result exr_block_extract_channel(const exr_header *h,
@@ -2052,7 +2101,7 @@ exr_result exr_block_extract_channel(const exr_header *h,
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_reader_decode_deep_counts(exr_reader *r, int32_t part,
+__unsafe exr_result exr_reader_decode_deep_counts_core(exr_reader *r, int32_t part,
                                          uint32_t idx, int32_t *counts,
                                          size_t counts_capacity,
                                          uint64_t *out_total_samples) {
@@ -2080,7 +2129,15 @@ __unsafe exr_result exr_reader_decode_deep_counts(exr_reader *r, int32_t part,
                                   bi.is_tiled, counts, out_total_samples);
 }
 
-__unsafe exr_result exr_reader_decode_deep_samples(exr_reader *r, int32_t part,
+exr_result exr_reader_decode_deep_counts(exr_reader *r, int32_t part,
+                                         uint32_t idx, int32_t *counts,
+                                         size_t counts_capacity,
+                                         uint64_t *out_total_samples) {
+    return exr_reader_decode_deep_counts_core(r, part, idx, counts, counts_capacity,
+                                              out_total_samples);
+}
+
+__unsafe exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t part,
                                           uint32_t idx, exr_buffer *chan_dst,
                                           size_t channel_count) {
     exr_int_part *p;
@@ -2102,4 +2159,10 @@ __unsafe exr_result exr_reader_decode_deep_samples(exr_reader *r, int32_t part,
     if (rc != EXR_SUCCESS) return rc;
     return exr_deep_decode_samples(r, p, part, idx, bi.width, bi.height,
                                    bi.is_tiled, chan_dst);
+}
+
+exr_result exr_reader_decode_deep_samples(exr_reader *r, int32_t part,
+                                          uint32_t idx, exr_buffer *chan_dst,
+                                          size_t channel_count) {
+    return exr_reader_decode_deep_samples_core(r, part, idx, chan_dst, channel_count);
 }

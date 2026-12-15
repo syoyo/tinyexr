@@ -38,6 +38,7 @@
 #include "exr_out_buf.h"
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 #define JX_MAGIC 0x4C584A54u /* "TJXL" */
 #define JX_HEADER 8u
@@ -120,9 +121,17 @@ static size_t jx_count(const exr_codec_ctx *ctx, int32_t line,
     return nx > 0 ? (size_t)nx : 0;
 }
 
-__unsafe static void jx_free(const exr_allocator *a, jx_image *im) {
-    exr_free(a, _Take(im->px));
-    exr_free(a, _Take(im->planes));
+/* The image buffers are __unsafe_indexable spans; exr_free frees them. */
+__unsafe static void jx_free_ptrs(const exr_allocator *a,
+                                  uint8_t *_Owned _Nullable __unsafe_indexable px,
+                                  size_t *_Owned _Nullable __unsafe_indexable planes) {
+    exr_free(a, px);
+    exr_free(a, planes);
+}
+static void jx_free(const exr_allocator *a, jx_image *_Empties im) {
+    uint8_t *_Owned _Nullable __unsafe_indexable px = _Take(im->px);
+    size_t *_Owned _Nullable __unsafe_indexable planes = _Take(im->planes);
+    jx_free_ptrs(a, px, planes);
 }
 
 /* A channel that may be coded lossy. Lossy colour is not for subsampled or
@@ -133,14 +142,18 @@ static int jx_may_be_colour(const exr_channel *ch) {
            ch->x_sampling == 1 && ch->y_sampling == 1;
 }
 
-__unsafe static int32_t jx_find(const exr_codec_ctx *ctx,
+__unsafe static int jx_ch_name_eq(const exr_channel *ch, const char *__null_terminated name) {
+    return exr_strcmp(__unsafe_forge_null_terminated(const char *, ch->name),
+                      name) == 0;
+}
+
+static int32_t jx_find(const exr_codec_ctx *ctx,
                                 const char *__null_terminated name) {
     int32_t c;
+    if (!ctx->channels) return -1;
     for (c = 0; c < ctx->num_channels; ++c) {
         const exr_channel *ch = &ctx->channels[c];
-        if (exr_strcmp(__unsafe_forge_null_terminated(const char *, ch->name),
-                       name) == 0 &&
-            jx_may_be_colour(ch))
+        if (jx_ch_name_eq(ch, name) && jx_may_be_colour(ch))
             return c;
     }
     return -1;
@@ -162,16 +175,24 @@ static void jx_pick_colour(const exr_codec_ctx *ctx, jx_colour *col) {
     }
 }
 
+__unsafe static float *_Owned _Nullable __bidi_indexable jx_alloc_f32(const exr_allocator *a, size_t n) {
+    return __unsafe_forge_bidi_indexable(float *, exr_malloc(a, n * sizeof(float)), n * sizeof(float));
+}
+
+static float *__counted_by(n) jx_float_span(float *px, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(float *, px, n * sizeof(float)); }
+}
+
 /* Copy the colour channels between the packed block and an interleaved float
  * image. Returns 0 when packing meets an infinity or a NaN. */
-__unsafe static int jx_colour_copy(const exr_codec_ctx *ctx,
+static int jx_colour_copy(const exr_codec_ctx *ctx,
                                    const jx_colour *col, float *px, int pack,
                                    uint8_t *__counted_by(n) block, size_t n) {
     const size_t width = (size_t)ctx->width;
+    if (!ctx->channels) return 0;
     /* the caller allocated width * num_lines * col->n floats */
-    float *all = __unsafe_forge_bidi_indexable(
-        float *, px,
-        width * (size_t)ctx->num_lines * col->n * sizeof(float));
+    float *all = jx_float_span(px, width * (size_t)ctx->num_lines * col->n);
     int32_t line, c;
     size_t off = 0, i;
     uint32_t k;
@@ -192,9 +213,11 @@ __unsafe static int jx_colour_copy(const exr_codec_ctx *ctx,
                 float f;
                 if (pack) {
                     if (half) {
+                        uint8_t hb[2];
                         h = exr_rd_u16(block + off);
                         if ((h & 0x7c00u) == 0x7c00u) return 0;
-                        exr_half_to_float(&h, &f, 1);
+                        exr_wr_u16(hb, h);
+                        exr_sc_half_to_float(&f, hb, 1);
                     } else {
                         v = exr_rd_u32(block + off);
                         if ((v & 0x7f800000u) == 0x7f800000u) return 0;
@@ -207,8 +230,11 @@ __unsafe static int jx_colour_copy(const exr_codec_ctx *ctx,
                         /* the error must not carry a value to infinity */
                         if (f > 65504.0f) f = 65504.0f;
                         if (f < -65504.0f) f = -65504.0f;
-                        exr_float_to_half(&f, &h, 1);
-                        exr_wr_u16(block + off, h);
+                        {
+                            uint8_t hb[2];
+                            exr_sc_float_to_half(hb, &f, 1);
+                            exr_wr_u16(block + off, exr_rd_u16(hb));
+                        }
                     } else {
                         memcpy(&v, &f, 4);
                         exr_wr_u32(block + off, v);
@@ -220,27 +246,51 @@ __unsafe static int jx_colour_copy(const exr_codec_ctx *ctx,
     return 1;
 }
 
+__unsafe static size_t *_Owned _Nullable __unsafe_indexable
+jx_alloc_planes(const exr_allocator *a, size_t bytes) {
+    return (size_t *)exr_malloc(a, bytes);
+}
+__unsafe static uint8_t *_Owned _Nullable __unsafe_indexable
+jx_alloc_px(const exr_allocator *a, size_t bytes) {
+    return (uint8_t *)exr_malloc(a, bytes);
+}
+static size_t *__counted_by(n) jx_planes_span(jx_image *im, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(size_t *, im->planes, n * sizeof(size_t)); }
+}
+/* Reset an image the caller has already freed (or never allocated). */
+static void jx_image_reset(jx_image *im) {
+    (void)_Take(im->px);
+    (void)_Take(im->planes);
+}
+
 /* Size the images of a block of `n` bytes and allocate them.
  * EXR_ERROR_UNSUPPORTED: this block is not coded (the encoder stores it raw). */
-__unsafe static exr_result jx_alloc(const exr_codec_ctx *ctx, size_t n,
+static exr_result jx_alloc(const exr_codec_ctx *ctx, size_t n,
                                     uint32_t version, const jx_colour *col,
                                     jx_image *im) {
     int32_t c, line, nch = ctx->num_channels;
     size_t block = 0, padded = 0, total_bytes = 0, bytes, limit;
-    size_t *planes;
+    size_t npl = 3u * (size_t)(nch > 0 ? nch : 0);
+    size_t *__counted_by(npl) planes;
     int k;
-    im->px = NULL;
-    im->planes = NULL;
+    jx_image_reset(im);
     im->width = 0;
     im->version = version;
     for (k = 0; k < JX_GROUPS; ++k) im->rows[k] = im->offset[k] = 0;
     if (nch <= 0 || ctx->width <= 0 || ctx->num_lines <= 0)
         return EXR_ERROR_CORRUPT;
+    if (!ctx->channels) return EXR_ERROR_CORRUPT;
     if (exr_mul_ovf((size_t)nch, 3u * sizeof(size_t), &bytes))
         return EXR_ERROR_CORRUPT;
-    im->planes = (size_t *)exr_malloc(exr_codec_alloc(ctx->alloc), bytes);
+    (void)_Take(im->planes); /* still empty from the reset */
+    im->planes = jx_alloc_planes(exr_codec_alloc(ctx->alloc), bytes);
     if (!im->planes) return EXR_ERROR_OUT_OF_MEMORY;
-    planes = __unsafe_forge_bidi_indexable(size_t *, im->planes, bytes);
+    {
+        size_t npl_tmp = npl;
+        planes = jx_planes_span(im, npl);
+        npl = npl_tmp;
+    }
     for (c = 0; c < nch; ++c) {
         const exr_channel *ch = &ctx->channels[c];
         size_t lines = 0, total = 0, add;
@@ -281,8 +331,9 @@ __unsafe static exr_result jx_alloc(const exr_codec_ctx *ctx, size_t n,
     if (exr_mul_ovf(n, 4u, &limit) || exr_add_ovf(limit, JX_PAD_SLACK, &limit))
         limit = SIZE_MAX;
     if (padded > limit) { jx_free(exr_codec_alloc(ctx->alloc), im); return EXR_ERROR_UNSUPPORTED; }
-    im->px = (uint8_t *)exr_malloc(exr_codec_alloc(ctx->alloc),
-                                   total_bytes ? total_bytes : 16u);
+    (void)_Take(im->px); /* still empty from the reset; say so for Safe C */
+    im->px = jx_alloc_px(exr_codec_alloc(ctx->alloc),
+                         total_bytes ? total_bytes : 16u);
     if (!im->px) { jx_free(exr_codec_alloc(ctx->alloc), im); return EXR_ERROR_OUT_OF_MEMORY; }
     return EXR_SUCCESS;
 corrupt:
@@ -295,13 +346,29 @@ static size_t jx_row(const jx_image *im, int k, size_t row) {
     return im->offset[k] + row * im->width * jx_sample_size(k);
 }
 
+static size_t jx_plane_at(const jx_image *im, size_t idx) {
+    __unsafe { return im->planes[idx]; }
+}
+static size_t jx_plane_next(jx_image *im, size_t idx) {
+    __unsafe { return im->planes[idx]++; }
+}
+static uint16_t *__counted_by(n) jx_px_u16(const jx_image *im, size_t off, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(uint16_t *, im->px + off, n * sizeof(uint16_t)); }
+}
+static uint32_t *__counted_by(n) jx_px_u32(const jx_image *im, size_t off, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(uint32_t *, im->px + off, n * sizeof(uint32_t)); }
+}
+
 /* Copy between the packed block and the stacked planes. */
-__unsafe static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
+static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
                                   const jx_colour *col, int pack,
                                   uint8_t *__counted_by(n) block, size_t n) {
     int32_t line, c;
     size_t off = 0, i;
     (void)n; /* bound only under Safe C; jx_alloc checked the total */
+    if (!ctx->channels) return; /* jx_count would give 0 everywhere */
     for (line = 0; line < ctx->num_lines; ++line) {
         for (c = 0; c < ctx->num_channels; ++c) {
             const exr_channel *ch = &ctx->channels[c];
@@ -315,11 +382,10 @@ __unsafe static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
                 off += count * (type == EXR_PIXEL_HALF ? 2u : 4u);
                 continue;
             }
-            lines = im->planes[3 * c + 1];
-            row = im->planes[3 * c] + im->planes[3 * c + 2]++;
+            lines = jx_plane_at(im, (size_t)(3 * c + 1));
+            row = jx_plane_at(im, (size_t)(3 * c)) + jx_plane_next(im, (size_t)(3 * c + 2));
             if (type == EXR_PIXEL_HALF) { /* uint16 or float16 image */
-                uint16_t *out = __unsafe_forge_bidi_indexable(
-                    uint16_t *, im->px + jx_row(im, k, row), im->width * 2u);
+                uint16_t *out = jx_px_u16(im, jx_row(im, k, row), im->width);
                 for (i = 0; i < count; ++i, off += 2u) {
                     if (pack)
                         out[i] = (uint16_t)jx_round(exr_rd_u16(block + off),
@@ -330,8 +396,7 @@ __unsafe static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
                 if (pack)
                     for (i = count; i < im->width; ++i) out[i] = out[count - 1];
             } else if (k == EXR_JXL_FLOAT32) {
-                uint32_t *out = __unsafe_forge_bidi_indexable(
-                    uint32_t *, im->px + jx_row(im, k, row), im->width * 4u);
+                uint32_t *out = jx_px_u32(im, jx_row(im, k, row), im->width);
                 for (i = 0; i < count; ++i, off += 4u) {
                     if (pack)
                         out[i] = jx_round(exr_rd_u32(block + off), drop,
@@ -342,10 +407,8 @@ __unsafe static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
                 if (pack)
                     for (i = count; i < im->width; ++i) out[i] = out[count - 1];
             } else { /* 32 bits as a high and a low plane */
-                uint16_t *hi = __unsafe_forge_bidi_indexable(
-                    uint16_t *, im->px + jx_row(im, k, row), im->width * 2u);
-                uint16_t *lo = __unsafe_forge_bidi_indexable(
-                    uint16_t *, im->px + jx_row(im, k, row + lines), im->width * 2u);
+                uint16_t *hi = jx_px_u16(im, jx_row(im, k, row), im->width);
+                uint16_t *lo = jx_px_u16(im, jx_row(im, k, row + lines), im->width);
                 for (i = 0; i < count; ++i, off += 4u) {
                     if (pack) {
                         uint32_t v = exr_rd_u32(block + off);
@@ -366,6 +429,29 @@ __unsafe static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
             }
         }
     }
+}
+
+/* Pack-direction entry points take a const block; the cores share one
+ * signature with the unpack direction, which writes through it. */
+__unsafe static void jx_transform_pack(const exr_codec_ctx *ctx, jx_image *im,
+                                       const jx_colour *col,
+                                       const uint8_t *__counted_by(n) block, size_t n) {
+    jx_transform(ctx, im, col, 1, __unsafe_forge_bidi_indexable(uint8_t *, (void *)(uintptr_t)block, n), n);
+}
+__unsafe static int jx_colour_copy_pack(const exr_codec_ctx *ctx, const jx_colour *col,
+                                        float *px, const uint8_t *__counted_by(n) block,
+                                        size_t n) {
+    return jx_colour_copy(ctx, col, px, 1, __unsafe_forge_bidi_indexable(uint8_t *, (void *)(uintptr_t)block, n), n);
+}
+static const uint8_t *__counted_by(n) jx_ob_span(const exr_out_buf *ob, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, ob->data, n); }
+}
+__unsafe static const void *jx_px_at(const jx_image *im, size_t off) {
+    return __unsafe_forge_single(const void *, im->px + off);
+}
+__unsafe static void *jx_px_at_mut(const jx_image *im, size_t off) {
+    return __unsafe_forge_single(void *, im->px + off);
 }
 
 static size_t jx_rows_per_stream(size_t width) {
@@ -392,30 +478,30 @@ static exr_result jx_store(const exr_allocator *a,
 
 /* The lossy stream of a block. UNSUPPORTED: these samples cannot be coded
  * lossy. */
-__unsafe static exr_result jx_encode_colour(const exr_codec_ctx *ctx,
+static exr_result jx_encode_colour(const exr_codec_ctx *ctx,
                                             const jx_colour *col,
-                                            uint8_t *__counted_by(n) block,
+                                            const uint8_t *__counted_by(n) block,
                                             size_t n, exr_out_buf *stream) {
     size_t samples, bytes;
     float distance = ctx->jxl_distance;
-    float *px;
+    float *_Owned _Nullable __bidi_indexable px;
     exr_result rc = EXR_ERROR_UNSUPPORTED;
     if (exr_mul_ovf((size_t)ctx->width, (size_t)ctx->num_lines, &samples) ||
         exr_mul_ovf(samples, col->n * sizeof(float), &bytes))
         return EXR_ERROR_CORRUPT;
-    px = (float *)exr_malloc(exr_codec_alloc(ctx->alloc), bytes);
+    px = jx_alloc_f32(exr_codec_alloc(ctx->alloc), samples * col->n);
     if (!px) return EXR_ERROR_OUT_OF_MEMORY;
     if (distance < 0.01f) distance = 0.01f;
     if (distance > 15.0f) distance = 15.0f;
-    if (jx_colour_copy(ctx, col, px, 1, block, n))
+    if (jx_colour_copy_pack(ctx, col, px, block, n))
         rc = exr_jxl_encode_lossy(exr_codec_alloc(ctx->alloc), px, (uint32_t)ctx->width,
                                   (uint32_t)ctx->num_lines, col->n, distance,
                                   stream);
-    exr_free(exr_codec_alloc(ctx->alloc), px);
+    exr_safec_free(exr_codec_alloc(ctx->alloc), px);
     return rc;
 }
 
-__unsafe exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
+exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
                                      const uint8_t *__counted_by(n) block,
                                      size_t n, exr_out_buf *out) {
     const exr_allocator *a = exr_codec_alloc(ctx->alloc);
@@ -437,25 +523,20 @@ __unsafe exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
     col.n = 0;
     if (ctx->jxl_distance > 0.0f) jx_pick_colour(ctx, &col);
     rc = jx_alloc(ctx, n, version, &col, &im);
-    if (rc == EXR_ERROR_UNSUPPORTED) return jx_store(a, block, n, out);
-    if (rc != EXR_SUCCESS) return out->status = rc;
-    jx_transform(ctx, &im, &col, 1,
-                 __unsafe_forge_bidi_indexable(uint8_t *, block, n),
-                 n); /* block is only read when packing */
+    if (rc == EXR_ERROR_UNSUPPORTED) { (void)_Take(im.px); (void)_Take(im.planes); return jx_store(a, block, n, out); }
+    if (rc != EXR_SUCCESS) { (void)_Take(im.px); (void)_Take(im.planes); return out->status = rc; }
+    jx_transform_pack(ctx, &im, &col, block, n); /* block is only read */
     if (col.n) {
-        rc = jx_encode_colour(ctx, &col,
-                              __unsafe_forge_bidi_indexable(uint8_t *, block,
-                                                            n),
-                              n, &lossy);
+        rc = jx_encode_colour(ctx, &col, block, n, &lossy);
         if (rc == EXR_ERROR_UNSUPPORTED) { /* infinities or NaN: lossless */
             jx_free(a, &im);
             col.n = 0;
             rc = jx_alloc(ctx, n, version, &col, &im);
-            if (rc == EXR_ERROR_UNSUPPORTED) return jx_store(a, block, n, out);
-            if (rc != EXR_SUCCESS) return out->status = rc;
-            jx_transform(ctx, &im, &col, 1,
-                         __unsafe_forge_bidi_indexable(uint8_t *, block, n), n);
+            if (rc == EXR_ERROR_UNSUPPORTED) { (void)_Take(im.px); (void)_Take(im.planes); (void)_Take(lossy.data); return jx_store(a, block, n, out); }
+            if (rc != EXR_SUCCESS) { (void)_Take(im.px); (void)_Take(im.planes); (void)_Take(lossy.data); return out->status = rc; }
+            jx_transform_pack(ctx, &im, &col, block, n);
         } else if (rc != EXR_SUCCESS) {
+            exr_safec_free(a, _Take(lossy.data));
             jx_free(a, &im);
             return out->status = rc;
         }
@@ -486,10 +567,7 @@ __unsafe exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
         pos = 16u + 4u * (size_t)col.n;
         exr_wr_u32(chunk + pos, (uint32_t)lossy.size);
         pos += 4;
-        memcpy(chunk + pos,
-               __unsafe_forge_bidi_indexable(const uint8_t *, lossy.data,
-                                             lossy.size),
-               lossy.size);
+        memcpy(chunk + pos, jx_ob_span(&lossy, lossy.size), lossy.size);
         pos += lossy.size;
         exr_safec_free(a, _Take(lossy.data));
     }
@@ -499,37 +577,38 @@ __unsafe exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
             size_t rows = im.rows[k] - row < per ? im.rows[k] - row : per;
             exr_out_buf stream = {0};
             rc = exr_jxl_encode_image(
-                a, k, __unsafe_forge_single(const void *,
-                                               im.px + jx_row(&im, k, row)),
+                a, k, jx_px_at(&im, jx_row(&im, k, row)),
                 (uint32_t)im.width, (uint32_t)rows, JX_EFFORT, &stream);
             if (rc == EXR_ERROR_UNSUPPORTED) { /* the encoder refuses it: raw */
+                exr_safec_free(a, _Take(stream.data));
+                exr_safec_free(a, _Take(lossy.data));
                 jx_free(a, &im);
                 exr_safec_free(a, chunk);
                 return jx_store(a, block, n, out);
             }
-            if (rc != EXR_SUCCESS) break;
+            if (rc != EXR_SUCCESS) { exr_safec_free(a, _Take(stream.data)); break; }
             if (stream.size > UINT32_MAX || n - pos <= 4u ||
                 stream.size >= n - pos - 4u) { /* not smaller than raw */
                 exr_safec_free(a, _Take(stream.data));
+                exr_safec_free(a, _Take(lossy.data));
                 jx_free(a, &im);
                 exr_safec_free(a, chunk);
                 return jx_store(a, block, n, out);
             }
             exr_wr_u32(chunk + pos, (uint32_t)stream.size);
             pos += 4;
-            memcpy(chunk + pos,
-                   __unsafe_forge_bidi_indexable(const uint8_t *, stream.data,
-                                                 stream.size),
-                   stream.size);
+            memcpy(chunk + pos, jx_ob_span(&stream, stream.size), stream.size);
             pos += stream.size;
             exr_safec_free(a, _Take(stream.data));
         }
     }
     jx_free(a, &im);
     if (rc != EXR_SUCCESS) {
+        exr_safec_free(a, _Take(lossy.data));
         exr_safec_free(a, chunk);
         return out->status = rc;
     }
+    (void)_Take(lossy.data);
     (void)_Take(out->data);
     out->data = chunk;
     out->size = pos;
@@ -537,16 +616,17 @@ __unsafe exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
 }
 
 /* Version 3's header and lossy stream, decoded into the block. */
-__unsafe static exr_result jx_decode_colour(const exr_codec_ctx *ctx,
+static exr_result jx_decode_colour(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size, jx_colour *col,
     uint32_t *body, size_t *pos) {
     size_t at, samples, bytes, lines = 0;
     uint32_t i, len;
-    float *px;
+    float *_Owned _Nullable __bidi_indexable px;
     exr_result rc;
     int32_t line;
 
+    if (!ctx->channels) return EXR_ERROR_CORRUPT;
     if (src_size < 16u) return EXR_ERROR_CORRUPT;
     *body = exr_rd_u32(src + 8);
     col->n = exr_rd_u32(src + 12);
@@ -585,19 +665,19 @@ __unsafe static exr_result jx_decode_colour(const exr_codec_ctx *ctx,
     if (exr_mul_ovf((size_t)ctx->width, (size_t)ctx->num_lines, &samples) ||
         exr_mul_ovf(samples, col->n * sizeof(float), &bytes))
         return EXR_ERROR_CORRUPT;
-    px = (float *)exr_malloc(exr_codec_alloc(ctx->alloc), bytes);
+    px = jx_alloc_f32(exr_codec_alloc(ctx->alloc), samples * col->n);
     if (!px) return EXR_ERROR_OUT_OF_MEMORY;
     rc = exr_jxl_decode_lossy(exr_codec_alloc(ctx->alloc), src + at, len, px,
                               (uint32_t)ctx->width, (uint32_t)ctx->num_lines,
                               col->n);
     if (rc == EXR_SUCCESS)
         (void)jx_colour_copy(ctx, col, px, 0, dst, dst_size);
-    exr_free(exr_codec_alloc(ctx->alloc), px);
+    exr_safec_free(exr_codec_alloc(ctx->alloc), px);
     *pos = at + len;
     return rc;
 }
 
-__unsafe exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
+exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     jx_image im;
@@ -619,8 +699,8 @@ __unsafe exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
         return EXR_ERROR_CORRUPT;
     }
     rc = jx_alloc(ctx, dst_size, version, &col, &im);
-    if (rc == EXR_ERROR_UNSUPPORTED) return EXR_ERROR_CORRUPT;
-    if (rc != EXR_SUCCESS) return rc;
+    if (rc == EXR_ERROR_UNSUPPORTED) { (void)_Take(im.px); (void)_Take(im.planes); return EXR_ERROR_CORRUPT; }
+    if (rc != EXR_SUCCESS) { (void)_Take(im.px); (void)_Take(im.planes); return rc; }
     per = jx_rows_per_stream(im.width);
     for (k = 0; k < JX_GROUPS && rc == EXR_SUCCESS; ++k) {
         for (row = 0; row < im.rows[k]; row += per) {
@@ -632,7 +712,7 @@ __unsafe exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
             if (len > src_size - pos) { rc = EXR_ERROR_CORRUPT; break; }
             rc = exr_jxl_decode_image(
                 exr_codec_alloc(ctx->alloc), k, src + pos, len,
-                __unsafe_forge_single(void *, im.px + jx_row(&im, k, row)),
+                jx_px_at_mut(&im, jx_row(&im, k, row)),
                 (uint32_t)im.width, (uint32_t)rows);
             if (rc != EXR_SUCCESS) break;
             pos += len;
@@ -641,5 +721,7 @@ __unsafe exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
     if (rc == EXR_SUCCESS && pos != src_size) rc = EXR_ERROR_CORRUPT;
     if (rc == EXR_SUCCESS) jx_transform(ctx, &im, &col, 0, dst, dst_size);
     jx_free(exr_codec_alloc(ctx->alloc), &im);
+    (void)_Take(im.px);
+    (void)_Take(im.planes);
     return rc;
 }

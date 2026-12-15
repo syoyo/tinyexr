@@ -898,16 +898,16 @@ static toc_result emit_display_cs(const toc_config *cfg, toc_op_list *list,
 
 /* ---- public builders ----------------------------------------------------- */
 /* A fresh, empty op list from `a` (NULL when out of memory). */
-__unsafe static toc_op_list *_Owned _Nullable new_list(const toc_allocator *a) {
-    void *__single raw = toc_malloc(a, sizeof(toc_op_list));
-    if (!raw) return NULL;
-    __unsafe {
-        memset(__unsafe_forge_bidi_indexable(char *, raw, sizeof(toc_op_list)), 0,
-               sizeof(toc_op_list));
-    }
-    toc_op_list *l = (toc_op_list *)raw;
-    l->alloc = *a;
+__unsafe static toc_op_list *_Owned _Nullable new_list_raw(const toc_allocator *a) {
+    toc_op_list *l = (toc_op_list *)toc_malloc(a, sizeof(toc_op_list));
+    if (l) memset(l, 0, sizeof(*l));
     return l;
+}
+static toc_op_list *_Owned _Nullable new_list(const toc_allocator *a) {
+    toc_op_list *_Owned _Nullable l = new_list_raw(a);
+    if (!l) return NULL;
+    l->alloc = *a;
+    return _Take(l);
 }
 __unsafe static void proc_list_free(toc_op_list *_Owned list) { toc_op_list_free(list); }
 __unsafe static const toc_allocator *_Static proc_default_allocator(void) {

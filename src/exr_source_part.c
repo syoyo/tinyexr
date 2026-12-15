@@ -59,6 +59,94 @@ __unsafe void exr_source_operation_free(exr_reader *r) {
 
 
 /* ---- audited views (lengths are the sizes the operation allocated) ---- */
+__unsafe static exr_int_part *sp_part(exr_reader *r, int32_t part) {
+    return &__unsafe_forge_bidi_indexable(exr_int_part *, r->parts,
+                                          (size_t)r->num_parts * sizeof(exr_int_part))[part];
+}
+__unsafe static source_operation *sp_alloc_op(const exr_allocator *a) {
+    return (source_operation *)exr_calloc(a, 1, sizeof(source_operation));
+}
+__unsafe static void sp_set_opaque(exr_reader *r, uintptr_t p) {
+    r->read_operation = __unsafe_forge_single(void *, (void *)p);
+}
+__unsafe static int sp_alloc_deep_counts(const exr_allocator *a, size_t n, exr_part *out) {
+    out->deep_sample_counts = (int32_t *)exr_calloc(a, n, sizeof(int32_t));
+    return out->deep_sample_counts != NULL;
+}
+__unsafe static int sp_alloc_deep_images(const exr_allocator *a, size_t n, exr_part *out) {
+    out->deep_images = (void **)exr_calloc(a, n, sizeof(void *));
+    return out->deep_images != NULL;
+}
+__unsafe static void sp_shadow_copy(const source_operation *op, exr_reader *out) {
+    *out = *op->reader;
+}
+__unsafe static void sp_set_shadow_mem(exr_reader *shadow, const source_job *j) {
+    shadow->mem = j->data;
+    shadow->mem_size = j->size;
+}
+__unsafe static exr_context *_Nullable sp_reader_context(const exr_reader *r) {
+    return r->context;
+}
+__unsafe static void sp_set_shadow_ctx(exr_reader *shadow, const source_operation *op) {
+    if (op->codec_context) shadow->context = op->codec_context;
+}
+__unsafe static uint64_t sp_chunk_offset(const exr_int_part *sp, uint32_t idx) {
+    return __unsafe_forge_bidi_indexable(uint64_t *, sp->offsets,
+                                         (size_t)sp->num_chunks * sizeof(uint64_t))[idx];
+}
+__unsafe static uint8_t *_Owned _Nullable sp_alloc_u8(const exr_allocator *a, size_t n) {
+    return (uint8_t *_Owned _Nullable)exr_malloc(a, n);
+}
+static uint8_t *sp_job_scratch_ptr(const source_job *j) {
+    __unsafe { return j->scratch; }
+}
+__unsafe static exr_context *_Owned _Nullable
+sp_create_context(const exr_allocator *a, exr_result *rc) {
+    return exr_context_create(a, rc);
+}
+static void sp_job_copy(const source_job *j, source_job *out) {
+    __unsafe { *out = *j; }
+}
+__unsafe static void sp_set_codec_context(source_operation *op, exr_context *_Owned _Nullable ctx) {
+    op->codec_context = (exr_context *_Unchecked _Nullable)ctx;
+}
+__unsafe static void *sp_plane_data(const exr_buffer *__counted_by(n) planes, size_t c, size_t n) {
+    (void)n; /* bound only under Safe C */
+    return planes[c].data;
+}
+__unsafe static void sp_set_plane_data(exr_buffer *__counted_by(n) planes, size_t c, size_t n,
+                                       uint8_t *_Owned _Nullable p) {
+    (void)n; /* bound only under Safe C */
+    planes[c].data = (void *)p;
+}
+
+__unsafe static void sp_job_set_scratch(source_job *j, uint8_t *_Owned _Nullable p) {
+    j->scratch = (uint8_t *_Unchecked)p;
+}
+__unsafe static void sp_job_scratch_release(const exr_allocator *a, source_job *j) {
+    exr_free(a, j->scratch);
+    j->scratch = NULL;
+}
+__unsafe static void sp_free_any(const exr_allocator *a, void *p) {
+    exr_free(a, p);
+}
+__unsafe static int32_t *__counted_by(n) sp_alloc_i32(const exr_allocator *a, size_t n) {
+    (void)n; /* bound only under Safe C */
+    return __unsafe_forge_bidi_indexable(int32_t *, exr_calloc(a, n, sizeof(int32_t)), n * sizeof(int32_t));
+}
+__unsafe static exr_buffer *__counted_by(n) sp_alloc_planes(const exr_allocator *a, size_t n) {
+    (void)n; /* bound only under Safe C */
+    return __unsafe_forge_bidi_indexable(exr_buffer *, exr_calloc(a, n, sizeof(exr_buffer)), n * sizeof(exr_buffer));
+}
+static const uint8_t *__counted_by(n)
+sp_job_scratch_span(const source_job *j, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, j->scratch, n); }
+}
+__unsafe static void sp_free_planes(const exr_allocator *a, exr_buffer *planes) {
+    exr_free(a, planes);
+}
+
 __unsafe static int32_t *__counted_by(n) op_counts(const source_operation *op, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, op->output.deep_sample_counts, n * sizeof(int32_t)); }
@@ -144,12 +232,13 @@ static exr_result source_owned(source_operation *op, size_t bytes) {
     op->owned = next; return EXR_SUCCESS;
 }
 
-__unsafe static exr_result source_init(exr_reader *r, int32_t part, int kind,
+static exr_result source_init(exr_reader *r, int32_t part, int kind,
                               int32_t x, int32_t y, int32_t lx, int32_t ly) {
     source_operation *op;
-    exr_int_part *p = &__unsafe_forge_bidi_indexable(exr_int_part *, r->parts,
-        (size_t)r->num_parts * sizeof(exr_int_part))[part];
+    exr_int_part *p = sp_part(r, part);
     exr_header *h = &p->header;
+    size_t hnch = exr_sc_num_channels(h);
+    int hdr_comp = h->compression;
     exr_result rc;
     size_t npix, ptrbytes;
     int deep = h->part_type == EXR_PART_DEEP_SCANLINE || h->part_type == EXR_PART_DEEP_TILED;
@@ -167,15 +256,15 @@ __unsafe static exr_result source_init(exr_reader *r, int32_t part, int kind,
         uint32_t k;
         rc = exr_reader_tile_index(p, x, y, lx, ly, &k);
         if (rc != EXR_SUCCESS) return rc;
-        rc = exr_reader_block_info(r, part, k, &bi);
+        rc = exr_reader_block_info_core(r, part, k, &bi);
         if (rc != EXR_SUCCESS) return rc;
         crop.min_x = bi.x0; crop.min_y = bi.y0;
         crop.max_x = bi.x0 + (bi.width - 1); crop.max_y = bi.y0 + (bi.height - 1);
         first = k; end = k + 1;
     }
-    op = (source_operation *)exr_calloc(&r->alloc, 1, sizeof(*op));
+    op = sp_alloc_op(&r->alloc);
     if (!op) return EXR_ERROR_OUT_OF_MEMORY;
-    r->read_operation = op;
+    sp_set_opaque(r, (uintptr_t)op);
     op->reader = r; op->part = part; op->kind = kind;
     op->x = x; op->y = y; op->lx = lx; op->ly = ly;
     op->next = first; op->end = end;
@@ -191,11 +280,6 @@ __unsafe static exr_result source_init(exr_reader *r, int32_t part, int kind,
     /* Serial file/source reads otherwise rebuild PIZ's large Huffman tables
      * for every chunk. A private context reuses bounded codec scratch for this
      * operation without changing ownership of a caller-supplied context. */
-    if (!r->context && h->compression == EXR_COMPRESSION_PIZ &&
-        exr_get_num_threads() <= 1) {
-        op->codec_context = exr_context_create(&r->alloc, &rc);
-        if (rc != EXR_SUCCESS) return rc;
-    }
     rc = exr_header_copy(&r->alloc, &op->output.header, h);
     if (rc != EXR_SUCCESS) return rc;
     rc = exr_header_crop(&r->alloc, &op->output.header, crop);
@@ -212,21 +296,30 @@ __unsafe static exr_result source_init(exr_reader *r, int32_t part, int kind,
         if (exr_sc_mul_ovf(npix, sizeof(int32_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
         rc = source_owned(op, bytes);
         if (rc != EXR_SUCCESS) return rc;
-        op->output.deep_sample_counts = (int32_t *)exr_calloc(&r->alloc, npix, sizeof(int32_t));
-        op->output.deep_images = (void **)exr_calloc(&r->alloc, h->num_channels, sizeof(void *));
-        if (!op->output.deep_sample_counts || !op->output.deep_images)
+        if (!sp_alloc_deep_counts(&r->alloc, npix, &op->output) ||
+            !sp_alloc_deep_images(&r->alloc, hnch, &op->output))
             return EXR_ERROR_OUT_OF_MEMORY;
     } else {
         /* Planes share one block when small enough (see exr_flat_planes_alloc).
          * The pointer array was charged above; charge the padded planes. */
         size_t total;
-        rc = exr_flat_planes_size(h, crop.min_x, crop.min_y, op->width,
+        exr_header *h2 = &sp_part(r, part)->header;
+        rc = exr_flat_planes_size(h2, crop.min_x, crop.min_y, op->width,
                                   op->height, &total);
         if (rc != EXR_SUCCESS) return EXR_ERROR_LIMIT_EXCEEDED;
         rc = source_owned(op, total - ptrbytes);
         if (rc != EXR_SUCCESS) return rc;
-        rc = exr_flat_planes_alloc(&r->alloc, h, crop.min_x, crop.min_y,
-                                   op->width, op->height, &op->output);
+        {
+            exr_header *h3 = &sp_part(r, part)->header;
+            rc = exr_flat_planes_alloc(&r->alloc, h3, crop.min_x, crop.min_y,
+                                       op->width, op->height, &op->output);
+        }
+        if (rc != EXR_SUCCESS) return rc;
+    }
+    if (!sp_reader_context(r) && hdr_comp == EXR_COMPRESSION_PIZ &&
+        exr_get_num_threads() <= 1) {
+        exr_context *_Owned _Nullable cc = sp_create_context(&r->alloc, &rc);
+        sp_set_codec_context(op, cc);
         if (rc != EXR_SUCCESS) return rc;
     }
     return EXR_SUCCESS;
@@ -274,35 +367,37 @@ static exr_result scatter_flat(source_operation *op, const source_job *j,
     return off == bi->uncompressed_size ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
 }
 
-__unsafe static void source_job_run(source_operation *op, int index) {
+static void source_job_run(source_operation *op, int index) {
     source_job *j = &op->jobs[index];
-    exr_reader shadow = *op->reader;
+    exr_reader shadow;
+    sp_shadow_copy(op, &shadow);
     const exr_header *h = &op->output.header;
     const exr_allocator *a = &shadow.alloc;
     int c, yy, xx;
     size_t npix, k = 0;
     shadow.kind = EXR_SRC_CHUNK;
-    if (op->codec_context) shadow.context = op->codec_context;
-    shadow.mem = j->data; shadow.mem_size = j->size;
-    {
-        exr_int_part *sp = &__unsafe_forge_bidi_indexable(exr_int_part *, shadow.parts,
-            (size_t)shadow.num_parts * sizeof(exr_int_part))[op->part];
-        shadow.source_base = __unsafe_forge_bidi_indexable(uint64_t *, sp->offsets,
-            (size_t)sp->num_chunks * sizeof(uint64_t))[j->index];
-    }
+    sp_set_shadow_ctx(&shadow, op);
+    sp_set_shadow_mem(&shadow, j);
+    shadow.source_base = sp_chunk_offset(sp_part(&shadow, op->part), j->index);
     shadow.have_pending = 0; shadow.pending_buffer = NULL;
     if (!op->output.is_deep) {
         if (!j->scratch || j->scratch_size < j->bi.uncompressed_size) {
-            exr_free(a, j->scratch);
+            sp_job_scratch_release(a, j);
             j->scratch_size = j->bi.uncompressed_size;
-            j->scratch = (uint8_t *)exr_malloc(a, j->scratch_size ? j->scratch_size : 1);
+            sp_job_set_scratch(j, sp_alloc_u8(a, j->scratch_size ? j->scratch_size : 1));
             if (!j->scratch) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         }
-        j->rc = exr_reader_decode_block(&shadow, op->part, j->index, j->scratch, j->bi.uncompressed_size);
+        j->rc = exr_reader_decode_block_core(&shadow, op->part, j->index, sp_job_scratch_ptr(j), j->bi.uncompressed_size);
         if (j->rc == EXR_SUCCESS)
-            j->rc = scatter_flat(op, j,
-                __unsafe_forge_bidi_indexable(const uint8_t *, j->scratch, j->scratch_size),
-                j->scratch_size);
+            {
+                source_job jc;
+                const uint8_t *jdata;
+                size_t jss;
+                sp_job_copy(j, &jc);
+                jss = jc.scratch_size;
+                jdata = sp_job_scratch_span(&jc, jss);
+                op->jobs[index].rc = scatter_flat(op, &jc, jdata, jss);
+            }
         return;
     }
     if (exr_sc_mul_ovf((size_t)j->bi.width, (size_t)j->bi.height, &npix)) {
@@ -312,10 +407,9 @@ __unsafe static void source_job_run(source_operation *op, int index) {
     int32_t *ocounts = op_counts(op, opix);
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     if (op->pass == 0) {
-        int32_t *counts = __unsafe_forge_bidi_indexable(int32_t *,
-            exr_calloc(a, npix, sizeof(int32_t)), npix * sizeof(int32_t));
+        int32_t *counts = sp_alloc_i32(a, npix);
         if (!counts) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
-        j->rc = exr_reader_decode_deep_counts(&shadow, op->part, j->index, counts, npix, &j->total);
+        j->rc = exr_reader_decode_deep_counts_core(&shadow, op->part, j->index, counts, npix, &j->total);
         if (j->rc == EXR_SUCCESS) {
             for (yy = 0; yy < j->bi.height; ++yy)
                 for (xx = 0; xx < j->bi.width; ++xx) {
@@ -324,11 +418,10 @@ __unsafe static void source_job_run(source_operation *op, int index) {
                     ocounts[pixel] = counts[k++];
                 }
         }
-        exr_free(a, counts);
+        sp_free_any(a, counts);
     } else {
         size_t nplanes = exr_sc_num_channels(h);
-        exr_buffer *planes = __unsafe_forge_bidi_indexable(exr_buffer *,
-            exr_calloc(a, nplanes, sizeof(exr_buffer)), nplanes * sizeof(exr_buffer));
+        exr_buffer *planes = sp_alloc_planes(a, nplanes);
         uint64_t total = 0, local = 0;
         if (!planes) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         for (yy = 0; yy < j->bi.height; ++yy)
@@ -342,11 +435,11 @@ __unsafe static void source_job_run(source_operation *op, int index) {
             if (total > SIZE_MAX || exr_sc_mul_ovf((size_t)total, exr_pixel_size(chs[c].pixel_type), &planes[c].size)) {
                 j->rc = EXR_ERROR_LIMIT_EXCEEDED; break;
             }
-            planes[c].data = exr_malloc(a, planes[c].size ? planes[c].size : 1);
-            if (!planes[c].data) { j->rc = EXR_ERROR_OUT_OF_MEMORY; break; }
+            sp_set_plane_data(planes, (size_t)c, nplanes, sp_alloc_u8(a, planes[c].size ? planes[c].size : 1));
+            if (!sp_plane_data(planes, (size_t)c, nplanes)) { j->rc = EXR_ERROR_OUT_OF_MEMORY; break; }
         }
         if (j->rc == EXR_SUCCESS)
-            j->rc = exr_reader_decode_deep_samples(&shadow, op->part, j->index, planes, h->num_channels);
+            j->rc = exr_reader_decode_deep_samples_core(&shadow, op->part, j->index, planes, h->num_channels);
         if (j->rc == EXR_SUCCESS) {
             for (yy = 0; yy < j->bi.height; ++yy)
                 for (xx = 0; xx < j->bi.width; ++xx) {
@@ -364,8 +457,8 @@ __unsafe static void source_job_run(source_operation *op, int index) {
                     local += count;
                 }
         }
-        for (c = 0; c < h->num_channels; ++c) exr_free(a, planes[c].data);
-        exr_free(a, planes);
+        for (c = 0; c < h->num_channels; ++c) sp_free_any(a, sp_plane_data(planes, (size_t)c, nplanes));
+        sp_free_planes(a, planes);
     }
 }
 

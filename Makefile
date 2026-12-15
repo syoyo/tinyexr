@@ -1570,7 +1570,8 @@ TEXCOMP_SRC = tools/texcomp/src/texcomp.c \
   tools/texcomp/src/texcomp_bc6h_decode.c \
   tools/texcomp/src/texcomp_math.c
 TEXCOMP_HDRS = tools/texcomp/include/texcomp.h tools/texcomp/src/texcomp_internal.h \
-               tools/texcomp/src/texcomp_spans.h src/safec.h
+               tools/texcomp/src/texcomp_spans.h tools/texcomp/src/texcomp_contracts.h \
+               src/safec.h
 TEXCOMP_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/%.o,$(TEXCOMP_SRC))
 TEXCOMP_TEST_OBJ = $(patsubst tools/texcomp/src/%.c,build/texcomp/test-%.o,$(TEXCOMP_SRC))
 TEXCOMP_SAFEC_SRC = $(filter $(SAFE_C_FILES_TEXCOMP),$(TEXCOMP_SRC))

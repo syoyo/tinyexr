@@ -138,6 +138,20 @@ int exr_strcmp(const char *__null_terminated a, const char *__null_terminated b)
     }
 }
 
+int exr_streq_counted(const char *__counted_by(n) s, size_t n,
+                      const char *__null_terminated lit) {
+    const char *__unsafe_indexable y = (const char *__unsafe_indexable)lit;
+    size_t i = 0;
+    if (!lit) return 0;
+    __unsafe {
+        while (i < n && y[i]) {
+            if (s[i] != y[i]) return 0;
+            ++i;
+        }
+        return i == n && y[i] == '\0';
+    }
+}
+
 __unsafe void *exr_malloc(const exr_allocator *a, size_t size) {
     if (!a || !a->alloc) return NULL;
     if (size == 0) size = 1;
@@ -396,8 +410,8 @@ __unsafe static exr_result validate_attrs(const exr_header *h, int *requires_lon
 }
 
 exr_result exr_header_validate(const exr_header *h, int enforce_short_names,
-                               int32_t *out_width, int32_t *out_height,
-                               int *out_requires_long_names) {
+                               int32_t *_Nullable out_width, int32_t *_Nullable out_height,
+                               int *_Nullable out_requires_long_names) {
     int64_t w, height;
     int requires_long = 0;
     int32_t i;

@@ -92,8 +92,8 @@ __unsafe static exr_zstd_layout codec_zstd_layout(const exr_codec_ctx *ctx) {
  * so all codecs fall through to a plain copy in that case.
  */
 exr_result exr_decompress_block(const exr_codec_ctx *ctx,
-    const uint8_t *__counted_by_or_null(src_size) src, size_t src_size,
-    uint8_t *__counted_by_or_null(dst_size) dst, size_t dst_size) {
+    const uint8_t *_Nullable __counted_by_or_null(src_size) src, size_t src_size,
+    uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size) {
     if (!ctx || !src || !dst) return EXR_ERROR_INVALID_ARGUMENT;
     if (src_size == 0 || dst_size == 0) {
         if (src_size != dst_size) return EXR_ERROR_CORRUPT;
