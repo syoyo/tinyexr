@@ -77,14 +77,16 @@ Keep first-party code out of the allowlist.
 ## deps/nanojpxl (JPEG XL codec)
 
 First-party codec behind `EXR_ENABLE_JXL_DECODE` / `EXR_ENABLE_JXL_ENCODE`.
-Gates: `make -C deps/nanojpxl test test-exr test-lossy c11-gate
-freestanding-gate lean-check lean-diff`. An encoder change must be mirrored in
+Gates: `make -C deps/nanojpxl test test-exr test-lossy test-regress c11-gate
+freestanding-gate lean-check lean-diff`. A fixed fuzzer finding goes into
+`test/regression/` (replayed through both fuzz targets by `test-regress`, and
+against the strict objects with UBSan by `safe-c-regress`). An encoder change must be mirrored in
 `lean/NanoJpxl/Encode.lean` (`lean-diff` compares bytes; regenerate with
 `lean-vectors`). See its README.
 
 The library sources are strict Safe C: `make -C deps/nanojpxl safe-c-check
-safe-c-test` (the unit, EXR and lossy suites against
-`build/libnanojpxl-safec.a`). `src/nanojpxl_safec.h` empties the annotations
+safe-c-test safe-c-regress` (the unit, EXR and lossy suites against
+`build/libnanojpxl-safec.a`, and the regression inputs). `src/nanojpxl_safec.h` empties the annotations
 for other compilers (use `NJ_NULLABLE`, not `_Nullable`); the public headers
 stay `safe_c legacy` and the definitions add the spans. Arena memory lives in
 `_Unchecked NJ_NULLABLE` struct fields with their count beside them, read only

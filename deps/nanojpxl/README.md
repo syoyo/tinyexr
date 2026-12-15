@@ -148,6 +148,11 @@ distinct values: 667 KB lossless, 637 KB at 6 bits, 445 KB at 4).
 - `make safe-c-check safe-c-test`: strict Safe C (`-fsafe-c`) over the library
   sources, and the unit, EXR and lossy suites against the strict build
   (`SAFE_C_DIR` points at a safe-c release).
+- `make test-regress safe-c-regress`: the inputs in `test/regression/` that
+  fuzzers found, replayed through both fuzz targets under ASan and UBSan, and
+  against the strict objects with UBSan. `lossy_epf_ring_bias.jxl` (found by
+  the strict lossy fuzzer) fails only the second: it checks that the EPF row
+  rings never form a pointer below their buffer.
 
 The library is written in the checked subset of Safe C
 (safe-c-project/safe-c). Buffers are passed as counted spans, and the

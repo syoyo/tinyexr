@@ -45,6 +45,13 @@ test-lossy: | $(BUILD)
 	$(CC) $(SAN) -I. -Isrc test/test_lossy.c $(LIB_SRCS) -ljxl -o $(BUILD)/test_lossy
 	./$(BUILD)/test_lossy $(LOSSY_FILES)
 
+# Inputs the fuzzers found, replayed through both fuzz targets under ASan and
+# UBSan. Add a file to test/regression/ when a fuzzer finding is fixed.
+REGRESS := $(wildcard test/regression/*)
+test-regress: | $(BUILD)
+	$(CC) $(SAN) -I. -Isrc -Itest test/test_regress.c $(LIB_SRCS) -o $(BUILD)/test_regress
+	./$(BUILD)/test_regress $(REGRESS)
+
 # Strict C11 syntax gate over the library sources.
 c11-gate:
 	@for f in $(LIB_SRCS); do \
@@ -185,8 +192,23 @@ safe-c-test: $(BUILD)/libnanojpxl-safec.a
 	  -o $(BUILD)/test_lossy_safec
 	./$(BUILD)/test_lossy_safec $(LOSSY_FILES)
 
+# The regression inputs against the strict objects built with UBSan, which
+# found the EPF ring pointer below its buffer (lossy_epf_ring_bias.jxl). The
+# Safe C toolchain has no sanitizer runtimes, so the system clang links.
+SAFE_UBSAN_OBJS := $(LIB_SRCS:src/%.c=$(BUILD)/safec-ubsan/%.o)
+$(BUILD)/safec-ubsan/%.o: src/%.c $(HEADERS)
+	@mkdir -p $(BUILD)/safec-ubsan
+	$(SAFECC) -std=c11 -Wall -Wextra -Werror -I. -Isrc -O1 -g \
+	  -fsanitize=undefined -fno-sanitize-recover=all -c $< -o $@
+
+safe-c-regress: $(SAFE_UBSAN_OBJS)
+	$(CLANG) -O1 -g -std=c11 -fsanitize=undefined -fno-sanitize-recover=all \
+	  -I. -Isrc -Itest test/test_regress.c $(SAFE_UBSAN_OBJS) \
+	  -o $(BUILD)/test_regress_safec
+	./$(BUILD)/test_regress_safec $(REGRESS)
+
 clean:
 	rm -rf $(BUILD)
 
 .PHONY: all test test-exr test-lossy fuzz-lossy c11-gate freestanding-gate fuzz fuzz-diff lean-check lean-diff lean-vectors clean bench bench-corpus FORCE \
-        safe-c-check safe-c-lib safe-c-test
+        safe-c-check safe-c-lib safe-c-test safe-c-regress test-regress
