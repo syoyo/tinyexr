@@ -580,7 +580,7 @@ __unsafe static exr_result wr_compress(const exr_codec_ctx *cx,
 
 /* Codec context for one block; chs holds nch entries. */
 __unsafe static void wr_cx_init(exr_codec_ctx *cx, const exr_allocator *a,
-                                exr_context *context, exr_compression comp,
+                                exr_context *_Nullable context, exr_compression comp,
                                 const exr_channel *_Unchecked _Nullable chs_raw,
                                 int32_t nch, int32_t x, int32_t y, int32_t w,
                                 int32_t nl) {
@@ -627,10 +627,12 @@ __unsafe static void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
 }
 
 /* Allocate an n-byte scratch block. */
+#if defined(EXR_USE_THREADS) /* the parallel encoders keep _Unchecked blocks */
 __unsafe static uint8_t *_Unchecked _Nullable wr_alloc_block(const exr_allocator *a,
                                                    size_t n) {
     return (uint8_t *_Unchecked)exr_malloc(a, n ? n : 1);
 }
+#endif
 
 /* One compressed deep block (offset table + sample data) plus its result, so a
  * worker can produce it while the driver writes earlier blocks in order. */
@@ -832,7 +834,7 @@ typedef struct {
     int inner;    /* workers each chunk's codec may use */
 } sl_enc_ctx;
 
-static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
+__unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
     int y0 = c->ymin + (int)ci * c->lpb;
     int nlines = (c->lpb > c->ymax - y0 + 1) ? (c->ymax - y0 + 1) : c->lpb;
     size_t blk_size;
@@ -855,7 +857,7 @@ static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
     return rc;
 }
 
-static void encode_scanline_job(void *vc, int job) {
+__unsafe static void encode_scanline_job(void *vc, int job) {
     sl_enc_ctx *c = (sl_enc_ctx *)vc;
     uint32_t ci = (uint32_t)job + (uint32_t)c->job_base;
     WR_SPAN(exr_result, c->rc, c->n)[ci] = encode_scanline_one(c, ci);
@@ -877,7 +879,7 @@ typedef struct {
     int inner;    /* workers each tile's codec may use */
 } tl_enc_ctx;
 
-static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
+__unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     int txi = (int)(idx % (uint32_t)c->nxt);
     int tyi = (int)(idx / (uint32_t)c->nxt);
     int x0 = txi * c->tx, y0 = tyi * c->ty;
@@ -906,7 +908,7 @@ static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     return rc;
 }
 
-static void encode_tile_job(void *vc, int job) {
+__unsafe static void encode_tile_job(void *vc, int job) {
     tl_enc_ctx *c = (tl_enc_ctx *)vc;
     uint32_t idx = (uint32_t)job + (uint32_t)c->job_base;
     WR_SPAN(exr_result, c->rc, c->n)[idx] = encode_tile_one(c, idx);
@@ -932,7 +934,7 @@ static int encode_warmup_for_parallel(exr_compression comp) {
     return 0;
 }
 
-static void wr_blobs_free(const exr_allocator *a,
+__unsafe static void wr_blobs_free(const exr_allocator *a,
                                    wr_blob *_Unchecked _Nullable raw, uint32_t n) {
     wr_blob *v = WR_SPAN(wr_blob, raw, n);
     uint32_t i;
@@ -954,12 +956,15 @@ typedef struct {
     int multipart, p;
     int nxt;       /* tiles per row; 0 for scanline chunks */
     int ymin, lpb; /* scanline chunks only */
+    uint32_t n;    /* chunks: entries of offsets and payloads */
+    size_t size;   /* bytes of data */
 } wr_asm_ctx;
 
-static void wr_asm_job(void *vc, int i) {
+__unsafe static void wr_asm_job(void *vc, int i) {
     wr_asm_ctx *c = (wr_asm_ctx *)vc;
-    wr_blob *pl = &c->payloads[i];
-    uint8_t *q = c->data + (size_t)c->offsets[i];
+    wr_blob *pl = &WR_SPAN(wr_blob, c->payloads, c->n)[i];
+    uint8_t *out = WR_SPAN(uint8_t, c->data, c->size);
+    uint8_t *q = out + (size_t)WR_SPAN(const uint64_t, c->offsets, c->n)[i];
     if (c->multipart) { exr_wr_i32(q, c->p); q += 4; }
     if (c->nxt) {
         exr_wr_i32(q, i % c->nxt);
@@ -972,12 +977,12 @@ static void wr_asm_job(void *vc, int i) {
         q += 4;
     }
     exr_wr_i32(q, (int32_t)pl->size);
-    if (pl->size) memcpy(q + 4, pl->data, pl->size);
+    if (pl->size) memcpy(q + 4, wr_cbytes(pl->data, pl->size), pl->size);
     wr_blob_free(c->a, pl);
 }
 
 /* Reserve b up to `end`, then write the n chunks at their offsets. */
-static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
+__unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
                                        size_t end) {
     size_t total = end - b->len;
     uint32_t i;
@@ -985,6 +990,8 @@ static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
     if (b->err) return b->err;
     if (!b->count_only) {
         c->data = b->data;
+        c->size = b->cap;
+        c->n = n;
         if (total >= WR_ASM_PARALLEL_MIN)
             exr_parallel_for(exr_get_num_threads(), (int)n, wr_asm_job, c);
         else
@@ -997,9 +1004,9 @@ static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
 /* Two-phase scanline encode: compress all chunks in parallel into per-chunk
  * buffers, then write them to `b` in order (identical bytes to the serial path).
  * Sets *threaded=1 when the parallel path was taken (0 => caller runs serial). */
-static exr_result encode_parallel_scanline(
-    const exr_allocator *a, const exr_header *h, const int *order,
-    const exr_channel *sorted, const exr_part *pt, int xmin, int ymin, int ymax,
+__unsafe static exr_result encode_parallel_scanline(
+    const exr_allocator *a, const exr_header *h, const int *_Unchecked _Nullable order,
+    const exr_channel *_Unchecked _Nullable sorted, const exr_part *pt, int xmin, int ymin, int ymax,
     int lpb, exr_compression comp, obuf *b, uint64_t *_Unchecked _Nullable offsets_raw,
     uint32_t n, int multipart, int p, int *threaded) {
     wr_blob *payloads = WR_ALLOC(wr_blob, a, n);
@@ -1063,9 +1070,9 @@ static exr_result encode_parallel_scanline(
 }
 
 /* Two-phase single-level tiled encode (mirror of the scanline driver). */
-static exr_result encode_parallel_tiled(
-    const exr_allocator *a, const exr_header *h, const int *order,
-    const exr_channel *sorted, const exr_part *pt, int xmin, int ymin, int tx,
+__unsafe static exr_result encode_parallel_tiled(
+    const exr_allocator *a, const exr_header *h, const int *_Unchecked _Nullable order,
+    const exr_channel *_Unchecked _Nullable sorted, const exr_part *pt, int xmin, int ymin, int tx,
     int ty, int nxt, exr_compression comp, obuf *b,
     uint64_t *_Unchecked _Nullable offsets_raw, uint32_t n, int multipart, int p,
     int *threaded) {
@@ -1353,7 +1360,7 @@ __unsafe static exr_result wr_encode_flat(exr_context *context,
                                           const wr_planes *images, int iw, int ih,
                                           wr_blob *pl) {
     size_t blk_size;
-    uint8_t *_Unchecked _Nullable block;
+    uint8_t *_Owned _Nullable block;
     exr_codec_ctx cx;
     exr_result rc = is_level
         ? exr_block_uncompressed_size(wr_st_sorted(st, exr_sc_num_channels(h)),
@@ -1361,23 +1368,23 @@ __unsafe static exr_result wr_encode_flat(exr_context *context,
                                       bw, bh, &blk_size)
         : exr_sc_block_size(h, x, y, bw, bh, &blk_size);
     if (!EXR_OK(rc)) return rc;
-    block = wr_alloc_block(a, blk_size);
+    block = exr_safec_malloc_u8(a, blk_size ? blk_size : 1);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
     if (is_level)
         gather_level_tile(h, st->order, images, iw, ih, x, y, bw, bh,
-                          wr_bytes(block, blk_size), blk_size);
+                          block, blk_size);
     else if (h->tiled)
         gather_tile_block(h, st->order, images, iw, ih, x, y, bw, bh,
-                          wr_bytes(block, blk_size), blk_size);
+                          block, blk_size);
     else
         gather_scanline_block(h, st->order, images, iw, ih, y, bh,
-                              wr_bytes(block, blk_size), blk_size);
+                              block, blk_size);
     wr_cx_init(&cx, a, context, comp, st->sorted,
                h->num_channels, x, y, bw, bh);
     wr_cx_options(&cx, h);
     cx.threads = exr_get_num_threads(); /* chunks go one at a time here */
-    rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, pl);
-    exr_free(a, block);
+    rc = wr_compress(&cx, block, blk_size, pl);
+    exr_safec_free(a, block);
     return rc;
 }
 
@@ -1899,6 +1906,14 @@ struct exr_writer {
 __unsafe static exr_part *_Nullable __bidi_indexable wr_parts(const exr_writer *w) {
     return WR_SPAN(exr_part, w->parts, w->cap);
 }
+/* The writer's context limit on image bytes (0: none). */
+static uint64_t wr_image_limit(const exr_writer *w) {
+    __unsafe { return exr_context_max_image_bytes(w->context); }
+}
+/* Part p (0 <= p < num_parts <= cap) of a writer. */
+__unsafe static exr_part *wr_part(const exr_writer *w, int p) {
+    return &WR_SPAN(exr_part, w->parts, w->cap)[p];
+}
 __unsafe static wr_part_state *wr_st(const exr_writer *w, int p) {
     return &WR_SPAN(wr_part_state, w->st, w->num_parts)[p];
 }
@@ -2009,7 +2024,7 @@ __unsafe exr_result exr_writer_set_channel(exr_writer *w, int32_t part,
     void **imgs;
     if (!w || !name || !pixels || part < 0 || part >= w->num_parts)
         return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     nch = exr_sc_num_channels(&pt->header);
     chs = exr_sc_channels(&pt->header, nch);
     imgs = WR_SPAN(void *, pt->images, nch);
@@ -2482,7 +2497,7 @@ static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci,
     __unsafe { return sink_write(w, wr_cbytes(pl->data, pl->size), pl->size); }
 }
 
-__unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
+exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
                                            int32_t y0,
                                            const exr_const_buffer *channel_rows,
                                            size_t channel_count) {
@@ -2492,15 +2507,15 @@ __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     int ymin, ymax, lpb, nlines;
     uint32_t ci;
     size_t blk_size;
-    uint8_t *_Unchecked _Nullable block;
+    uint8_t *_Owned _Nullable block;
     wr_blob pl = {0};
-    exr_codec_ctx cx;
+    exr_codec_ctx cx = {0};
     exr_result rc;
 
     if (!w || !channel_rows || !w->streaming) return EXR_ERROR_INVALID_ARGUMENT;
     if (w->stream_error != EXR_SUCCESS) return w->stream_error;
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     h = &pt->header;
     a = &w->alloc;
     if (h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2515,28 +2530,30 @@ __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
-    rc = validate_flat_buffers(h, channel_rows, channel_count, exr_context_max_image_bytes(w->context),
+    rc = validate_flat_buffers(h, channel_rows, channel_count, wr_image_limit(w),
                                h->data_window.min_x, y0, pt->width, nlines);
     if (!EXR_OK(rc)) return rc;
 
     rc = exr_sc_block_size(h, h->data_window.min_x, y0, pt->width, nlines,
                                      &blk_size);
     if (!EXR_OK(rc)) return rc;
-    block = wr_alloc_block(a, blk_size);
+    block = exr_safec_malloc_u8(a, blk_size ? blk_size : 1);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
     gather_block_local(h, wr_st_order(wr_st(w, part), exr_sc_num_channels(h)),
                        exr_sc_num_channels(h), channel_rows, channel_count,
                        h->data_window.min_x, y0, pt->width, nlines,
-                       wr_bytes(block, blk_size), blk_size);
-    wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
-               h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+                       block, blk_size);
+    __unsafe { /* the sorted list is an _Unchecked field */
+        wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
+                   h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+    }
     wr_cx_options(&cx, h);
-    rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, &pl);
-    exr_free(a, block);
+    rc = wr_compress(&cx, block, blk_size, &pl);
+    exr_safec_free(a, block);
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 0, 0, 0, 0, 0, y0, &pl);
     if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
-    wr_blob_free(a, &pl);
+    wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
 
@@ -2560,7 +2577,7 @@ __unsafe exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t
     if (!w || !block || !w->streaming) return EXR_ERROR_INVALID_ARGUMENT;
     if (w->stream_error != EXR_SUCCESS) return w->stream_error;
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     h = &pt->header;
     a = &w->alloc;
     if (h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2579,8 +2596,8 @@ __unsafe exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t
                                      &blk_size);
     if (!EXR_OK(rc)) return rc;
     if (block_size != blk_size) return EXR_ERROR_INVALID_ARGUMENT;
-    if (exr_context_max_image_bytes(w->context) &&
-        blk_size > exr_context_max_image_bytes(w->context)) return EXR_ERROR_LIMIT_EXCEEDED;
+    if (wr_image_limit(w) &&
+        blk_size > wr_image_limit(w)) return EXR_ERROR_LIMIT_EXCEEDED;
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
                h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
     wr_cx_options(&cx, h);
@@ -2600,7 +2617,7 @@ __unsafe exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 0, 0, 0, 0, 0, y0, &pl);
     if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
-    wr_blob_free(a, &pl);
+    wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
 
@@ -2612,7 +2629,7 @@ __unsafe const int *exr_writer_sorted_order(exr_writer *w, int32_t part) {
     return w->st ? __unsafe_forge_single(const int *, wr_st(w, part)->order) : NULL;
 }
 
-__unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
+exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
                                  int32_t tile_y, int32_t level_x, int32_t level_y,
                                  const exr_const_buffer *channel_data,
                                  size_t channel_count) {
@@ -2622,15 +2639,15 @@ __unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t t
     int lw, lh, nxt, nyt, tsx, tsy, x0l, y0l, tw, th, abs_x0, abs_y0;
     uint32_t ci;
     size_t blk_size;
-    uint8_t *_Unchecked _Nullable block;
+    uint8_t *_Owned _Nullable block;
     wr_blob pl = {0};
-    exr_codec_ctx cx;
+    exr_codec_ctx cx = {0};
     exr_result rc;
 
     if (!w || !channel_data || !w->streaming) return EXR_ERROR_INVALID_ARGUMENT;
     if (w->stream_error != EXR_SUCCESS) return w->stream_error;
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     h = &pt->header;
     a = &w->alloc;
     if (!h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2653,29 +2670,31 @@ __unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t t
     abs_x0 = h->data_window.min_x + x0l;
     abs_y0 = h->data_window.min_y + y0l;
 
-    rc = validate_flat_buffers(h, channel_data, channel_count, exr_context_max_image_bytes(w->context), abs_x0, abs_y0,
+    rc = validate_flat_buffers(h, channel_data, channel_count, wr_image_limit(w), abs_x0, abs_y0,
                                tw, th);
     if (!EXR_OK(rc)) return rc;
 
     rc = exr_sc_block_size(h, abs_x0, abs_y0,
                                      tw, th, &blk_size);
     if (!EXR_OK(rc)) return rc;
-    block = wr_alloc_block(a, blk_size);
+    block = exr_safec_malloc_u8(a, blk_size ? blk_size : 1);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
     gather_block_local(h, wr_st_order(wr_st(w, part), exr_sc_num_channels(h)),
                        exr_sc_num_channels(h), channel_data, channel_count,
-                       abs_x0, abs_y0, tw, th, wr_bytes(block, blk_size),
+                       abs_x0, abs_y0, tw, th, block,
                        blk_size);
-    wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
-               h->num_channels, abs_x0, abs_y0, tw, th);
+    __unsafe { /* the sorted list is an _Unchecked field */
+        wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
+                   h->num_channels, abs_x0, abs_y0, tw, th);
+    }
     wr_cx_options(&cx, h);
-    rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size, &pl);
-    exr_free(a, block);
+    rc = wr_compress(&cx, block, blk_size, &pl);
+    exr_safec_free(a, block);
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 1, tile_x, tile_y, level_x, level_y, 0,
                           &pl);
     if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
-    wr_blob_free(a, &pl);
+    wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
 
@@ -2742,7 +2761,7 @@ __unsafe exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t 
         return EXR_ERROR_INVALID_ARGUMENT;
     if (w->stream_error != EXR_SUCCESS) return w->stream_error;
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     h = &pt->header;
     a = &w->alloc;
     if (h->tiled || !header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2763,7 +2782,7 @@ __unsafe exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t 
         if (exr_sc_mul_ovf((size_t)pt->width, (size_t)nlines, &npix))
             return EXR_ERROR_LIMIT_EXCEEDED;
         rc = validate_deep_buffers(h, counts, npix, counts_capacity, chan_samp,
-                                   channel_count, exr_context_max_image_bytes(w->context), &total_samples);
+                                   channel_count, wr_image_limit(w), &total_samples);
         if (!EXR_OK(rc)) return rc;
         planes = WR_ALLOC(void *, a, channel_count);
         if (!planes) return EXR_ERROR_OUT_OF_MEMORY;
@@ -2849,7 +2868,7 @@ __unsafe exr_result exr_writer_write_deep_tile(exr_writer *w, int32_t part, int3
         return EXR_ERROR_INVALID_ARGUMENT;
     if (w->stream_error != EXR_SUCCESS) return w->stream_error;
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
-    pt = &wr_parts(w)[part];
+    pt = wr_part(w, part);
     h = &pt->header;
     a = &w->alloc;
     if (!h->tiled || !header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2876,7 +2895,7 @@ __unsafe exr_result exr_writer_write_deep_tile(exr_writer *w, int32_t part, int3
         if (exr_sc_mul_ovf((size_t)tw, (size_t)th, &npix))
             return EXR_ERROR_LIMIT_EXCEEDED;
         rc = validate_deep_buffers(h, counts, npix, counts_capacity, chan_samp,
-                                   channel_count, exr_context_max_image_bytes(w->context), &total_samples);
+                                   channel_count, wr_image_limit(w), &total_samples);
         if (!EXR_OK(rc)) return rc;
         planes = WR_ALLOC(void *, a, channel_count);
         if (!planes) return EXR_ERROR_OUT_OF_MEMORY;

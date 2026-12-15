@@ -120,8 +120,8 @@ typedef pthread_cond_t exr_cond_t;
 typedef void *exr_thread_ret;
 #define EXR_THREAD_RET_OK NULL
 __unsafe static int exr_mutex_init(exr_mutex_t *m) { return pthread_mutex_init(m, NULL) == 0; }
-__unsafe static void exr_mutex_lock(exr_mutex_t *m) { (void)pthread_mutex_lock(m); }
-__unsafe static void exr_mutex_unlock(exr_mutex_t *m) { (void)pthread_mutex_unlock(m); }
+static void exr_mutex_lock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_lock(m); } }
+static void exr_mutex_unlock(exr_mutex_t *m) { __unsafe { (void)pthread_mutex_unlock(m); } }
 __unsafe static void exr_mutex_destroy(exr_mutex_t *m) { (void)pthread_mutex_destroy(m); }
 __unsafe static int exr_cond_init(exr_cond_t *c) { return pthread_cond_init(c, NULL) == 0; }
 __unsafe static void exr_cond_wait(exr_cond_t *c, exr_mutex_t *m) { (void)pthread_cond_wait(c, m); }
@@ -198,7 +198,8 @@ typedef struct {
     exr_thread_t threads[EXR_THREAD_CAP];
 } par_pool;
 
-static _Atomic(par_pool *) g_pool;
+/* The pool lives in exr_thread_pool_slot.c (plain C: Safe C refuses a
+ * program-wide variable that holds a pointer). */
 
 __unsafe static exr_thread_ret pool_worker(void *arg) {
     par_pool *pool = (par_pool *)arg;
@@ -225,12 +226,12 @@ __unsafe static exr_thread_ret pool_worker(void *arg) {
 #if defined(__unix__)
 /* A fork leaves the child without the workers and with their waits recorded in
  * the condition variables: abandon that pool and start afresh on next use. */
-static void pool_forked(void) { atomic_store(&g_pool, NULL); }
+static void pool_forked(void) { exr_thread_pool_forget(); }
 #endif
 
 __unsafe static par_pool *_Nullable pool_get(void) {
-    par_pool *pool = atomic_load(&g_pool);
-    par_pool *expected = NULL;
+    par_pool *pool = (par_pool *)exr_thread_pool_load();
+    void *__single winner;
     if (pool) return pool;
     pool = (par_pool *)calloc(1, sizeof(*pool));
     if (!pool) return NULL;
@@ -246,12 +247,13 @@ __unsafe static par_pool *_Nullable pool_get(void) {
         free(pool);
         return NULL;
     }
-    if (!atomic_compare_exchange_strong(&g_pool, &expected, pool)) {
+    winner = exr_thread_pool_publish(pool);
+    if (winner != pool) { /* another thread published first */
         exr_cond_destroy(&pool->done);
         exr_cond_destroy(&pool->work);
         exr_mutex_destroy(&pool->lock);
         free(pool);
-        return expected;
+        return (par_pool *)winner;
     }
 #if defined(__unix__)
     (void)pthread_atfork(NULL, NULL, pool_forked);
@@ -294,7 +296,7 @@ __unsafe static int pool_run(par_state *st, int helpers) {
 
 /* Join the pool's workers, unless a call is using them. */
 __unsafe static void pool_release(void) {
-    par_pool *pool = atomic_load(&g_pool);
+    par_pool *pool = (par_pool *)exr_thread_pool_load();
     int i, count;
     if (!pool) return;
     exr_mutex_lock(&pool->lock);
@@ -337,10 +339,10 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
     st.fn = fn;
     st.ctx = ctx;
     st.njobs = njobs;
-    atomic_init(&st.next, 0);
+    st.next = 0; /* before any worker starts */
     if (!caller) {
         int ran;
-        __unsafe { ran = pool_run(&st, nthreads - 1); }
+        ran = pool_run(&st, nthreads - 1);
         if (ran) return;
     }
 

@@ -211,10 +211,14 @@ Two tiers (mirror the `c11-gate` naming):
   `exr_part_to_rgba_float` / `exr_part_yc_to_rgba_float` and
   `exr_lut3d_parse_cube` to owning `*_new` cores declared in
   `exr_internal.h`). Global tables written before threads start live in
-  plain-C files (`src/exr_simd_table.c` defines `exr_simd`). SIMD files keep
+  plain-C files (`src/exr_simd_table.c` defines `exr_simd`;
+  `src/exr_thread_pool_slot.c` holds the persistent thread pool's pointer). SIMD files keep
   `target` attributes in legacy-pragma declaration headers
   (`src/exr_simd_x86_targets.h`, `src/exr_util_x86_targets.h`) and do vector
   loads/stores through constant-size `memcpy` helpers on counted spans.
+  `make safe-c-check-threads` compiles the ratchet as a `THREADS=1` build
+  (both thread back ends): code under `EXR_USE_THREADS` is invisible to
+  `safe-c-check`, so run it after removing `__unsafe` from code near it.
   `make safe-c-jph-arm-smoke` cross-builds the strict HTJ2K path and runs it
   under QEMU.
   `texcomp-safe-c-lib` builds a mixed archive with the current texcomp ratchet
@@ -292,7 +296,7 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   `__unsafe` with forged spans sized by the allocation they own (it defines
   `EXR_SC_CORE_TU` before including `exr_safec_part.h`).
 - **All v3 `src/*.c` are in the ratchet** except the plain-C forwarders
-  (`*_api.c`) and `exr_simd_table.c`. `exr_reader.c`'s `T **` open functions
+  (`*_api.c`), `exr_simd_table.c` and `exr_thread_pool_slot.c`. `exr_reader.c`'s `T **` open functions
   and `exr_reader_block_raw` live in `src/exr_reader_api.c` (over
   `exr_reader_block_raw_range`); `exr_writer.c`'s `exr_save_to_memory(_ctx)`,
   `exr_writer_create(_ctx)` and `exr_writer_finalize_to_memory` live in

@@ -148,7 +148,7 @@ __unsafe static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_all
     __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
 }
 #if defined(EXR_USE_THREADS)
-static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
+__unsafe static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
 }
 #endif
@@ -1032,12 +1032,16 @@ typedef struct {
     exr_result *_Unchecked rc; /* per-chunk results, p->num_chunks entries */
 } scanline_job_ctx;
 
-static void decode_scanline_job(void *vctx, int job) {
+__unsafe static void decode_scanline_job(void *vctx, int job) {
     scanline_job_ctx *jc = (scanline_job_ctx *)vctx;
     uint32_t ci = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[ci] =
         decode_scanline_chunk(jc->r, jc->p, jc->part_idx, jc->out, ci);
+}
+/* Jobs 0..n-1 on the thread pool (c outlives the call). */
+__unsafe static void rd_run_scanline_jobs(scanline_job_ctx *c, int n) {
+    exr_parallel_for(exr_get_num_threads(), n, decode_scanline_job, c);
 }
 #endif /* EXR_USE_THREADS */
 
@@ -1073,9 +1077,7 @@ static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.rc = rcs;
                 r->codec_threads = rd_inner_threads(p->num_chunks);
-                exr_parallel_for(exr_get_num_threads(),
-                                 (int)p->num_chunks, decode_scanline_job,
-                                 &jc);
+                rd_run_scanline_jobs(&jc, (int)p->num_chunks);
                 r->codec_threads = 0;
             }
             for (k = 0; k < p->num_chunks; ++k)
@@ -1251,12 +1253,16 @@ typedef struct {
     exr_result *_Unchecked rc; /* p->num_chunks entries */
 } tile_job_ctx;
 
-static void decode_tile_job(void *vctx, int job) {
+__unsafe static void decode_tile_job(void *vctx, int job) {
     tile_job_ctx *jc = (tile_job_ctx *)vctx;
     uint32_t idx = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[idx] =
         decode_tile_chunk(jc->r, jc->p, jc->part_idx, jc->out, jc->nxt, idx);
+}
+/* Jobs 0..n-1 on the thread pool (c outlives the call). */
+__unsafe static void rd_run_tile_jobs(tile_job_ctx *c, int n) {
+    exr_parallel_for(exr_get_num_threads(), n, decode_tile_job, c);
 }
 #endif /* EXR_USE_THREADS */
 
@@ -1300,8 +1306,7 @@ static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
                 jc.r = r; jc.p = p; jc.part_idx = part_idx; jc.out = out;
                 jc.nxt = nxt; jc.rc = rcs;
                 r->codec_threads = rd_inner_threads(p->num_chunks);
-                exr_parallel_for(exr_get_num_threads(),
-                                 (int)p->num_chunks, decode_tile_job, &jc);
+                rd_run_tile_jobs(&jc, (int)p->num_chunks);
                 r->codec_threads = 0;
             }
             for (k = 0; k < p->num_chunks; ++k)

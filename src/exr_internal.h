@@ -276,6 +276,13 @@ void exr_cpu_caps_force(int level);
  * Defined in exr_thread.c. */
 typedef void (*exr_par_fn)(void *ctx, int job);
 typedef void (*exr_caller_fn)(void *ctx);
+/* The persistent pool's slot (exr_thread_pool_slot.c; threaded non-Apple
+ * builds). publish stores pool if the slot is empty and returns the pool now
+ * in the slot. */
+void *exr_thread_pool_load(void);
+void *exr_thread_pool_publish(void *pool);
+void exr_thread_pool_forget(void);
+
 void exr_parallel_for(int nthreads, int njobs, exr_par_fn fn, void *ctx);
 /* Run a calling-thread producer while helpers drain its bounded decode queue. */
 void exr_parallel_caller(int nthreads, exr_par_fn worker, exr_caller_fn caller, void *ctx);

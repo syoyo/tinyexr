@@ -426,7 +426,7 @@ SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texco
     tools/texcomp/src/texcomp.c tools/texcomp/src/texcomp_astc_decode.c \
     tools/texcomp/src/texcomp_astc.c
 
-.PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-report \
+.PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-check-threads safe-c-report \
         safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
         texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test
@@ -458,6 +458,16 @@ safe-c-check: | build
 	    -ferror-limit=0 -fsyntax-only $$f || exit 1; \
 	done
 	@echo "safe-c check: OK"
+
+# The ratchet as a THREADS=1 build sees it, with each thread back end (C11
+# <threads.h>, pthreads). Compiles rather than -fsyntax-only: some Safe C
+# checks run only during code generation, and code under EXR_USE_THREADS is
+# invisible to safe-c-check.
+safe-c-check-threads: | build
+	@for d in -DEXR_THREADS_C11 -DEXR_THREADS_PTHREAD; do 	  for f in $(SAFE_C_FILES_V3); do 	    echo "  SAFE-C (threads $$d) $$f"; 	    $(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) -DEXR_USE_THREADS $$d $(V3_INC) 	      $(SAFE_C_INC) $(SAFE_CFLAGS) -ferror-limit=0 -O1 -c $$f -o /dev/null || exit 1; \
+	  done; \
+	done
+	@echo "safe-c check (threads): OK"
 
 tocio-safe-c-check: | build
 	@for f in $(SAFE_C_FILES_TOCIO); do \

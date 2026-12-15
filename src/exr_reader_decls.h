@@ -20,6 +20,12 @@
 #include "exr.h"
 #include "exr_out_buf.h"
 
+/* Unannotated pointers are non-null (stock clang wants that said, once one
+ * is _Nullable). */
+#if defined(__clang__)
+#pragma clang assume_nonnull begin
+#endif
+
 /* A position in the reader's source; its size travels beside it. Raw (not a
  * one-element pointer): an empty chunk at the end of the file points one past
  * the last byte, which a bounds-checked pointer may not become. */
@@ -45,13 +51,17 @@ exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                   exr_input_range *out);
 uint64_t exr_reader_image_limit(const exr_reader *r);
 /* exr_context holds _Atomic fields too; its limits (0: none). */
-uint64_t exr_context_max_image_bytes(const exr_context *ctx);
-uint64_t exr_context_max_file_bytes(const exr_context *ctx);
-uint64_t exr_context_max_header_bytes(const exr_context *ctx);
+uint64_t exr_context_max_image_bytes(const exr_context *_Nullable ctx);
+uint64_t exr_context_max_file_bytes(const exr_context *_Nullable ctx);
+uint64_t exr_context_max_header_bytes(const exr_context *_Nullable ctx);
 struct exr_int_part; /* exr_internal.h */
 exr_result exr_read_deep_scanline_part(exr_reader *r, struct exr_int_part *p,
                                        int32_t part_idx, exr_part *out);
 exr_result exr_read_deep_tiled_part(exr_reader *r, struct exr_int_part *p,
                                     int32_t part_idx, exr_part *out);
+
+#if defined(__clang__)
+#pragma clang assume_nonnull end
+#endif
 
 #endif /* TINYEXR_EXR_READER_DECLS_H_ */

@@ -14,15 +14,15 @@ const exr_allocator *_Nullable exr_context_allocator(const exr_context *ctx) {
     return ctx ? &ctx->alloc : NULL;
 }
 
-uint64_t exr_context_max_image_bytes(const exr_context *ctx) {
+uint64_t exr_context_max_image_bytes(const exr_context *_Nullable ctx) {
     return ctx ? ctx->max_image_bytes : EXR_DEFAULT_RESOURCE_LIMIT;
 }
 
-uint64_t exr_context_max_file_bytes(const exr_context *ctx) {
+uint64_t exr_context_max_file_bytes(const exr_context *_Nullable ctx) {
     return ctx ? ctx->max_file_bytes : EXR_DEFAULT_RESOURCE_LIMIT;
 }
 
-uint64_t exr_context_max_header_bytes(const exr_context *ctx) {
+uint64_t exr_context_max_header_bytes(const exr_context *_Nullable ctx) {
     return ctx ? ctx->max_header_bytes : EXR_DEFAULT_HEADER_LIMIT;
 }
 
