@@ -11,6 +11,7 @@
 /* Non-legacy declarations must be included before the legacy pragma. */
 #include "exr_string.h"
 #include "exr_codec_ctx.h"
+#include "exr_reader_decls.h"
 
 #ifdef __SAFE_C__
 /* not yet ported to strict Safe C: trust declarations, do not check code */
@@ -897,10 +898,7 @@ exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
                                 exr_part *out);
 void exr_source_operation_free(exr_reader *r);
-/* A position in the reader's source; its size travels beside it. Raw (not a
- * one-element pointer): an empty chunk at the end of the file points one past
- * the last byte, which a bounds-checked pointer may not become. */
-typedef struct { const uint8_t *__unsafe_indexable data; } exr_input_range;
+/* (exr_input_range is defined in exr_reader_decls.h.) */
 exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                   exr_input_range *out);
 exr_result exr_flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,

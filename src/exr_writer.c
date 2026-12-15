@@ -53,6 +53,11 @@ typedef struct {
     const void *_Unchecked _Nullable v; /* void *const[num_channels] */
 } wr_planes;
 
+/* A flat part's plane table. */
+__unsafe static void wr_part_planes(const exr_part *pt, wr_planes *v) {
+    v->v = pt->images;
+}
+
 /* Plane c of a flat image whose rect is (x0, y0, w, hgt): images holds
  * h->num_channels planes, each sized exactly as exr_flat_plane_bytes says
  * (the caller-provided buffers of exr_part / exr_image follow that layout). */
@@ -808,14 +813,13 @@ typedef struct {
     int inner;    /* workers each chunk's codec may use */
 } sl_enc_ctx;
 
-__unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
+static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
     int y0 = c->ymin + (int)ci * c->lpb;
     int nlines = (c->lpb > c->ymax - y0 + 1) ? (c->ymax - y0 + 1) : c->lpb;
     size_t blk_size;
     uint8_t *_Unchecked _Nullable block;
     exr_codec_ctx cx;
-    exr_result rc = exr_block_uncompressed_size(c->h->channels,
-                                                c->h->num_channels, c->xmin, y0,
+    exr_result rc = exr_sc_block_size(c->h, c->xmin, y0,
                                                 c->width, nlines, &blk_size);
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(c->a, blk_size);
@@ -832,7 +836,7 @@ __unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
     return rc;
 }
 
-__unsafe static void encode_scanline_job(void *vc, int job) {
+static void encode_scanline_job(void *vc, int job) {
     sl_enc_ctx *c = (sl_enc_ctx *)vc;
     uint32_t ci = (uint32_t)job + (uint32_t)c->job_base;
     WR_SPAN(exr_result, c->rc, c->n)[ci] = encode_scanline_one(c, ci);
@@ -854,7 +858,7 @@ typedef struct {
     int inner;    /* workers each tile's codec may use */
 } tl_enc_ctx;
 
-__unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
+static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     int txi = (int)(idx % (uint32_t)c->nxt);
     int tyi = (int)(idx / (uint32_t)c->nxt);
     int x0 = txi * c->tx, y0 = tyi * c->ty;
@@ -864,8 +868,7 @@ __unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     size_t blk_size;
     uint8_t *_Unchecked _Nullable block;
     exr_codec_ctx cx;
-    exr_result rc = exr_block_uncompressed_size(c->h->channels,
-                                                c->h->num_channels, abs_x0,
+    exr_result rc = exr_sc_block_size(c->h, abs_x0,
                                                 abs_y0, tile_w, tile_h,
                                                 &blk_size);
     if (!EXR_OK(rc)) return rc;
@@ -884,7 +887,7 @@ __unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
     return rc;
 }
 
-__unsafe static void encode_tile_job(void *vc, int job) {
+static void encode_tile_job(void *vc, int job) {
     tl_enc_ctx *c = (tl_enc_ctx *)vc;
     uint32_t idx = (uint32_t)job + (uint32_t)c->job_base;
     WR_SPAN(exr_result, c->rc, c->n)[idx] = encode_tile_one(c, idx);
@@ -910,7 +913,7 @@ static int encode_warmup_for_parallel(exr_compression comp) {
     return 0;
 }
 
-__unsafe static void wr_blobs_free(const exr_allocator *a,
+static void wr_blobs_free(const exr_allocator *a,
                                    wr_blob *_Unchecked _Nullable raw, uint32_t n) {
     wr_blob *v = WR_SPAN(wr_blob, raw, n);
     uint32_t i;
@@ -934,7 +937,7 @@ typedef struct {
     int ymin, lpb; /* scanline chunks only */
 } wr_asm_ctx;
 
-__unsafe static void wr_asm_job(void *vc, int i) {
+static void wr_asm_job(void *vc, int i) {
     wr_asm_ctx *c = (wr_asm_ctx *)vc;
     wr_blob *pl = &c->payloads[i];
     uint8_t *q = c->data + (size_t)c->offsets[i];
@@ -955,7 +958,7 @@ __unsafe static void wr_asm_job(void *vc, int i) {
 }
 
 /* Reserve b up to `end`, then write the n chunks at their offsets. */
-__unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
+static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
                                        size_t end) {
     size_t total = end - b->len;
     uint32_t i;
@@ -975,7 +978,7 @@ __unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
 /* Two-phase scanline encode: compress all chunks in parallel into per-chunk
  * buffers, then write them to `b` in order (identical bytes to the serial path).
  * Sets *threaded=1 when the parallel path was taken (0 => caller runs serial). */
-__unsafe static exr_result encode_parallel_scanline(
+static exr_result encode_parallel_scanline(
     const exr_allocator *a, const exr_header *h, const int *order,
     const exr_channel *sorted, const exr_part *pt, int xmin, int ymin, int ymax,
     int lpb, exr_compression comp, obuf *b, uint64_t *_Unchecked _Nullable offsets_raw,
@@ -1041,7 +1044,7 @@ __unsafe static exr_result encode_parallel_scanline(
 }
 
 /* Two-phase single-level tiled encode (mirror of the scanline driver). */
-__unsafe static exr_result encode_parallel_tiled(
+static exr_result encode_parallel_tiled(
     const exr_allocator *a, const exr_header *h, const int *order,
     const exr_channel *sorted, const exr_part *pt, int xmin, int ymin, int tx,
     int ty, int nxt, exr_compression comp, obuf *b,
@@ -1252,6 +1255,17 @@ typedef struct {
     int32_t max;
 } wr_part_state;
 
+/* A part's sorted channel list (n = the header's channel count). */
+__unsafe static const exr_channel *__counted_by(n)
+wr_st_sorted(const wr_part_state *st, size_t n) {
+    (void)n; /* bound only under Safe C */
+    return WR_SPAN(exr_channel, st->sorted, n);
+}
+/* A part's chunk offset table (st->chunks entries). */
+__unsafe static uint64_t *__bidi_indexable wr_st_off(const wr_part_state *st) {
+    return WR_SPAN(uint64_t, st->off, st->chunks);
+}
+
 __unsafe static void wr_states_free(const exr_allocator *a,
                                     wr_part_state *_Unchecked _Nullable raw, int n) {
     wr_part_state *st = WR_SPAN(wr_part_state, raw, n);
@@ -1317,9 +1331,11 @@ __unsafe static exr_result wr_encode_flat(exr_context *context,
     size_t blk_size;
     uint8_t *_Unchecked _Nullable block;
     exr_codec_ctx cx;
-    exr_result rc = exr_block_uncompressed_size(
-        is_level ? st->sorted : h->channels, h->num_channels, x, y, bw, bh,
-        &blk_size);
+    exr_result rc = is_level
+        ? exr_block_uncompressed_size(wr_st_sorted(st, exr_sc_num_channels(h)),
+                                      (int32_t)exr_sc_num_channels(h), x, y,
+                                      bw, bh, &blk_size)
+        : exr_sc_block_size(h, x, y, bw, bh, &blk_size);
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(a, blk_size);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
@@ -1448,7 +1464,7 @@ __unsafe static exr_result wr_emit_mip_part(exr_context *context, obuf *b,
     int tx = (int)h->tile_x_size, ty = (int)h->tile_y_size;
     int L, txi, tyi;
     uint32_t ci = 0;
-    uint64_t *off = WR_SPAN(uint64_t, st->off, st->chunks);
+    uint64_t *off = wr_st_off(st);
     exr_mip_pyramid pyr;
     exr_result rc = exr_mip_generate(a, pt, h->rounding_mode == EXR_TILE_ROUND_UP,
                                      &pyr);
@@ -1489,7 +1505,7 @@ __unsafe static exr_result wr_emit_rip_part(obuf *b, const exr_allocator *a,
     int tx = (int)h->tile_x_size, ty = (int)h->tile_y_size;
     int lx, ly, txi, tyi;
     uint32_t ci = 0;
-    uint64_t *off = WR_SPAN(uint64_t, st->off, st->chunks);
+    uint64_t *off = wr_st_off(st);
     exr_ripmap_pyramid pyr;
     exr_result rc = exr_ripmap_generate(
         a, pt, h->rounding_mode == EXR_TILE_ROUND_UP, &pyr);
@@ -1526,7 +1542,7 @@ __unsafe static exr_result wr_emit_rip_part(obuf *b, const exr_allocator *a,
 }
 
 /* Emit a single-level flat part (tiled or scanline), threaded when possible. */
-__unsafe static exr_result wr_emit_flat_part(exr_context *context, obuf *b,
+static exr_result wr_emit_flat_part(exr_context *context, obuf *b,
                                              const exr_allocator *a,
                                              exr_compression comp,
                                              const exr_part *pt, int p,
@@ -1535,8 +1551,9 @@ __unsafe static exr_result wr_emit_flat_part(exr_context *context, obuf *b,
     const exr_header *h = &pt->header;
     int xmin = h->data_window.min_x, ymin = h->data_window.min_y;
     int ymax = h->data_window.max_y;
-    wr_planes images = {pt->images};
-    uint64_t *off = WR_SPAN(uint64_t, st->off, st->chunks);
+    wr_planes images;
+    wr_part_planes(pt, &images);
+    uint64_t *off = wr_st_off(st);
     int threaded = 0;
     exr_result rc = EXR_SUCCESS;
     if (h->tiled) {
@@ -2478,8 +2495,7 @@ __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
                                h->data_window.min_x, y0, pt->width, nlines);
     if (!EXR_OK(rc)) return rc;
 
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                     h->data_window.min_x, y0, pt->width, nlines,
+    rc = exr_sc_block_size(h, h->data_window.min_x, y0, pt->width, nlines,
                                      &blk_size);
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(a, blk_size);
@@ -2534,8 +2550,7 @@ __unsafe exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                     h->data_window.min_x, y0, pt->width, nlines,
+    rc = exr_sc_block_size(h, h->data_window.min_x, y0, pt->width, nlines,
                                      &blk_size);
     if (!EXR_OK(rc)) return rc;
     if (block_size != blk_size) return EXR_ERROR_INVALID_ARGUMENT;
@@ -2617,7 +2632,7 @@ __unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t t
                                tw, th);
     if (!EXR_OK(rc)) return rc;
 
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels, abs_x0, abs_y0,
+    rc = exr_sc_block_size(h, abs_x0, abs_y0,
                                      tw, th, &blk_size);
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(a, blk_size);

@@ -497,7 +497,7 @@ __unsafe static uint8_t *__counted_by(n) dp_buf_bytes(const exr_buffer *b, size_
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
 }
 __unsafe static int dp_buf_has_data(const exr_buffer *b) { return b->data != NULL; }
-__unsafe static exr_result dp_check_chunk(exr_reader *r, int32_t part_idx, uint32_t idx,
+static exr_result dp_check_chunk(exr_reader *r, int32_t part_idx, uint32_t idx,
                                           const uint8_t *hdr) {
     return exr_reader_check_chunk(r, part_idx, idx, hdr);
 }

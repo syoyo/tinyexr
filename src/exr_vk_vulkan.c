@@ -103,6 +103,7 @@ __unsafe exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_alloc
 #else /* EXR_USE_VULKAN ===================================================== */
 
 #include "exr_contracts.h"
+#include "exr_safec_part.h"
 #include "vkew.h"
 
 #include <stdio.h>
@@ -1111,7 +1112,7 @@ exr_result exr_vk_load_from_memory(exr_vk_context *c, const void *data,
     A = alloc ? alloc : exr_default_allocator();
     rc = exr_reader_open_memory(data, size, alloc, &r);
     if (!EXR_OK(rc)) return rc;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (!EXR_OK(rc)) { exr_reader_close(r); return rc; }
     np = exr_reader_num_parts(r);
     for (p = 0; p < np; ++p)
@@ -1266,7 +1267,7 @@ static exr_result gpu_encode_parts(exr_vk_context *c, exr_writer *w,
             size_t blk_size;
             pc_gthr pc;
             int row_start = y0 - ymin;
-            rc = exr_block_uncompressed_size(h->channels, nch, h->data_window.min_x,
+            rc = exr_sc_block_size(h, h->data_window.min_x,
                                              y0, W, nlines, &blk_size);
             if (!EXR_OK(rc)) goto cleanp;
             if (blk_size > maxblk) {

@@ -40,6 +40,11 @@ __unsafe static inline int exr_sc_has_channels(const exr_header *h) {
 }
 
 /* part->images holds header.num_channels planes. */
+/* An attribute of h by name, or NULL (h->attrs may be NULL). */
+__unsafe static inline const exr_attr *_Nullable
+exr_sc_find_attr(const exr_header *h, const char *name) {
+    return exr_attr_find(h->attrs, name);
+}
 __unsafe static inline int exr_sc_part_has_images(const exr_part *p) {
     return p->images != NULL;
 }
@@ -88,7 +93,19 @@ __unsafe static inline void exr_sc_float_to_half(uint8_t *__counted_by(2 * n) ds
 
 /* Legacy exr_part_free (exr_image.c). */
 #ifndef EXR_SC_CORE_TU
-__unsafe static inline void exr_sc_part_free(const exr_allocator *a, exr_part *p) {
+/* exr_block_uncompressed_size over a header's channel list. */
+static inline exr_result exr_sc_block_size(const exr_header *h, int32_t x,
+                                           int32_t y, int32_t width,
+                                           int32_t num_lines, size_t *out_size) {
+    size_t n = exr_sc_num_channels(h);
+    return exr_block_uncompressed_size(exr_sc_channels(h, n), (int32_t)n, x, y,
+                                       width, num_lines, out_size);
+}
+/* A part with no storage (every field zero). */
+__unsafe static inline void exr_sc_part_zero(exr_part *p) {
+    memset(p, 0, sizeof(*p));
+}
+static inline void exr_sc_part_free(const exr_allocator *a, exr_part *p) {
     exr_part_free(a, p);
 }
 

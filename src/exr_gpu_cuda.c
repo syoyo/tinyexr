@@ -137,6 +137,7 @@ __unsafe exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_a
 
 #include "exr_jph_block.h"
 #include "exr_contracts.h"
+#include "exr_safec_part.h"
 #include "cuew.h"
 
 #include <stdio.h>
@@ -835,7 +836,7 @@ exr_result exr_gpu_load_from_memory(exr_gpu_context *c, const void *data,
     cuCtxSetCurrent(c->cuctx);
     rc = exr_reader_open_memory(data, size, alloc, &r);
     if (!EXR_OK(rc)) return rc;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (!EXR_OK(rc)) { exr_reader_close(r); return rc; }
     np = exr_reader_num_parts(r);
     for (p = 0; p < np; ++p) {
@@ -1026,7 +1027,7 @@ static exr_result gpu_encode_parts(exr_gpu_context *c, exr_writer *w,
         for (y0 = ymin; y0 <= ymax; y0 += lpb) {
             int nlines = (y0 + lpb - 1 > ymax) ? (ymax - y0 + 1) : lpb;
             size_t blk_size;
-            rc = exr_block_uncompressed_size(h->channels, nch, h->data_window.min_x,
+            rc = exr_sc_block_size(h, h->data_window.min_x,
                                              y0, pt->width, nlines, &blk_size);
             if (!EXR_OK(rc)) goto cleanp;
             if (blk_size > maxblk) {

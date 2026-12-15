@@ -23,6 +23,21 @@ int exr_allocator_valid(const exr_allocator *a);
 uint32_t exr_adler32(const uint8_t *__counted_by(n) data, size_t n,
                      uint32_t adler);
 
+/* ---- part storage ----------------------------------------------------- */
+/* (Functions taking an exr_reader are in exr_reader_decls.h.) */
+/* Deep-copies src into dst (dst's old contents are not freed). */
+exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
+                           const exr_header *src);
+exr_result exr_header_crop(const exr_allocator *a, exr_header *h, exr_box2i crop);
+void exr_part_free(const exr_allocator *a, exr_part *part);
+exr_result exr_block_uncompressed_size(const exr_channel *__counted_by(num_channels) channels,
+                                       int32_t num_channels, int32_t x,
+                                       int32_t y, int32_t width,
+                                       int32_t num_lines, size_t *out_size);
+exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
+                                 int32_t x0, int32_t y0, int32_t width,
+                                 int32_t height, exr_part *out);
+
 /* ---- byte transforms shared by RLE and ZIP (exr_codec.c) ---------------- */
 void exr_predictor_decode(uint8_t *__counted_by(n) p, size_t n);
 void exr_predictor_encode(uint8_t *__counted_by(n) p, size_t n);

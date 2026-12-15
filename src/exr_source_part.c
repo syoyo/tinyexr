@@ -97,8 +97,10 @@ __unsafe static const uint8_t *__counted_by(n) buf_bytes(const exr_buffer *b, si
     (void)n; /* bound only under Safe C: n <= b->size */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, b->data, n); }
 }
-__unsafe static uint64_t op_image_limit(const source_operation *op) {
-    return exr_reader_image_limit(op->reader);
+static uint64_t op_image_limit(const source_operation *op) {
+    uint64_t v;
+    __unsafe { v = exr_reader_image_limit(op->reader); }
+    return v;
 }
 /* The job takes the chunk bytes; job_recycle / the operation free return them. */
 __unsafe static void job_take_chunk(source_job *j, exr_out_buf *_Empties chunk) {
@@ -127,9 +129,11 @@ __unsafe static void op_wait(source_operation *op) { exr_wait_queue_wait(op->que
 __unsafe static exr_result op_block_info(source_operation *op, uint32_t index, exr_block_info *bi) {
     return exr_reader_block_info(op->reader, op->part, index, bi);
 }
-__unsafe static exr_result op_chunk(source_operation *op, uint32_t index, int counts_only,
-                                    exr_out_buf *chunk) {
-    return exr_source_chunk(op->reader, op->part, index, counts_only, chunk);
+static exr_result op_chunk(source_operation *op, uint32_t index, int counts_only,
+                           exr_out_buf *chunk) {
+    exr_result rc;
+    __unsafe { rc = exr_source_chunk(op->reader, op->part, index, counts_only, chunk); }
+    return rc;
 }
 
 static exr_result source_owned(source_operation *op, size_t bytes) {

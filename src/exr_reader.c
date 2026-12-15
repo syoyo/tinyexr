@@ -23,11 +23,11 @@ static const uint8_t *__counted_by(n) rd_cbytes(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
-/* n bytes at a raw source position (exr_input_range). */
+/* n bytes at a fetched range's source position. */
 static const uint8_t *__counted_by(n)
-rd_range_bytes(const uint8_t *__unsafe_indexable p, size_t n) {
+rd_range_bytes(const exr_input_range *range, size_t n) {
     (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range->data, n); }
 }
 /* r->parts holds parts_cap slots, the first num_parts parsed. */
 __unsafe static exr_int_part *__counted_by(n) rd_parts(const exr_reader *r, size_t n) {
@@ -48,8 +48,9 @@ __unsafe static void rd_free_mem(const exr_allocator *a, exr_reader *r) {
     exr_free(a, (void *)(uintptr_t)r->mem);
 }
 /* Fetch n bytes at file offset off as a sized view (reader-owned memory,
- * valid until the next fetch on this reader). */
-__unsafe static const uint8_t *_Nullable __counted_by_or_null(n)
+ * valid until the next fetch on this reader). NULL exactly when *rc is set,
+ * so callers test the pointer (which Safe C then knows is non-null). */
+static const uint8_t *_Nullable __counted_by_or_null(n)
 rd_fetch(exr_reader *r, uint64_t off, size_t n, exr_result *rc) {
     exr_input_range range;
     *rc = exr_reader_fetch_range(r, off, n, &range);
@@ -139,7 +140,7 @@ __unsafe static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_all
     __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
 }
 #if defined(EXR_USE_THREADS)
-__unsafe static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
+static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
 }
 #endif
@@ -396,7 +397,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     h->name[0] = '\0';
 
     /* channels */
-    at = exr_attr_find(h->attrs, "channels");
+    at = exr_sc_find_attr(h, "channels");
     if (!at || !rd_streq(at->type_name, "chlist")) return EXR_ERROR_CORRUPT;
     {
         exr_channel_list list = {0};
@@ -406,12 +407,12 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
         h->num_channels = list.count;
     }
 
-    at = exr_attr_find(h->attrs, "compression");
+    at = exr_sc_find_attr(h, "compression");
     if (!attr_schema(at, "compression", 1) ||
         !exr_compression_known(at->data[0])) return EXR_ERROR_CORRUPT;
     h->compression = (exr_compression)at->data[0];
 
-    at = exr_attr_find(h->attrs, "dataWindow");
+    at = exr_sc_find_attr(h, "dataWindow");
     if (attr_schema(at, "box2i", 16)) {
         h->data_window.min_x = exr_rd_i32(rd_attr_data(at, at->size));
         h->data_window.min_y = exr_rd_i32(rd_attr_data(at, at->size) + 4);
@@ -420,7 +421,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
     else return EXR_ERROR_CORRUPT;
 
-    at = exr_attr_find(h->attrs, "displayWindow");
+    at = exr_sc_find_attr(h, "displayWindow");
     if (attr_schema(at, "box2i", 16)) {
         h->display_window.min_x = exr_rd_i32(rd_attr_data(at, at->size));
         h->display_window.min_y = exr_rd_i32(rd_attr_data(at, at->size) + 4);
@@ -428,28 +429,28 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
         h->display_window.max_y = exr_rd_i32(rd_attr_data(at, at->size) + 12);
     } else return EXR_ERROR_CORRUPT;
 
-    at = exr_attr_find(h->attrs, "lineOrder");
+    at = exr_sc_find_attr(h, "lineOrder");
     if (!attr_schema(at, "lineOrder", 1) || at->data[0] > 2)
         return EXR_ERROR_CORRUPT;
     h->line_order = (exr_line_order)at->data[0];
 
-    at = exr_attr_find(h->attrs, "pixelAspectRatio");
+    at = exr_sc_find_attr(h, "pixelAspectRatio");
     if (!attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
     h->pixel_aspect_ratio = exr_rd_f32(rd_attr_data(at, at->size));
 
-    at = exr_attr_find(h->attrs, "screenWindowCenter");
+    at = exr_sc_find_attr(h, "screenWindowCenter");
     if (attr_schema(at, "v2f", 8)) {
         h->screen_window_center_x = exr_rd_f32(rd_attr_data(at, at->size));
         h->screen_window_center_y = exr_rd_f32(rd_attr_data(at, at->size) + 4);
     } else return EXR_ERROR_CORRUPT;
 
-    at = exr_attr_find(h->attrs, "screenWindowWidth");
+    at = exr_sc_find_attr(h, "screenWindowWidth");
     if (!attr_schema(at, "float", 4)) return EXR_ERROR_CORRUPT;
     h->screen_window_width = exr_rd_f32(rd_attr_data(at, at->size));
 
     /* chromaticities: 8 floats (red/green/blue/white xy). Used to derive
      * luminance weights for luminance-chroma (Y/RY/BY) reconstruction. */
-    at = exr_attr_find(h->attrs, "chromaticities");
+    at = exr_sc_find_attr(h, "chromaticities");
     if (at && !attr_schema(at, "chromaticities", 32))
         return EXR_ERROR_CORRUPT;
     if (at) {
@@ -460,7 +461,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
 
     /* tiles */
-    at = exr_attr_find(h->attrs, "tiles");
+    at = exr_sc_find_attr(h, "tiles");
     if (at && !attr_schema(at, "tiledesc", 9)) return EXR_ERROR_CORRUPT;
     if (at) {
         h->tiled = 1;
@@ -473,7 +474,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
 
     /* name */
-    at = exr_attr_find(h->attrs, "name");
+    at = exr_sc_find_attr(h, "name");
     if (at && !rd_streq(at->type_name, "string"))
         return EXR_ERROR_CORRUPT;
     if (at && at->size > 0) {
@@ -484,7 +485,7 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
 
     /* part type: from "type" attribute, else from version flags */
-    at = exr_attr_find(h->attrs, "type");
+    at = exr_sc_find_attr(h, "type");
     if (at && !rd_streq(at->type_name, "string"))
         return EXR_ERROR_CORRUPT;
     if (at && at->size > 0) {
@@ -510,11 +511,11 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
 
     if ((r->is_multipart || r->is_deep) &&
-        !exr_attr_find(h->attrs, "type"))
+        !exr_sc_find_attr(h, "type"))
         return EXR_ERROR_CORRUPT;
     if (r->is_multipart && (!at || h->name[0] == '\0')) {
         /* `at` above is the type attribute; test name explicitly here. */
-        const exr_attr *nm = exr_attr_find(h->attrs, "name");
+        const exr_attr *nm = exr_sc_find_attr(h, "name");
         if (!nm || nm->size == 0) return EXR_ERROR_CORRUPT;
     }
     if (!!h->tiled != (h->part_type == EXR_PART_TILED ||
@@ -524,10 +525,10 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
      * tiled bit) needs its tile description, as in OpenEXR ("Tiled image has
      * no tile description attribute"). */
     if ((h->tiled || (r->is_tiled && !r->is_multipart)) &&
-        !exr_attr_find(h->attrs, "tiles"))
+        !exr_sc_find_attr(h, "tiles"))
         return EXR_ERROR_CORRUPT;
     {
-        const exr_attr *ms = exr_attr_find(h->attrs, "maxSamplesPerPixel");
+        const exr_attr *ms = exr_sc_find_attr(h, "maxSamplesPerPixel");
         if (ms && (!attr_schema(ms, "int", 4) ||
                    exr_rd_i32(rd_attr_data(ms, ms->size)) < 0))
             return EXR_ERROR_CORRUPT;
@@ -612,10 +613,10 @@ static exr_result tiled_total_chunks(exr_int_part *p, uint32_t *out) {
 }
 
 /* Number of chunks (offset-table entries) for a part. */
-__unsafe static exr_result part_chunk_count(exr_reader *r, exr_int_part *part,
+static exr_result part_chunk_count(exr_reader *r, exr_int_part *part,
                                    uint32_t *out_count) {
     const exr_header *h = &part->header;
-    const exr_attr *cc = exr_attr_find(h->attrs, "chunkCount");
+    const exr_attr *cc = exr_sc_find_attr(h, "chunkCount");
     uint32_t expected;
     if (cc && !attr_schema(cc, "int", 4)) return EXR_ERROR_CORRUPT;
     if (h->part_type == EXR_PART_TILED || h->part_type == EXR_PART_DEEP_TILED) {
@@ -650,7 +651,11 @@ __unsafe static exr_result part_chunk_count(exr_reader *r, exr_int_part *part,
  * Parse header (public)
  * ========================================================================== */
 
-__unsafe exr_result exr_reader_parse_header(exr_reader *r) {
+exr_result exr_reader_parse_header(exr_reader *r) {
+    return exr_reader_parse(r);
+}
+
+__unsafe exr_result exr_reader_parse(exr_reader *r) {
     size_t pos;
     uint32_t ver;
     int vnum;
@@ -940,7 +945,7 @@ static exr_result scatter_scanline_block(const exr_header *h, const exr_part *ou
 /* Decode a single scanline chunk into the (pre-allocated) output planes, using
  * a private scratch buffer. Self-contained so it can run on any worker thread;
  * chunks write disjoint output rows, so no locking is needed. */
-__unsafe static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
+static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
                                         int32_t part_idx, exr_part *out,
                                         uint32_t ci) {
     const exr_allocator *a = &r->alloc;
@@ -952,12 +957,12 @@ __unsafe static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
     int32_t y0, data_size, nlines;
     size_t hdr_size = r->is_multipart ? 12 : 8;
     size_t want, dst_size;
-    exr_codec_ctx ctx;
+    exr_codec_ctx ctx = {0};
     uint8_t *_Owned _Nullable block;
     exr_result rc;
 
     hdr = rd_fetch(r, off, hdr_size, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!hdr) return rc;
     if (r->is_multipart) {
         if (exr_rd_i32(hdr) != part_idx) return EXR_ERROR_CORRUPT;
         hdr += 4;
@@ -970,13 +975,12 @@ __unsafe static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                     h->data_window.min_x, y0, p->width, nlines,
+    rc = exr_sc_block_size(h, h->data_window.min_x, y0, p->width, nlines,
                                      &dst_size);
     if (rc != EXR_SUCCESS) return rc;
     if (exr_add_ovf((size_t)off, hdr_size, &want)) return EXR_ERROR_CORRUPT;
     cdata = rd_fetch(r, want, (size_t)data_size, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!cdata) return rc;
 
     block = exr_safec_malloc_u8(a, dst_size);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
@@ -996,7 +1000,7 @@ typedef struct {
     exr_result *_Unchecked rc; /* per-chunk results, p->num_chunks entries */
 } scanline_job_ctx;
 
-__unsafe static void decode_scanline_job(void *vctx, int job) {
+static void decode_scanline_job(void *vctx, int job) {
     scanline_job_ctx *jc = (scanline_job_ctx *)vctx;
     uint32_t ci = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
@@ -1005,7 +1009,7 @@ __unsafe static void decode_scanline_job(void *vctx, int job) {
 }
 #endif /* EXR_USE_THREADS */
 
-__unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
+static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
                                      int32_t part_idx, exr_part *out) {
     const exr_allocator *a = &r->alloc;
     const exr_header *h = &p->header;
@@ -1059,10 +1063,10 @@ __unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
         size_t want;
         const uint8_t *cdata;
         size_t dst_size;
-        exr_codec_ctx ctx;
+        exr_codec_ctx ctx = {0};
 
         hdr = rd_fetch(r, off, hdr_size, &rc);
-        if (rc != EXR_SUCCESS) goto done;
+        if (!hdr) goto done;
         if (r->is_multipart) {
             if (exr_rd_i32(hdr) != part_idx) {
                 rc = EXR_ERROR_CORRUPT;
@@ -1080,9 +1084,8 @@ __unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
         nlines = lpb;
         if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
-        rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                         h->data_window.min_x, y0, p->width,
-                                         nlines, &dst_size);
+        rc = exr_sc_block_size(h, h->data_window.min_x, y0, p->width, nlines,
+                               &dst_size);
         if (rc != EXR_SUCCESS) goto done;
 
         if (exr_add_ovf((size_t)off, hdr_size, &want)) {
@@ -1090,7 +1093,7 @@ __unsafe static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
             goto done;
         }
         cdata = rd_fetch(r, want, (size_t)data_size, &rc);
-        if (rc != EXR_SUCCESS) goto done;
+        if (!cdata) goto done;
 
         if (!block || dst_size > block_cap) {
             exr_safec_free(a, block);
@@ -1153,7 +1156,7 @@ static exr_result scatter_tile_block(const exr_header *h, const exr_part *out,
 #if defined(EXR_USE_THREADS)
 /* Decode a single level-0 tile (chunk index idx, grid width nxt) into the
  * output planes with a private scratch buffer; tiles write disjoint regions. */
-__unsafe static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
+static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
                                     int32_t part_idx, exr_part *out, int nxt,
                                     uint32_t idx) {
     const exr_allocator *a = &r->alloc;
@@ -1167,12 +1170,12 @@ __unsafe static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
     int32_t htx, hty, hlx, hly, dsize;
     int x0, y0, tile_w, tile_h, abs_x0, abs_y0;
     size_t dst_size, want;
-    exr_codec_ctx ctx;
+    exr_codec_ctx ctx = {0};
     uint8_t *_Owned _Nullable block;
     exr_result rc;
 
     hdr = rd_fetch(r, off, hdr_size, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!hdr) return rc;
     if (r->is_multipart) {
         if (exr_rd_i32(hdr) != part_idx) return EXR_ERROR_CORRUPT;
         hdr += 4;
@@ -1190,12 +1193,12 @@ __unsafe static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
     tile_h = (ty < p->height - y0) ? ty : (p->height - y0);
     abs_x0 = h->data_window.min_x + x0;
     abs_y0 = h->data_window.min_y + y0;
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels, abs_x0,
+    rc = exr_sc_block_size(h, abs_x0,
                                      abs_y0, tile_w, tile_h, &dst_size);
     if (rc != EXR_SUCCESS) return rc;
     if (exr_add_ovf((size_t)off, hdr_size, &want)) return EXR_ERROR_CORRUPT;
     cdata = rd_fetch(r, want, (size_t)dsize, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!cdata) return rc;
     block = exr_safec_malloc_u8(a, dst_size);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
     rd_ctx_init(&ctx, r, h, abs_x0, abs_y0, tile_w, tile_h);
@@ -1216,7 +1219,7 @@ typedef struct {
     exr_result *_Unchecked rc; /* p->num_chunks entries */
 } tile_job_ctx;
 
-__unsafe static void decode_tile_job(void *vctx, int job) {
+static void decode_tile_job(void *vctx, int job) {
     tile_job_ctx *jc = (tile_job_ctx *)vctx;
     uint32_t idx = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
@@ -1225,7 +1228,7 @@ __unsafe static void decode_tile_job(void *vctx, int job) {
 }
 #endif /* EXR_USE_THREADS */
 
-__unsafe static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
+static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
                                   int32_t part_idx, exr_part *out) {
     const exr_allocator *a = &r->alloc;
     const exr_header *h = &p->header;
@@ -1286,12 +1289,12 @@ __unsafe static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
             int32_t htx, hty, hlx, hly, dsize;
             int x0, y0, tile_w, tile_h, abs_x0, abs_y0;
             size_t dst_size, want;
-            exr_codec_ctx ctx;
+            exr_codec_ctx ctx = {0};
 
             if (idx >= p->num_chunks) { rc = EXR_ERROR_CORRUPT; goto done; }
             off = rd_offsets(p, p->num_chunks)[idx];
             hdr = rd_fetch(r, off, hdr_size, &rc);
-            if (rc != EXR_SUCCESS) goto done;
+            if (!hdr) goto done;
             if (r->is_multipart) {
                 if (exr_rd_i32(hdr) != part_idx) { rc = EXR_ERROR_CORRUPT; goto done; }
                 hdr += 4;
@@ -1313,14 +1316,13 @@ __unsafe static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
             abs_x0 = h->data_window.min_x + x0;
             abs_y0 = h->data_window.min_y + y0;
 
-            rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                             abs_x0, abs_y0, tile_w, tile_h,
+            rc = exr_sc_block_size(h, abs_x0, abs_y0, tile_w, tile_h,
                                              &dst_size);
             if (rc != EXR_SUCCESS) goto done;
 
             if (exr_add_ovf((size_t)off, hdr_size, &want)) { rc = EXR_ERROR_CORRUPT; goto done; }
             cdata = rd_fetch(r, want, (size_t)dsize, &rc);
-            if (rc != EXR_SUCCESS) goto done;
+            if (!cdata) goto done;
 
             if (!block || dst_size > block_cap) {
                 exr_safec_free(a, block);
@@ -1344,11 +1346,16 @@ done:
     return rc;
 }
 
-__unsafe exr_result exr_reader_read_part(exr_reader *r, int32_t part, exr_part *out) {
+exr_result exr_reader_read_part(exr_reader *r, int32_t part, exr_part *out) {
+    return exr_reader_read_part_core(r, part, out);
+}
+
+__unsafe exr_result exr_reader_read_part_core(exr_reader *r, int32_t part,
+                                              exr_part *out) {
     exr_int_part *p;
     exr_result rc;
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc; /* propagate EXR_WOULD_BLOCK / error */
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];
@@ -1391,7 +1398,7 @@ __unsafe exr_result exr_reader_read_part(exr_reader *r, int32_t part, exr_part *
     return rc;
 }
 
-__unsafe exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
+exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
                                      int32_t y_start, int32_t y_count,
                                      exr_part *out) {
     exr_int_part *p;
@@ -1403,7 +1410,7 @@ __unsafe exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
     exr_result rc;
 
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];
@@ -1425,7 +1432,7 @@ __unsafe exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
                                  p->width, y_count);
     if (rc != EXR_SUCCESS) return rc;
 
-    memset(out, 0, sizeof(*out));
+    exr_sc_part_zero(out);
     rc = exr_header_copy(a, &out->header, h);
     if (rc != EXR_SUCCESS) return rc;
     out->width = p->width;
@@ -1460,12 +1467,12 @@ __unsafe exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
         size_t hdr_size = r->is_multipart ? 12 : 8;
         int32_t y0, data_size, nlines, line;
         size_t dst_size, want, boff;
-        exr_codec_ctx ctx;
+        exr_codec_ctx ctx = {0};
 
         if ((uint32_t)blk >= p->num_chunks) { rc = EXR_ERROR_CORRUPT; goto fail; }
         off = rd_offsets(p, p->num_chunks)[blk];
         hdr = rd_fetch(r, off, hdr_size, &rc);
-        if (rc != EXR_SUCCESS) goto fail;
+        if (!hdr) goto fail;
         if (r->is_multipart) {
             if (exr_rd_i32(hdr) != part) { rc = EXR_ERROR_CORRUPT; goto fail; }
             hdr += 4;
@@ -1479,13 +1486,12 @@ __unsafe exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
         nlines = lpb;
         if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
-        rc = exr_block_uncompressed_size(h->channels, h->num_channels,
-                                         h->data_window.min_x, y0, p->width,
+        rc = exr_sc_block_size(h, h->data_window.min_x, y0, p->width,
                                          nlines, &dst_size);
         if (rc != EXR_SUCCESS) goto fail;
         if (exr_add_ovf((size_t)off, hdr_size, &want)) { rc = EXR_ERROR_CORRUPT; goto fail; }
         cdata = rd_fetch(r, want, (size_t)data_size, &rc);
-        if (rc != EXR_SUCCESS) goto fail;
+        if (!cdata) goto fail;
         if (!block || dst_size > block_cap) {
             exr_safec_free(a, block);
             block = exr_safec_malloc_u8(a, dst_size);
@@ -1590,7 +1596,7 @@ exr_result exr_reader_tile_index(const exr_int_part *p, int tx, int ty,
     return *index < p->num_chunks ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
 }
 
-__unsafe exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t tile_x,
+exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t tile_x,
                                 int32_t tile_y, int32_t level_x, int32_t level_y,
                                 exr_part *out) {
     exr_int_part *p;
@@ -1604,11 +1610,11 @@ __unsafe exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t ti
     size_t hdr_size, dst_size, want, boff;
     int32_t data_size;
     uint8_t *_Owned _Nullable block = NULL;
-    exr_codec_ctx ctx;
+    exr_codec_ctx ctx = {0};
     exr_result rc;
 
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];
@@ -1640,7 +1646,7 @@ __unsafe exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t ti
     off = rd_offsets(p, p->num_chunks)[idx];
     hdr_size = r->is_multipart ? 24 : 20;
     hdr = rd_fetch(r, off, hdr_size, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!hdr) return rc;
     if (r->is_multipart) {
         if (exr_rd_i32(hdr) != part) return EXR_ERROR_CORRUPT;
         hdr += 4;
@@ -1651,7 +1657,7 @@ __unsafe exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t ti
     data_size = exr_rd_i32(hdr + 16);
     if (data_size < 0) return EXR_ERROR_CORRUPT;
 
-    memset(out, 0, sizeof(*out));
+    exr_sc_part_zero(out);
     rc = exr_header_copy(a, &out->header, h);
     if (rc != EXR_SUCCESS) return rc;
     out->width = tw;
@@ -1663,12 +1669,12 @@ __unsafe exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t ti
     rc = exr_flat_planes_alloc(a, h, abs_x0, abs_y0, tw, th, out);
     if (rc != EXR_SUCCESS) goto fail;
 
-    rc = exr_block_uncompressed_size(h->channels, h->num_channels, abs_x0, abs_y0,
+    rc = exr_sc_block_size(h, abs_x0, abs_y0,
                                      tw, th, &dst_size);
     if (rc != EXR_SUCCESS) goto fail;
     if (exr_add_ovf((size_t)off, hdr_size, &want)) { rc = EXR_ERROR_CORRUPT; goto fail; }
     cdata = rd_fetch(r, want, (size_t)data_size, &rc);
-    if (rc != EXR_SUCCESS) goto fail;
+    if (!cdata) goto fail;
     block = exr_safec_malloc_u8(a, dst_size);
     if (!block) { rc = EXR_ERROR_OUT_OF_MEMORY; goto fail; }
     rd_ctx_init(&ctx, r, h, abs_x0, abs_y0, tw, th);
@@ -1811,8 +1817,7 @@ __unsafe static exr_result block_geometry(const exr_int_part *p, uint32_t idx,
         bi->height = nlines;
     }
     if (!deep) {
-        exr_result rc = exr_block_uncompressed_size(
-            h->channels, h->num_channels, bi->x0, bi->y0, bi->width, bi->height,
+        exr_result rc = exr_sc_block_size(h, bi->x0, bi->y0, bi->width, bi->height,
             &bi->uncompressed_size);
         if (rc != EXR_SUCCESS) return rc;
     }
@@ -1845,7 +1850,7 @@ exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
 exr_result exr_reader_num_blocks(exr_reader *r, int32_t part, uint32_t *out) {
     exr_result rc;
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     *out = rd_parts(r, (size_t)r->num_parts)[part].num_chunks;
@@ -1856,7 +1861,7 @@ exr_result exr_reader_block_info(exr_reader *r, int32_t part, uint32_t idx,
                                  exr_block_info *out) {
     exr_result rc;
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     rc = block_geometry(&rd_parts(r, (size_t)r->num_parts)[part], idx, out);
@@ -1885,11 +1890,11 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     size_t hdr_size;
     uint64_t want;
     int32_t data_size;
-    exr_codec_ctx ctx;
+    exr_codec_ctx ctx = {0};
 
     if (!r || !out_bi || !out_cdata || !out_csize || !out_ctx)
         return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];
@@ -1906,7 +1911,7 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     if (h->tiled) {
         hdr_size = r->is_multipart ? 24 : 20;
         hdr = rd_fetch(r, off, hdr_size, &rc);
-        if (rc != EXR_SUCCESS) return rc;
+        if (!hdr) return rc;
         if (r->is_multipart) {
             if (exr_rd_i32(hdr) != part) return EXR_ERROR_CORRUPT;
             hdr += 4;
@@ -1919,7 +1924,7 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     } else {
         hdr_size = r->is_multipart ? 12 : 8;
         hdr = rd_fetch(r, off, hdr_size, &rc);
-        if (rc != EXR_SUCCESS) return rc;
+        if (!hdr) return rc;
         if (r->is_multipart) {
             if (exr_rd_i32(hdr) != part) return EXR_ERROR_CORRUPT;
             hdr += 4;
@@ -1931,7 +1936,7 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     if (off > UINT64_MAX - hdr_size) return EXR_ERROR_CORRUPT;
     want = off + hdr_size;
     cdata = rd_fetch(r, want, (size_t)data_size, &rc);
-    if (rc != EXR_SUCCESS) return rc;
+    if (!cdata) return rc;
 
     rd_ctx_init(&ctx, r, h, bi.x0, bi.y0, bi.width, bi.height);
 
@@ -1942,24 +1947,24 @@ __unsafe exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_t idx,
+exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_t idx,
                                             void *dst, size_t dst_size) {
     exr_block_info bi;
     exr_input_range cdata = {0};
     size_t csize;
-    exr_codec_ctx ctx;
+    exr_codec_ctx ctx = {0};
     exr_result rc;
 
     if (!r || !dst) return EXR_ERROR_INVALID_ARGUMENT;
     rc = exr_reader_block_raw_range(r, part, idx, &bi, &cdata, &csize, &ctx);
     if (rc != EXR_SUCCESS) return rc; /* incl. EXR_WOULD_BLOCK (which is EXR_OK) */
     if (dst_size < bi.uncompressed_size) return EXR_ERROR_INVALID_ARGUMENT;
-    return exr_decompress_block(&ctx, rd_range_bytes(cdata.data, csize), csize,
+    return exr_decompress_block(&ctx, rd_range_bytes(&cdata, csize), csize,
                                 rd_bytes(dst, bi.uncompressed_size),
                                 bi.uncompressed_size);
 }
 
-__unsafe exr_result exr_block_extract_channel(const exr_header *h,
+exr_result exr_block_extract_channel(const exr_header *h,
                                      const exr_block_info *bi, const void *block,
                                      size_t block_size, int32_t channel,
                                      void *dst, size_t dst_size) {
@@ -1971,7 +1976,7 @@ __unsafe exr_result exr_block_extract_channel(const exr_header *h,
     if (channel < 0 || channel >= h->num_channels)
         return EXR_ERROR_INVALID_ARGUMENT;
     x0 = bi->x0; y0 = bi->y0; w = bi->width; hgt = bi->height;
-    if (!h->channels || !exr_valid_span(x0, w) || !exr_valid_span(y0, hgt))
+    if (!exr_sc_has_channels(h) || !exr_valid_span(x0, w) || !exr_valid_span(y0, hgt))
         return EXR_ERROR_INVALID_ARGUMENT;
     {
         const exr_channel *ch = &rd_ch(h, channel)[0];
@@ -2020,7 +2025,7 @@ __unsafe exr_result exr_reader_decode_deep_counts(exr_reader *r, int32_t part,
     size_t need;
     if (!r || !counts || !out_total_samples) return EXR_ERROR_INVALID_ARGUMENT;
     *out_total_samples = 0;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];
@@ -2045,7 +2050,7 @@ __unsafe exr_result exr_reader_decode_deep_samples(exr_reader *r, int32_t part,
     exr_block_info bi;
     exr_result rc;
     if (!r || !chan_dst) return EXR_ERROR_INVALID_ARGUMENT;
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (rc != EXR_SUCCESS) return rc;
     if (part < 0 || part >= r->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     p = &rd_parts(r, (size_t)r->num_parts)[part];

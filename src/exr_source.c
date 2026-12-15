@@ -35,10 +35,27 @@ input_parts(const exr_reader *r, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const exr_int_part *, r->parts, n * sizeof(*r->parts)); }
 }
 
+/* Move a filled range buffer's storage (n bytes in use) into out, which the
+ * caller hands back through exr_source_recycle; the buffer is left empty. */
+__unsafe static void input_buffer_give(exr_input_buffer *b, exr_out_buf *out,
+                                       size_t n) {
+    out->data = (uint8_t *_Owned)b->data;
+    out->size = n;
+    out->status = EXR_SUCCESS;
+    memset(b, 0, sizeof(*b));
+}
+
+/* Whether a range buffer's storage starts at p. */
+__unsafe static int input_buffer_holds(const exr_input_buffer *b,
+                                       const uint8_t *_Nullable __bidi_indexable p) {
+    return b->data == p;
+}
+
+/* n bytes at a fetched range's source position. */
 static const uint8_t *__counted_by(n)
-input_chunk_bytes(const uint8_t *__unsafe_indexable hdr, size_t n) {
-    (void)n;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, hdr, n); }
+input_range_bytes(const exr_input_range *range, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range->data, n); }
 }
 
 __unsafe static exr_result input_reserve(exr_reader *r, exr_input_buffer *b, size_t n) {
@@ -269,7 +286,7 @@ __unsafe void exr_source_recycle(exr_reader *r, uint8_t *data, size_t size) {
 }
 
 /* Transfer a complete chunk (or its count prefix) into a private batch job. */
-__unsafe exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
+exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
                              int counts_only, exr_out_buf *out) {
     const exr_int_part *parts = input_parts(r, (size_t)r->num_parts);
     const exr_int_part *p = &parts[part];
@@ -285,7 +302,7 @@ __unsafe exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index
     if (rc != EXR_SUCCESS) return rc;
     rc = exr_reader_fetch_range(r, off, hsz, &range);
     if (rc != EXR_SUCCESS) return rc;
-    const uint8_t *fetched = input_chunk_bytes(range.data, hsz);
+    const uint8_t *fetched = input_range_bytes(&range, hsz);
     const uint8_t *hdr = fetched;
     rc = exr_reader_check_chunk(r, part, index, hdr);
     if (rc != EXR_SUCCESS) return rc;
@@ -315,7 +332,7 @@ __unsafe exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index
             if (r->have_pending) return EXR_ERROR_INVALID_ARGUMENT;
             for (i = 0; i < 3; ++i) {
                 exr_input_buffer *candidate = &r->ranges[i];
-                if (candidate->data == fetched) continue;
+                if (input_buffer_holds(candidate, fetched)) continue;
                 if (!buffer || candidate->stamp < buffer->stamp) buffer = candidate;
             }
             if (!buffer) return EXR_ERROR_CORRUPT;
@@ -329,10 +346,7 @@ __unsafe exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index
         rc = input_fill(r, buffer, (size_t)n);
         if (rc != EXR_SUCCESS) return rc;
         (void)_Take(out->data);
-        out->data = buffer->data;
-        out->size = (size_t)n;
-        out->status = EXR_SUCCESS;
-        memset(buffer, 0, sizeof(*buffer));
+        input_buffer_give(buffer, out, (size_t)n);
         return EXR_SUCCESS;
     }
 }

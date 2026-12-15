@@ -501,11 +501,11 @@ __unsafe exr_result exr_header_get_attribute(const exr_header *hdr, int32_t inde
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_header_find_attribute(const exr_header *hdr, const char *name,
+exr_result exr_header_find_attribute(const exr_header *hdr, const char *name,
                                      exr_attribute *out) {
     const exr_attr *a;
     if (!hdr || !name || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    a = exr_attr_find(hdr->attrs, name);
+    a = exr_sc_find_attr(hdr, name);
     if (!a) return EXR_ERROR_INVALID_ARGUMENT;
     attr_view(a, out);
     return EXR_SUCCESS;
@@ -517,7 +517,7 @@ __unsafe exr_result exr_header_get_string_attribute(const exr_header *hdr,
                                            size_t buf_size, size_t *out_len) {
     const exr_attr *a;
     if (!hdr || !name) return EXR_ERROR_INVALID_ARGUMENT;
-    a = exr_attr_find(hdr->attrs, name);
+    a = exr_sc_find_attr(hdr, name);
     if (!a) return EXR_ERROR_INVALID_ARGUMENT;
     if (out_len) *out_len = a->size;
     if (buf && buf_size > 0) {
@@ -817,19 +817,31 @@ int exr_is_exr_memory(const void *data, size_t size) {
     return core_rd_u32(core_cbytes(data, 4)) == EXR_MAGIC;
 }
 
-__unsafe exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
+/* The reader's context limit on materialized image bytes. */
+__unsafe static uint64_t core_max_image_bytes(const exr_reader *r) {
+    return exr_context_max_image_bytes(r->context);
+}
+
+/* out->parts: n zeroed parts, owned by the image. */
+__unsafe static int core_parts_alloc(exr_image *out, const exr_allocator *a,
+                                     size_t n) {
+    out->parts = (exr_part *)exr_calloc(a, n, sizeof(exr_part));
+    return out->parts != NULL;
+}
+
+exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
                                  exr_image *out) {
     int32_t np, i;
     exr_result rc;
     size_t materialized = 0;
     uint64_t limit;
 
-    rc = exr_reader_parse_header(r);
+    rc = exr_reader_parse(r);
     if (!EXR_OK(rc)) return rc;
     if (rc == EXR_WOULD_BLOCK) return EXR_ERROR_UNSUPPORTED;
 
-    np = exr_reader_num_parts(r);
-    limit = exr_context_max_image_bytes(r->context);
+    np = r->parsed ? r->num_parts : 0; /* exr_reader_num_parts */
+    limit = core_max_image_bytes(r);
     for (i = 0; i < np; ++i) {
         const exr_int_part *p = &core_rparts(r, (size_t)np)[i];
         const exr_header *h = &p->header;
@@ -856,8 +868,8 @@ __unsafe exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
     }
     out->num_parts = np;
     out->alloc = *a;
-    out->parts = (exr_part *)exr_calloc(a, np ? (size_t)np : 1, sizeof(exr_part));
-    if (!out->parts) return EXR_ERROR_OUT_OF_MEMORY;
+    if (!core_parts_alloc(out, a, np ? (size_t)np : 1))
+        return EXR_ERROR_OUT_OF_MEMORY;
     exr_part *parts = core_parts(out, np ? (size_t)np : 1);
 
     materialized = 0;
@@ -869,7 +881,7 @@ __unsafe exr_result exr_load_reader(exr_reader *r, const exr_allocator *a,
             r->has_image_limit_override = 1;
             r->image_limit_override = limit - (uint64_t)materialized;
         }
-        rc = exr_reader_read_part(r, i, &parts[i]);
+        rc = exr_reader_read_part_core(r, i, &parts[i]);
         r->has_image_limit_override = 0;
         if (!EXR_OK(rc)) return rc;
         if (rc == EXR_WOULD_BLOCK) return EXR_ERROR_UNSUPPORTED;

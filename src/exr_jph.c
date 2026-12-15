@@ -100,7 +100,7 @@ static int jph_mul_ovf(size_t a, size_t b, size_t *product) {
     return exr_mul_ovf(a, b, product);
 }
 
-__unsafe static exr_result jph_uncompressed_size(
+static exr_result jph_uncompressed_size(
     const exr_channel *__counted_by(count) channels, int32_t count,
     JphPixelWindow window, size_t *size) {
     return exr_block_uncompressed_size(channels, count, window.x, window.y,

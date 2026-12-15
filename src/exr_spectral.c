@@ -136,15 +136,15 @@ spec_open_memory(const void *_Nullable data, size_t size,
     return *rc == EXR_SUCCESS ? r : NULL;
 }
 __unsafe static void spec_close(exr_reader *_Owned r) { exr_reader_close(r); }
-__unsafe static exr_result spec_parse_header(exr_reader *r) { return exr_reader_parse_header(r); }
+static exr_result spec_parse_header(exr_reader *r) { return exr_reader_parse(r); }
 __unsafe static int32_t spec_num_parts(const exr_reader *r) { return exr_reader_num_parts(r); }
 __unsafe static const exr_header *spec_part_header(const exr_reader *r, int32_t i) {
     return exr_reader_part_header(r, i);
 }
-__unsafe static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part *out) {
-    return exr_reader_read_part(r, part, out);
+static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part *out) {
+    return exr_reader_read_part_core(r, part, out);
 }
-__unsafe static uint64_t spec_image_limit(const exr_reader *r) { return exr_reader_image_limit(r); }
+static uint64_t spec_image_limit(const exr_reader *r) { return exr_reader_image_limit(r); }
 static const exr_allocator *spec_reader_alloc(const exr_reader *r) { return &r->alloc; }
 /* Fourier-coefficient parts (exr_spectral_fourier.c). */
 __unsafe static int spec_is_fourier(const exr_header *h) { return exr_is_spectral_fourier(h); }
