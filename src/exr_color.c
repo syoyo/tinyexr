@@ -47,10 +47,10 @@ void exr_mat3_scalar(float *__counted_by(px * (size_t)ch) dst,
 }
 
 /* exr_simd is written once by exr_simd_init (exr_once) before any use. */
-__unsafe static void color_mat3(float *__counted_by(px * (size_t)ch) dst,
+static void color_mat3(float *__counted_by(px * (size_t)ch) dst,
                                 const float *__counted_by(px * (size_t)ch) src,
                                 size_t px, int ch, const float *__counted_by(9) m) {
-    exr_simd.mat3(dst, src, px, ch, m);
+    exr_simd_call_mat3(dst, src, px, ch, m);
 }
 
 /* __counted_by on the definition (not annotated on the public header): the
@@ -324,11 +324,12 @@ exr_result exr_decode_transfer(float *_Nullable __counted_by_or_null(count) dst,
 static float lerp(float a, float b, float t) { return a + (b - a) * t; }
 
 /* lut->data holds size^3 RGB triples (documented exr_lut3d contract). */
-__unsafe static const float *__counted_by(n) lut_data(const exr_lut3d *lut, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, lut->data, n * sizeof(float)); }
+static const float *__counted_by(n) lut_data(const exr_lut3d *lut, size_t n) {
+    return exr_sc_lut_data(lut, n);
 }
-__unsafe static int lut_has_data(const exr_lut3d *lut) { return lut->data != NULL; }
+static int lut_has_data(const exr_lut3d *lut) {
+    return exr_sc_lut_has_data(lut);
+}
 
 /* Offset of the RGB triple at lattice point (ir, ig, ib). */
 static size_t lut_index(int n, int ir, int ig, int ib) {

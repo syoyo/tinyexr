@@ -32,9 +32,9 @@
 /* Produce a zlib (DEFLATE) stream into a freshly allocated output buffer, matching
  * the contract of exr_deflate_zlib: on success returns the exact length; the
  * caller stores the block raw when the result is not smaller than the input. */
-__unsafe exr_result exr_ld_deflate_zlib(const exr_allocator *a,
+exr_result exr_ld_deflate_zlib(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *result) {
-    struct libdeflate_compressor *c;
+    struct libdeflate_compressor *_Owned _Nullable c;
     size_t bound, got;
     uint8_t *_Owned _Nullable out;
 
@@ -53,11 +53,11 @@ __unsafe exr_result exr_ld_deflate_zlib(const exr_allocator *a,
     bound = libdeflate_zlib_compress_bound(c, n);
     out = exr_safec_malloc_u8(a, bound ? bound : 1);
     if (!out) {
-        libdeflate_free_compressor(c);
+        libdeflate_free_compressor(_Take(c));
         return result->status = EXR_ERROR_OUT_OF_MEMORY;
     }
     got = libdeflate_zlib_compress(c, src, n, out, bound);
-    libdeflate_free_compressor(c);
+    libdeflate_free_compressor(_Take(c));
     if (got == 0) { /* did not fit in bound (should not happen) */
         exr_safec_free(a, out);
         return result->status = EXR_ERROR_CORRUPT;
@@ -70,10 +70,10 @@ __unsafe exr_result exr_ld_deflate_zlib(const exr_allocator *a,
 
 /* Inflate a zlib stream into dst[0..dst_cap); *out_size gets the decoded length.
  * Mirrors exr_inflate_zlib. */
-__unsafe exr_result exr_ld_inflate_zlib(const uint8_t *__counted_by(src_size) src,
+exr_result exr_ld_inflate_zlib(const uint8_t *__counted_by(src_size) src,
     size_t src_size, uint8_t *__counted_by(dst_cap) dst, size_t dst_cap,
     size_t *out_size) {
-    struct libdeflate_decompressor *d;
+    struct libdeflate_decompressor *_Owned _Nullable d;
     enum libdeflate_result r;
     size_t actual = 0;
 
@@ -89,7 +89,7 @@ __unsafe exr_result exr_ld_inflate_zlib(const uint8_t *__counted_by(src_size) sr
     d = libdeflate_alloc_decompressor();
     if (!d) return EXR_ERROR_OUT_OF_MEMORY;
     r = libdeflate_zlib_decompress(d, src, src_size, dst, dst_cap, &actual);
-    libdeflate_free_decompressor(d);
+    libdeflate_free_decompressor(_Take(d));
     if (r != LIBDEFLATE_SUCCESS) return EXR_ERROR_CORRUPT;
     if (out_size) *out_size = actual;
     return EXR_SUCCESS;

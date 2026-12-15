@@ -34,112 +34,98 @@
  * Channel and plane views come from exr_safec_part.h. */
 
 /* Zero the legacy structs (their pointer fields become NULL). */
-__unsafe static void spec_image_clear(exr_spectral_image *img) {
-    *img = (exr_spectral_image){0};
+static void spec_image_clear(exr_spectral_image *img) {
+    exr_sc_spec_clear(img);
 }
 
 /* img->stokes[s] holds n floats (num_wavelengths * width * height). */
-__unsafe static float *_Nullable __bidi_indexable
+static float *_Nullable __counted_by(n)
 spec_stokes(const exr_spectral_image *img, int32_t s, size_t n) {
-    (void)n; /* bound only under Safe C */
-    float *p = img->stokes[s];
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_spec_stokes(img, s, n);
 }
 /* img->wavelengths holds n floats. */
-__unsafe static float *_Nullable __bidi_indexable
+static float *_Nullable __counted_by(n)
 spec_wavelengths(const exr_spectral_image *img, size_t n) {
-    (void)n; /* bound only under Safe C */
-    float *p = img->wavelengths;
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_spec_wavelengths(img, n);
 }
 /* Owned float scratch of n elements (allocator storage is suitably aligned). */
-__unsafe static float *_Owned _Nullable __counted_by(n)
+static float *_Owned _Nullable __counted_by(n)
 spec_alloc_f32(const exr_allocator *a, size_t n) {
-    float *p = (float *)exr_malloc(a, n * sizeof(float));
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_alloc_f32(a, n);
 }
 
 /* Caller-supplied output arrays of n floats (documented API contract). */
-__unsafe static float *__bidi_indexable spec_out_floats(float *p, size_t n) {
+static float *__counted_by(n) spec_out_floats(float *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
 }
-__unsafe static const float *__bidi_indexable spec_in_floats(const float *p, size_t n) {
+static const float *__counted_by(n) spec_in_floats(const float *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
 }
 
 /* Allocate the spectral image's owned arrays into the legacy struct. */
-__unsafe static exr_result spec_alloc_wavelengths(const exr_allocator *a,
-                                                  exr_spectral_image *img) {
-    img->wavelengths = (float *)exr_malloc(a, EXR_SPECTRAL_MAX_WL * sizeof(float));
-    return img->wavelengths ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+static exr_result spec_alloc_wavelengths(const exr_allocator *a,
+                                                   exr_spectral_image *img) {
+    float *_Owned _Nullable p = exr_sc_alloc_f32(a, EXR_SPECTRAL_MAX_WL);
+    if (!p) return EXR_ERROR_OUT_OF_MEMORY;
+    img->wavelengths = _Take(p);
+    return EXR_SUCCESS;
 }
-__unsafe static exr_result spec_alloc_stokes(const exr_allocator *a,
-                                             exr_spectral_image *img, int32_t s,
-                                             size_t bytes) {
-    img->stokes[s] = (float *)exr_calloc(a, bytes ? bytes : 1, 1);
-    return img->stokes[s] ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+static exr_result spec_alloc_stokes(const exr_allocator *a,
+                                              exr_spectral_image *img, int32_t s,
+                                              size_t bytes) {
+    return exr_sc_spec_alloc_stokes(img, a, s, bytes) ? EXR_SUCCESS
+                                                     : EXR_ERROR_OUT_OF_MEMORY;
 }
-__unsafe static void spec_image_release(exr_spectral_image *img) {
-    int s;
-    exr_free(&img->alloc, img->wavelengths);
-    for (s = 0; s < 4; ++s) exr_free(&img->alloc, img->stokes[s]);
+static void spec_image_release(exr_spectral_image *img) {
+    exr_sc_spec_release(img);
 }
 
 /* One-part flat image skeleton for spectral_setup; exr_image_free releases
  * whatever was allocated. */
-__unsafe static exr_result spec_image_alloc(const exr_allocator *a, exr_image *img,
-                                            int32_t nch) {
-    exr_part *part;
-    img->parts = (exr_part *)exr_calloc(a, 1, sizeof(exr_part));
-    if (!img->parts) return EXR_ERROR_OUT_OF_MEMORY;
-    img->num_parts = 1;
-    part = &img->parts[0];
-    part->header.channels =
-        (exr_channel *)exr_calloc(a, (size_t)nch, sizeof(exr_channel));
-    part->header.num_channels = nch;
-    part->images = (void **)exr_calloc(a, (size_t)nch, sizeof(void *));
-    if (!part->header.channels || !part->images) return EXR_ERROR_OUT_OF_MEMORY;
-    return EXR_SUCCESS;
+static exr_result spec_image_alloc(const exr_allocator *a, exr_image *img,
+                                             int32_t nch) {
+    return exr_sc_spec_image_alloc(a, img, nch);
 }
-__unsafe static exr_part *spec_image_part0(exr_image *img) { return &img->parts[0]; }
-__unsafe static float *_Nullable __bidi_indexable
-spec_alloc_plane(const exr_allocator *a, exr_part *part, int32_t c, size_t n) {
-    float *__single plane = (float *)exr_malloc(a, n ? n * sizeof(float) : 1);
-    exr_sc_part_set_image(part, c, plane);
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, plane, plane ? n * sizeof(float) : 0); }
+static exr_part *spec_image_part0(exr_image *img) {
+    return exr_sc_spec_part0(img);
 }
-__unsafe static void spec_image_free(exr_image *img) { exr_image_free(img); }
+static float *_Nullable __counted_by(n)
+spec_alloc_plane(exr_part *part, const exr_allocator *a, int32_t c, size_t n) {
+    return exr_sc_spec_alloc_plane(part, a, c, n);
+}
+static void spec_image_free(exr_image *img) { exr_sc_image_free(img); }
 
 /* Legacy attribute API (exr_attr.c / exr_header). */
-__unsafe static int spec_has_attribute(const exr_header *h, const char *name) {
+static int spec_has_attribute(const exr_header *h, const char *name) {
     exr_attribute a;
     return exr_header_find_attribute(h, name, &a) == EXR_SUCCESS;
 }
-__unsafe static exr_result spec_get_string(const exr_header *h, const char *name,
-                                           char *__counted_by(n) buf, size_t n) {
+static exr_result spec_get_string(const exr_header *h, const char *name,
+                                            char *__counted_by(n) buf, size_t n) {
     return exr_header_get_string_attribute(h, name, buf, n, NULL);
 }
-__unsafe static exr_result spec_set_string(const exr_allocator *_Nullable a,
-                                           exr_header *h, const char *name,
-                                           const char *value) {
+static exr_result spec_set_string(const exr_allocator *_Nullable a,
+                                            exr_header *h, const char *name,
+                                            const char *value) {
     return exr_header_set_string_attribute(a, h, name, value);
 }
 
 /* Legacy reader API (exr_reader.c). */
-__unsafe static exr_reader *_Owned _Nullable
+static exr_reader *_Owned _Nullable
 spec_open_memory(const void *_Nullable data, size_t size,
                  const exr_allocator *_Nullable alloc, exr_result *rc) {
-    exr_reader *__single r = NULL;
-    *rc = exr_reader_open_memory(data, size, alloc, &r);
-    return *rc == EXR_SUCCESS ? r : NULL;
+    if (!data) { *rc = EXR_ERROR_INVALID_ARGUMENT; return NULL; }
+    if (!alloc) alloc = exr_default_allocator();
+    if (!alloc) { *rc = EXR_ERROR_OUT_OF_MEMORY; return NULL; }
+    return exr_sc_own_reader(exr_reader_open_memory_core(data, size, alloc, rc));
 }
-__unsafe static void spec_close(exr_reader *_Owned r) { exr_reader_close(r); }
+static void spec_close(exr_reader *_Owned _Nullable r) { exr_sc_reader_close(_Take(r)); }
 static exr_result spec_parse_header(exr_reader *r) { return exr_reader_parse(r); }
-__unsafe static int32_t spec_num_parts(const exr_reader *r) { return exr_reader_num_parts(r); }
-__unsafe static const exr_header *spec_part_header(const exr_reader *r, int32_t i) {
-    return exr_reader_part_header(r, i);
+static int32_t spec_num_parts(const exr_reader *r) { return exr_reader_num_parts_core(r); }
+static const exr_header *_Nullable spec_part_header(const exr_reader *r, int32_t i) {
+    return exr_reader_part_header_core(r, i);
 }
 static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part *out) {
     return exr_reader_read_part_core(r, part, out);
@@ -147,10 +133,10 @@ static exr_result spec_read_part(exr_reader *r, int32_t part, exr_part *out) {
 static uint64_t spec_image_limit(const exr_reader *r) { return exr_reader_image_limit(r); }
 static const exr_allocator *spec_reader_alloc(const exr_reader *r) { return &r->alloc; }
 /* Fourier-coefficient parts (exr_spectral_fourier.c). */
-__unsafe static int spec_is_fourier(const exr_header *h) { return exr_is_spectral_fourier(h); }
-__unsafe static exr_result spec_fourier_fill(const exr_allocator *a, const exr_part *part,
+static int spec_is_fourier(const exr_header *h) { return exr_is_spectral_fourier_core(h); }
+static exr_result spec_fourier_fill(const exr_allocator *a, const exr_part *part,
                                              uint64_t limit, exr_spectral_image *out) {
-    return exr_spectral_fourier_fill(a, part, limit, out);
+        return exr_spectral_fourier_fill(a, part, limit, out);
 }
 
 /* ---------------------------------------------------------------- low level */
@@ -590,7 +576,7 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
 
 /* Negative part selects the first supported spectral part. Decode only the
  * selected part so unrelated multipart pixel payloads need not be read. */
-exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
+exr_result exr_spectral_read_part_core(exr_reader *_Nullable r, int32_t part,
                                   exr_spectral_image *_Nullable out) {
     exr_part native = {0};
     exr_result rc;
@@ -603,6 +589,7 @@ exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
         int32_t i;
         for (i = 0; i < spec_num_parts(r); ++i) {
             const exr_header *h = spec_part_header(r, i);
+            if (!h) continue;
             if ((h->part_type == EXR_PART_SCANLINE || h->part_type == EXR_PART_TILED) &&
                 (exr_is_spectral(h) || spec_is_fourier(h))) { part = i; break; }
         }
@@ -611,6 +598,7 @@ exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
     if (part < 0 || part >= spec_num_parts(r)) return EXR_ERROR_INVALID_ARGUMENT;
     {
         const exr_header *h = spec_part_header(r, part);
+        if (!h) return EXR_ERROR_INVALID_ARGUMENT;
         if ((h->part_type != EXR_PART_SCANLINE && h->part_type != EXR_PART_TILED) ||
             (!exr_is_spectral(h) && !spec_is_fourier(h)))
             return EXR_ERROR_UNSUPPORTED;
@@ -757,7 +745,7 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
         ch->x_sampling = 1;
         ch->y_sampling = 1;
         ch->p_linear = 0;
-        float *_Nullable plane = spec_alloc_plane(a, part, c, npix);
+        float *_Nullable plane = spec_alloc_plane(part, a, c, npix);
         if (!plane) {
             spec_image_free(&img);
             return EXR_ERROR_OUT_OF_MEMORY;
@@ -795,4 +783,9 @@ exr_result exr_spectral_setup_reflective(const exr_allocator *_Nullable alloc,
                                          exr_image *_Nullable out_img) {
     return spectral_setup(alloc, EXR_SPECTRUM_REFLECTIVE, width, height,
                           num_wavelengths, wavelengths, samples, units, out_img);
+}
+
+exr_result exr_spectral_read_part(exr_reader *_Nullable r, int32_t part,
+                                  exr_spectral_image *_Nullable out) {
+    return exr_spectral_read_part_core(r, part, out);
 }

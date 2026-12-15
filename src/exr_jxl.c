@@ -122,11 +122,11 @@ static size_t jx_count(const exr_codec_ctx *ctx, int32_t line,
 }
 
 /* The image buffers are __unsafe_indexable spans; exr_free frees them. */
-__unsafe static void jx_free_ptrs(const exr_allocator *a,
+static void jx_free_ptrs(const exr_allocator *a,
                                   uint8_t *_Owned _Nullable __unsafe_indexable px,
                                   size_t *_Owned _Nullable __unsafe_indexable planes) {
-    exr_free(a, px);
-    exr_free(a, planes);
+    exr_sc_free_u8_idx(a, px);
+    exr_sc_free_sizes_idx(a, planes);
 }
 static void jx_free(const exr_allocator *a, jx_image *_Empties im) {
     uint8_t *_Owned _Nullable __unsafe_indexable px = _Take(im->px);
@@ -142,9 +142,8 @@ static int jx_may_be_colour(const exr_channel *ch) {
            ch->x_sampling == 1 && ch->y_sampling == 1;
 }
 
-__unsafe static int jx_ch_name_eq(const exr_channel *ch, const char *__null_terminated name) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, ch->name),
-                      name) == 0;
+static int jx_ch_name_eq(const exr_channel *ch, const char *__null_terminated name) {
+    return exr_sc_ch_name_eq1(ch, name);
 }
 
 static int32_t jx_find(const exr_codec_ctx *ctx,
@@ -175,8 +174,8 @@ static void jx_pick_colour(const exr_codec_ctx *ctx, jx_colour *col) {
     }
 }
 
-__unsafe static float *_Owned _Nullable __bidi_indexable jx_alloc_f32(const exr_allocator *a, size_t n) {
-    return __unsafe_forge_bidi_indexable(float *, exr_malloc(a, n * sizeof(float)), n * sizeof(float));
+static float *_Owned _Nullable __bidi_indexable jx_alloc_f32(const exr_allocator *a, size_t n) {
+    return exr_sc_alloc_f32(a, n);
 }
 
 static float *__counted_by(n) jx_float_span(float *px, size_t n) {
@@ -246,13 +245,13 @@ static int jx_colour_copy(const exr_codec_ctx *ctx,
     return 1;
 }
 
-__unsafe static size_t *_Owned _Nullable __unsafe_indexable
+static size_t *_Owned _Nullable __unsafe_indexable
 jx_alloc_planes(const exr_allocator *a, size_t bytes) {
-    return (size_t *)exr_malloc(a, bytes);
+    return exr_sc_alloc_sizes(a, bytes);
 }
-__unsafe static uint8_t *_Owned _Nullable __unsafe_indexable
+static uint8_t *_Owned _Nullable __unsafe_indexable
 jx_alloc_px(const exr_allocator *a, size_t bytes) {
-    return (uint8_t *)exr_malloc(a, bytes);
+    return exr_sc_alloc_bytes_idx(a, bytes);
 }
 static size_t *__counted_by(n) jx_planes_span(jx_image *im, size_t n) {
     (void)n; /* bound only under Safe C */
@@ -433,25 +432,25 @@ static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
 
 /* Pack-direction entry points take a const block; the cores share one
  * signature with the unpack direction, which writes through it. */
-__unsafe static void jx_transform_pack(const exr_codec_ctx *ctx, jx_image *im,
+static void jx_transform_pack(const exr_codec_ctx *ctx, jx_image *im,
                                        const jx_colour *col,
                                        const uint8_t *__counted_by(n) block, size_t n) {
-    jx_transform(ctx, im, col, 1, __unsafe_forge_bidi_indexable(uint8_t *, (void *)(uintptr_t)block, n), n);
+    jx_transform(ctx, im, col, 1, exr_sc_u8_mut_c(block, n), n);
 }
-__unsafe static int jx_colour_copy_pack(const exr_codec_ctx *ctx, const jx_colour *col,
+static int jx_colour_copy_pack(const exr_codec_ctx *ctx, const jx_colour *col,
                                         float *px, const uint8_t *__counted_by(n) block,
                                         size_t n) {
-    return jx_colour_copy(ctx, col, px, 1, __unsafe_forge_bidi_indexable(uint8_t *, (void *)(uintptr_t)block, n), n);
+    return jx_colour_copy(ctx, col, px, 1, exr_sc_u8_mut_c(block, n), n);
 }
 static const uint8_t *__counted_by(n) jx_ob_span(const exr_out_buf *ob, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, ob->data, n); }
 }
-__unsafe static const void *jx_px_at(const jx_image *im, size_t off) {
-    return __unsafe_forge_single(const void *, im->px + off);
+static const void *jx_px_at(const jx_image *im, size_t off) {
+    return exr_sc_ptr_add_c(im->px, off);
 }
-__unsafe static void *jx_px_at_mut(const jx_image *im, size_t off) {
-    return __unsafe_forge_single(void *, im->px + off);
+static void *jx_px_at_mut(const jx_image *im, size_t off) {
+    return exr_sc_ptr_add_mut(im->px, off);
 }
 
 static size_t jx_rows_per_stream(size_t width) {

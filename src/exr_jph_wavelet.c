@@ -8,6 +8,7 @@
 #include "exr_jph_profile.h"
 #include "exr_jph_workspace.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_wavelet_trust.h"
 
 static int jph_wavelet_simd_available(void) {
 #if defined(EXR_X86)
@@ -19,8 +20,12 @@ static int jph_wavelet_simd_available(void) {
 #endif
 }
 
-__unsafe static const exr_allocator *jph_wavelet_allocator(const exr_allocator *a) {
-    return a ? a : exr_default_allocator();
+static const exr_allocator *jph_wavelet_allocator(const exr_allocator *_Nullable a) {
+    static const exr_allocator empty = {0};
+    const exr_allocator *d;
+    if (a) return a;
+    d = exr_default_allocator();
+    return d ? d : &empty;
 }
 
 static int jph_wavelet_bad_size(size_t width, size_t height, size_t *count) {
@@ -30,7 +35,7 @@ static int jph_wavelet_bad_size(size_t width, size_t height, size_t *count) {
 /* The callers validate the image geometry and reserve the SIMD scratch.
  * These wrappers bridge the legacy SIMD declarations. */
 #if defined(EXR_X86)
-__unsafe static exr_result jph_inverse_bounded_level(
+static exr_result jph_inverse_bounded_level(
     int32_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh,
     int32_t *__counted_by(rw * rh) temp, int32_t *__counted_by(rw) ev,
     int32_t *__counted_by(rw) od) {
@@ -42,7 +47,7 @@ __unsafe static exr_result jph_inverse_bounded_level(
 #endif
 
 #if defined(EXR_X86) || defined(EXR_NEON)
-__unsafe static exr_result jph_inverse_row32(
+static exr_result jph_inverse_row32(
     const int32_t *__counted_by(rw) row, size_t rw, int32_t *__counted_by(rw) out,
     int64_t *__counted_by(rw) ev, int64_t *__counted_by(rw) od) {
     size_t lw = rw / 2 + rw % 2;
@@ -53,7 +58,7 @@ __unsafe static exr_result jph_inverse_row32(
 #endif
 }
 
-__unsafe static exr_result jph_inverse_cols32(
+static exr_result jph_inverse_cols32(
     const int32_t *__counted_by(rw * rh) temp, size_t rw, size_t rh,
     int32_t *__counted_by(width * rh) data, size_t width) {
 #if defined(EXR_X86)
@@ -63,7 +68,7 @@ __unsafe static exr_result jph_inverse_cols32(
 #endif
 }
 
-__unsafe static exr_result jph_inverse_row64(
+static exr_result jph_inverse_row64(
     const int64_t *__counted_by(rw) row, size_t rw, int64_t *__counted_by(rw) out,
     int64_t *__counted_by(rw) ev, int64_t *__counted_by(rw) od) {
     size_t lw = rw / 2 + rw % 2;
@@ -74,7 +79,7 @@ __unsafe static exr_result jph_inverse_row64(
 #endif
 }
 
-__unsafe static exr_result jph_inverse_cols64(
+static exr_result jph_inverse_cols64(
     const int64_t *__counted_by(rw * rh) temp, size_t rw, size_t rh,
     int64_t *__counted_by(width * rh) data, size_t width) {
 #if defined(EXR_X86)
@@ -257,7 +262,7 @@ done:
 
 
 #if defined(EXR_X86)
-__unsafe static exr_result jph_forward_row32(
+static exr_result jph_forward_row32(
     const int32_t *__counted_by(rw) row, size_t rw,
     int32_t *__counted_by(lw) low, size_t lw,
     int32_t *__counted_by(rw / 2) high, int64_t *__counted_by(rw) ev,
@@ -265,7 +270,7 @@ __unsafe static exr_result jph_forward_row32(
     return jph_forward_53_i32_avx2(row, rw, low, lw, high, rw / 2, ev, od);
 }
 
-__unsafe static exr_result jph_forward_cols32(
+static exr_result jph_forward_cols32(
     const int32_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh,
     int32_t *__counted_by(rw * rh) temp) {
     return jph_forward_53_vert_i32_avx2(data, width, rw, rh / 2 + rh % 2, rh / 2, temp);
@@ -273,7 +278,7 @@ __unsafe static exr_result jph_forward_cols32(
 
 /* One bounded level: columns into temp, then each row of temp back into data
  * as its low then high halves. */
-__unsafe static exr_result jph_forward_bounded_level(
+static exr_result jph_forward_bounded_level(
     int32_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh,
     int32_t *__counted_by(rw * rh) temp) {
     size_t lw = rw / 2 + rw % 2;
@@ -416,7 +421,7 @@ done:
 
 
 #if defined(EXR_X86) || defined(EXR_NEON)
-__unsafe static exr_result jph_forward_row64(
+static exr_result jph_forward_row64(
     const int64_t *__counted_by(rw) row, size_t rw,
     int64_t *__counted_by(lw) low, size_t lw,
     int64_t *__counted_by(rw / 2) high, int64_t *__counted_by(rw) ev,
@@ -428,7 +433,7 @@ __unsafe static exr_result jph_forward_row64(
 #endif
 }
 
-__unsafe static exr_result jph_forward_cols64(
+static exr_result jph_forward_cols64(
     const int64_t *__counted_by(width * rh) data, size_t width, size_t rw, size_t rh,
     int64_t *__counted_by(rw * rh) temp) {
 #if defined(EXR_X86)
@@ -514,7 +519,7 @@ done:
 }
 
 /* Inverse 5/3 of one component plane. */
-static exr_result jph_inverse_plane(const exr_allocator *_Nullable a, JphPlane *plane,
+exr_result jph_inverse_plane(const exr_allocator *_Nullable a, JphPlane *plane,
     uint8_t ssiz, unsigned num_decomps, unsigned stop, JphDecodeWorkspace *ws) {
     if (plane->d32.data) {
         unsigned depth = (ssiz & 0x7fu) + 1u;
@@ -527,37 +532,13 @@ static exr_result jph_inverse_plane(const exr_allocator *_Nullable a, JphPlane *
     return EXR_ERROR_CORRUPT;
 }
 
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    JphPlane *_Unchecked planes;
-    const JphComponent *_Unchecked components;
-    size_t count;
-    unsigned num_decomps, stop;
-    exr_result *_Unchecked rcs; /* one per plane */
-} JphInverseCtx;
 
-__unsafe static void jph_inverse_job(void *vctx, int job) {
-    JphInverseCtx *c = (JphInverseCtx *)vctx;
-    JphPlane *planes = __unsafe_forge_bidi_indexable(JphPlane *, c->planes,
-                                                     c->count * sizeof(JphPlane));
-    const JphComponent *components = __unsafe_forge_bidi_indexable(
-        const JphComponent *, c->components, c->count * sizeof(JphComponent));
-    JphDecodeWorkspace ws;
-    jph_decode_workspace_init(&ws);
-    exr_result rc = jph_inverse_plane(c->a, &planes[job], components[job].ssiz,
-                                      c->num_decomps, c->stop, &ws);
-    jph_decode_workspace_free(jph_wavelet_allocator(c->a), &ws);
-    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->count * sizeof(exr_result))[job] = rc;
-}
 
-__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+static exr_result *_Owned _Nullable __counted_by(count)
 jph_forward_alloc_results(const exr_allocator *a, size_t count);
-__unsafe static void jph_forward_free_results(const exr_allocator *a,
+static void jph_forward_free_results(const exr_allocator *a,
                                               exr_result *_Owned _Nullable p);
 
-__unsafe static void jph_inverse_run(int threads, JphInverseCtx *ctx) {
-    exr_parallel_for(threads, (int)ctx->count, jph_inverse_job, ctx);
-}
 
 /* Every plane's inverse 5/3, one plane per worker. */
 static exr_result jph_inverse_planes_parallel(const exr_allocator *_Nullable a,
@@ -649,55 +630,10 @@ exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphPro
 #define JPH_FUSED_PARALLEL_BYTES ((size_t)1u << 20)
 
 #if defined(EXR_X86)
-typedef struct {
-    const exr_allocator *_Unchecked a;
-    const JphPlane *_Unchecked planes;
-    const JphComponent *_Unchecked comps;
-    const uint16_t *_Unchecked map;   /* component -> channel */
-    uint8_t *_Unchecked dst;
-    size_t count, w, h, lw, hw, lh, hh, dst_size, line_bytes;
-    size_t bands, per_band;
-    int mc_trans;
-    exr_result *_Unchecked _Nullable rcs; /* one per band */
-} JphFusedCtx;
 
 /* Horizontal inverse of plane row r into out (w samples). */
-__unsafe static exr_result jph_fused_hrow(const JphFusedCtx *f, size_t k, size_t r,
-                                          int32_t *out, int32_t *ev, int32_t *od) {
-    const JphPlane *planes = __unsafe_forge_bidi_indexable(const JphPlane *, f->planes,
-                                                           f->count * sizeof(JphPlane));
-    const int32_t *row = planes[k].d32.data + r * f->w;
-    return jph_inverse_53_i32_bounded_fast_avx2(row, f->lw, row + f->lw, f->hw, out,
-                                                f->w, ev, od);
-}
 
 /* RCT, NLT and pack of output row y, from slot s of every component. */
-__unsafe static exr_result jph_fused_emit(const JphFusedCtx *f,
-                                          int32_t *__counted_by(total) buf, size_t total,
-                                          unsigned s, size_t y) {
-    size_t w = f->w;
-    exr_result rc;
-    (void)total;
-    const JphComponent *comps = __unsafe_forge_bidi_indexable(
-        const JphComponent *, f->comps, f->count * sizeof(JphComponent));
-    const uint16_t *map = __unsafe_forge_bidi_indexable(const uint16_t *, f->map,
-                                                        f->count * sizeof(uint16_t));
-    uint8_t *dst = __unsafe_forge_bidi_indexable(uint8_t *, f->dst, f->dst_size);
-    if (f->mc_trans) {
-        rc = exr_jph_inverse_rct_i32(buf + (0u * 4u + s) * w, buf + (1u * 4u + s) * w,
-                                     buf + (2u * 4u + s) * w, w);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    for (size_t k = 0; k < f->count; ++k) {
-        int32_t *row = buf + (k * 4u + s) * w;
-        if (comps[k].nlt_type == 3) {
-            rc = exr_jph_apply_nlt_type3_i32(row, w, (comps[k].ssiz & 0x7fu) + 1u);
-            if (rc != EXR_SUCCESS) return rc;
-        }
-        jph_pack_i32_to_half_avx2(dst + y * f->line_bytes + (size_t)map[k] * w * 2u, row, w);
-    }
-    return EXR_SUCCESS;
-}
 
 /* int32 entries a band's rows take: four rows per component, then the
  * horizontal step's even/odd scratch. */
@@ -710,97 +646,12 @@ static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
  * from jph_fused_band_size. Slots per component: the even row E[i] and
  * E[i+1], the high rows H[i] and H[i+1]; the odd row is made in place over
  * H[i]. */
-__unsafe static exr_result jph_fused_band(const JphFusedCtx *f, size_t i0, size_t i1,
-                                          int32_t *__counted_by(total) buf, size_t total) {
-    size_t w = f->w, rows, need;
-    if (jph_fused_band_size(f->count, w, &rows, &need) || need > total)
-        return EXR_ERROR_LIMIT_EXCEEDED;
-    int32_t *ev = buf + rows, *od = ev + f->lw;
-    unsigned se = 0u, sn = 1u, sh = 2u, shn = 3u, t;
-    size_t lh = f->lh, hh = f->hh, k, i;
-    exr_result rc = EXR_SUCCESS;
-#define JPH_FROW(k, s) (buf + ((k) * 4u + (s)) * w)
-    for (k = 0; k < f->count && rc == EXR_SUCCESS; ++k) {
-        size_t hp = i0 > 0u ? i0 - 1u : 0u, hc = i0 < hh ? i0 : hh - 1u;
-        rc = jph_fused_hrow(f, k, lh + hp, JPH_FROW(k, shn), ev, od);
-        if (rc == EXR_SUCCESS) rc = jph_fused_hrow(f, k, lh + hc, JPH_FROW(k, sh), ev, od);
-        if (rc == EXR_SUCCESS) rc = jph_fused_hrow(f, k, i0, JPH_FROW(k, se), ev, od);
-        if (rc == EXR_SUCCESS)
-            jph_inv53_even_row_i32_avx2(JPH_FROW(k, se), JPH_FROW(k, shn), JPH_FROW(k, sh), w);
-    }
-    for (i = i0; i < i1 && rc == EXR_SUCCESS; ++i) {
-        if (i >= hh) { /* odd height: the last even row has no odd row */
-            rc = jph_fused_emit(f, buf, total, se, 2u * i);
-            break;
-        }
-        int have_next = i + 1u < lh;
-        for (k = 0; k < f->count && rc == EXR_SUCCESS; ++k) {
-            if (have_next) {
-                size_t j = i + 1u < hh ? i + 1u : hh - 1u;
-                rc = jph_fused_hrow(f, k, lh + j, JPH_FROW(k, shn), ev, od);
-                if (rc == EXR_SUCCESS) rc = jph_fused_hrow(f, k, i + 1u, JPH_FROW(k, sn), ev, od);
-                if (rc != EXR_SUCCESS) break;
-                jph_inv53_even_row_i32_avx2(JPH_FROW(k, sn), JPH_FROW(k, sh),
-                                            JPH_FROW(k, shn), w);
-            }
-            jph_inv53_odd_row_i32_avx2(JPH_FROW(k, sh), JPH_FROW(k, se),
-                                       JPH_FROW(k, have_next ? sn : se), w);
-        }
-        if (rc == EXR_SUCCESS) rc = jph_fused_emit(f, buf, total, se, 2u * i);
-        if (rc == EXR_SUCCESS) rc = jph_fused_emit(f, buf, total, sh, 2u * i + 1u);
-        t = se; se = sn; sn = t;
-        t = sh; sh = shn; shn = t;
-    }
-#undef JPH_FROW
-    return rc;
-}
 
 /* A band with its own rows, for the workers. */
-__unsafe static exr_result jph_fused_band_alloc(const JphFusedCtx *f, size_t i0, size_t i1) {
-    size_t rows, total, bytes;
-    if (jph_fused_band_size(f->count, f->w, &rows, &total) ||
-        exr_mul_ovf(total, sizeof(int32_t), &bytes))
-        return EXR_ERROR_LIMIT_EXCEEDED;
-    void *__single raw = exr_malloc(f->a, bytes);
-    if (!raw) return EXR_ERROR_OUT_OF_MEMORY;
-    exr_result rc = jph_fused_band(f, i0, i1,
-                                   __unsafe_forge_bidi_indexable(int32_t *, raw, bytes), total);
-    exr_free(f->a, raw);
-    return rc;
-}
 
-__unsafe static void jph_fused_job(void *vctx, int band) {
-    JphFusedCtx *f = (JphFusedCtx *)vctx;
-    size_t b = (size_t)band, i0 = b * f->per_band, i1 = i0 + f->per_band;
-    if (i1 > f->lh) i1 = f->lh;
-    __unsafe_forge_bidi_indexable(exr_result *, f->rcs, f->bands * sizeof(exr_result))[b] =
-        i0 < i1 ? jph_fused_band_alloc(f, i0, i1) : EXR_SUCCESS;
-}
 
 /* One band runs here on the workspace's rows, which persist across chunks;
  * several go to the workers, each with its own. */
-__unsafe static exr_result jph_fused_run(JphFusedCtx *f, int threads, JphDecodeWorkspace *ws) {
-    exr_result rc = EXR_SUCCESS;
-    if (f->bands == 1u) {
-        size_t rows, total;
-        if (jph_fused_band_size(f->count, f->w, &rows, &total))
-            return EXR_ERROR_LIMIT_EXCEEDED;
-        rc = jph_buffer_reserve_i32(f->a, &ws->inv53_temp32, total);
-        if (rc != EXR_SUCCESS) return rc;
-        int32_t *buf = ws->inv53_temp32.data;
-        if (!buf || ws->inv53_temp32.capacity < total) return EXR_ERROR_OUT_OF_MEMORY;
-        return jph_fused_band(f, 0u, f->lh, buf, total);
-    }
-    f->rcs = (exr_result *)exr_calloc(f->a, f->bands, sizeof(exr_result));
-    if (!f->rcs) return EXR_ERROR_OUT_OF_MEMORY;
-    exr_parallel_for(threads, (int)f->bands, jph_fused_job, f);
-    const exr_result *rcs = __unsafe_forge_bidi_indexable(const exr_result *, f->rcs,
-                                                          f->bands * sizeof(exr_result));
-    for (size_t b = 0; b < f->bands && rc == EXR_SUCCESS; ++b) rc = rcs[b];
-    exr_free(f->a, f->rcs);
-    f->rcs = NULL;
-    return rc;
-}
 #endif
 
 exr_result jph_inverse_fused_half(const exr_allocator *a, const JphProfile *jp,
@@ -876,44 +727,26 @@ exr_result jph_inverse_fused_half(const exr_allocator *a, const JphProfile *jp,
 #endif
 }
 
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    JphPlane *_Unchecked planes;
-    size_t count;
-    unsigned levels;
-    exr_result *_Unchecked rcs; /* one per plane */
-} JphForwardCtx;
 
-static exr_result jph_forward_plane_i32(const exr_allocator *_Nullable a, JphPlane *plane,
+exr_result jph_forward_plane_i32(const exr_allocator *_Nullable a, JphPlane *plane,
                                         unsigned levels) {
     if (!plane->d32.data) return EXR_SUCCESS;
     return jph_forward_53_2d_i32_bounded(a, plane->d32.data, plane->w, plane->h, levels);
 }
 
-__unsafe static void jph_forward_job(void *vctx, int job) {
-    JphForwardCtx *c = (JphForwardCtx *)vctx;
-    JphPlane *planes = __unsafe_forge_bidi_indexable(JphPlane *, c->planes,
-                                                     c->count * sizeof(JphPlane));
-    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->count * sizeof(exr_result))[job] =
-        jph_forward_plane_i32(c->a, &planes[job], c->levels);
-}
 
-__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+static exr_result *_Owned _Nullable __counted_by(count)
 jph_forward_alloc_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    void *__single raw = exr_calloc(a, count, sizeof(exr_result));
-    return __unsafe_forge_bidi_indexable(exr_result *, raw, bytes);
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
 }
 
-__unsafe static void jph_forward_free_results(const exr_allocator *a,
+static void jph_forward_free_results(const exr_allocator *a,
                                               exr_result *_Owned _Nullable p) {
-    exr_free(a, p);
+    exr_safec_free(a, p);
 }
 
-__unsafe static void jph_forward_run(int threads, JphForwardCtx *ctx) {
-    exr_parallel_for(threads, (int)ctx->count, jph_forward_job, ctx);
-}
 
 exr_result jph_forward_planes_i32_parallel(const exr_allocator *_Nullable a,
     JphPlane *__counted_by(count) planes, size_t count, unsigned levels, int threads) {

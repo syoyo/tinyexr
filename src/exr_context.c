@@ -6,6 +6,8 @@
  */
 
 #include "exr_contracts.h"
+#include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 #define EXR_DEFAULT_RESOURCE_LIMIT (UINT64_C(1) << 30)
 #define EXR_DEFAULT_HEADER_LIMIT (UINT64_C(64) << 20)
@@ -27,11 +29,19 @@ uint64_t exr_context_max_header_bytes(const exr_context *_Nullable ctx) {
 }
 
 /* The custom allocator's result is a single context object. */
-__unsafe static exr_context *_Owned _Nullable context_allocate(const exr_allocator *a) {
-    return (exr_context *)exr_calloc(a, 1, sizeof(exr_context));
+static exr_context *_Owned _Nullable __counted_by_or_null(1)
+context_alloc_raw(const exr_allocator *a) {
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(exr_context *,
+                                            exr_calloc(a, 1, sizeof(exr_context)),
+                                            sizeof(exr_context));
+    }
+}
+static exr_context *_Owned _Nullable context_allocate(const exr_allocator *a) {
+    return context_alloc_raw(a);
 }
 
-__unsafe static const exr_allocator *_Static _Nullable context_default_allocator(void) {
+static const exr_allocator *_Static _Nullable context_default_allocator(void) {
     return exr_default_allocator();
 }
 
@@ -80,11 +90,15 @@ exr_result exr_context_set_max_file_bytes(exr_context *ctx,
     return EXR_SUCCESS;
 }
 
-__unsafe void exr_context_destroy(exr_context *_Owned _Nullable ctx) {
+
+void exr_context_destroy_core(exr_context *_Owned _Nullable ctx) {
     if (!ctx) return;
 #ifndef EXR_NO_JPH
     exr_jph_context_free(ctx);
 #endif
     exr_piz_context_free(ctx);
-    exr_free(&ctx->alloc, ctx);
+    {
+        exr_allocator ac = *exr_sc_context_alloc(ctx);
+        exr_sc_free_context(&ac, _Take(ctx));
+    }
 }

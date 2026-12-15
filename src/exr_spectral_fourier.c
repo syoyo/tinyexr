@@ -53,103 +53,82 @@
 /* As in exr_spectral.c: each helper attaches a documented element count to a
  * legacy struct pointer or forwards to one legacy API; none keeps a pointer. */
 
-__unsafe static double *_Owned _Nullable __counted_by(n)
+static double *_Owned _Nullable __counted_by(n)
 sf_alloc_f64(const exr_allocator *a, size_t n) {
     size_t bytes;
     if (exr_mul_ovf(n, sizeof(double), &bytes)) return NULL;
-    double *p = (double *)exr_calloc(a, bytes ? bytes : 1, 1);
-    __unsafe { return __unsafe_forge_bidi_indexable(double *, p, p ? bytes : 0); }
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(double *, exr_calloc(a, bytes ? bytes : 1, 1),
+                                            bytes);
+    }
 }
-__unsafe static void sf_free(const exr_allocator *a, void *_Owned _Nullable p) {
-    exr_free(a, p);
+static void sf_free(const exr_allocator *a, void *_Owned _Nullable p) {
+    exr_safec_free(a, p);
 }
-__unsafe static const float *_Nullable __bidi_indexable
+static const float *_Nullable __counted_by(n)
 sf_img_stokes(const exr_spectral_image *img, int s, size_t n) {
-    const float *p = img->stokes[s];
-    (void)n;
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_spec_stokes(img, s, n);
 }
-__unsafe static const float *_Nullable __bidi_indexable
+static const float *_Nullable __counted_by(n)
 sf_img_wavelengths(const exr_spectral_image *img, size_t n) {
-    const float *p = img->wavelengths;
-    (void)n;
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_spec_wavelengths(img, n);
 }
-__unsafe static float *_Nullable __bidi_indexable
+static float *_Nullable __counted_by(n)
 sf_out_stokes(exr_spectral_image *img, int s, size_t n) {
-    float *p = img->stokes[s];
-    (void)n;
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+    return exr_sc_spec_stokes(img, s, n);
 }
-__unsafe static exr_result sf_alloc_out(const exr_allocator *a, exr_spectral_image *img,
+static exr_result sf_alloc_out(const exr_allocator *a, exr_spectral_image *img,
                                         int nstokes, size_t cube, size_t nwl) {
     int s;
-    img->wavelengths = (float *)exr_calloc(a, nwl ? nwl : 1, sizeof(float));
-    if (!img->wavelengths) return EXR_ERROR_OUT_OF_MEMORY;
+    float *_Owned _Nullable wl = exr_sc_calloc_f32(a, nwl);
+    if (nwl && !wl) { exr_safec_free(a, wl); return EXR_ERROR_OUT_OF_MEMORY; }
+    img->wavelengths = _Take(wl);
     for (s = 0; s < nstokes; ++s) {
-        img->stokes[s] = (float *)exr_calloc(a, cube ? cube : 1, sizeof(float));
-        if (!img->stokes[s]) return EXR_ERROR_OUT_OF_MEMORY;
+        if (!exr_sc_spec_alloc_stokes(img, a, s, cube * sizeof(float)))
+            return EXR_ERROR_OUT_OF_MEMORY;
     }
     return EXR_SUCCESS;
 }
-__unsafe static float *__bidi_indexable sf_out_wavelengths(exr_spectral_image *img, size_t n) {
-    float *p = img->wavelengths;
-    (void)n;
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
+static float *__counted_by(n) sf_out_wavelengths(exr_spectral_image *img, size_t n) {
+    return exr_sc_spec_wavelengths(img, n);
 }
 
 /* exr_image skeleton with one part and nch channels. */
-__unsafe static exr_result sf_image_alloc(const exr_allocator *a, exr_image *img,
+static exr_result sf_image_alloc(const exr_allocator *a, exr_image *img,
                                           int32_t nch) {
-    exr_part *part;
-    img->parts = (exr_part *)exr_calloc(a, 1, sizeof(exr_part));
-    if (!img->parts) return EXR_ERROR_OUT_OF_MEMORY;
-    img->num_parts = 1;
-    part = &img->parts[0];
-    part->header.channels = (exr_channel *)exr_calloc(a, (size_t)nch, sizeof(exr_channel));
-    part->header.num_channels = nch;
-    part->images = (void **)exr_calloc(a, (size_t)nch, sizeof(void *));
-    if (!part->header.channels || !part->images) return EXR_ERROR_OUT_OF_MEMORY;
-    return EXR_SUCCESS;
+    return exr_sc_spec_image_alloc(a, img, nch);
 }
-__unsafe static exr_part *sf_image_part0(exr_image *img) { return &img->parts[0]; }
-__unsafe static void sf_image_free(exr_image *img) { exr_image_free(img); }
-__unsafe static uint8_t *_Nullable __bidi_indexable
-sf_alloc_plane(const exr_allocator *a, exr_part *part, int32_t c, size_t bytes) {
-    uint8_t *__single plane = (uint8_t *)exr_malloc(a, bytes ? bytes : 1);
-    exr_sc_part_set_image(part, c, plane);
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, plane, plane ? bytes : 0); }
+static exr_part *sf_image_part0(exr_image *img) { return exr_sc_spec_part0(img); }
+static void sf_image_free(exr_image *img) { exr_sc_image_free(img); }
+static uint8_t *_Nullable __counted_by(bytes)
+sf_alloc_plane(exr_part *part, const exr_allocator *a, int32_t c, size_t bytes) {
+    return exr_sc_spec_alloc_plane_u8(part, a, c, bytes);
 }
 
-__unsafe static exr_result sf_set_attr(const exr_allocator *_Nullable a, exr_header *h,
-                                       const char *name, const char *type,
+static exr_result sf_set_attr(const exr_allocator *_Nullable a, exr_header *h,
+                                       const char *_Noescape name, const char *type,
                                        const void *data, uint32_t size) {
-    return exr_header_set_attribute(a, h, name, type, data, size);
+        return exr_header_set_attribute(a, h, name, type, data, size);
 }
-__unsafe static exr_result sf_set_string(const exr_allocator *_Nullable a, exr_header *h,
-                                         const char *name, const char *v) {
-    return exr_header_set_string_attribute(a, h, name, v);
+static exr_result sf_set_string(const exr_allocator *_Nullable a, exr_header *h,
+                                         const char *_Noescape name, const char *_Noescape v) {
+        return exr_header_set_string_attribute(a, h, name, v);
 }
-__unsafe static exr_result sf_set_int(const exr_allocator *_Nullable a, exr_header *h,
+static exr_result sf_set_int(const exr_allocator *_Nullable a, exr_header *h,
                                       const char *name, int32_t v) {
-    return exr_header_set_int_attribute(a, h, name, v);
+        return exr_header_set_int_attribute(a, h, name, v);
 }
-__unsafe static exr_result sf_get_int(const exr_header *h, const char *name, int32_t *v) {
-    return exr_header_get_int_attribute(h, name, v);
+static exr_result sf_get_int(const exr_header *h, const char *name, int32_t *v) {
+        return exr_header_get_int_attribute(h, name, v);
 }
-__unsafe static exr_result sf_get_string(const exr_header *h, const char *name,
+static exr_result sf_get_string(const exr_header *h, const char *name,
                                          char *__counted_by(n) buf, size_t n) {
-    return exr_header_get_string_attribute(h, name, buf, n, NULL);
+        return exr_header_get_string_attribute(h, name, buf, n, NULL);
 }
 /* Raw payload of a named attribute, viewed as `size` bytes. */
-__unsafe static const uint8_t *_Nullable __bidi_indexable
-sf_find_attr(const exr_header *h, const char *name, const char *type, size_t *size) {
-    exr_attribute at;
-    *size = 0;
-    if (exr_header_find_attribute(h, name, &at) != EXR_SUCCESS) return NULL;
-    if (!at.type_name || exr_strcmp(at.type_name, type) != 0 || !at.data) return NULL;
-    *size = at.size;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, at.data, at.size); }
+static const uint8_t *_Nullable __bidi_indexable
+sf_find_attr(const exr_header *h, const char *_Noescape name, const char *type, size_t *size) {
+    return exr_sc_attr_data(h, name, type, size);
 }
 
 /* Little-endian float i of a byte span of n bytes. */
@@ -419,7 +398,7 @@ static exr_result sf_encode_root(const exr_allocator *a, exr_part *part, exr_hea
     for (px = 0; px < npix; ++px) dc[px] = (float)acc[px];
     {
         size_t bytes = npix * (p->dc_pixel_type == EXR_PIXEL_HALF ? 2u : 4u);
-        uint8_t *_Nullable dst = sf_alloc_plane(a, part, base, bytes);
+        uint8_t *_Nullable dst = sf_alloc_plane(part, a, base, bytes);
         if (!dst) {
             rc = EXR_ERROR_OUT_OF_MEMORY;
             goto done;
@@ -463,7 +442,7 @@ static exr_result sf_encode_root(const exr_allocator *a, exr_part *part, exr_hea
                         0.25f * (fp[o] + fp[o + 1] + fp[o + (size_t)w] + fp[o + (size_t)w + 1]);
                 }
         }
-        dst = sf_alloc_plane(a, part, base + (int32_t)j, bytes);
+        dst = sf_alloc_plane(part, a, base + (int32_t)j, bytes);
         if (!dst) {
             rc = EXR_ERROR_OUT_OF_MEMORY;
             goto done;
@@ -644,10 +623,14 @@ fail:
 
 /* ---------------------------------------------------------------- decoder */
 
-int exr_is_spectral_fourier(const exr_header *_Nullable hdr) {
+int exr_is_spectral_fourier_core(const exr_header *_Nullable hdr) {
     char v[8];
     if (!hdr) return 0;
     return sf_get_string(hdr, "spectralFourierVersion", v, sizeof(v)) == EXR_SUCCESS;
+}
+
+int exr_is_spectral_fourier(const exr_header *_Nullable hdr) {
+    return exr_is_spectral_fourier_core(hdr);
 }
 
 static int sf_find_channel(const exr_header *h, const char *__counted_by(len) name,

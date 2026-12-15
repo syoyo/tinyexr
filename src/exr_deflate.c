@@ -579,13 +579,13 @@ exr_result exr_inflate_zlib(const uint8_t *__counted_by(src_size) src, size_t sr
  * ========================================================================= */
 
 
-__unsafe uint32_t exr_adler32(const uint8_t *__counted_by(n) data, size_t n,
+uint32_t exr_adler32(const uint8_t *__counted_by(n) data, size_t n,
                               uint32_t adler) {
     /* Nothing to add; and an empty span may point one past its buffer, which
      * Safe C refuses to pass as the table's single-object pointer. */
     if (n == 0) return adler;
     exr_simd_init();
-    return exr_simd.adler32(data, n, adler);
+    return exr_simd_call_adler32(data, n, adler);
 }
 
 uint32_t exr_adler32_scalar(const uint8_t *__counted_by(n) data, size_t n,
@@ -671,6 +671,8 @@ typedef struct {
     uint16_t codes[DEFL_MAX_HUFF_TABLES][DEFL_MAX_HUFF_SYMBOLS];
     uint8_t sizes[DEFL_MAX_HUFF_TABLES][DEFL_MAX_HUFF_SYMBOLS];
 } defl_huff;
+
+#include "exr_deflate_trust.h"
 
 typedef struct {
     uint32_t key;
@@ -992,7 +994,7 @@ DFL_INLINE uint32_t enc_hash(const uint8_t *__counted_by(4) p, int shift) {
 
 /* Produce token list for src[0..n). Returns token count, or (size_t)-1. */
 /* Owned typed scratch (sizes checked by the caller). */
-__unsafe static int16_t *_Owned _Nullable __counted_by(n)
+static int16_t *_Owned _Nullable __counted_by(n)
 enc_alloc_i16(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(int16_t *,
         exr_malloc(a, sizeof(int16_t) * (n ? n : 1)), sizeof(int16_t) * n); }
@@ -1007,13 +1009,10 @@ static void enc_rebase(int16_t *__counted_by(m) t, size_t m) {
         t[k] = t[k] >= 0 ? (int16_t)(t[k] - ENC_WIN) : (int16_t)INT16_MIN;
 }
 
-__unsafe static tok *_Owned _Nullable __counted_by(n)
+static tok *_Owned _Nullable __counted_by(n)
 enc_alloc_tok(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(tok *,
         exr_malloc(a, sizeof(tok) * (n ? n : 1)), sizeof(tok) * n); }
-}
-__unsafe static defl_huff *_Owned _Nullable enc_alloc_huff(const exr_allocator *a) {
-    return (defl_huff *)exr_calloc(a, 1, sizeof(defl_huff));
 }
 
 DFL_INLINE uint32_t enc_load32(const uint8_t *__counted_by(4) p) {

@@ -7,6 +7,7 @@
 
 #include "exr_out_buf.h"
 #include "exr_contracts.h"
+#include "exr_safec_part.h"
 #include "exr_safec_helpers.h"
 
 /* One atomic selector keeps encode, decode, and reporting on the same backend. */
@@ -71,15 +72,8 @@ exr_result exr_zlib_deflate(const exr_allocator *a,
 }
 
 #ifndef EXR_NO_ZSTD
-__unsafe static exr_zstd_layout codec_zstd_layout(const exr_codec_ctx *ctx) {
-    exr_zstd_layout l = {0};
-    l.channels = ctx->channels;
-    l.num_channels = ctx->num_channels;
-    l.x = ctx->x;
-    l.y = ctx->y;
-    l.width = ctx->width;
-    l.num_lines = ctx->num_lines;
-    return l;
+static exr_zstd_layout codec_zstd_layout(const exr_codec_ctx *ctx) {
+    return exr_sc_zstd_layout_from_ctx(ctx);
 }
 #endif
 
@@ -218,15 +212,15 @@ void exr_predictor_decode_scalar(uint8_t *__counted_by(n) p, size_t n) {
 
 /* The kernels come from the exr_simd table (plain C, filled by
  * exr_simd_init before any call): the only trusted lines of this file. */
-__unsafe static void simd_predictor_decode(uint8_t *__counted_by(n) p, size_t n) {
-    exr_simd.predictor_decode(p, n);
+static void simd_predictor_decode(uint8_t *__counted_by(n) p, size_t n) {
+    exr_simd_call_predictor_decode(p, n);
 }
-__unsafe static void simd_predictor_encode(uint8_t *__counted_by(n) p, size_t n) {
-    exr_simd.predictor_encode(p, n);
+static void simd_predictor_encode(uint8_t *__counted_by(n) p, size_t n) {
+    exr_simd_call_predictor_encode(p, n);
 }
-__unsafe static void simd_interleave(const uint8_t *__counted_by(n) src,
+static void simd_interleave(const uint8_t *__counted_by(n) src,
                                      uint8_t *__counted_by(n) dst, size_t n) {
-    exr_simd.interleave(src, dst, n);
+    exr_simd_call_interleave(src, dst, n);
 }
 
 void exr_predictor_decode(uint8_t *__counted_by(n) p, size_t n) {

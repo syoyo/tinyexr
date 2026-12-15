@@ -361,7 +361,7 @@ exr_result jph_forward_53_vert_i64(const int64_t *_Nullable __counted_by_or_null
 
 /* Runtime dispatch into legacy SIMD declarations using validated spans. */
 #if defined(EXR_X86)
-__unsafe static size_t jph_rct_i32_simd(int32_t *__counted_by(count) c0,
+static size_t jph_rct_i32_simd(int32_t *__counted_by(count) c0,
     int32_t *__counted_by(count) c1, int32_t *__counted_by(count) c2,
     size_t count, int inverse) {
     uint32_t caps = exr_cpu_caps();
@@ -376,7 +376,7 @@ __unsafe static size_t jph_rct_i32_simd(int32_t *__counted_by(count) c0,
 #endif
 
 #if defined(EXR_X86) || defined(EXR_NEON)
-__unsafe static int jph_nlt_i32_simd(int32_t *__counted_by(count) data,
+static int jph_nlt_i32_simd(int32_t *__counted_by(count) data,
     size_t count, int32_t biasm1) {
 #if defined(EXR_X86)
     uint32_t caps = exr_cpu_caps();
@@ -391,7 +391,7 @@ __unsafe static int jph_nlt_i32_simd(int32_t *__counted_by(count) data,
 #endif
 
 #if defined(EXR_X86) || defined(EXR_NEON)
-__unsafe static int jph_nlt_i64_simd(int64_t *__counted_by(count) data,
+static int jph_nlt_i64_simd(int64_t *__counted_by(count) data,
     size_t count, int64_t bias) {
 #if defined(EXR_X86)
     uint32_t caps = exr_cpu_caps();

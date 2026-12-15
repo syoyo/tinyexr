@@ -26,83 +26,87 @@
 
 /* Public void* pixel buffers hold `count` samples of their pixel type
  * (documented API contract). Attach that size once. */
-__unsafe static float *__bidi_indexable cv_f32(void *p, size_t n) {
+static float *__counted_by(n) cv_f32(void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
 }
-__unsafe static const float *__bidi_indexable cv_cf32(const void *p, size_t n) {
+static const float *__counted_by(n) cv_cf32(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
 }
-__unsafe static uint32_t *__bidi_indexable cv_u32(void *p, size_t n) {
+static uint32_t *__counted_by(n) cv_u32(void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint32_t *, p, n * sizeof(uint32_t)); }
 }
-__unsafe static const uint32_t *__bidi_indexable cv_cu32(const void *p, size_t n) {
+static const uint32_t *__counted_by(n) cv_cu32(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint32_t *, p, n * sizeof(uint32_t)); }
 }
-__unsafe static uint8_t *__bidi_indexable cv_bytes(void *p, size_t n) {
+static uint8_t *__counted_by(n) cv_bytes(void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
 }
-__unsafe static const uint8_t *__bidi_indexable cv_cbytes(const void *p, size_t n) {
+static const uint8_t *__counted_by(n) cv_cbytes(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
 
 /* Owned float scratch; the allocator promises suitably aligned storage. */
-__unsafe static float *_Owned _Nullable __counted_by(n)
+static float *_Owned _Nullable __counted_by(n)
 cv_alloc_f32(const exr_allocator *a, size_t n) {
-    float *p = (float *)exr_malloc(a, n ? n * sizeof(float) : 1);
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, p ? n * sizeof(float) : 0); }
+    (void)n; /* bound only under Safe C */
+    __unsafe {
+        return __unsafe_forge_bidi_indexable(
+            float *, exr_malloc(a, n ? n * sizeof(float) : 1),
+            n ? n * sizeof(float) : 0);
+    }
 }
 
 /* exr_simd is written once by exr_simd_init (exr_once) before any use. */
-__unsafe static void cv_u8_to_f32(float *__counted_by(n) dst,
-                                  const uint8_t *__counted_by(n) src, size_t n,
-                                  float scale) {
-    exr_simd.u8_to_f32(dst, src, n, scale);
-}
-__unsafe static void cv_u16_to_f32(float *__counted_by(n) dst,
-                                   const uint16_t *__counted_by(n) src, size_t n,
+static void cv_u8_to_f32(float *__counted_by(n) dst,
+                                   const uint8_t *__counted_by(n) src, size_t n,
                                    float scale) {
-    exr_simd.u16_to_f32(dst, src, n, scale);
+    exr_simd_call_u8_to_f32(dst, src, n, scale);
 }
-__unsafe static void cv_f32_to_u8(uint8_t *__counted_by(n) dst,
-                                  const float *__counted_by(n) src, size_t n,
-                                  float scale) {
-    exr_simd.f32_to_u8(dst, src, n, scale);
+static void cv_u16_to_f32(float *__counted_by(n) dst,
+                                    const uint16_t *__counted_by(n) src, size_t n,
+                                    float scale) {
+    exr_simd_call_u16_to_f32(dst, src, n, scale);
 }
-__unsafe static void cv_f32_to_u16(uint16_t *__counted_by(n) dst,
+static void cv_f32_to_u8(uint8_t *__counted_by(n) dst,
                                    const float *__counted_by(n) src, size_t n,
                                    float scale) {
-    exr_simd.f32_to_u16(dst, src, n, scale);
+    exr_simd_call_f32_to_u8(dst, src, n, scale);
+}
+static void cv_f32_to_u16(uint16_t *__counted_by(n) dst,
+                                    const float *__counted_by(n) src, size_t n,
+                                    float scale) {
+    exr_simd_call_f32_to_u16(dst, src, n, scale);
 }
 
 /* Legacy exr_color.c call; chroma is the header's 8-float array. */
-__unsafe static exr_result cv_luminance_weights(const exr_header *h,
-                                                float *__counted_by(3) yw) {
+static exr_result cv_luminance_weights(const exr_header *h,
+                                                 float *__counted_by(3) yw) {
     return exr_luminance_weights(h->chromaticities, h->has_chromaticities, yw);
 }
 
-/* Zero a caller's output part (its pointer fields become NULL). */
-__unsafe static void cv_part_clear(exr_part *p) { *p = (exr_part){0}; }
-
-/* Allocate the channel and image arrays of an empty flat part. */
-__unsafe static exr_result cv_part_alloc_arrays(const exr_allocator *a, exr_part *p,
-                                                int channels) {
-    p->header.channels =
-        (exr_channel *)exr_calloc(a, (size_t)channels, sizeof(exr_channel));
-    p->images = (void **)exr_calloc(a, (size_t)channels, sizeof(void *));
-    return (p->header.channels && p->images) ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+static void cv_part_clear(exr_part *p) {
+    exr_convert_zero_part(p);
 }
-/* Allocate images[c] (owned by the part from here). */
-__unsafe static void *_Nullable cv_part_alloc_image(const exr_allocator *a, exr_part *p,
-                                                    int32_t c, size_t bytes) {
-    void *__single plane = exr_malloc(a, bytes ? bytes : 1);
-    exr_sc_part_set_image(p, c, plane);
-    return plane;
+
+static exr_result cv_part_alloc_arrays(const exr_allocator *a, exr_part *p,
+                                                 int channels) {
+    if (!exr_convert_set_part_channels(p, a, channels)) return EXR_ERROR_OUT_OF_MEMORY;
+    if (!exr_convert_set_part_images(p, a, channels)) return EXR_ERROR_OUT_OF_MEMORY;
+    return EXR_SUCCESS;
+}
+/* Allocate images[c] (owned by the part from here). Returns 1 on success. */
+static int cv_part_alloc_image(const exr_allocator *a, exr_part *p,
+                               int32_t c, size_t bytes) {
+    void *_Owned _Nullable __single plane = exr_malloc(a, bytes ? bytes : 1);
+    if (!plane) return 0;
+    exr_convert_set_image(p, c, _Take(plane));
+    return 1;
 }
 
 /* ============================================================================

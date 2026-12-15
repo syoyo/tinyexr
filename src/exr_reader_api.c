@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "exr_reader_decls.h"
 #include "exr_internal.h"
 
 /* Plain C: a process-wide mutable object, guarded by its jph_lock. */
@@ -96,3 +97,44 @@ exr_result exr_reader_block_raw(exr_reader *r, int32_t part, uint32_t idx,
     if (rc == EXR_SUCCESS) *out_cdata = range.data;
     return rc;
 }
+
+exr_reader *exr_reader_open_memory_core(const void *data, size_t size,
+                                        const exr_allocator *alloc,
+                                        exr_result *status) {
+    exr_reader *r = NULL;
+    exr_result rc = exr_reader_open_memory(data, size, alloc, &r);
+    if (status) *status = rc;
+    return rc == EXR_SUCCESS ? r : NULL;
+}
+
+exr_reader *exr_reader_open_source_core(const exr_data_source *src,
+                                        const exr_allocator *alloc,
+                                        exr_result *status) {
+    exr_reader *r = NULL;
+    exr_result rc = exr_reader_open_source(src, alloc, &r);
+    if (status) *status = rc;
+    return rc == EXR_SUCCESS ? r : NULL;
+}
+
+exr_reader *exr_reader_open_memory_ctx_core(exr_context *context,
+                                            const void *data, size_t size,
+                                            const exr_allocator *alloc,
+                                            exr_result *status) {
+    exr_reader *r = NULL;
+    exr_result rc = exr_reader_open_memory_ctx(context, data, size, alloc, &r);
+    if (status) *status = rc;
+    return rc == EXR_SUCCESS ? r : NULL;
+}
+
+/* Safe C type-identity tokens for the annotated core declarations in
+ * exr_reader_decls.h: safecc-compiled definitions emit these 1-byte
+ * weak objects themselves, but this plain TU must provide them for
+ * the checked callers (stdio/spectral/core) to link. The hashes are
+ * the Safe C type hashes of the current declarations; if a signature
+ * changes, update or the link will say so. */
+__attribute__((weak)) char exr_sc_shim_open_source_core
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_reader_open_source_core.CA04C906BD60D1E9");
+__attribute__((weak)) char exr_sc_shim_open_memory_core
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_reader_open_memory_core.569DE4441042A1EE");
+__attribute__((weak)) char exr_sc_shim_open_memory_ctx_core
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_reader_open_memory_ctx_core.1C56BFFEA02A6821");

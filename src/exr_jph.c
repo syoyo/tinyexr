@@ -63,15 +63,17 @@ typedef struct exr_jph_context_state {
     JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
 } JphContextState;
 
+#include "exr_jph_ctx_trust.h"
+
+const JphHtTables *_Static jph_ht_tables(void) { return jph_trust_ht_tables(); }
+const JphEncodeTables *_Static jph_encoder_tables(void) { return jph_trust_encoder_tables(); }
+
 /* Safe C 0.5.14: these nested owning aggregates are zeroed through a
  * pointer (`= {0}` has no ownership rule there, and an owning struct cannot
  * be returned by value). */
-__unsafe static inline void jph_context_state_init(JphContextState *s) {
-    *s = (JphContextState){0};
-}
 
 /* Convert the legacy codec context's borrowed fields at the boundary. */
-__unsafe static const exr_allocator *_Static jph_default_allocator(void) {
+static const exr_allocator *_Static jph_default_allocator(void) {
     static const exr_allocator empty = {0};
     const exr_allocator *a = exr_default_allocator();
     return a ? a : &empty;
@@ -627,54 +629,18 @@ static void jph_advance_precinct(JphPrecinctState *st) {
 
 /* The legacy context keeps the idle states. Take one (NULL when there is
  * none) under its lock: chunk workers share the context. */
-__unsafe static JphContextState *_Owned _Nullable jph_context_take(exr_context *ctx) {
-    JphContextState *state = NULL;
-    exr_input_lock(&ctx->jph_lock);
-    if (ctx->jph_count > 0 && ctx->jph_count <= EXR_JPH_STATE_SLOTS) {
-        state = ctx->jph_state[--ctx->jph_count];
-        ctx->jph_state[ctx->jph_count] = NULL;
-    }
-    exr_input_unlock(&ctx->jph_lock);
-    return state;
-}
 
 
-__unsafe static int jph_is_default_allocator(const exr_allocator *a) {
-    const exr_allocator *d = exr_default_allocator();
-    return d && a->alloc == d->alloc && a->free == d->free && a->user == d->user;
-}
 
 /* Where a codec call keeps its state: the process cache for a reader's own
  * context, else the context itself. */
-__unsafe static exr_context *jph_cache_home(exr_context *ctx, const exr_allocator *a) {
-    if (ctx->reader_owned && jph_is_default_allocator(a)) return exr_jph_shared_cache();
-    return ctx;
-}
 
 /* The process cache for a save without a context, if the allocator allows. */
-__unsafe static exr_context *_Nullable jph_save_cache(const exr_allocator *a) {
-    return jph_is_default_allocator(a) ? exr_jph_shared_cache() : NULL;
-}
 
-__unsafe static int32_t jph_cache_limit(const exr_context *ctx) {
-    if (ctx != exr_jph_shared_cache()) return EXR_JPH_STATE_SLOTS;
-    int n = exr_get_num_threads();
-    if (n < 1) n = 1;
-    if (n > EXR_JPH_STATE_SLOTS) n = EXR_JPH_STATE_SLOTS;
-    return (int32_t)n;
-}
 
 /* Context and codec allocators can be copies of the same callback pair.
  * Do not cache buffers whose owning allocator differs from the context. */
-__unsafe static int jph_context_can_cache(const exr_context *ctx, const exr_allocator *a) {
-    if (ctx == exr_jph_shared_cache()) return 1; /* chosen for the default allocator */
-    return ctx->alloc.alloc == a->alloc && ctx->alloc.free == a->free &&
-           ctx->alloc.user == a->user;
-}
 
-__unsafe static JphContextState *_Owned _Nullable jph_context_new(const exr_allocator *a) {
-    return (JphContextState *)exr_calloc(a, 1, sizeof(JphContextState));
-}
 
 static JphContextState *_Owned _Nullable jph_context_acquire(exr_context *ctx,
     const exr_allocator *a) {
@@ -684,22 +650,7 @@ static JphContextState *_Owned _Nullable jph_context_acquire(exr_context *ctx,
 }
 
 /* Keep an idle state; hands it back when the list is full. */
-__unsafe static JphContextState *_Owned _Nullable jph_context_give(
-    exr_context *ctx, JphContextState *_Owned state) {
-    JphContextState *rest = state;
-    exr_input_lock(&ctx->jph_lock);
-    if (ctx->jph_count >= 0 && ctx->jph_count < jph_cache_limit(ctx)) {
-        ctx->jph_state[ctx->jph_count++] = state;
-        rest = NULL;
-    }
-    exr_input_unlock(&ctx->jph_lock);
-    return rest;
-}
 
-__unsafe static void jph_context_free_shell(const exr_allocator *a,
-    JphContextState *_Owned state) {
-    exr_free(a, state);
-}
 
 static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties state) {
     jph_decode_workspace_free(a, &state->decode_ws);
@@ -995,21 +946,6 @@ static void jph_vlc_init_tables_impl(JphHtTables *t) {
 
 /* Only the winning thread writes the tables. Readers acquire the published
  * state before taking a const reference. */
-__unsafe const JphHtTables *_Static jph_ht_tables(void) {
-    static exr_atomic_long state;
-    static JphHtTables tables;
-    if (exr_once_load(&state) != 2) {
-        int owner = exr_once_begin(&state);
-        if (owner > 0) {
-            jph_vlc_init_tables_impl(&tables);
-            jph_uvlc_init_tables_impl(&tables);
-            exr_once_finish(&state);
-        } else if (owner < 0) {
-            while (exr_once_load(&state) != 2) { /* Bounded initialization. */ }
-        }
-    }
-    return &tables;
-}
 
 static exr_result jph_decode_block(const JphCodeblockSeg *seg,
     const uint8_t *__counted_by(data_size) data, size_t data_size,
@@ -1244,19 +1180,6 @@ done:
 
 /* Use a borrowed plan at the legacy GPU callback boundary. The callback
  * reads the plan and writes only its counted coefficient destination. */
-__unsafe static exr_result jph_call_gpu_decode(const JphCollectState *collect,
-    const exr_jph_cb_record *_Nullable __counted_by_or_null(count) records, size_t count,
-    const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size, int components,
-    const size_t *__counted_by(count) offsets,
-    int32_t *__counted_by(total) coeffs, size_t total) {
-    exr_jph_gpu_block_decode_fn fn = collect->gpu_fn;
-    if (!fn) return EXR_ERROR_INVALID_ARGUMENT;
-    exr_jph_cb_plan plan = {
-        .records = (exr_jph_cb_record *)records, .num_records = count,
-        .data = tile_data, .data_size = tile_size, .num_components = components
-    };
-    return fn(collect->gpu_user, &plan, offsets, total, coeffs);
-}
 
 static exr_result jph_decode_gpu_tiles(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, const uint8_t *__counted_by(tile_size) tile_data, size_t tile_size,
@@ -1332,6 +1255,9 @@ typedef struct {
     exr_result *_Unchecked rcs; /* one per group */
 } JphDeferCtx;
 
+#define EXR_JPH_TRUST_DEFER 1
+#include "exr_jph_ctx_trust.h"
+
 static exr_result jph_decode_deferred_group(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, const JphHtTables *htab, int use_avx2,
     const uint8_t *__counted_by(tile_size) tile, size_t tile_size,
@@ -1354,36 +1280,19 @@ static exr_result jph_decode_deferred_group(const exr_allocator *a, const JphPro
     return rc;
 }
 
-__unsafe static void jph_decode_deferred_job(void *vctx, int group) {
-    JphDeferCtx *c = (JphDeferCtx *)vctx;
-    size_t g = (size_t)group, first = g * c->per_group, end = first + c->per_group;
-    if (first > c->count) first = c->count;
-    if (end > c->count) end = c->count;
-    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->groups * sizeof(exr_result))[g] =
-        jph_decode_deferred_group(c->a, c->jp, c->planes, c->htab, c->use_avx2,
-            __unsafe_forge_bidi_indexable(const uint8_t *, c->tile, c->tile_size),
-            c->tile_size,
-            __unsafe_forge_bidi_indexable(const JphCodeblockSeg *, c->segs,
-                                          c->count * sizeof(JphCodeblockSeg)),
-            c->count, first, end);
-}
 
-__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+static exr_result *_Owned _Nullable __counted_by(count)
 jph_alloc_group_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (jph_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    void *__single raw = exr_calloc(a, count, sizeof(exr_result));
-    return __unsafe_forge_bidi_indexable(exr_result *, raw, bytes);
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
 }
 
-__unsafe static void jph_free_group_results(const exr_allocator *a,
+static void jph_free_group_results(const exr_allocator *a,
                                             exr_result *_Owned _Nullable p) {
-    exr_free(a, p);
+    exr_safec_free(a, p);
 }
 
-__unsafe static void jph_run_deferred(int threads, JphDeferCtx *ctx) {
-    exr_parallel_for(threads, (int)ctx->groups, jph_decode_deferred_job, ctx);
-}
 
 static exr_result jph_decode_deferred(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, int use_avx2,
@@ -1652,9 +1561,9 @@ done:
     return rc;
 }
 
-__unsafe static void jph_free_plan_data(const exr_allocator *a,
+static void jph_free_plan_data(const exr_allocator *a,
     const uint8_t *_Owned _Nullable data) {
-    exr_free(a, (void *)data);
+    jph_trust_free_plan_data(a, data);
 }
 
 void exr_jph_cb_plan_free(const exr_allocator *a, exr_jph_cb_plan *plan) {
@@ -1842,21 +1751,6 @@ static void jph_init_vlc_enc_tables(JphEncodeTables *tables) {
 }
 
 /* Once published, the three tables are read-only for CPU and GPU callers. */
-__unsafe const JphEncodeTables *_Static jph_encoder_tables(void) {
-    static exr_atomic_long state;
-    static JphEncodeTables tables;
-    if (exr_once_load(&state) != 2) {
-        int owner = exr_once_begin(&state);
-        if (owner > 0) {
-            jph_init_uvlc_enc_tables(&tables);
-            jph_init_vlc_enc_tables(&tables);
-            exr_once_finish(&state);
-        } else if (owner < 0) {
-            while (exr_once_load(&state) != 2) { /* Bounded initialization. */ }
-        }
-    }
-    return &tables;
-}
 
 void exr_jph_warmup_encode_tables(void) {
     (void)jph_encoder_tables();
@@ -1953,9 +1847,6 @@ typedef struct {
     void *_Unchecked _Nullable gpu_enc_user;
 } JphEncCollect;
 
-__unsafe static inline void jph_enc_collect_init(JphEncCollect *c) {
-    *c = (JphEncCollect){0};
-}
 
 enum { JPH_GPU_ENCODE_STRIDE = 20480 };
 
@@ -1965,6 +1856,9 @@ struct JphGpuEncOutputs {
     JphBuffer_u32 missing, len0, lengths;
     size_t count, cursor;
 };
+
+#define EXR_JPH_TRUST_ENC 1
+#include "exr_jph_ctx_trust.h"
 
 exr_result jph_copy_gpu_block(JphGpuEncOutputs *batch,
     uint8_t *__counted_by(capacity) coded, size_t capacity, size_t *size,
@@ -1998,23 +1892,6 @@ static void jph_gpu_outputs_free(const exr_allocator *a, JphGpuEncOutputs *_Empt
     jph_buffer_free_u32(a, &batch->lengths);
 }
 
-__unsafe static exr_result jph_call_gpu_encode(const JphEncCollect *collect,
-    exr_jph_enc_record *__counted_by(count) records, size_t count,
-    int32_t *__counted_by(coeff_count) coeffs, size_t coeff_count,
-    uint8_t *__counted_by(buffer_count * JPH_GPU_ENCODE_STRIDE) bytes, size_t buffer_count,
-    uint32_t *__counted_by(buffer_count) missing,
-    uint32_t *__counted_by(buffer_count) len0,
-    uint32_t *__counted_by(buffer_count) lengths) {
-    (void)buffer_count;
-    exr_jph_gpu_block_encode_fn fn = collect->gpu_enc_fn;
-    if (!fn) return EXR_ERROR_INVALID_ARGUMENT;
-    exr_jph_enc_plan plan = {
-        .records = records, .num_records = count,
-        .coeffs = coeffs, .coeff_count = coeff_count
-    };
-    return fn(collect->gpu_enc_user, &plan, bytes, JPH_GPU_ENCODE_STRIDE,
-              missing, len0, lengths);
-}
 
 static exr_result jph_encode_gpu_batch(const exr_allocator *a,
     const JphEncCollect *collect, JphGpuEncOutputs *batch) {

@@ -17,6 +17,8 @@
  */
 
 #include "exr_vk.h"
+#include "exr_contracts.h"
+#include "exr_safec_part.h"
 #include "safec.h"
 
 #ifndef EXR_USE_VULKAN
@@ -38,62 +40,62 @@ exr_result exr_vk_device_name(int d, char *b, size_t n) {
     return EXR_ERROR_UNSUPPORTED;
 }
 void exr_vk_context_destroy(exr_vk_context *c) { (void)c; }
-__unsafe exr_result exr_vk_load_from_file(exr_vk_context *c, const char *p,
+exr_result exr_vk_load_from_file(exr_vk_context *c, const char *p,
                                  const exr_allocator *a, exr_image *o) {
     (void)c;
     return exr_load_from_file(p, a, o);
 }
-__unsafe exr_result exr_vk_load_from_memory(exr_vk_context *c, const void *d, size_t s,
+exr_result exr_vk_load_from_memory(exr_vk_context *c, const void *d, size_t s,
                                    const exr_allocator *a, exr_image *o) {
     (void)c;
     return exr_load_from_memory(d, s, a, o);
 }
-__unsafe exr_result exr_vk_save_to_file(exr_vk_context *c, const char *p,
+exr_result exr_vk_save_to_file(exr_vk_context *c, const char *p,
                                const exr_image *i, exr_compression k) {
     (void)c;
     return exr_save_to_file(p, i, k);
 }
-__unsafe exr_result exr_vk_resize_float(exr_vk_context *c, const float *src, int sw,
+exr_result exr_vk_resize_float(exr_vk_context *c, const float *src, int sw,
                                int sh, size_t ss, float *dst, int dw, int dh,
                                size_t ds, int ch, exr_resize_filter f,
                                exr_edge_mode e, int ac) {
     (void)c;
-    return exr_resize_float(NULL, src, sw, sh, ss, dst, dw, dh, ds, ch, f, e, ac);
+    return exr_resize_float(NULL, exr_sc_span_f32_c(src, (size_t)(sw > 0 ? sw : 0) * (size_t)(sh > 0 ? sh : 0) * (size_t)(ch > 0 ? ch : 0)), sw, sh, ss, exr_sc_span_f32_v(dst, (size_t)(dw > 0 ? dw : 0) * (size_t)(dh > 0 ? dh : 0) * (size_t)(ch > 0 ? ch : 0)), dw, dh, ds, ch, f, e, ac);
 }
-__unsafe exr_result exr_vk_convert_pixels(exr_vk_context *c, void *d, exr_pixel_type dt,
+exr_result exr_vk_convert_pixels(exr_vk_context *c, void *d, exr_pixel_type dt,
                                  const void *s, exr_pixel_type st, size_t n,
                                  exr_convert_mode m) {
     (void)c;
     return exr_convert_pixels(d, dt, s, st, n, m);
 }
-__unsafe exr_result exr_vk_color_apply_matrix(exr_vk_context *c, float *d, const float *s,
+exr_result exr_vk_color_apply_matrix(exr_vk_context *c, float *d, const float *s,
                                      size_t n, int ch, const float m[9]) {
     (void)c;
-    return exr_color_apply_matrix(d, s, n, ch, m);
+    return exr_color_apply_matrix(exr_sc_span_f32_v(d, n * (size_t)ch), exr_sc_span_f32_c(s, n * (size_t)ch), n, ch, m);
 }
-__unsafe exr_result exr_vk_tonemap_float(exr_vk_context *c, float *d, const float *s,
+exr_result exr_vk_tonemap_float(exr_vk_context *c, float *d, const float *s,
                                 size_t n, int ch, exr_tonemap_op op,
                                 const exr_tonemap_params *p) {
     (void)c;
-    return exr_tonemap_float(d, s, n, ch, op, p);
+    return exr_tonemap_float(exr_sc_span_f32_v(d, n * (size_t)ch), exr_sc_span_f32_c(s, n * (size_t)ch), n, ch, op, p);
 }
-__unsafe exr_result exr_vk_encode_transfer(exr_vk_context *c, float *d, const float *s,
+exr_result exr_vk_encode_transfer(exr_vk_context *c, float *d, const float *s,
                                   size_t n, exr_transfer tf) {
     (void)c;
-    return exr_encode_transfer(d, s, n, tf);
+    return exr_encode_transfer(exr_sc_span_f32_v(d, n), exr_sc_span_f32_c(s, n), n, tf);
 }
-__unsafe exr_result exr_vk_decode_transfer(exr_vk_context *c, float *d, const float *s,
+exr_result exr_vk_decode_transfer(exr_vk_context *c, float *d, const float *s,
                                   size_t n, exr_transfer tf) {
     (void)c;
-    return exr_decode_transfer(d, s, n, tf);
+    return exr_decode_transfer(exr_sc_span_f32_v(d, n), exr_sc_span_f32_c(s, n), n, tf);
 }
-__unsafe exr_result exr_vk_lut3d_apply(exr_vk_context *c, float *d, const float *s,
+exr_result exr_vk_lut3d_apply(exr_vk_context *c, float *d, const float *s,
                               size_t n, int ch, const exr_lut3d *l,
                               exr_lut_interp it) {
     (void)c;
-    return exr_lut3d_apply(d, s, n, ch, l, it);
+    return exr_lut3d_apply(exr_sc_span_f32_v(d, n * (size_t)ch), exr_sc_span_f32_c(s, n * (size_t)ch), n, ch, l, it);
 }
-__unsafe exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_allocator *a,
+exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_allocator *a,
                                      const float *rgba, int w, int h, int ch,
                                      exr_pixel_type dt, exr_part *o) {
     (void)c;

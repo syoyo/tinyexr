@@ -10,7 +10,7 @@
 #include "exr_contracts.h"
 
 #if defined(EXR_X86)
-__unsafe static void jph_enc_proc_pixel_8q_checked(
+static void jph_enc_proc_pixel_8q_checked(
     const int32_t *__counted_by(16 + 16 * contiguous) row0,
     const int32_t *__counted_by(16) row1, int contiguous,
     uint32_t shift, uint32_t p, int32_t *__counted_by(32) eq,
@@ -20,7 +20,7 @@ __unsafe static void jph_enc_proc_pixel_8q_checked(
                               eq, samples, rho, max_eq, max_val);
 }
 
-__unsafe static void jph_enc_context_8q_checked(int initial,
+static void jph_enc_context_8q_checked(int initial,
     const int32_t *__counted_by(32) eq, const int32_t *__counted_by(8) rho,
     const int32_t *__counted_by(8) max_eq, int32_t *__counted_by(528) e_line,
     int32_t *__counted_by(528) cx_line, uint32_t group, int *prev_cq,
@@ -31,7 +31,7 @@ __unsafe static void jph_enc_context_8q_checked(int initial,
                           group, prev_cq, prev_e, prev_cx, cq, eps, uq, Uq);
 }
 
-__unsafe static void jph_enc_ms_prep_8q_checked(
+static void jph_enc_ms_prep_8q_checked(
     const int32_t *__counted_by(8) rho, const int32_t *__counted_by(8) Uq,
     const int32_t *__counted_by(8) tuple, const int32_t *__counted_by(32) samples,
     int32_t *__counted_by(32) lengths, int32_t *__counted_by(32) words) {
@@ -137,7 +137,7 @@ static inline void jph_encode_block_prepare_sample_from32(
 
 #if defined(EXR_X86)
 /* Dispatch the SSE2 quad prepare to the int32-native or int64 loader. */
-__unsafe static void jph_encode_prepare_quad_dispatch(
+static void jph_encode_prepare_quad_dispatch(
     const int64_t *_Nullable __counted_by_or_null(count) plane_data,
     const int32_t *_Nullable __counted_by_or_null(count) plane_data32,
     size_t count, uint32_t stride,

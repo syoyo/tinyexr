@@ -6,27 +6,33 @@
  */
 
 #include "exr_out_buf.h"
+#include "exr_safec_part.h"
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
-__unsafe static exr_channel *_Owned _Nullable __counted_by(count)
+static exr_channel *_Owned _Nullable __counted_by(count)
 allocate_channels(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(exr_channel), &bytes)) return NULL;
     __unsafe {
         return __unsafe_forge_bidi_indexable(exr_channel *,
-            (exr_channel *)exr_calloc(a, 1, bytes), bytes);
+            exr_calloc(a, 1, bytes), bytes);
     }
 }
 
-__unsafe static int chs_name_cmp(const char *__counted_by(EXR_MAX_NAME) a,
+static int chs_name_cmp(const char *__counted_by(EXR_MAX_NAME) a,
                                  const char *__counted_by(EXR_MAX_NAME) b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
-                      __unsafe_forge_null_terminated(const char *, b));
+    size_t i;
+    for (i = 0; i < EXR_MAX_NAME; ++i) {
+        unsigned char ca = (unsigned char)a[i], cb = (unsigned char)b[i];
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == 0) return 0;
+    }
+    return 0;
 }
 
-__unsafe static void chs_free(const exr_allocator *a, exr_channel *_Owned _Nullable p) {
-    exr_free(a, p);
+static void chs_free(const exr_allocator *a, exr_channel *_Owned _Nullable p) {
+    exr_sc_free_channels(a, p);
 }
 
 /* Parse a "chlist" attribute value into a channel array (sorted as stored). */

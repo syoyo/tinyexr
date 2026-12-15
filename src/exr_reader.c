@@ -8,6 +8,7 @@
 #include "safec.h"
 #include "exr_contracts.h"
 #include "exr_safec_part.h"
+#include "exr_reader_trust.h"
 
 /* ----------------------------------------------------------------------------
  * Audited Safe C views of the legacy reader structs. exr_reader / exr_int_part /
@@ -24,36 +25,33 @@ static const uint8_t *__counted_by(n) rd_cbytes(const void *p, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
 /* An empty block description. */
-__unsafe static void rd_block_info_zero(exr_block_info *bi) {
-    memset(bi, 0, sizeof(*bi));
+static void rd_block_info_zero(exr_block_info *bi) {
+    exr_sc_zero_block_info(bi);
 }
 /* The reader's context (NULL: defaults), for its limits. */
-__unsafe static const exr_context *_Nullable rd_ctx(const exr_reader *r) {
-    return r->context;
+static const exr_context *_Nullable rd_ctx(const exr_reader *r) {
+    return exr_sc_reader_context_ptr(r);
 }
 /* n bytes at a fetched range's source position. */
 static const uint8_t *__counted_by(n)
 rd_range_bytes(const exr_input_range *range, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range->data, n); }
+    return exr_sc_range_data(range, n);
 }
 /* r->parts holds parts_cap slots, the first num_parts parsed. */
-__unsafe static exr_int_part *__counted_by(n) rd_parts(const exr_reader *r, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_int_part *, r->parts, n * sizeof(exr_int_part)); }
+static exr_int_part *__counted_by(n) rd_parts(const exr_reader *r, size_t n) {
+    return exr_sc_reader_parts(r, n);
 }
 /* p->offsets holds p->num_chunks entries. */
-__unsafe static uint64_t *__counted_by(n) rd_offsets(const exr_int_part *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, p->offsets, n * sizeof(uint64_t)); }
+static uint64_t *__counted_by(n) rd_offsets(const exr_int_part *p, size_t n) {
+    return exr_sc_part_offsets(p, n);
 }
 /* Memory path: r->mem holds r->mem_size bytes (or is NULL with size 0). */
-__unsafe static const uint8_t *__counted_by(n) rd_mem(const exr_reader *r, size_t n) {
+static const uint8_t *__counted_by(n) rd_mem(const exr_reader *r, size_t n) {
     (void)n; /* bound only under Safe C: n == r->mem_size */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, r->mem, r->mem ? n : 0); }
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, exr_sc_reader_mem(r), exr_sc_reader_mem(r) ? n : 0); }
 }
-__unsafe static void rd_free_mem(const exr_allocator *a, exr_reader *r) {
-    exr_free(a, (void *)(uintptr_t)r->mem);
+static void rd_free_mem(const exr_allocator *a, exr_reader *r) {
+    exr_sc_reader_free_mem(a, r);
 }
 /* Fetch n bytes at file offset off as a sized view (reader-owned memory,
  * valid until the next fetch on this reader). NULL exactly when *rc is set,
@@ -69,16 +67,15 @@ rd_fetch(exr_reader *r, uint64_t off, size_t n, exr_result *rc) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range.data, n); }
 }
 /* l->items holds l->capacity slots, the first l->count in use. */
-__unsafe static exr_attr *__counted_by(n) rd_items(const exr_attr_list *l, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_attr *, l->items, n * sizeof(exr_attr)); }
+static exr_attr *__counted_by(n) rd_items(const exr_attr_list *l, size_t n) {
+    return exr_sc_attr_items(l, n);
 }
-__unsafe static int rd_has_items(const exr_attr_list *l) {
-    return l->items != NULL;
+static int rd_has_items(const exr_attr_list *l) {
+    return exr_sc_attr_has_items(l);
 }
 /* at->data holds at->size bytes; callers check at->size >= n. */
-__unsafe static const uint8_t *_Nullable rd_attr_ptr(const exr_attr *at) {
-    return at ? at->data : NULL;
+static const uint8_t *_Nullable rd_attr_ptr(const exr_attr *at) {
+    return exr_sc_attr_ptr(at);
 }
 static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n) {
     const uint8_t *p = rd_attr_ptr(at);
@@ -88,37 +85,28 @@ static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n)
 /* Trust-base pieces of exr_attr_list_append: forge the destination span for
  * the slot copy, free the old slot array, store the new one, and fill a slot
  * with the owned name/type/data allocations. */
-__unsafe static void attr_items_copy(exr_attr *dst, uint32_t ncap,
-                                     const exr_attr *__counted_by(n) src, uint32_t n) {
-    exr_attr *__bidi_indexable d =
-        __unsafe_forge_bidi_indexable(exr_attr *, dst, ncap * sizeof(exr_attr));
-    (void)ncap; /* bound only under Safe C */
-    uint32_t k;
-    for (k = 0; k < n; ++k) d[k] = src[k];
+static void attr_items_copy(exr_attr *dst, uint32_t ncap,
+                                      const exr_attr *__counted_by(n) src, uint32_t n) {
+    exr_sc_attr_items_copy(dst, ncap, n, src);
 }
-__unsafe static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
-    exr_free(a, list->items);
+static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
+    exr_sc_attr_items_free(a, list);
 }
-__unsafe static void attr_list_set_items(exr_attr_list *list, exr_attr *items) {
-    list->items = items;
+static void attr_list_set_items(exr_attr_list *list, exr_attr *_Owned _Nullable items) {
+    exr_sc_attr_list_set_items(list, _Take(items));
 }
-__unsafe static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
-                                     uint8_t *_Owned _Nullable tn,
-                                     uint8_t *_Owned _Nullable dt, uint32_t size) {
-    slot->name = (char *)nm;
-    slot->type_name = (char *)tn;
-    slot->data = dt;
-    slot->size = size;
+static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
+                                      uint8_t *_Owned _Nullable tn,
+                                      uint8_t *_Owned _Nullable dt, uint32_t size) {
+    exr_sc_attr_store_slot(slot, nm, tn, dt, size);
 }
 
 /* Attribute name/type strings are NUL-terminated by construction. */
-__unsafe static int rd_streq(const char *a, const char *b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
-                  __unsafe_forge_null_terminated(const char *, b)) == 0;
+static int rd_streq(const char *a, const char *b) {
+    return exr_sc_streq(a, b);
 }
-__unsafe static int rd_strcmp(const char *a, const char *b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
-                  __unsafe_forge_null_terminated(const char *, b));
+static int rd_strcmp(const char *a, const char *b) {
+    return exr_sc_strcmp(a, b);
 }
 /* EXR_MAX_NAME-sized, NUL-terminated part name fields. */
 static int rd_name_eq(const char *__counted_by(EXR_MAX_NAME) a,
@@ -138,32 +126,20 @@ static const exr_channel *rd_ch(const exr_header *h, int c) {
  * with exr_flat_planes_alloc(out->header, out's data-window origin,
  * out->width, out->height), so the plane size is recomputed here from the
  * same geometry. */
-__unsafe static uint8_t *__bidi_indexable rd_plane(const exr_part *out, int32_t c) {
+static uint8_t *__bidi_indexable rd_plane(const exr_part *out, int32_t c) {
     size_t bytes = 0;
     void *__single src = exr_sc_part_image(out, c);
     if (!src || exr_flat_plane_bytes(&out->header, c, out->header.data_window.min_x,
                                      out->header.data_window.min_y, out->width,
                                      out->height, &bytes) != EXR_SUCCESS)
         bytes = 0;
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, src, src ? bytes : 0); }
+    return exr_sc_part_plane_mut(out, c, bytes);
 }
 /* Codec context for one block of part header h. */
-__unsafe static void rd_ctx_init(exr_codec_ctx *ctx, const exr_reader *r,
+static void rd_ctx_init(exr_codec_ctx *ctx, const exr_reader *r,
                                  const exr_header *h, int32_t x, int32_t y,
                                  int32_t width, int32_t num_lines) {
-    size_t n = exr_sc_num_channels(h);
-    const exr_channel *chs = exr_sc_channels(h, n);
-    ctx->alloc = &r->alloc;
-    /* Without a caller context, codecs cache in the reader's own. */
-    ctx->context = r->context ? r->context : r->codec_cache;
-    ctx->compression = h->compression;
-    ctx->num_channels = (int32_t)n;
-    ctx->channels = chs;
-    ctx->x = x;
-    ctx->y = y;
-    ctx->width = width;
-    ctx->num_lines = num_lines;
-    ctx->threads = r->codec_threads > 0 ? r->codec_threads : exr_get_num_threads();
+    exr_sc_rd_ctx_init(ctx, r, h, x, y, width, num_lines);
 }
 
 #if defined(EXR_USE_THREADS)
@@ -177,19 +153,19 @@ static int rd_inner_threads(uint32_t n) {
 }
 #endif
 /* Owned int / exr_result scratch arrays (zeroed). */
-__unsafe static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_allocator *a, size_t n) {
+static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
 }
 #if defined(EXR_USE_THREADS)
-__unsafe static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
+static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
 }
 #endif
 
 
-__unsafe uint64_t exr_reader_image_limit(const exr_reader *r) {
+uint64_t exr_reader_image_limit(const exr_reader *r) {
     if (r && r->has_image_limit_override) return r->image_limit_override;
-    return exr_context_max_image_bytes(r ? r->context : NULL);
+    return exr_context_max_image_bytes(exr_sc_reader_context_ptr(r));
 }
 
 
@@ -197,50 +173,39 @@ __unsafe uint64_t exr_reader_image_limit(const exr_reader *r) {
  * Open / close (the exr_reader ** openers live in exr_reader_api.c)
  * ========================================================================== */
 
-__unsafe void exr_reader_close(exr_reader *r) {
+void exr_reader_close(exr_reader *r) {
     const exr_allocator *a;
     int32_t i;
     if (!r) return;
     a = &r->alloc;
-    if (r->parts) {
+    if (exr_sc_reader_parts_ptr(r)) {
         for (i = 0; i < r->num_parts; ++i) {
             exr_int_part *p = &rd_parts(r, (size_t)r->num_parts)[i];
-            exr_free(a, p->offsets);
-            exr_free(a, p->level_width);
-            exr_free(a, p->level_height);
-            exr_free(a, p->level_x_tiles);
-            exr_free(a, p->level_y_tiles);
-            exr_header_free(a, &p->header);
+            exr_sc_int_part_free(a, p);
         }
-        exr_free(a, r->parts);
+        exr_sc_reader_free_parts(a, r);
     }
     exr_source_operation_free(r);
     exr_source_free(r);
 #ifndef EXR_NO_JPH
-    exr_jph_context_free(&r->codec_context);
+    exr_jph_context_free(exr_sc_reader_codec_context_ptr(r));
 #endif
-    exr_piz_context_free(&r->codec_context);
-    if (r->close_source) r->close_source(r->owned_source);
+    exr_piz_context_free(exr_sc_reader_codec_context_ptr(r));
+    exr_sc_reader_close_source(r);
     if (r->free_mem) rd_free_mem(a, r);
-    exr_free(a, r);
+    exr_sc_free_reader(a, r);
 }
 
-__unsafe static void reader_free_parts(exr_reader *r) {
+static void reader_free_parts(exr_reader *r) {
     const exr_allocator *a = &r->alloc;
     int32_t i;
     for (i = 0; i < r->num_parts; ++i) {
         exr_int_part *p = &rd_parts(r, (size_t)r->num_parts)[i];
-        exr_free(a, p->offsets);
-        exr_free(a, p->level_width);
-        exr_free(a, p->level_height);
-        exr_free(a, p->level_x_tiles);
-        exr_free(a, p->level_y_tiles);
-        exr_header_free(a, &p->header);
+        exr_sc_int_part_free(a, p);
     }
-    exr_free(a, r->parts);
-    r->parts = NULL;
+    exr_sc_reader_free_parts(a, r);
     r->num_parts = 0;
-    r->parts_cap = 0;
+    exr_sc_reader_set_parts(r, NULL, 0);
 }
 
 /* ============================================================================
@@ -286,7 +251,7 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
     if (list->count >= EXR_MAX_ATTRIBUTES) return EXR_ERROR_CORRUPT;
     if (list->count == list->capacity) {
         uint32_t ncap;
-        exr_attr *ni;
+        exr_attr *_Owned _Nullable ni;
         if (list->capacity >= EXR_MAX_ATTRIBUTES) return EXR_ERROR_CORRUPT;
         ncap = list->capacity ? list->capacity * 2 : 8;
         if (ncap <= list->capacity || ncap > EXR_MAX_ATTRIBUTES)
@@ -297,7 +262,7 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
             attr_items_copy(ni, ncap, rd_items(list, list->count), list->count);
             attr_items_free(a, list);
         }
-        attr_list_set_items(list, ni);
+        attr_list_set_items(list, _Take(ni));
         list->capacity = ncap;
     }
     slot = &rd_items(list, list->capacity)[list->count];
@@ -325,17 +290,23 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
 }
 
 /* Stable merge sort by name, then reject duplicates. */
-__unsafe static exr_result attr_list_sort_unique(const exr_allocator *a,
+static exr_result attr_list_sort_unique(const exr_allocator *a,
                                                  exr_attr_list *list) {
-    exr_attr *tmp_raw;
+    __unsafe {
+    size_t n = list->count;
+    exr_attr *_Owned _Nullable __counted_by(n) tmp_raw;
     exr_attr *__bidi_indexable tmp;
     exr_attr *items;
-    size_t width, n = list->count;
+    size_t width;
     uint32_t i;
     if (n < 2) return EXR_SUCCESS;
-    tmp_raw = (exr_attr *)exr_calloc(a, n, sizeof(exr_attr));
+    {
+        size_t n_tmp = n;
+        tmp_raw = exr_sc_alloc_attrs(a, n);
+        n = n_tmp;
+    }
     if (!tmp_raw) return EXR_ERROR_OUT_OF_MEMORY;
-    tmp = __unsafe_forge_bidi_indexable(exr_attr *, tmp_raw, n * sizeof(exr_attr));
+    tmp = tmp_raw;
     items = rd_items(list, n);
     for (width = 1; width < n; width *= 2) {
         size_t base, k2;
@@ -345,7 +316,7 @@ __unsafe static exr_result attr_list_sort_unique(const exr_allocator *a,
             size_t re = m + width < n ? m + width : n;
             if (m > n) m = n;
             while (l < le && m < re) {
-                if (rd_strcmp(items[l].name, items[m].name) <= 0)
+                if (rd_strcmp(exr_sc_attr_name(&items[l]), exr_sc_attr_name(&items[m])) <= 0)
                     tmp[k++] = items[l++];
                 else
                     tmp[k++] = items[m++];
@@ -357,12 +328,13 @@ __unsafe static exr_result attr_list_sort_unique(const exr_allocator *a,
         if (width > n / 2) break;
     }
     for (i = 1; i < n; ++i) {
-        if (rd_streq(items[i - 1].name, items[i].name)) {
-            exr_free(a, tmp_raw); return EXR_ERROR_CORRUPT;
+        if (rd_streq(exr_sc_attr_name(&items[i - 1]), exr_sc_attr_name(&items[i]))) {
+            exr_sc_free_attrs(a, _Take(tmp_raw)); return EXR_ERROR_CORRUPT;
         }
     }
-    exr_free(a, tmp_raw);
+    exr_sc_free_attrs(a, _Take(tmp_raw));
     return EXR_SUCCESS;
+    }
 }
 
 /* Parse one header's attribute list (until empty-name terminator) from
@@ -420,9 +392,9 @@ static exr_result parse_one_header(exr_reader *r,
     return attr_list_sort_unique(a, list);
 }
 
-__unsafe static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_terminated type) {
+static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_terminated type) {
     if (!at) return 0;
-    return rd_streq(at->type_name, type) ? 1 : 0;
+    return rd_streq(exr_sc_attr_type_ptr(at), type) ? 1 : 0;
 }
 static int attr_schema(const exr_attr *_Nullable a, const char *__null_terminated type,
                        uint32_t size) {
@@ -696,41 +668,25 @@ static exr_result part_chunk_count(exr_reader *r, exr_int_part *part,
 
 /* r->parts grown to ncap slots (> parts_cap), the parsed ones moved over;
  * 0 when out of memory (r unchanged). */
-__unsafe static int rd_grow_parts(exr_reader *r, int32_t ncap) {
-    exr_int_part *npb = (exr_int_part *)exr_calloc(&r->alloc, (size_t)ncap,
-                                                   sizeof(exr_int_part));
-    if (!npb) return 0;
-    if (r->parts) {
-        exr_int_part *__bidi_indexable dst = __unsafe_forge_bidi_indexable(
-            exr_int_part *, npb, (size_t)ncap * sizeof(exr_int_part));
-        const exr_int_part *src = rd_parts(r, (size_t)r->num_parts);
-        int32_t k;
-        for (k = 0; k < r->num_parts; ++k) dst[k] = src[k];
-        exr_free(&r->alloc, r->parts);
-    }
-    r->parts = npb;
-    r->parts_cap = ncap;
-    return 1;
+static int rd_grow_parts(exr_reader *r, int32_t ncap) {
+    return exr_sc_reader_grow_parts(r, ncap);
 }
 
 
 /* Callback input: free the header prefix buffer once the headers are
  * parsed (r->mem pointed into it). */
-__unsafe static void rd_drop_prefix(exr_reader *r) {
-    exr_free(&r->alloc, r->prefix.data);
-    r->prefix = (exr_input_buffer){0};
-    r->mem = NULL; r->mem_size = 0;
+static void rd_drop_prefix(exr_reader *r) {
+    exr_sc_reader_drop_prefix(r);
 }
 
 /* An empty part slot. */
-__unsafe static void rd_part_zero(exr_int_part *p) {
-    memset(p, 0, sizeof(*p));
+static void rd_part_zero(exr_int_part *p) {
+    exr_sc_int_part_zero(p);
 }
 
 /* p->offsets: n zeroed entries owned by the part; 0 when out of memory. */
-__unsafe static int rd_alloc_offsets(exr_reader *r, exr_int_part *p, size_t n) {
-    p->offsets = (uint64_t *)exr_calloc(&r->alloc, n, sizeof(uint64_t));
-    return p->offsets != NULL;
+static int rd_alloc_offsets(exr_reader *r, exr_int_part *p, size_t n) {
+    return exr_sc_part_alloc_offsets(r, p, n);
 }
 
 /* ============================================================================
@@ -945,13 +901,21 @@ fail:
     return rc;
 }
 
-int32_t exr_reader_num_parts(const exr_reader *r) {
+int32_t exr_reader_num_parts_core(const exr_reader *r) {
     return (r && r->parsed) ? r->num_parts : 0;
 }
 
-const exr_header *_Nullable exr_reader_part_header(const exr_reader *r, int32_t part) {
+int32_t exr_reader_num_parts(const exr_reader *r) {
+    return exr_reader_num_parts_core(r);
+}
+
+const exr_header *_Nullable exr_reader_part_header_core(const exr_reader *r, int32_t part) {
     if (!r || !r->parsed || part < 0 || part >= r->num_parts) return NULL;
     return &rd_parts(r, (size_t)r->num_parts)[part].header;
+}
+
+const exr_header *_Nullable exr_reader_part_header(const exr_reader *r, int32_t part) {
+    return exr_reader_part_header_core(r, part);
 }
 
 /* ============================================================================
@@ -1016,7 +980,7 @@ static exr_result scatter_scanline_block(const exr_header *h, const exr_part *ou
 /* Decode a single scanline chunk into the (pre-allocated) output planes, using
  * a private scratch buffer. Self-contained so it can run on any worker thread;
  * chunks write disjoint output rows, so no locking is needed. */
-static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
+exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
                                         int32_t part_idx, exr_part *out,
                                         uint32_t ci) {
     const exr_allocator *a = &r->alloc;
@@ -1063,25 +1027,7 @@ static exr_result decode_scanline_chunk(exr_reader *r, exr_int_part *p,
     return rc;
 }
 
-typedef struct {
-    exr_reader *_Unchecked r;
-    exr_int_part *_Unchecked p;
-    int32_t part_idx;
-    exr_part *_Unchecked out;
-    exr_result *_Unchecked rc; /* per-chunk results, p->num_chunks entries */
-} scanline_job_ctx;
 
-__unsafe static void decode_scanline_job(void *vctx, int job) {
-    scanline_job_ctx *jc = (scanline_job_ctx *)vctx;
-    uint32_t ci = (uint32_t)job;
-    __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
-                                  jc->p->num_chunks * sizeof(exr_result))[ci] =
-        decode_scanline_chunk(jc->r, jc->p, jc->part_idx, jc->out, ci);
-}
-/* Jobs 0..n-1 on the thread pool (c outlives the call). */
-__unsafe static void rd_run_scanline_jobs(scanline_job_ctx *c, int n) {
-    exr_parallel_for(exr_get_num_threads(), n, decode_scanline_job, c);
-}
 #endif /* EXR_USE_THREADS */
 
 static exr_result read_scanline_part(exr_reader *r, exr_int_part *p,
@@ -1229,7 +1175,7 @@ static exr_result scatter_tile_block(const exr_header *h, const exr_part *out,
 #if defined(EXR_USE_THREADS)
 /* Decode a single level-0 tile (chunk index idx, grid width nxt) into the
  * output planes with a private scratch buffer; tiles write disjoint regions. */
-static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
+exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
                                     int32_t part_idx, exr_part *out, int nxt,
                                     uint32_t idx) {
     const exr_allocator *a = &r->alloc;
@@ -1283,26 +1229,7 @@ static exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
     return rc;
 }
 
-typedef struct {
-    exr_reader *_Unchecked r;
-    exr_int_part *_Unchecked p;
-    int32_t part_idx;
-    exr_part *_Unchecked out;
-    int nxt;
-    exr_result *_Unchecked rc; /* p->num_chunks entries */
-} tile_job_ctx;
 
-__unsafe static void decode_tile_job(void *vctx, int job) {
-    tile_job_ctx *jc = (tile_job_ctx *)vctx;
-    uint32_t idx = (uint32_t)job;
-    __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
-                                  jc->p->num_chunks * sizeof(exr_result))[idx] =
-        decode_tile_chunk(jc->r, jc->p, jc->part_idx, jc->out, jc->nxt, idx);
-}
-/* Jobs 0..n-1 on the thread pool (c outlives the call). */
-__unsafe static void rd_run_tile_jobs(tile_job_ctx *c, int n) {
-    exr_parallel_for(exr_get_num_threads(), n, decode_tile_job, c);
-}
 #endif /* EXR_USE_THREADS */
 
 static exr_result read_tiled_part(exr_reader *r, exr_int_part *p,
@@ -2101,7 +2028,7 @@ exr_result exr_block_extract_channel(const exr_header *h,
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_reader_decode_deep_counts_core(exr_reader *r, int32_t part,
+exr_result exr_reader_decode_deep_counts_core(exr_reader *r, int32_t part,
                                          uint32_t idx, int32_t *counts,
                                          size_t counts_capacity,
                                          uint64_t *out_total_samples) {
@@ -2125,7 +2052,7 @@ __unsafe exr_result exr_reader_decode_deep_counts_core(exr_reader *r, int32_t pa
     if (exr_mul_ovf((size_t)bi.width, (size_t)bi.height, &need))
         return EXR_ERROR_CORRUPT;
     if (counts_capacity < need) return EXR_ERROR_INVALID_ARGUMENT;
-    return exr_deep_decode_counts(r, p, part, idx, bi.width, bi.height,
+    return exr_deep_decode_counts_core(r, p, part, idx, bi.width, bi.height,
                                   bi.is_tiled, counts, out_total_samples);
 }
 
@@ -2137,7 +2064,7 @@ exr_result exr_reader_decode_deep_counts(exr_reader *r, int32_t part,
                                               out_total_samples);
 }
 
-__unsafe exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t part,
+exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t part,
                                           uint32_t idx, exr_buffer *chan_dst,
                                           size_t channel_count) {
     exr_int_part *p;
@@ -2157,7 +2084,7 @@ __unsafe exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t p
     if (rc != EXR_SUCCESS) return rc;
     rc = block_geometry(p, idx, &bi);
     if (rc != EXR_SUCCESS) return rc;
-    return exr_deep_decode_samples(r, p, part, idx, bi.width, bi.height,
+    return exr_deep_decode_samples_core(r, p, part, idx, bi.width, bi.height,
                                    bi.is_tiled, chan_dst);
 }
 

@@ -23,7 +23,7 @@
 
 /* A codec context's allocator: NULL means the default one (none in
  * freestanding builds, where allocation then fails cleanly). */
-__unsafe static inline const exr_allocator *
+static inline const exr_allocator *
 exr_codec_alloc(const exr_allocator *_Nullable a) {
     static const exr_allocator none = {0};
     const exr_allocator *_Nullable d;
@@ -62,7 +62,7 @@ exr_safec_calloc_attr_list(const exr_allocator *a) {
 }
 
 /* Zeroed allocation of n attribute slots (void* cast audited). */
-__unsafe static inline exr_attr *_Nullable
+static inline exr_attr *_Owned _Nullable
 exr_safec_calloc_attrs(const exr_allocator *a, size_t n) {
     __unsafe { return (exr_attr *)exr_calloc(a, n, sizeof(exr_attr)); }
 }

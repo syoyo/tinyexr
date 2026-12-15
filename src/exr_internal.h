@@ -96,6 +96,10 @@ static inline void exr_once_finish(exr_atomic_long *state) {
 #endif
 }
 
+int b44_once_begin(exr_atomic_long *state);
+long b44_once_load(const exr_atomic_long *state);
+void b44_once_finish(exr_atomic_long *state);
+
 /* ============================================================================
  * EXR format constants
  * ========================================================================== */
@@ -230,6 +234,7 @@ char *exr_strdup(const exr_allocator *a, const char *s);
 /* Runtime-detected CPU features (bit flags mirror exr_simd_caps, plus the
  * internal bits below). */
 uint32_t exr_cpu_caps(void);
+uint32_t exr_cpu_caps_cached(void);
 #define EXR_CAP_BMI2 (1u << 9) /* x86 BMI2 (bit 8 is F16C in exr_cpu.c) */
 
 /* Function-pointer table populated once by exr_simd_init() (idempotent). */
@@ -260,6 +265,28 @@ typedef struct {
 } exr_simd_vtbl;
 
 extern exr_simd_vtbl exr_simd;
+void exr_convert_zero_part(exr_part *p);
+int exr_convert_set_part_channels(exr_part *p, const exr_allocator *a, int channels);
+int exr_convert_set_part_images(exr_part *p, const exr_allocator *a, int channels);
+void exr_convert_set_image(exr_part *p, int32_t c, void *plane);
+void exr_simd_call_mat3(float *dst, const float *src, size_t px, int ch,
+                         const float *m);
+void exr_simd_call_axpy(float *acc, const float *x, float w, size_t n);
+void exr_simd_call_zx_join16(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                              size_t count, int delta);
+void exr_simd_call_zx_join32(uint8_t *dst, const uint8_t *p0, const uint8_t *p1,
+                             const uint8_t *p2, const uint8_t *p3, size_t count,
+                             int delta);
+void exr_simd_call_u8_to_f32(float *dst, const uint8_t *src, size_t n, float scale);
+void exr_simd_call_u16_to_f32(float *dst, const uint16_t *src, size_t n, float scale);
+void exr_simd_call_f32_to_u8(uint8_t *dst, const float *src, size_t n, float scale);
+void exr_simd_call_f32_to_u16(uint16_t *dst, const float *src, size_t n, float scale);
+void exr_simd_call_predictor_decode(uint8_t *p, size_t n);
+void exr_simd_call_predictor_encode(uint8_t *p, size_t n);
+void exr_simd_call_interleave(const uint8_t *src, uint8_t *dst, size_t n);
+uint32_t exr_simd_call_adler32(const uint8_t *data, size_t n, uint32_t adler);
+void exr_simd_call_half_to_float(const uint16_t *src, float *dst, size_t n);
+void exr_simd_call_float_to_half(const float *src, uint16_t *dst, size_t n);
 void exr_simd_init(void);
 /* Force a kernel tier for benchmarking: 0=scalar, 1=sse2/neon, 2=avx2/f16c. */
 void exr_simd_force(int level);

@@ -19,29 +19,17 @@
 /* ---- audited views of the legacy deep part arrays ------------------------
  * Lengths are the sizes the arrays were allocated with: width*height counts,
  * deep_total_samples*pixel_size bytes per plane, width*height prefix entries. */
-__unsafe static const int32_t *__counted_by(n) dp_counts(const exr_part *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const int32_t *, p->deep_sample_counts, n * sizeof(int32_t)); }
+static const int32_t *__counted_by(n) dp_counts(const exr_part *p, size_t n) {
+    return exr_sc_dp_counts(p, n);
 }
-__unsafe static int32_t *__counted_by(n) dp_counts_mut(exr_part *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, p->deep_sample_counts, n * sizeof(int32_t)); }
+static int32_t *__counted_by(n) dp_counts_mut(exr_part *p, size_t n) {
+    return exr_sc_dp_counts_mut(p, n);
 }
-__unsafe static const uint8_t *__counted_by(n) dp_cplane(const exr_part *p, int c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe {
-        void *const *imgs = __unsafe_forge_bidi_indexable(void *const *, p->deep_images,
-            exr_sc_num_channels(&p->header) * sizeof(void *));
-        return __unsafe_forge_bidi_indexable(const uint8_t *, imgs[c], n);
-    }
+static const uint8_t *__counted_by(n) dp_cplane(const exr_part *p, int c, size_t n) {
+    return exr_sc_dp_cplane(p, c, n);
 }
-__unsafe static uint8_t *__counted_by(n) dp_plane(exr_part *p, int c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe {
-        void **imgs = __unsafe_forge_bidi_indexable(void **, p->deep_images,
-            exr_sc_num_channels(&p->header) * sizeof(void *));
-        return __unsafe_forge_bidi_indexable(uint8_t *, imgs[c], n);
-    }
+static uint8_t *__counted_by(n) dp_plane(exr_part *p, int c, size_t n) {
+    return exr_sc_dp_plane(p, c, n);
 }
 /* View of an owned compressed buffer whose size the codec reported. */
 static const uint8_t *__counted_by(n) dp_bytes(const uint8_t *p, size_t n) {
@@ -54,17 +42,19 @@ static const uint64_t *__counted_by(n) dp_u64(const uint64_t *p, size_t n) {
 }
 /* Fetch n bytes at file offset off as a sized view (reader-owned memory,
  * valid until the next fetch on this reader). */
-__unsafe static const uint8_t *_Nullable __counted_by_or_null(n)
+static const uint8_t *_Nullable __counted_by_or_null(n)
 dp_fetch(exr_reader *r, uint64_t off, size_t n, exr_result *rc) {
-    const uint8_t *__single p = NULL;
-    *rc = exr_reader_fetch(r, off, n, NULL, &p);
-    if (*rc != EXR_SUCCESS || !p) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    exr_input_range range;
+    *rc = exr_reader_fetch_range(r, off, n, &range);
+    if (*rc != EXR_SUCCESS || !range.data) {
+        if (*rc == EXR_SUCCESS) *rc = EXR_ERROR_CORRUPT;
+        return NULL;
+    }
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range.data, n); }
 }
 /* Chunk-table view of a part. */
-__unsafe static const uint64_t *__counted_by(n) dp_offsets(const exr_int_part *p, size_t n) {
-    (void)n; /* bound only under Safe C: n == p->num_chunks */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, p->offsets, n * sizeof(uint64_t)); }
+static const uint64_t *__counted_by(n) dp_offsets(const exr_int_part *p, size_t n) {
+    return exr_sc_dp_offsets(p, n);
 }
 /* First n bytes of an owned scratch buffer of capacity cap (n <= cap). */
 static uint8_t *__counted_by(n) dp_head(uint8_t *__counted_by(cap) p, size_t cap, size_t n) {
@@ -72,31 +62,25 @@ static uint8_t *__counted_by(n) dp_head(uint8_t *__counted_by(cap) p, size_t cap
     return p;
 }
 /* Zeroed plane c (original reader semantics: calloc). */
-__unsafe static exr_result dp_alloc_plane_zero(const exr_allocator *a, exr_part *out,
+static exr_result dp_alloc_plane_zero(const exr_allocator *a, exr_part *out,
                                                int c, size_t bytes) {
-    void **imgs = __unsafe_forge_bidi_indexable(void **, out->deep_images,
-        exr_sc_num_channels(&out->header) * sizeof(void *));
-    imgs[c] = exr_calloc(a, bytes ? bytes : 1, 1);
-    return imgs[c] ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+    return exr_sc_dp_alloc_plane(out, a, c, bytes, 1) ? EXR_SUCCESS
+                                                      : EXR_ERROR_OUT_OF_MEMORY;
 }
 /* Shallow header share for a temporary level (channels stay src-owned). */
 static void dp_share_header(exr_part *out, const exr_part *src) {
     out->header = src->header;
 }
 /* Allocate the level's count array and plane-pointer array. */
-__unsafe static exr_result dp_alloc_arrays(const exr_allocator *a, exr_part *out,
-                                           size_t npix, int nch) {
-    out->deep_sample_counts = (int32_t *)exr_calloc(a, npix, sizeof(int32_t));
-    out->deep_images = (void **)exr_calloc(a, nch ? (size_t)nch : 1, sizeof(void *));
-    return (out->deep_sample_counts && out->deep_images) ? EXR_SUCCESS
-                                                          : EXR_ERROR_OUT_OF_MEMORY;
+static exr_result dp_alloc_arrays(const exr_allocator *a, exr_part *out,
+                                            size_t npix, int nch) {
+    return exr_sc_dp_alloc_arrays(out, a, npix, nch) ? EXR_SUCCESS
+                                                     : EXR_ERROR_OUT_OF_MEMORY;
 }
-__unsafe static exr_result dp_alloc_plane(const exr_allocator *a, exr_part *out,
+static exr_result dp_alloc_plane(const exr_allocator *a, exr_part *out,
                                           int c, size_t bytes) {
-    void **imgs = __unsafe_forge_bidi_indexable(void **, out->deep_images,
-        exr_sc_num_channels(&out->header) * sizeof(void *));
-    imgs[c] = exr_malloc(a, bytes ? bytes : 1);
-    return imgs[c] ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+    return exr_sc_dp_alloc_plane(out, a, c, bytes, 0) ? EXR_SUCCESS
+                                                      : EXR_ERROR_OUT_OF_MEMORY;
 }
 
 
@@ -144,23 +128,23 @@ static exr_zstd_layout dp_layout_table(int width, int lines) {
     l.num_lines = lines;
     return l;
 }
-__unsafe static exr_zstd_layout dp_layout_counts(const exr_header *h, int width,
+static exr_zstd_layout dp_layout_counts(const exr_header *h, int width,
                                                  int lines, const int32_t *counts,
                                                  size_t first, size_t stride) {
     exr_zstd_layout l = dp_layout_table(width, lines);
-    l.channels = exr_sc_channels(h, exr_sc_num_channels(h));
-    l.num_channels = h->num_channels;
-    l.counts = counts;
+    exr_sc_layout_set_channels(&l, (int32_t)exr_sc_num_channels(h),
+                               exr_sc_channels(h, exr_sc_num_channels(h)));
+    exr_sc_layout_set_counts(&l, counts);
     l.first = first; /* the rectangle's first pixel */
     l.stride = stride;
     return l;
 }
-__unsafe static exr_zstd_layout dp_layout_cum(const exr_header *h, int width,
+static exr_zstd_layout dp_layout_cum(const exr_header *h, int width,
                                               int lines, const uint8_t *cum) {
     exr_zstd_layout l = dp_layout_table(width, lines);
-    l.channels = exr_sc_channels(h, exr_sc_num_channels(h));
-    l.num_channels = h->num_channels;
-    l.cum = cum;
+    exr_sc_layout_set_channels(&l, (int32_t)exr_sc_num_channels(h),
+                               exr_sc_channels(h, exr_sc_num_channels(h)));
+    exr_sc_layout_set_cum(&l, cum);
     return l;
 }
 
@@ -235,33 +219,15 @@ static exr_result deep_decompress_counts(const exr_allocator *a,
  * plane, so chunks run in parallel. The offset table (pass 1) has already filled
  * starts[]/totals[]; here we only touch the read-only file buffer (concurrent
  * fetch is safe) and a private scratch buffer. */
+#include "exr_deep_trust.h"
+
 /* A part's chunk offset table, for the job contexts below (which keep it
  * as an _Unchecked borrow for the duration of the pass). */
-__unsafe static const uint64_t *_Unchecked dp_part_offsets(const exr_int_part *p) {
-    return p->offsets;
+static const uint64_t *dp_part_offsets(const exr_int_part *p) {
+    return exr_sc_dp_offsets(p, p->num_chunks);
 }
 
-typedef struct {
-    exr_reader *_Unchecked r;
-    const exr_header *_Unchecked h;
-    const uint64_t *_Unchecked offsets; /* p->offsets */
-    const uint64_t *_Unchecked starts;  /* per-chunk sample start index */
-    const uint64_t *_Unchecked totals;  /* per-chunk sample count */
-    exr_part *_Unchecked out;
-    exr_result *_Unchecked rcs;
-    size_t sample_size, nchunks;
-    int is_multipart, nch;
-} deep_p2_ctx;
 
-__unsafe static exr_reader *dp_p2_reader(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(exr_reader *, c->r);
-}
-__unsafe static const exr_header *dp_p2_header(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(const exr_header *, c->h);
-}
-__unsafe static exr_part *dp_p2_out(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(exr_part *, c->out);
-}
 static exr_result *__counted_by(n)
 dp_p2_rcs(const deep_p2_ctx *c, size_t n) {
     (void)n; /* bound only under Safe C */
@@ -285,7 +251,7 @@ dp_p2_totals(const deep_p2_ctx *c, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->totals, n * sizeof(uint64_t)); }
 }
 
-static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
+void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     exr_reader *r = dp_p2_reader(c);
     const exr_header *h = dp_p2_header(c);
     exr_part *out = dp_p2_out(c);
@@ -337,22 +303,18 @@ static void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     rcs[ci] = rc;
 }
 
-__unsafe static void deep_p2_job(void *vc, int job) {
-    deep_p2_ctx *c = (deep_p2_ctx *)vc;
-    deep_p2_one(c, (uint32_t)job + 1u); /* chunk 0 done serially first */
-}
 /* Chunks 1..n on the thread pool (c outlives the call). */
-__unsafe static void deep_p2_run(deep_p2_ctx *c, int n) {
-    exr_parallel_for(exr_get_num_threads(), n, deep_p2_job, c);
+static void deep_p2_run(deep_p2_ctx *c, int n) {
+    deep_p2_parallel(c, exr_get_num_threads(), n);
 }
 
 /* Typed owning arrays for per-chunk scratch (sizes checked by the caller). */
-__unsafe static uint64_t *_Owned _Nullable __counted_by(n)
+static uint64_t *_Owned _Nullable __counted_by(n)
 dp_alloc_u64(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *,
         exr_calloc(a, n ? n : 1, sizeof(uint64_t)), n * sizeof(uint64_t)); }
 }
-__unsafe static exr_result *_Owned _Nullable __counted_by(n)
+static exr_result *_Owned _Nullable __counted_by(n)
 dp_alloc_rc(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_result *,
         exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
@@ -529,15 +491,13 @@ static int32_t *__counted_by(n) dp_i32_view(int32_t *p, size_t n) {
     (void)n; /* bound only under Safe C: caller passes bw*bh counts */
     __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, p, n * sizeof(int32_t)); }
 }
-__unsafe static exr_buffer *__counted_by(n) dp_bufs(exr_buffer *p, size_t n) {
-    (void)n; /* bound only under Safe C: one buffer per channel */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_buffer *, p, n * sizeof(exr_buffer)); }
+static exr_buffer *__counted_by(n) dp_bufs(exr_buffer *p, size_t n) {
+    return exr_sc_dp_bufs(p, n);
 }
-__unsafe static uint8_t *__counted_by(n) dp_buf_bytes(const exr_buffer *b, size_t n) {
-    (void)n; /* bound only under Safe C: n <= b->size (checked) */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
+static uint8_t *__counted_by(n) dp_buf_bytes(const exr_buffer *b, size_t n) {
+    return exr_sc_buffer_bytes(b, n);
 }
-__unsafe static int dp_buf_has_data(const exr_buffer *b) { return b->data != NULL; }
+static int dp_buf_has_data(const exr_buffer *b) { return exr_sc_buffer_data_ptr(b) != NULL; }
 static exr_result dp_check_chunk(exr_reader *r, int32_t part_idx, uint32_t idx,
                                           const uint8_t *hdr) {
     return exr_reader_check_chunk(r, part_idx, idx, hdr);
@@ -562,7 +522,7 @@ dp_chunk_header(exr_reader *r, exr_int_part *p, int32_t part_idx, uint32_t idx,
     return hdr;
 }
 
-exr_result exr_deep_decode_counts(exr_reader *r, exr_int_part *p,
+exr_result exr_deep_decode_counts_core(exr_reader *r, exr_int_part *p,
                                   int32_t part_idx, uint32_t idx, int bw, int bh,
                                   int is_tiled, int32_t *counts_ptr,
                                   uint64_t *out_total_samples) {
@@ -621,7 +581,7 @@ exr_result exr_deep_decode_counts(exr_reader *r, exr_int_part *p,
     return EXR_SUCCESS;
 }
 
-exr_result exr_deep_decode_samples(exr_reader *r, exr_int_part *p,
+exr_result exr_deep_decode_samples_core(exr_reader *r, exr_int_part *p,
                                    int32_t part_idx, uint32_t idx, int bw, int bh,
                                    int is_tiled, exr_buffer *chan_dst_ptr) {
     const exr_allocator *a = &r->alloc;
@@ -906,26 +866,7 @@ exr_result exr_deep_encode_block_ob(const exr_allocator *a, exr_compression comp
 /* Pass-2 (sample data) decompress + scatter for one deep tile. The scatter
  * target is the read-only global prefix[] sample offset; tiles cover disjoint
  * pixels, so they run in parallel with a private scratch buffer. */
-typedef struct {
-    exr_reader *_Unchecked r;
-    const exr_header *_Unchecked h;
-    const uint64_t *_Unchecked offsets;     /* p->offsets */
-    const uint64_t *_Unchecked prefix;      /* global per-pixel sample offset */
-    exr_part *_Unchecked out;
-    exr_result *_Unchecked rcs;
-    size_t sample_size, nchunks, npix;
-    int is_multipart, nch, width, height, tx, ty, nxt;
-} deep_t2_ctx;
 
-__unsafe static exr_reader *dp_t2_reader(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(exr_reader *, c->r);
-}
-__unsafe static const exr_header *dp_t2_header(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(const exr_header *, c->h);
-}
-__unsafe static exr_part *dp_t2_out(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(exr_part *, c->out);
-}
 static exr_result *__counted_by(n)
 dp_t2_rcs(const deep_t2_ctx *c, size_t n) {
     (void)n; /* bound only under Safe C */
@@ -944,7 +885,7 @@ dp_t2_prefix(const deep_t2_ctx *c, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->prefix, n * sizeof(uint64_t)); }
 }
 
-static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
+void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     exr_reader *r = dp_t2_reader(c);
     const exr_header *h = dp_t2_header(c);
     exr_part *out = dp_t2_out(c);
@@ -1019,13 +960,9 @@ static void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     rcs[idx] = rc;
 }
 
-__unsafe static void deep_t2_job(void *vc, int job) {
-    deep_t2_ctx *c = (deep_t2_ctx *)vc;
-    deep_t2_one(c, (uint32_t)job + 1u); /* tile 0 done serially first */
-}
 /* Tiles 1..n on the thread pool (c outlives the call). */
-__unsafe static void deep_t2_run(deep_t2_ctx *c, int n) {
-    exr_parallel_for(exr_get_num_threads(), n, deep_t2_job, c);
+static void deep_t2_run(deep_t2_ctx *c, int n) {
+    deep_t2_parallel(c, exr_get_num_threads(), n);
 }
 
 exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
@@ -1370,18 +1307,21 @@ fail:
 }
 
 /* Releases the level's deep arrays (pointer-array struct: audited). */
-__unsafe void exr_deep_level_free(const exr_allocator *a, exr_part *level) {
-    int c;
-    if (!level) return;
-    if (level->deep_images) {
-        void **imgs = __unsafe_forge_bidi_indexable(void **, level->deep_images,
-            exr_sc_num_channels(&level->header) * sizeof(void *));
-        for (c = 0; c < level->header.num_channels; ++c)
-            exr_free(a, imgs[c]);
-        exr_free(a, level->deep_images);
-    }
-    exr_free(a, level->deep_sample_counts);
-    /* header is shared with the source — do not free it */
-    level->deep_images = NULL;
-    level->deep_sample_counts = NULL;
+void exr_deep_level_free(const exr_allocator *a, exr_part *level) {
+    exr_sc_dp_level_free(a, level);
+}
+
+exr_result exr_deep_decode_counts(exr_reader *r, exr_int_part *p,
+                                  int32_t part_idx, uint32_t idx, int bw, int bh,
+                                  int is_tiled, int32_t *counts,
+                                  uint64_t *out_total_samples) {
+    return exr_deep_decode_counts_core(r, p, part_idx, idx, bw, bh, is_tiled,
+                                       counts, out_total_samples);
+}
+
+exr_result exr_deep_decode_samples(exr_reader *r, exr_int_part *p,
+                                   int32_t part_idx, uint32_t idx, int bw, int bh,
+                                   int is_tiled, exr_buffer *chan_dst) {
+    return exr_deep_decode_samples_core(r, p, part_idx, idx, bw, bh, is_tiled,
+                                        chan_dst);
 }

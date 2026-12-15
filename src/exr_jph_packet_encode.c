@@ -6,24 +6,24 @@
 
 #include "exr_jph_packet_encode.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_packet_trust.h"
 
 typedef struct {
     size_t count;
     JphEncodedCb *_Owned _Nullable __counted_by_or_null(count) blocks;
 } JphEncodedBand;
 
-__unsafe static JphEncodedCb *_Owned _Nullable __counted_by(count)
+static JphEncodedCb *_Owned _Nullable __counted_by(count)
 jph_alloc_encoded_band(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphEncodedCb), &bytes)) return NULL;
-    void *__single raw = exr_calloc(a, count, sizeof(JphEncodedCb));
-    return __unsafe_forge_bidi_indexable(JphEncodedCb *, raw, bytes);
+    return jph_trust_alloc_encoded_band(a, count);
 }
 
 /* The nested body buffers must already have been freed. */
-__unsafe static void jph_free_band_storage(const exr_allocator *a,
+static void jph_free_band_storage(const exr_allocator *a,
     JphEncodedCb *_Owned _Nullable blocks) {
-    exr_free(a, blocks);
+    jph_trust_free_band_storage(a, blocks);
 }
 
 static void jph_free_encoded_band(const exr_allocator *a, JphEncodedBand *_Empties band) {
@@ -72,10 +72,8 @@ static exr_result jph_encode_packet_block(const exr_allocator *a,
 }
 
 /* Move *src (its bytes included) into the empty *dst. */
-__unsafe static void jph_move_encoded(JphEncodedCb *dst, JphEncodedCb *src) {
-    *dst = *src;
-    src->data = NULL;
-    src->size = 0;
+static void jph_move_encoded(JphEncodedCb *dst, JphEncodedCb *src) {
+    jph_trust_move_encoded(dst, src);
 }
 
 /* Move the next prepared block into *block. */
@@ -257,11 +255,6 @@ done:
  * Code blocks encoded in parallel ahead of the packet writer.
  * ---------------------------------------------------------------------- */
 
-typedef struct {
-    uint32_t x, y, w, h;
-    uint16_t plane;
-    uint8_t kmax;
-} JphBlockJob;
 
 /* Visit the code blocks in packet order; with jobs, record each one. */
 static exr_result jph_list_blocks(const JphPlane *__counted_by(count) planes, size_t count,
@@ -308,18 +301,8 @@ static exr_result jph_list_blocks(const JphPlane *__counted_by(count) planes, si
     return EXR_SUCCESS;
 }
 
-typedef struct {
-    const exr_allocator *_Unchecked a;
-    const JphPlane *_Unchecked planes;
-    size_t num_planes;
-    const JphBlockJob *_Unchecked jobs;
-    JphEncodedCb *_Unchecked out;
-    size_t count, per_group, groups;
-    exr_result *_Unchecked rcs; /* one per group */
-} JphPrepareCtx;
-
 /* Encode one group's consecutive blocks with one scratch buffer. */
-static exr_result jph_prepare_group(const exr_allocator *a,
+exr_result jph_prepare_group(const exr_allocator *a,
     const JphPlane *__counted_by(num_planes) planes, size_t num_planes,
     const JphBlockJob *__counted_by(count) jobs, JphEncodedCb *__counted_by(count) out,
     size_t count, size_t first, size_t end) {
@@ -339,45 +322,24 @@ static exr_result jph_prepare_group(const exr_allocator *a,
     return rc;
 }
 
-__unsafe static void jph_prepare_job(void *vctx, int group) {
-    JphPrepareCtx *c = (JphPrepareCtx *)vctx;
-    size_t g = (size_t)group, first = g * c->per_group, end = first + c->per_group;
-    if (end > c->count) end = c->count;
-    __unsafe_forge_bidi_indexable(exr_result *, c->rcs, c->groups * sizeof(exr_result))[g] =
-        jph_prepare_group(c->a,
-            __unsafe_forge_bidi_indexable(const JphPlane *, c->planes,
-                                          c->num_planes * sizeof(JphPlane)),
-            c->num_planes,
-            __unsafe_forge_bidi_indexable(const JphBlockJob *, c->jobs,
-                                          c->count * sizeof(JphBlockJob)),
-            __unsafe_forge_bidi_indexable(JphEncodedCb *, c->out,
-                                          c->count * sizeof(JphEncodedCb)),
-            c->count, first < c->count ? first : c->count, end);
-}
-
-__unsafe static JphBlockJob *_Owned _Nullable __counted_by(count)
+static JphBlockJob *_Owned _Nullable __counted_by(count)
 jph_alloc_block_jobs(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphBlockJob), &bytes)) return NULL;
-    void *__single raw = exr_calloc(a, count, sizeof(JphBlockJob));
-    return __unsafe_forge_bidi_indexable(JphBlockJob *, raw, bytes);
+    __unsafe { return __unsafe_forge_bidi_indexable(JphBlockJob *, exr_calloc(a, count ? count : 1, sizeof(JphBlockJob)), bytes); }
 }
 
-__unsafe static exr_result *_Owned _Nullable __counted_by(count)
+static exr_result *_Owned _Nullable __counted_by(count)
 jph_alloc_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    void *__single raw = exr_calloc(a, count, sizeof(exr_result));
-    return __unsafe_forge_bidi_indexable(exr_result *, raw, bytes);
+    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
 }
 
-__unsafe static void jph_free_plain(const exr_allocator *a, void *_Owned _Nullable p) {
-    exr_free(a, p);
+static void jph_free_plain(const exr_allocator *a, void *_Owned _Nullable p) {
+    exr_safec_free(a, p);
 }
 
-__unsafe static void jph_run_prepare(int threads, JphPrepareCtx *ctx) {
-    exr_parallel_for(threads, (int)ctx->groups, jph_prepare_job, ctx);
-}
 
 exr_result jph_prepare_blocks(const exr_allocator *a,
     const JphPlane *__counted_by(count) planes, size_t count,
@@ -415,7 +377,7 @@ exr_result jph_prepare_blocks(const exr_allocator *a,
     }
     if (rc == EXR_SUCCESS) {
         JphPrepareCtx ctx = {a, planes, count, jobs, out->blocks, total, per, groups, rcs};
-        jph_run_prepare(threads, &ctx);
+        jph_trust_run_prepare(threads, &ctx);
         exr_result *_Nullable results = rcs;
         if (!results) rc = EXR_ERROR_OUT_OF_MEMORY;
         else

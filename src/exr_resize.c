@@ -14,6 +14,7 @@
 #include "safec.h"
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 /* Scalar reference for the dispatched vertical-accumulation kernel. */
 void exr_axpy_scalar(float *__counted_by(n) acc, const float *__counted_by(n) x,
@@ -86,12 +87,14 @@ static int edge_idx(int j, int n, exr_edge_mode m) {
 /* The allocator promises suitably aligned storage. Keep byte-to-element
  * conversions here and expose the checked element count to the caller. */
 #define RESIZE_ALLOCATOR(type, name) \
-    __unsafe static type *_Owned _Nullable __counted_by(n) \
+    static type *_Owned _Nullable __counted_by(n) \
     resize_alloc_##name(const exr_allocator *a, size_t n) { \
         size_t bytes; \
         if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
-        type *p = (type *)exr_calloc(a, n ? n : 1, sizeof(type)); \
-        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, bytes); } \
+        __unsafe { \
+            return __unsafe_forge_bidi_indexable(type *, \
+                exr_calloc(a, n ? n : 1, sizeof(type)), bytes); \
+        } \
     }
 RESIZE_ALLOCATOR(int, int)
 RESIZE_ALLOCATOR(size_t, size)
@@ -109,45 +112,45 @@ static int resize_add_ovf(size_t a, size_t b, size_t *out) {
     return exr_add_ovf(a, b, out);
 }
 
-__unsafe static const uint8_t *__bidi_indexable resize_cbytes(const void *p, size_t n) {
+static const uint8_t *__counted_by(n) resize_cbytes(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
-__unsafe static uint8_t *__bidi_indexable resize_bytes(void *p, size_t n) {
+static uint8_t *__counted_by(n) resize_bytes(void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
 }
-__unsafe static const float *__bidi_indexable resize_cfloats(const float *p, size_t n) {
+static const float *__counted_by(n) resize_cfloats(const float *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
 }
-__unsafe static float *__bidi_indexable resize_floats(float *p, size_t n) {
+static float *__counted_by(n) resize_floats(float *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
 }
 
 /* exr_half.c conversions over native-endian uint16 storage held as bytes. */
-__unsafe static void resize_half_to_float(float *__counted_by(n) dst,
+static void resize_half_to_float(float *__counted_by(n) dst,
                                           const uint8_t *__counted_by(2 * n) src,
                                           size_t n) {
-    exr_half_to_float((const uint16_t *)src, dst, n);
+    exr_sc_half_to_float(dst, src, n);
 }
-__unsafe static void resize_float_to_half(uint8_t *__counted_by(2 * n) dst,
+static void resize_float_to_half(uint8_t *__counted_by(2 * n) dst,
                                           const float *__counted_by(n) src,
                                           size_t n) {
-    exr_float_to_half(src, (uint16_t *)dst, n);
+    exr_sc_float_to_half(dst, src, n);
 }
 
 /* exr_simd is written once by exr_simd_init (exr_once) before any use. */
-__unsafe static void resize_axpy(float *__counted_by(n) acc,
+static void resize_axpy(float *__counted_by(n) acc,
                                  const float *__counted_by(n) x, float w,
                                  size_t n) {
-    exr_simd.axpy(acc, x, w, n);
+    exr_simd_call_axpy(acc, x, w, n);
 }
 
 static void resize_simd_init(void) { exr_simd_init(); }
 
-__unsafe static const exr_allocator *_Static _Nullable resize_default_allocator(void) {
+static const exr_allocator *_Static _Nullable resize_default_allocator(void) {
     return exr_default_allocator();
 }
 
@@ -161,14 +164,11 @@ typedef struct {
     int max_n;
 } axisfilter;
 
+#include "exr_resize_trust.h"
+
 /* Safe C does not infer the empty aggregate after the individual field moves. */
-__unsafe static void axisfilter_free(const exr_allocator *a, axisfilter *_Empties f) {
-    exr_safec_free(a, _Take(f->first));
-    exr_safec_free(a, _Take(f->n));
-    exr_safec_free(a, _Take(f->woff));
-    exr_safec_free(a, _Take(f->w));
-    f->dst = 0;
-    f->max_n = 0;
+static void axisfilter_free(const exr_allocator *a, axisfilter *_Empties f) {
+    exr_trust_axisfilter_free(a, f);
 }
 
 /* Compute the contiguous mapped run [first, first+n) for output index i. */
@@ -308,12 +308,14 @@ struct exr_resizer {
     int cur_dst;
 };
 
+#include "exr_resize_trust2.h"
+
 /* The custom allocator's result is a single zeroed resizer object. */
-__unsafe static exr_resizer *_Owned _Nullable resizer_allocate(const exr_allocator *a) {
-    return (exr_resizer *)exr_calloc(a, 1, sizeof(exr_resizer));
+static exr_resizer *_Owned _Nullable resizer_allocate(const exr_allocator *a) {
+    return exr_trust_alloc_resizer(a);
 }
 
-__unsafe void exr_resizer_destroy(exr_resizer *_Owned _Nullable r) {
+void exr_resizer_destroy(exr_resizer *_Owned _Nullable r) {
     exr_allocator a;
     if (!r) return;
     a = r->alloc;
@@ -323,7 +325,7 @@ __unsafe void exr_resizer_destroy(exr_resizer *_Owned _Nullable r) {
     exr_safec_free(&a, _Take(r->ring_srcy));
     exr_safec_free(&a, _Take(r->srcf));
     exr_safec_free(&a, _Take(r->accum));
-    exr_safec_free(&a, r);
+    exr_trust_free_resizer(&a, r);
 }
 
 /* exr_resizer_create (exr_resize_api.c) forwards here: its T ** out-parameter

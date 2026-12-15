@@ -44,8 +44,43 @@ exr_result exr_reader_decode_deep_samples_core(exr_reader *r, int32_t part,
                                                size_t channel_count);
 exr_result exr_reader_decode_block_core(exr_reader *r, int32_t part, uint32_t idx,
                                           void *dst, size_t dst_size);
+void exr_jph_context_free(exr_context *ctx);
+void exr_piz_context_free(exr_context *ctx);
+void exr_context_destroy_core(exr_context *_Owned _Nullable ctx);
+int32_t exr_reader_num_parts_core(const exr_reader *r);
+const exr_header *_Nullable exr_reader_part_header_core(const exr_reader *r, int32_t part);
+int exr_is_spectral_fourier_core(const exr_header *_Nullable hdr);
+void exr_source_recycle(exr_reader *r, uint8_t *_Nullable data, size_t size);
+exr_reader *exr_reader_open_source_core(
+    const exr_data_source *src, const exr_allocator *alloc,
+    exr_result *status);
+exr_reader *exr_reader_open_memory_ctx_core(
+    exr_context *context, const void *data, size_t size,
+    const exr_allocator *alloc, exr_result *status);
+exr_reader *exr_reader_open_memory_core(
+    const void *data, size_t size,
+    const exr_allocator *alloc, exr_result *status);
+struct exr_int_part;
+exr_result exr_deep_decode_counts_core(exr_reader *r, struct exr_int_part *p,
+                                         int32_t part_idx, uint32_t idx, int bw,
+                                         int bh, int is_tiled, int32_t *counts,
+                                         uint64_t *out_total_samples);
+exr_result exr_deep_decode_samples_core(exr_reader *r, struct exr_int_part *p,
+                                        int32_t part_idx, uint32_t idx, int bw,
+                                        int bh, int is_tiled,
+                                        exr_buffer *chan_dst);
+void exr_source_operation_free(exr_reader *r);
+void exr_source_free(exr_reader *r);
 exr_result exr_reader_block_info_core(exr_reader *r, int32_t part, uint32_t idx,
                                        exr_block_info *out);
+exr_result exr_load_reader_core(exr_reader *r, const exr_allocator *a,
+                                 exr_image *out);
+exr_result exr_spectral_read_part_core(exr_reader *_Nullable r, int32_t part,
+                                       exr_spectral_image *_Nullable out);
+exr_result exr_save_to_memory_ob(exr_context *context,
+                                 const exr_allocator *alloc,
+                                 const exr_image *img,
+                                 exr_compression compression, exr_out_buf *out);
 exr_result exr_reader_parse(exr_reader *r);
 exr_result exr_reader_read_part_core(exr_reader *r, int32_t part, exr_part *out);
 exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,

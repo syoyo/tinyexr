@@ -14,7 +14,7 @@
  * size as OpenEXR's. */
 #define EXR_ZSTD_LEVEL 5
 
-__unsafe exr_result exr_zstd_decompress(const exr_allocator *a,
+exr_result exr_zstd_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     size_t n;
@@ -26,6 +26,7 @@ __unsafe exr_result exr_zstd_decompress(const exr_allocator *a,
      * constant (one-shot decode reads back-references straight from dst).
      * ZSTD_initStaticDCtx requires an 8-byte-aligned workspace, which a custom
      * allocator is not obliged to provide, so over-allocate and align it. */
+    __unsafe {
     uint8_t *_Owned _Nullable base;
     uint8_t *ws;
     size_t wsize, capacity;
@@ -41,6 +42,7 @@ __unsafe exr_result exr_zstd_decompress(const exr_allocator *a,
     if (!dctx) { exr_safec_free(a, base); return EXR_ERROR_CORRUPT; }
     n = tinyexr_zstd_ZSTD_decompressDCtx(dctx, dst, dst_size, src, src_size);
     exr_safec_free(a, base);
+    }
 #else
     (void)a;
     n = tinyexr_zstd_decompress(dst, dst_size, src, src_size);
@@ -49,9 +51,6 @@ __unsafe exr_result exr_zstd_decompress(const exr_allocator *a,
     return EXR_SUCCESS;
 }
 
-#ifndef EXR_ZSTD_DECODE_ONLY
-__unsafe
-#endif
 exr_result exr_zstd_compress(const exr_allocator *a,
                                       const uint8_t *__counted_by(n) src,
                                       size_t n, exr_out_buf *out) {

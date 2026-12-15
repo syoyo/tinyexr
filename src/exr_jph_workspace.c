@@ -5,6 +5,7 @@
  */
 
 #include "exr_jph_workspace.h"
+#include "exr_jph_trust.h"
 #include "exr_safec_helpers.h"
 
 static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
@@ -152,16 +153,15 @@ exr_result jph_prepare_codeblock32(const exr_allocator *a, JphDecodeWorkspace *w
     return EXR_SUCCESS;
 }
 
-__unsafe static JphCodeblockSeg *_Owned _Nullable __counted_by(count)
+static JphCodeblockSeg *_Owned _Nullable __counted_by(count)
 jph_alloc_codeblocks(const exr_allocator *a, size_t count, size_t bytes) {
     (void)count;
-    JphCodeblockSeg *items = (JphCodeblockSeg *)exr_malloc(a, bytes);
-    __unsafe { return __unsafe_forge_bidi_indexable(JphCodeblockSeg *, items, bytes); }
+    __unsafe { return __unsafe_forge_bidi_indexable(JphCodeblockSeg *, exr_malloc(a, bytes ? bytes : 1), bytes); }
 }
 
-__unsafe static void jph_free_codeblocks(const exr_allocator *a,
+static void jph_free_codeblocks(const exr_allocator *a,
                                         JphCodeblockSeg *_Owned _Nullable items) {
-    exr_free(a, items);
+    jph_trust_free_codeblocks(a, items);
 }
 
 void jph_codeblock_list_free(const exr_allocator *a, JphCodeblockList *_Empties list) {
@@ -204,17 +204,15 @@ exr_result jph_codeblock_list_append(const exr_allocator *a,
     return EXR_SUCCESS;
 }
 
-__unsafe static JphPlane *_Owned _Nullable __counted_by(count)
+static JphPlane *_Owned _Nullable __counted_by(count)
 jph_alloc_planes(const exr_allocator *a, size_t count, size_t bytes) {
-    (void)bytes;
-    JphPlane *p = (JphPlane *)exr_calloc(a, count, sizeof(JphPlane));
-    __unsafe { return __unsafe_forge_bidi_indexable(JphPlane *, p, bytes); }
+    return jph_trust_alloc_planes(a, count, bytes);
 }
 
 /* The nested buffers have already been released by jph_planes_free. */
-__unsafe static void jph_free_plane_storage(const exr_allocator *a,
+static void jph_free_plane_storage(const exr_allocator *a,
                                             JphPlane *_Owned _Nullable data) {
-    exr_free(a, data);
+    jph_trust_free_planes(a, data);
 }
 
 void jph_planes_free(const exr_allocator *a, JphPlanes *_Empties planes) {

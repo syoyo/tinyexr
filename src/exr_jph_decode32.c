@@ -14,7 +14,7 @@
 #if defined(EXR_X86)
 /* Bounded calls through the legacy SIMD interface. The caller rounds each
  * sample row and its significance map up to the vector's width. */
-__unsafe static void jph_decode_two_quad32_frwd_checked(
+static void jph_decode_two_quad32_frwd_checked(
     uint32_t *__counted_by(4) row0, uint32_t *__counted_by(4) row1,
     uint32_t *__counted_by(4) bottom_vn, const uint16_t *__counted_by(4) inf_uq,
     const uint32_t *__counted_by(2) u_q, JphFrwdAvx2 *reader, unsigned p) {
@@ -22,7 +22,7 @@ __unsafe static void jph_decode_two_quad32_frwd_checked(
 }
 
 /* The whole 32-bit MagSgn step from the de-stuffed buffer. */
-__unsafe static int jph_step2_32_dbuf_checked(
+static int jph_step2_32_dbuf_checked(
     uint32_t *__counted_by(buf_count) buf, size_t buf_count,
     const uint16_t *__counted_by(scratch_count) scratch, size_t scratch_count,
     uint32_t *__counted_by(vn_count) vns, size_t vn_count,
@@ -34,20 +34,20 @@ __unsafe static int jph_step2_32_dbuf_checked(
                                   sstr, mmsbp2, p);
 }
 
-__unsafe static uint32_t jph_destuff_frwd_checked(
+static uint32_t jph_destuff_frwd_checked(
     const uint8_t *__counted_by(size) src, uint32_t size,
     uint8_t *__counted_by(cap) dst, size_t cap) {
     return jph_destuff_frwd_ff_avx2(src, size, dst, cap);
 }
 
-__unsafe static void jph_decode_four_quad16_frwd_checked(
+static void jph_decode_four_quad16_frwd_checked(
     uint32_t *__counted_by(8) row0, uint32_t *__counted_by(8) row1,
     uint16_t *__counted_by(8) bottom_vn, const uint16_t *__counted_by(8) inf_uq,
     const uint32_t *__counted_by(4) u_q, JphFrwdAvx2 *reader, unsigned p16) {
     jph_decode_four_quad16_frwd_avx2(row0, row1, bottom_vn, inf_uq, u_q, reader, p16);
 }
 
-__unsafe static void jph_decode_four_quad16_checked(
+static void jph_decode_four_quad16_checked(
     uint32_t *__counted_by(8) row0, uint32_t *__counted_by(8) row1,
     uint16_t *__counted_by(8) bottom_vn, const uint16_t *__counted_by(8) inf_uq,
     const uint32_t *__counted_by(4) u_q, const uint64_t *__counted_by(words) bits,
@@ -57,7 +57,7 @@ __unsafe static void jph_decode_four_quad16_checked(
         row0, row1, bottom_vn, inf_uq, u_q, bits, real_bits, cursor, p16);
 }
 
-__unsafe static void jph_sigprop_quad_checked(
+static void jph_sigprop_quad_checked(
     uint32_t *__counted_by(3u * stride + 4u) row, uint32_t stride,
     uint16_t *__counted_by(2) prev_sig,
     const uint16_t *__counted_by(sigma_stride + 2u) cur_sig,

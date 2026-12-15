@@ -27,7 +27,7 @@ void jph_pack_i32_to_half_scalar(uint8_t *__counted_by(n * 2) dst,
 }
 
 #if defined(EXR_X86) || defined(EXR_NEON)
-__unsafe static void jph_pack_half_simd(uint8_t *__counted_by(n * 2) dst,
+static void jph_pack_half_simd(uint8_t *__counted_by(n * 2) dst,
     const int32_t *__counted_by(n) src, size_t n, uint32_t caps) {
 #if defined(EXR_X86)
     if (caps & EXR_SIMD_AVX2) jph_pack_i32_to_half_avx2(dst, src, n);
@@ -40,7 +40,7 @@ __unsafe static void jph_pack_half_simd(uint8_t *__counted_by(n * 2) dst,
 #endif
 
 #if defined(EXR_X86)
-__unsafe static void jph_unpack_half_simd(const uint8_t *__counted_by(n * 2) src,
+static void jph_unpack_half_simd(const uint8_t *__counted_by(n * 2) src,
     int32_t *__counted_by(n) dst, size_t n, uint32_t caps) {
     if (caps & EXR_SIMD_AVX2) (void)jph_deinterleave_half_avx2(src, dst, n);
     else (void)jph_deinterleave_half_sse2(src, dst, n);

@@ -12,17 +12,18 @@
 #include "exr_out_buf.h"
 #include "exr_contracts.h"
 #include "exr_safec_part.h"
+#include "exr_writer_trust.h"
 
 /* ----------------------------------------------------------------------------
  * Audited Safe C views of the legacy part/header structs and the writer's
  * own per-part arrays. Each attaches the element count the allocation was
  * made with. None keeps a pointer. (No-ops without Safe C.)
  * -------------------------------------------------------------------------- */
-static uint8_t *__counted_by(n) wr_bytes(void *p, size_t n) {
+uint8_t *__counted_by(n) wr_bytes(void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
 }
-static const uint8_t *_Nullable __counted_by_or_null(n)
+const uint8_t *_Nullable __counted_by_or_null(n)
 wr_cbytes(const void *_Nullable p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
@@ -32,11 +33,11 @@ static const uint8_t *__counted_by(n) wr_cbytes_nn(const void *_Nullable p, size
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
-__unsafe static exr_channel *_Owned _Nullable __counted_by(n) wr_alloc_channels(const exr_allocator *a, size_t n) {
+static exr_channel *_Owned _Nullable __counted_by(n) wr_alloc_channels(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_channel *, exr_calloc(a, n ? n : 1, sizeof(exr_channel)), n * sizeof(exr_channel)); }
 }
 
-__unsafe static int *_Owned _Nullable __counted_by(n) wr_alloc_int(const exr_allocator *a, size_t n) {
+static int *_Owned _Nullable __counted_by(n) wr_alloc_int(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
 }
 /* Compare two EXR_MAX_NAME channel/part name fields (NUL-terminated). */
@@ -58,57 +59,53 @@ static const int *__counted_by(n) wr_order(const int *order, size_t n) {
 }
 /* A channel-plane pointer table (void *[num_channels]), passed by value
  * since Safe C has no rule for pointer-to-pointer parameters. */
-typedef struct {
-    const void *_Unchecked _Nullable v; /* void *const[num_channels] */
-} wr_planes;
 
 /* A flat part's plane table. */
-__unsafe static void wr_part_planes(const exr_part *pt, wr_planes *v) {
-    v->v = pt->images;
+static void wr_part_planes(const exr_part *pt, wr_planes *v) {
+    v->v = exr_sc_part_images_cptr(pt);
 }
 
 /* Plane c of a flat image whose rect is (x0, y0, w, hgt): images holds
  * h->num_channels planes, each sized exactly as exr_flat_plane_bytes says
  * (the caller-provided buffers of exr_part / exr_image follow that layout). */
-__unsafe static const uint8_t *__bidi_indexable
+static const uint8_t *__bidi_indexable
 wr_flat_plane(const exr_header *h, const wr_planes *images, int c, int32_t x0,
               int32_t y0, int32_t w, int32_t hgt) {
+    __unsafe {
     size_t bytes = 0, n = exr_sc_num_channels(h);
     const void *__single src = NULL;
     if (c >= 0 && (size_t)c < n) {
-        void *const *imgs =
-            __unsafe_forge_bidi_indexable(void *const *, images->v, n * sizeof(void *));
-        src = imgs[c];
+        src = exr_sc_img_at_c(images->v, n, (size_t)c);
     }
     if (!src || exr_flat_plane_bytes(h, c, x0, y0, w, hgt, &bytes) != EXR_SUCCESS)
         bytes = 0;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, src, src ? bytes : 0); }
+    return exr_sc_span_u8_c(src, src ? bytes : 0);
+    }
 }
 /* Plane c of a pyramid level image: an lw x lh grid sampled by the channel's
  * x/y sampling (exr_mip.c allocates exactly this). */
-__unsafe static const uint8_t *__bidi_indexable
+static const uint8_t *__bidi_indexable
 wr_level_plane(const exr_header *h, const wr_planes *level_img, int c, int lw, int lh) {
+    __unsafe {
     size_t n = exr_sc_num_channels(h), bytes = 0, samples;
     const exr_channel *ch = &exr_sc_channels(h, n)[c];
     int xs = ch->x_sampling < 1 ? 1 : ch->x_sampling;
     int ys = ch->y_sampling < 1 ? 1 : ch->y_sampling;
     int gw = exr_num_samples(0, lw - 1, xs), gh = exr_num_samples(0, lh - 1, ys);
-    void *const *imgs =
-        __unsafe_forge_bidi_indexable(void *const *, level_img->v, n * sizeof(void *));
-    const void *__single src = imgs[c];
+    const void *__single src = exr_sc_img_at_c(level_img->v, n, (size_t)c);
     if (gw < 0 || gh < 0 || exr_mul_ovf((size_t)gw, (size_t)gh, &samples) ||
         exr_mul_ovf(samples, exr_pixel_size(ch->pixel_type), &bytes))
         bytes = 0;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, src, src ? bytes : 0); }
+    return exr_sc_span_u8_c(src, src ? bytes : 0);
+    }
 }
 /* Caller-provided block-local buffers: chan holds num_channels entries, each
  * data pointer valid for .size bytes (validate_*_buffers checked them). */
-__unsafe static const uint8_t *__bidi_indexable
+static const uint8_t *__bidi_indexable
 wr_chan_buf(const exr_const_buffer *chan, size_t nchan, int c) {
-    (void)nchan; /* bound only under Safe C */
-    const exr_const_buffer *v =
-        __unsafe_forge_bidi_indexable(const exr_const_buffer *, chan, nchan * sizeof(exr_const_buffer));
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, v[c].data, v[c].data ? v[c].size : 0); }
+    size_t sz = 0;
+    const uint8_t *src = exr_sc_cbuf_data(chan, nchan, (size_t)c, &sz);
+    return exr_sc_span_u8_c(src, src ? sz : 0);
 }
 /* Length of an EXR_MAX_NAME name field (bounded). */
 static size_t wr_name_len(const char *__counted_by(EXR_MAX_NAME) nm) {
@@ -120,26 +117,21 @@ static size_t wr_name_len(const char *__counted_by(EXR_MAX_NAME) nm) {
 
 /* ---- growable output buffer ---------------------------------------------- */
 
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    uint8_t *_Unchecked _Nullable data; /* owned; cap bytes, len used */
-    size_t len, cap;
-    exr_result err;
-    uint64_t limit;
-    int count_only;
-} obuf;
 
 static const void *_Nullable obuf_data(const obuf *b) {
     __unsafe { return b->data; }
 }
-__unsafe static void obuf_free_data(obuf *b) {
-    exr_free(b->a, b->data);
+static void obuf_free_data(obuf *b) {
+    __unsafe {
+    exr_sc_free_void(b->a, b->data);
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
+    }
 }
 
-__unsafe static void ob_reserve(obuf *b, size_t extra) {
+static void ob_reserve(obuf *b, size_t extra) {
+    __unsafe {
     size_t need;
     if (b->err) return;
     if (exr_add_ovf(b->len, extra, &need) ||
@@ -150,20 +142,21 @@ __unsafe static void ob_reserve(obuf *b, size_t extra) {
     if (need <= b->cap) return;
     {
         size_t ncap = b->cap ? b->cap : 256;
-        uint8_t *nd;
+        uint8_t *_Unchecked _Nullable nd;
         while (ncap < need) {
             if (ncap > (SIZE_MAX / 2)) { b->err = EXR_ERROR_OUT_OF_MEMORY; return; }
             ncap *= 2;
         }
         if (b->limit && (uint64_t)ncap > b->limit) ncap = (size_t)b->limit;
-        nd = (uint8_t *)exr_malloc(b->a, ncap);
+        nd = exr_sc_obuf_alloc(b->a, ncap);
         if (!nd) { b->err = EXR_ERROR_OUT_OF_MEMORY; return; }
         if (b->data) {
             if (b->len) memcpy(wr_bytes(nd, b->len), wr_cbytes(b->data, b->len), b->len);
-            exr_free(b->a, b->data);
+            exr_sc_free_void(b->a, b->data);
         }
         b->data = nd;
         b->cap = ncap;
+    }
     }
 }
 /* Append n bytes from p (p may be NULL only for count-only buffers). */
@@ -201,8 +194,8 @@ static void ob_name(obuf *b, const char *__counted_by(EXR_MAX_NAME) nm) {
     ob_u8(b, 0);
 }
 /* Append a legacy NUL-terminated attribute string (name/type of exr_attr). */
-__unsafe static void ob_legacy_str(obuf *b, const char *s) {
-    ob_cstr(b, __unsafe_forge_null_terminated(const char *, s));
+static void ob_legacy_str(obuf *b, const char *s) {
+    ob_cstr(b, exr_sc_nt(s));
 }
 
 /* attribute: name\0 type\0 size(i32) data */
@@ -292,27 +285,25 @@ static int is_reserved_attr_name(const char *name) {
 
 /* A caller-attached attribute list (h->attrs->count entries), and the
  * per-attribute emit: name/type are NUL-terminated by construction. */
-__unsafe static int wr_has_attrs(const exr_header *h) {
-    return h->attrs != NULL;
+static int wr_has_attrs(const exr_header *h) {
+    return exr_sc_header_has_attrs(h);
 }
-__unsafe static uint32_t wr_attrs_count(const exr_header *h) {
-    return h->attrs ? h->attrs->count : 0;
+static uint32_t wr_attrs_count(const exr_header *h) {
+    return exr_sc_header_attr_count(h);
 }
-__unsafe static const exr_attr *__counted_by(n)
+static const exr_attr *__counted_by(n)
 wr_attrs(const exr_header *h, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return __unsafe_forge_bidi_indexable(const exr_attr *, h->attrs->items,
-                                         n * sizeof(exr_attr));
+    return exr_sc_header_attr_items(h, n);
 }
-__unsafe static int wr_attr_reserved(const exr_attr *at) {
-    return is_reserved_attr_name(
-        __unsafe_forge_null_terminated(const char *, at->name));
+static int wr_attr_reserved(const exr_attr *at) {
+    return is_reserved_attr_name(exr_sc_attr_name_nt(at));
 }
-__unsafe static void wr_emit_legacy_attr(obuf *b, const exr_attr *at) {
-    ob_legacy_str(b, at->name);
-    ob_legacy_str(b, at->type_name);
-    ob_i32(b, (int32_t)at->size);
-    ob_bytes(b, wr_cbytes(at->data, at->size), at->size);
+static void wr_emit_legacy_attr(obuf *b, const exr_attr *at) {
+    ob_legacy_str(b, exr_sc_attr_name_nt(at));
+    ob_legacy_str(b, exr_sc_attr_type_nt(at));
+    ob_i32(b, (int32_t)exr_sc_attr_size_v(at));
+    ob_bytes(b, wr_cbytes(exr_sc_attr_data_c(at), exr_sc_attr_size_v(at)),
+             exr_sc_attr_size_v(at));
 }
 
 /* Old tinyexr ZSTD parts are rewritten in the OpenEXR layout. */
@@ -441,7 +432,7 @@ static void write_header(obuf *b, const exr_header *h, const int *order,
 /* ---- scanline gather ----------------------------------------------------- */
 
 /* images: the part's flat planes over its data window (w x hgt). */
-static void gather_scanline_block(const exr_header *h, const int *order_raw,
+void gather_scanline_block(const exr_header *h, const int *order_raw,
                                   const wr_planes *images, int w, int hgt, int y0,
                                   int nlines, uint8_t *__counted_by(block_size) block,
                                   size_t block_size) {
@@ -472,7 +463,7 @@ static void gather_scanline_block(const exr_header *h, const int *order_raw,
     }
 }
 
-static void gather_tile_block(const exr_header *h, const int *order_raw,
+void gather_tile_block(const exr_header *h, const int *order_raw,
                               const wr_planes *images, int w, int hgt, int abs_x0,
                               int abs_y0, int tile_w, int tile_h,
                               uint8_t *__counted_by(block_size) block,
@@ -567,22 +558,20 @@ static uint32_t wr_scanline_block_index(exr_line_order order, uint32_t n,
         ((n) ? (size_t)(n) : 1) * sizeof(T))
 
 /* Whether a caller's channel buffer has storage. */
-__unsafe static int wr_cbuf_has_data(const exr_const_buffer *b) {
-    return b->data != NULL;
+static int wr_cbuf_has_data(const exr_const_buffer *b) {
+    return exr_sc_cbuf_has_data(b);
 }
 
 /* A caller's per-channel buffer array (n entries). */
-__unsafe static const exr_const_buffer *__counted_by(n)
+static const exr_const_buffer *__counted_by(n)
 wr_cbufs(const exr_const_buffer *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_SPAN(const exr_const_buffer, p, n);
+    return exr_sc_span_cbufs(p, n);
 }
 
 /* A caller's per-pixel deep sample counts (n entries). */
 static const int32_t *__counted_by(n)
 wr_ccounts(const int32_t *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return WR_SPAN(const int32_t, p, n); }
+    return exr_sc_span_i32_c(p, n);
 }
 
 /* Trust base for the streaming deep entry points: build the void* plane
@@ -591,84 +580,66 @@ wr_ccounts(const int32_t *p, size_t n) {
  * array, and allocate a zeroed uint64 array as an owned counted span. */
 /* Span accessors over legacy part fields (counts/names attach the sizes the
  * caller tracks). */
-__unsafe static const exr_part *__counted_by(n)
+static const exr_part *__counted_by(n)
 wr_parts_span(const exr_part *parts, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_SPAN(const exr_part, parts, n);
+    return exr_sc_span_parts_c(parts, n);
 }
-__unsafe static int wr_pt_planes_present(const exr_part *pt, size_t nch) {
-    void *const *imgs = WR_SPAN(void *const, pt->images, nch);
+static int wr_pt_planes_present(const exr_part *pt, size_t nch) {
     size_t c;
     for (c = 0; c < nch; ++c)
-        if (!imgs[c]) return 0;
+        if (!exr_sc_img_at_c(exr_sc_part_images_cptr(pt), nch, c)) return 0;
     return 1;
 }
-__unsafe static int wr_pt_deep_planes_present(const exr_part *pt, size_t nch,
+static int wr_pt_deep_planes_present(const exr_part *pt, size_t nch,
                                               size_t total) {
-    void *const *dimgs = WR_SPAN(void *const, pt->deep_images, nch);
     size_t c;
     for (c = 0; c < nch; ++c)
-        if (!dimgs[c] && total) return 0;
+        if (!exr_sc_img_at_c(exr_sc_part_deep_images_ptr(pt), nch, c) && total)
+            return 0;
     return 1;
 }
-__unsafe static const int32_t *wr_pt_counts(const exr_part *pt) {
-    return pt->deep_sample_counts;
+static const int32_t *wr_pt_counts(const exr_part *pt) {
+    return exr_sc_part_deep_counts_ptr(pt);
 }
-__unsafe static int wr_pt_has_deep(const exr_part *pt) {
-    return pt->deep_sample_counts != NULL && pt->deep_images != NULL;
+static int wr_pt_has_deep(const exr_part *pt) {
+    return exr_sc_part_has_deep(pt);
 }
 static uint8_t *obuf_data_mut(obuf *b) {
     __unsafe { return b->data; }
 }
 
-typedef struct {
-    void *_Unchecked _Nullable v; /* void *[channel_count]; owned with the array */
-} wr_deep_arr;
-__unsafe static exr_result wr_deep_planes(const exr_allocator *a,
+static exr_result wr_deep_planes(const exr_allocator *a,
                                           const exr_const_buffer *chan_samp,
                                           size_t channel_count, wr_deep_arr *out) {
-    void **planes = WR_ALLOC(void *, a, channel_count);
-    const exr_const_buffer *cs;
+    uint8_t *_Owned _Nullable __bidi_indexable planes =
+        exr_sc_alloc_void_bytes(a, channel_count * sizeof(void *));
     size_t c;
     out->v = NULL;
     if (!planes) return EXR_ERROR_OUT_OF_MEMORY;
-    cs = WR_SPAN(const exr_const_buffer, chan_samp, channel_count);
     for (c = 0; c < channel_count; ++c)
-        planes[c] = __unsafe_forge_single(void *, (uintptr_t)cs[c].data);
-    out->v = (void *_Unchecked)planes;
+        exr_sc_img_set(planes, channel_count, c,
+                       exr_sc_cbuf_ptr(chan_samp, channel_count, c));
+    out->v = exr_sc_unown_void(_Take(planes));
+    planes = NULL;
     return EXR_SUCCESS;
 }
-__unsafe static int32_t *wr_deep_counts(const int32_t *counts) {
-    return __unsafe_forge_single(int32_t *, (uintptr_t)counts);
+static void wr_free_planes(const exr_allocator *a, const wr_deep_arr *planes) {
+    __unsafe { exr_sc_free_void(a, planes->v); }
 }
-__unsafe static void wr_free_planes(const exr_allocator *a, const wr_deep_arr *planes) {
-    exr_free(a, planes->v);
-}
-__unsafe static void wr_deep_blk(exr_part *blk, const exr_header *h, int width,
+static void wr_deep_blk(exr_part *blk, const exr_header *h, int width,
                                  int height, const wr_deep_arr *planes,
                                  const int32_t *counts, uint64_t total) {
-    *blk = (exr_part){0};
-    blk->header = *h;
-    blk->width = width;
-    blk->height = height;
-    blk->is_deep = 1;
-    blk->deep_sample_counts = wr_deep_counts(counts);
-    blk->deep_images = (void **)planes->v;
-    blk->deep_total_samples = total;
+    __unsafe { exr_sc_wr_deep_blk(blk, h, width, height, planes->v, counts, total); }
 }
-__unsafe static uint64_t *_Owned _Nullable __bidi_indexable
+static uint64_t *_Owned _Nullable __bidi_indexable
 wr_u64_calloc(const exr_allocator *a, size_t n) {
-    return WR_ALLOC(uint64_t, a, n);
+    return exr_sc_alloc_u64(a, n);
 }
 
 /* A compressed payload owned by the writer (freed with exr_free). */
-typedef struct {
-    uint8_t *_Unchecked _Nullable data;
-    size_t size;
-} wr_blob;
 
-__unsafe static uint8_t *_Unchecked _Nullable wr_unown(uint8_t *_Owned _Nullable p) {
-    return (uint8_t *_Unchecked)p;
+static uint8_t *_Unchecked _Nullable wr_unown(uint8_t *_Owned _Nullable p) {
+    return exr_sc_unown_u8(p);
 }
 
 static void wr_take(wr_blob *dst, exr_out_buf *_Empties src) {
@@ -677,10 +648,12 @@ static void wr_take(wr_blob *dst, exr_out_buf *_Empties src) {
     src->size = 0;
 }
 
-__unsafe static void wr_blob_free(const exr_allocator *a, wr_blob *x) {
-    exr_free(a, x->data);
+void wr_blob_free(const exr_allocator *a, wr_blob *x) {
+    __unsafe {
+    exr_sc_free_void(a, x->data);
     x->data = NULL;
     x->size = 0;
+    }
 }
 
 static void ob_blob(obuf *b, const wr_blob *x) {
@@ -688,7 +661,7 @@ static void ob_blob(obuf *b, const wr_blob *x) {
 }
 
 /* Compress one canonical block into *out (out->data owned on success). */
-static exr_result wr_compress(const exr_codec_ctx *cx,
+exr_result wr_compress(const exr_codec_ctx *cx,
                                        const uint8_t *__counted_by(n) block,
                                        size_t n, wr_blob *out) {
     exr_out_buf ob = {0};
@@ -698,24 +671,12 @@ static exr_result wr_compress(const exr_codec_ctx *cx,
 }
 
 /* Codec context for one block; chs holds nch entries. */
-__unsafe static void wr_cx_init(exr_codec_ctx *cx, const exr_allocator *a,
+void wr_cx_init(exr_codec_ctx *cx, const exr_allocator *a,
                                 exr_context *_Nullable context, exr_compression comp,
                                 const exr_channel *_Unchecked _Nullable chs_raw,
                                 int32_t nch, int32_t x, int32_t y, int32_t w,
                                 int32_t nl) {
-    const exr_channel *chs = WR_SPAN(const exr_channel, chs_raw, nch);
-    cx->alloc = a;
-    cx->context = context;
-    cx->compression = comp;
-    cx->num_channels = nch;
-    cx->channels = chs;
-    cx->x = x;
-    cx->y = y;
-    cx->width = w;
-    cx->num_lines = nl;
-    cx->jxl_mantissa_bits = 0; /* see wr_cx_options */
-    cx->jxl_distance = 0.0f;
-    cx->threads = 1;
+    exr_sc_cx_init(cx, a, context, comp, chs_raw, nch, x, y, w, nl);
 }
 
 #if defined(EXR_USE_THREADS)
@@ -730,7 +691,7 @@ static int wr_inner_threads(uint32_t n) {
 #endif
 
 /* The codec options a part's header carries. */
-__unsafe static void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
+void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
     int32_t bits = 0;
     if (cx->compression == EXR_COMPRESSION_JXL &&
         exr_header_get_int_attribute(h, EXR_ATTR_JXL_MANTISSA_BITS, &bits) ==
@@ -746,31 +707,22 @@ __unsafe static void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
 }
 
 /* Allocate an n-byte scratch block. */
-#if defined(EXR_USE_THREADS) /* the parallel encoders keep _Unchecked blocks */
-__unsafe static uint8_t *_Unchecked _Nullable wr_alloc_block(const exr_allocator *a,
-                                                   size_t n) {
-    return (uint8_t *_Unchecked)exr_malloc(a, n ? n : 1);
-}
-#endif
 
 /* One compressed deep block (offset table + sample data) plus its result, so a
  * worker can produce it while the driver writes earlier blocks in order. */
-typedef struct {
-    wr_blob off, samp;
-    uint64_t usamp;
-    exr_result rc;
-} deep_block_out;
 
-__unsafe static void deep_blocks_free(const exr_allocator *a,
+static void deep_blocks_free(const exr_allocator *a,
                                       deep_block_out *_Unchecked _Nullable o_raw,
                                       uint32_t n) {
-    deep_block_out *o = WR_SPAN(deep_block_out, o_raw, n);
+    __unsafe {
     uint32_t i;
+    deep_block_out *o = wr_trust_block_span(o_raw, n);
     for (i = 0; i < n; ++i) {
         wr_blob_free(a, &o[i].off);
         wr_blob_free(a, &o[i].samp);
     }
-    exr_free(a, o_raw);
+    wr_trust_free_blocks(a, o_raw);
+    }
 }
 
 static void deep_block_write(obuf *b, const deep_block_out *o) {
@@ -782,34 +734,11 @@ static void deep_block_write(obuf *b, const deep_block_out *o) {
 }
 
 /* Parallel tile encode for one deep level. */
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    exr_compression comp;
-    const exr_part *_Unchecked _Nullable lvl;
-    const uint64_t *_Unchecked _Nullable lpfx;
-    int tx, ty, nxt;
-    deep_block_out *_Unchecked _Nullable out;
-    uint32_t nout;
-} deep_tile_enc_ctx;
 
-__unsafe static void deep_tile_enc_one(deep_tile_enc_ctx *c, uint32_t idx) {
-    int txi = (int)(idx % (uint32_t)c->nxt), tyi = (int)(idx / (uint32_t)c->nxt);
-    int x0 = txi * c->tx, y0 = tyi * c->ty;
-    int tw = (c->tx < c->lvl->width - x0) ? c->tx : (c->lvl->width - x0);
-    int th = (c->ty < c->lvl->height - y0) ? c->ty : (c->lvl->height - y0);
-    deep_block_out *o = &WR_SPAN(deep_block_out, c->out, c->nout)[idx];
-    exr_out_buf ob = {0}, sb = {0};
-    uint64_t uoff = 0;
-    o->rc = exr_deep_encode_tile_ob(c->a, c->comp, c->lvl, c->lpfx, x0, y0, tw,
-                                    th, &ob, &uoff, &sb, &o->usamp);
-    wr_take(&o->off, &ob);
-    wr_take(&o->samp, &sb);
+void deep_tile_enc_one(deep_tile_enc_ctx *c, uint32_t idx) {
+    wr_trust_tile_enc_one(c, idx);
 }
 
-__unsafe static void deep_tile_enc_job(void *vc, int job) {
-    deep_tile_enc_ctx *c = (deep_tile_enc_ctx *)vc;
-    deep_tile_enc_one(c, (uint32_t)job + 1u); /* tile 0 done serially first */
-}
 
 /* Emit every tile of one deep level (lx,ly) to the output buffer. Tiles are
  * compressed in parallel into a scratch array, then written in row-major order
@@ -819,13 +748,12 @@ wr_offtab_span(uint64_t *_Nullable raw, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return WR_SPAN(uint64_t, raw, n); }
 }
-__unsafe static deep_block_out *__counted_by(n)
+static deep_block_out *__counted_by(n)
 wr_alloc_block_out(const exr_allocator *a, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_ALLOC(deep_block_out, a, n);
+    return wr_trust_block_alloc(a, n);
 }
-__unsafe static void wr_deep_tile_parallel(deep_tile_enc_ctx *ec, int threads, int n) {
-    exr_parallel_for(threads, n, deep_tile_enc_job, ec);
+static void wr_deep_tile_parallel(deep_tile_enc_ctx *ec, int threads, int n) {
+    wr_trust_parallel_tile(ec, threads, n);
 }
 
 static exr_result emit_deep_tile_level(
@@ -868,35 +796,14 @@ static exr_result emit_deep_tile_level(
 }
 
 /* Parallel scanline-block encode for a deep part. */
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    exr_compression comp;
-    const exr_part *_Unchecked _Nullable pt;
-    const uint64_t *_Unchecked _Nullable prefix;
-    int ymin, ymax, lpb;
-    deep_block_out *_Unchecked _Nullable out;
-    uint32_t nout;
-} deep_sl_enc_ctx;
 
-__unsafe static void deep_sl_enc_one(deep_sl_enc_ctx *c, uint32_t ci) {
-    int y0 = c->ymin + (int)ci * c->lpb;
-    int nlines = (c->lpb > c->ymax - y0 + 1) ? (c->ymax - y0 + 1) : c->lpb;
-    deep_block_out *o = &WR_SPAN(deep_block_out, c->out, c->nout)[ci];
-    exr_out_buf ob = {0}, sb = {0};
-    uint64_t uoff = 0;
-    o->rc = exr_deep_encode_block_ob(c->a, c->comp, c->pt, c->prefix, y0, nlines,
-                                     &ob, &uoff, &sb, &o->usamp);
-    wr_take(&o->off, &ob);
-    wr_take(&o->samp, &sb);
+void deep_sl_enc_one(deep_sl_enc_ctx *c, uint32_t ci) {
+    wr_trust_sl_enc_one(c, ci);
 }
 
-__unsafe static void deep_sl_enc_job(void *vc, int job) {
-    deep_sl_enc_ctx *c = (deep_sl_enc_ctx *)vc;
-    deep_sl_enc_one(c, (uint32_t)job + 1u); /* block 0 done serially first */
-}
 
-__unsafe static void wr_deep_sl_parallel(deep_sl_enc_ctx *ec, int threads, int n) {
-    exr_parallel_for(threads, n, deep_sl_enc_job, ec);
+static void wr_deep_sl_parallel(deep_sl_enc_ctx *ec, int threads, int n) {
+    wr_trust_parallel_sl(ec, threads, n);
 }
 
 /* Compress every deep scanline block in parallel, then append them in order. */
@@ -935,20 +842,20 @@ static exr_result emit_deep_scanlines(
 
 /* Prefix-sum a deep part's sample counts into a freshly allocated array
  * (*out_n entries). */
-__unsafe static uint64_t *_Owned _Nullable __counted_by(*out_n)
+static uint64_t *_Owned _Nullable __counted_by(*out_n)
 deep_prefix(const exr_allocator *a, const exr_part *pt, size_t *out_n) {
     size_t npix, bytes, i;
     uint64_t acc = 0;
-    uint64_t *pfx;
+    uint64_t *_Owned _Nullable __bidi_indexable pfx;
     const int32_t *counts;
     if (exr_sc_mul_ovf((size_t)pt->width, (size_t)pt->height, &npix) ||
         exr_sc_mul_ovf(npix ? npix : 1, sizeof(uint64_t), &bytes))
         return NULL;
-    if (npix && !pt->deep_sample_counts) return NULL;
+    if (npix && !exr_sc_part_deep_counts_ptr(pt)) return NULL;
     *out_n = npix;
-    pfx = WR_ALLOC(uint64_t, a, npix);
+    pfx = exr_sc_alloc_u64(a, npix);
     if (!pfx) return NULL;
-    counts = WR_SPAN(const int32_t, pt->deep_sample_counts, npix);
+    counts = exr_sc_dp_counts(pt, npix);
     for (i = 0; i < npix; ++i) { pfx[i] = acc; acc += (uint64_t)counts[i]; }
     return pfx;
 }
@@ -956,100 +863,12 @@ deep_prefix(const exr_allocator *a, const exr_part *pt, size_t *out_n) {
 /* ---- optional parallel block compression (phase 1 of two-phase encode) ---- */
 #if defined(EXR_USE_THREADS)
 /* Scanline: gather + compress chunk into payloads[ci]. */
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    const exr_header *_Unchecked _Nullable h;
-    const int *_Unchecked _Nullable order;
-    const exr_channel *_Unchecked _Nullable sorted;
-    const void *_Unchecked _Nullable images; /* void *const[num_channels] */
-    int xmin, ymin, ymax, width, height, lpb;
-    exr_compression comp;
-    wr_blob *_Unchecked _Nullable payloads;
-    exr_result *_Unchecked _Nullable rc;
-    uint32_t n;
-    int job_base; /* chunk index of job 0 (1 = chunk 0 done inline; 0 = all parallel) */
-    int inner;    /* workers each chunk's codec may use */
-} sl_enc_ctx;
 
-__unsafe static exr_result encode_scanline_one(sl_enc_ctx *c, uint32_t ci) {
-    int y0 = c->ymin + (int)ci * c->lpb;
-    int nlines = (c->lpb > c->ymax - y0 + 1) ? (c->ymax - y0 + 1) : c->lpb;
-    size_t blk_size;
-    uint8_t *_Unchecked _Nullable block;
-    exr_codec_ctx cx;
-    exr_result rc = exr_sc_block_size(c->h, c->xmin, y0,
-                                                c->width, nlines, &blk_size);
-    if (!EXR_OK(rc)) return rc;
-    block = wr_alloc_block(c->a, blk_size);
-    if (!block) return EXR_ERROR_OUT_OF_MEMORY;
-    gather_scanline_block(c->h, c->order, &(wr_planes){c->images}, c->width, c->height, y0,
-                          nlines, wr_bytes(block, blk_size), blk_size);
-    wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
-               c->h->num_channels, c->xmin, y0, c->width, nlines);
-    wr_cx_options(&cx, c->h);
-    cx.threads = c->inner;
-    rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
-                     &WR_SPAN(wr_blob, c->payloads, c->n)[ci]);
-    exr_free(c->a, block);
-    return rc;
-}
 
-__unsafe static void encode_scanline_job(void *vc, int job) {
-    sl_enc_ctx *c = (sl_enc_ctx *)vc;
-    uint32_t ci = (uint32_t)job + (uint32_t)c->job_base;
-    WR_SPAN(exr_result, c->rc, c->n)[ci] = encode_scanline_one(c, ci);
-}
 
 /* Simple single-level tiled: gather + compress tile idx. */
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    const exr_header *_Unchecked _Nullable h;
-    const int *_Unchecked _Nullable order;
-    const exr_channel *_Unchecked _Nullable sorted;
-    const void *_Unchecked _Nullable images; /* void *const[num_channels] */
-    int xmin, ymin, width, height, tx, ty, nxt;
-    exr_compression comp;
-    wr_blob *_Unchecked _Nullable payloads;
-    exr_result *_Unchecked _Nullable rc;
-    uint32_t n;
-    int job_base; /* tile index of job 0 (1 = tile 0 done inline; 0 = all parallel) */
-    int inner;    /* workers each tile's codec may use */
-} tl_enc_ctx;
 
-__unsafe static exr_result encode_tile_one(tl_enc_ctx *c, uint32_t idx) {
-    int txi = (int)(idx % (uint32_t)c->nxt);
-    int tyi = (int)(idx / (uint32_t)c->nxt);
-    int x0 = txi * c->tx, y0 = tyi * c->ty;
-    int tile_w = (c->tx < c->width - x0) ? c->tx : (c->width - x0);
-    int tile_h = (c->ty < c->height - y0) ? c->ty : (c->height - y0);
-    int abs_x0 = c->xmin + x0, abs_y0 = c->ymin + y0;
-    size_t blk_size;
-    uint8_t *_Unchecked _Nullable block;
-    exr_codec_ctx cx;
-    exr_result rc = exr_sc_block_size(c->h, abs_x0,
-                                                abs_y0, tile_w, tile_h,
-                                                &blk_size);
-    if (!EXR_OK(rc)) return rc;
-    block = wr_alloc_block(c->a, blk_size);
-    if (!block) return EXR_ERROR_OUT_OF_MEMORY;
-    gather_tile_block(c->h, c->order, &(wr_planes){c->images}, c->width, c->height, abs_x0,
-                      abs_y0, tile_w, tile_h, wr_bytes(block, blk_size),
-                      blk_size);
-    wr_cx_init(&cx, c->a, NULL, c->comp, c->sorted,
-               c->h->num_channels, abs_x0, abs_y0, tile_w, tile_h);
-    wr_cx_options(&cx, c->h);
-    cx.threads = c->inner;
-    rc = wr_compress(&cx, wr_cbytes(block, blk_size), blk_size,
-                     &WR_SPAN(wr_blob, c->payloads, c->n)[idx]);
-    exr_free(c->a, block);
-    return rc;
-}
 
-__unsafe static void encode_tile_job(void *vc, int job) {
-    tl_enc_ctx *c = (tl_enc_ctx *)vc;
-    uint32_t idx = (uint32_t)job + (uint32_t)c->job_base;
-    WR_SPAN(exr_result, c->rc, c->n)[idx] = encode_tile_one(c, idx);
-}
 
 /* Codecs whose first-use lazy global init is not thread-safe must have it warmed
  * on one thread before the workers run; then all chunks/tiles can be compressed
@@ -1071,58 +890,18 @@ static int encode_warmup_for_parallel(exr_compression comp) {
     return 0;
 }
 
-__unsafe static void wr_blobs_free(const exr_allocator *a,
-                                   wr_blob *_Unchecked _Nullable raw, uint32_t n) {
-    wr_blob *v = WR_SPAN(wr_blob, raw, n);
-    uint32_t i;
-    if (!raw) return;
-    for (i = 0; i < n; ++i) wr_blob_free(a, &v[i]);
-    exr_free(a, raw);
-}
 
 /* Writing the compressed chunks into the output. Their sizes are known, so the
  * output is reserved once and the chunks are copied by the workers, which also
  * spreads the page faults of a large output across them. */
 #define WR_ASM_PARALLEL_MIN ((size_t)1u << 20)
 
-typedef struct {
-    const exr_allocator *_Unchecked _Nullable a;
-    uint8_t *_Unchecked _Nullable data; /* the reserved output */
-    const uint64_t *_Unchecked _Nullable offsets;
-    wr_blob *_Unchecked _Nullable payloads;
-    int multipart, p;
-    int nxt;       /* tiles per row; 0 for scanline chunks */
-    int ymin, lpb; /* scanline chunks only */
-    uint32_t n;    /* chunks: entries of offsets and payloads */
-    size_t size;   /* bytes of data */
-} wr_asm_ctx;
 
-__unsafe static void wr_asm_job(void *vc, int i) {
-    wr_asm_ctx *c = (wr_asm_ctx *)vc;
-    wr_blob *pl = &WR_SPAN(wr_blob, c->payloads, c->n)[i];
-    uint8_t *out = WR_SPAN(uint8_t, c->data, c->size);
-    uint8_t *q = out + (size_t)WR_SPAN(const uint64_t, c->offsets, c->n)[i];
-    if (c->multipart) { exr_wr_i32(q, c->p); q += 4; }
-    if (c->nxt) {
-        exr_wr_i32(q, i % c->nxt);
-        exr_wr_i32(q + 4, i / c->nxt);
-        exr_wr_i32(q + 8, 0); /* level x */
-        exr_wr_i32(q + 12, 0); /* level y */
-        q += 16;
-    } else {
-        exr_wr_i32(q, c->ymin + i * c->lpb);
-        q += 4;
-    }
-    exr_wr_i32(q, (int32_t)pl->size);
-    if (pl->size) memcpy(q + 4, wr_cbytes(pl->data, pl->size), pl->size);
-    wr_blob_free(c->a, pl);
-}
 
 /* Reserve b up to `end`, then write the n chunks at their offsets. */
-__unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
+static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
                                        size_t end) {
     size_t total = end - b->len;
-    uint32_t i;
     ob_reserve(b, total);
     if (b->err) return b->err;
     if (!b->count_only) {
@@ -1130,9 +909,9 @@ __unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
         c->size = b->cap;
         c->n = n;
         if (total >= WR_ASM_PARALLEL_MIN)
-            exr_parallel_for(exr_get_num_threads(), (int)n, wr_asm_job, c);
+            wr_trust_run_asm(c, (int)n);
         else
-            for (i = 0; i < n; ++i) wr_asm_job(c, (int)i);
+            wr_trust_run_asm_serial(c, (int)n);
     }
     b->len = end;
     return EXR_SUCCESS;
@@ -1141,19 +920,18 @@ __unsafe static exr_result wr_assemble(obuf *b, wr_asm_ctx *c, uint32_t n,
 /* Two-phase scanline encode: compress all chunks in parallel into per-chunk
  * buffers, then write them to `b` in order (identical bytes to the serial path).
  * Sets *threaded=1 when the parallel path was taken (0 => caller runs serial). */
-__unsafe static exr_result encode_parallel_scanline(
+static exr_result encode_parallel_scanline(
     const exr_allocator *a, const exr_header *h, const int *_Unchecked _Nullable order,
     const exr_channel *_Unchecked _Nullable sorted, const exr_part *pt, int xmin, int ymin, int ymax,
     int lpb, exr_compression comp, obuf *b, uint64_t *_Unchecked _Nullable offsets_raw,
     uint32_t n, int multipart, int p, int *threaded) {
-    wr_blob *payloads = WR_ALLOC(wr_blob, a, n);
-    exr_result *rcs = WR_ALLOC(exr_result, a, n);
-    uint64_t *offsets = WR_SPAN(uint64_t, offsets_raw, n);
+    wr_blob *_Owned _Nullable __bidi_indexable payloads = wr_trust_alloc_blobs(a, n);
+    exr_result *_Owned _Nullable __bidi_indexable rcs = wr_trust_alloc_results(a, n);
     exr_result rc = EXR_SUCCESS;
     uint32_t ci;
     if (!payloads || !rcs) {
-        exr_free(a, payloads);
-        exr_free(a, rcs);
+        wr_trust_free_blobs(a, _Take(payloads));
+        wr_trust_free_results(a, _Take(rcs));
         *threaded = 0;
         return EXR_SUCCESS; /* fall back to the serial path */
     }
@@ -1161,7 +939,7 @@ __unsafe static exr_result encode_parallel_scanline(
     {
         sl_enc_ctx ec;
         ec.a = a; ec.h = h; ec.order = order; ec.sorted = sorted;
-        ec.images = (void *const *)pt->images; ec.xmin = xmin; ec.ymin = ymin;
+        ec.images = exr_sc_part_images_cptr(pt); ec.xmin = xmin; ec.ymin = ymin;
         ec.ymax = ymax; ec.width = pt->width; ec.height = pt->height;
         ec.lpb = lpb; ec.comp = comp; ec.inner = wr_inner_threads(n);
         ec.payloads = payloads; ec.rc = rcs; ec.n = n;
@@ -1169,16 +947,14 @@ __unsafe static exr_result encode_parallel_scanline(
             /* Lazy inits warmed on this thread: compress every chunk in parallel
              * (no serial chunk 0), so scaling is not capped by one serial chunk. */
             ec.job_base = 0;
-            exr_parallel_for(exr_get_num_threads(), (int)n,
-                             encode_scanline_job, &ec);
+            wr_trust_run_sl(&ec, (int)n);
         } else {
             /* Compress chunk 0 inline first to warm any lazy init the codec does,
              * then run the rest in parallel. */
             ec.job_base = 1;
-            rcs[0] = encode_scanline_one(&ec, 0);
+            rcs[0] = wr_trust_par_sl_enc_one(&ec, 0);
             if (EXR_OK(rcs[0]))
-                exr_parallel_for(exr_get_num_threads(), (int)(n - 1),
-                                 encode_scanline_job, &ec);
+                wr_trust_run_sl(&ec, (int)(n - 1));
         }
     }
     for (ci = 0; ci < n; ++ci)
@@ -1187,7 +963,7 @@ __unsafe static exr_result encode_parallel_scanline(
         size_t end = b->len, hdr = multipart ? 12u : 8u;
         for (ci = 0; ci < n; ++ci) {
             uint32_t bi = wr_scanline_block_index(h->line_order, n, ci);
-            offsets[bi] = (uint64_t)end;
+            wr_trust_set_offset(offsets_raw, (size_t)n, bi, (uint64_t)end);
             if (exr_add_ovf(end, hdr, &end) ||
                 exr_add_ovf(end, payloads[bi].size, &end)) {
                 rc = EXR_ERROR_LIMIT_EXCEEDED;
@@ -1196,31 +972,30 @@ __unsafe static exr_result encode_parallel_scanline(
         }
         if (EXR_OK(rc)) {
             wr_asm_ctx ac = {0};
-            ac.a = a; ac.offsets = offsets; ac.payloads = payloads;
+            ac.a = a; ac.offsets = offsets_raw; ac.payloads = payloads;
             ac.multipart = multipart; ac.p = p; ac.ymin = ymin; ac.lpb = lpb;
             rc = wr_assemble(b, &ac, n, end);
         }
     }
-    wr_blobs_free(a, payloads, n);
-    exr_free(a, rcs);
+    wr_blobs_free(a, _Take(payloads), n);
+    wr_trust_free_results(a, _Take(rcs));
     return rc;
 }
 
 /* Two-phase single-level tiled encode (mirror of the scanline driver). */
-__unsafe static exr_result encode_parallel_tiled(
+static exr_result encode_parallel_tiled(
     const exr_allocator *a, const exr_header *h, const int *_Unchecked _Nullable order,
     const exr_channel *_Unchecked _Nullable sorted, const exr_part *pt, int xmin, int ymin, int tx,
     int ty, int nxt, exr_compression comp, obuf *b,
     uint64_t *_Unchecked _Nullable offsets_raw, uint32_t n, int multipart, int p,
     int *threaded) {
-    wr_blob *payloads = WR_ALLOC(wr_blob, a, n);
-    exr_result *rcs = WR_ALLOC(exr_result, a, n);
-    uint64_t *offsets = WR_SPAN(uint64_t, offsets_raw, n);
+    wr_blob *_Owned _Nullable __bidi_indexable payloads = wr_trust_alloc_blobs(a, n);
+    exr_result *_Owned _Nullable __bidi_indexable rcs = wr_trust_alloc_results(a, n);
     exr_result rc = EXR_SUCCESS;
     uint32_t idx;
     if (!payloads || !rcs) {
-        exr_free(a, payloads);
-        exr_free(a, rcs);
+        wr_trust_free_blobs(a, _Take(payloads));
+        wr_trust_free_results(a, _Take(rcs));
         *threaded = 0;
         return EXR_SUCCESS;
     }
@@ -1228,20 +1003,18 @@ __unsafe static exr_result encode_parallel_tiled(
     {
         tl_enc_ctx ec;
         ec.a = a; ec.h = h; ec.order = order; ec.sorted = sorted;
-        ec.images = (void *const *)pt->images; ec.xmin = xmin; ec.ymin = ymin;
+        ec.images = exr_sc_part_images_cptr(pt); ec.xmin = xmin; ec.ymin = ymin;
         ec.width = pt->width; ec.height = pt->height; ec.tx = tx; ec.ty = ty;
         ec.nxt = nxt; ec.comp = comp; ec.inner = wr_inner_threads(n);
         ec.payloads = payloads; ec.rc = rcs; ec.n = n;
         if (encode_warmup_for_parallel(comp)) {
             ec.job_base = 0;
-            exr_parallel_for(exr_get_num_threads(), (int)n,
-                             encode_tile_job, &ec);
+            wr_trust_run_tl(&ec, (int)n);
         } else {
             ec.job_base = 1;
-            rcs[0] = encode_tile_one(&ec, 0); /* warm lazy inits */
+            rcs[0] = wr_trust_par_tl_enc_one(&ec, 0); /* warm lazy inits */
             if (EXR_OK(rcs[0]))
-                exr_parallel_for(exr_get_num_threads(), (int)(n - 1),
-                                 encode_tile_job, &ec);
+                wr_trust_run_tl(&ec, (int)(n - 1));
         }
     }
     for (idx = 0; idx < n; ++idx)
@@ -1249,7 +1022,7 @@ __unsafe static exr_result encode_parallel_tiled(
     if (EXR_OK(rc)) {
         size_t end = b->len, hdr = multipart ? 24u : 20u;
         for (idx = 0; idx < n; ++idx) {
-            offsets[idx] = (uint64_t)end;
+            wr_trust_set_offset(offsets_raw, (size_t)n, idx, (uint64_t)end);
             if (exr_add_ovf(end, hdr, &end) ||
                 exr_add_ovf(end, payloads[idx].size, &end)) {
                 rc = EXR_ERROR_LIMIT_EXCEEDED;
@@ -1258,13 +1031,13 @@ __unsafe static exr_result encode_parallel_tiled(
         }
         if (EXR_OK(rc)) {
             wr_asm_ctx ac = {0};
-            ac.a = a; ac.offsets = offsets; ac.payloads = payloads;
+            ac.a = a; ac.offsets = offsets_raw; ac.payloads = payloads;
             ac.multipart = multipart; ac.p = p; ac.nxt = nxt;
             rc = wr_assemble(b, &ac, n, end);
         }
     }
-    wr_blobs_free(a, payloads, n);
-    exr_free(a, rcs);
+    wr_blobs_free(a, _Take(payloads), n);
+    wr_trust_free_results(a, _Take(rcs));
     return rc;
 }
 #endif /* EXR_USE_THREADS */
@@ -1272,16 +1045,13 @@ __unsafe static exr_result encode_parallel_tiled(
 static exr_result w_chunk_count(const exr_part *pt, exr_compression comp,
                                 uint32_t *out);
 
-typedef char writer_name[EXR_MAX_NAME];
 
-__unsafe static writer_name *_Owned _Nullable wr_name_own(writer_name *_Unchecked _Nullable p) {
-    return __unsafe_forge_single(writer_name *, p);
+static writer_name *_Owned _Nullable wr_name_own(writer_name *_Unchecked _Nullable p) {
+    return wr_trust_name_own(p);
 }
-__unsafe static const char *__counted_by(EXR_MAX_NAME)
+static const char *__counted_by(EXR_MAX_NAME)
 wr_name_field(const writer_name *names, size_t p, size_t n) {
-    const writer_name *span = WR_SPAN(const writer_name, names, n);
-    (void)n; /* bound only under Safe C */
-    return __unsafe_forge_bidi_indexable(const char *, &span[p][0], EXR_MAX_NAME);
+    return exr_sc_name_at(names, n, p);
 }
 static const writer_name wr_empty_name = "";
 static const writer_name wr_part0_name = "part0";
@@ -1297,12 +1067,17 @@ static void default_part_name(char *__counted_by(EXR_MAX_NAME) dst, unsigned n) 
 
 /* Name of part p for write_header: the generated table (np entries) when
  * present, else the header's own name (fallback when it is empty). */
-__unsafe static const char *__counted_by(EXR_MAX_NAME)
-wr_part_name(const writer_name *_Unchecked _Nullable names, int np, int p,
-             const exr_header *h, const char *__counted_by(EXR_MAX_NAME) fallback) {
-    (void)np; /* bound only under Safe C */
-    if (names) return WR_SPAN(const writer_name, names, np)[p];
-    return h->name[0] ? h->name : fallback;
+static void wr_part_name(char *__counted_by(EXR_MAX_NAME) dst,
+             const char *__counted_by(EXR_MAX_NAME) fallback,
+             const writer_name *_Unchecked _Nullable names, int np, int p,
+             const exr_header *h) {
+    __unsafe {
+    if (names) memcpy(dst, exr_sc_name_at(names, (size_t)np, (size_t)p), EXR_MAX_NAME);
+    else if (exr_sc_header_name(h)[0])
+        memcpy(dst, exr_sc_header_name(h), EXR_MAX_NAME);
+    else
+        memcpy(dst, fallback, EXR_MAX_NAME);
+    }
 }
 
 /* Count before allocating even the generated-name table. Placeholder names
@@ -1324,8 +1099,12 @@ static exr_result writer_metadata_size(exr_context *ctx,
                                                   : (exr_compression)override);
         rc = w_chunk_count(&parts[p], comp, &nc);
         if (rc != EXR_SUCCESS) return rc;
-        write_header(&count, &parts[p].header, NULL, comp, np > 1, nc, 0,
-                     wr_part_name(names, np, p, &parts[p].header, wr_part0_name));
+        {
+            char pname[EXR_MAX_NAME];
+            wr_part_name(pname, wr_part0_name, names, np, p, &parts[p].header);
+            write_header(&count, &parts[p].header, NULL, comp, np > 1, nc, 0,
+                         pname);
+        }
         /* Offset entries contribute to metadata but are counted without a loop. */
         {
             size_t bytes;
@@ -1344,12 +1123,12 @@ static exr_result writer_metadata_size(exr_context *ctx,
 /* Validate metadata size and resolve multipart names. Returns the generated
  * name table (np entries; NULL for a single part or on failure, see *rc),
  * freed with exr_free. */
-__unsafe static void wr_free_names(const exr_allocator *a, writer_name *_Nullable names) {
-    exr_free(a, names);
+static void wr_free_names(const exr_allocator *a, writer_name *_Nullable names) {
+    exr_sc_free_void(a, names);
 }
 
-__unsafe static writer_name *_Nullable __counted_by(n) wr_alloc_names(const exr_allocator *a, size_t n) {
-    return WR_ALLOC(writer_name, a, n);
+static writer_name *_Nullable __counted_by(n) wr_alloc_names(const exr_allocator *a, size_t n) {
+    return wr_trust_alloc_names(a, n);
 }
 
 static writer_name *_Unchecked _Nullable writer_preflight(
@@ -1429,15 +1208,6 @@ static exr_result writer_image_bytes(const exr_header *h, int w, int height,
 /* Per-part encode state shared by serialize() and the streaming writer. The
  * arrays are exr_calloc'd: order/sorted hold max(nch,1) entries, off/written
  * max(chunks,1). */
-typedef struct {
-    int *_Unchecked _Nullable order;
-    exr_channel *_Unchecked _Nullable sorted;
-    uint64_t *_Unchecked _Nullable off;
-    uint8_t *_Unchecked _Nullable written;
-    uint32_t nch, chunks;
-    uint64_t off_pos, max_pos;
-    int32_t max;
-} wr_part_state;
 
 /* A part's channel write order (n = the header's channel count). */
 static const int *__counted_by(n)
@@ -1446,68 +1216,51 @@ wr_st_order(const wr_part_state *st, size_t n) {
     __unsafe { return WR_SPAN(const int, st->order, n); }
 }
 /* A part's sorted channel list (n = the header's channel count). */
-__unsafe static const exr_channel *__counted_by(n)
+static const exr_channel *__counted_by(n)
 wr_st_sorted(const wr_part_state *st, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_SPAN(exr_channel, st->sorted, n);
+    return wr_trust_st_sorted(st, n);
 }
 static int *__counted_by(n)
 wr_st_order_mut(const wr_part_state *st, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return WR_SPAN(int, st->order, n); }
+    return wr_trust_st_order_mut(st, n);
 }
-__unsafe static exr_channel *__counted_by(n)
+static exr_channel *__counted_by(n)
 wr_st_sorted_mut(const wr_part_state *st, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_SPAN(exr_channel, st->sorted, n);
+    return wr_trust_st_sorted_mut(st, n);
 }
-__unsafe static void wr_free_ints(const exr_allocator *a, int *_Owned _Nullable p) {
-    exr_free(a, p);
+static void wr_free_ints(const exr_allocator *a, int *_Owned _Nullable p) {
+    exr_safec_free(a, p);
 }
-__unsafe static void wr_free_channels_ptr(const exr_allocator *a, exr_channel *_Owned _Nullable p) {
-    exr_free(a, p);
+static void wr_free_channels_ptr(const exr_allocator *a, exr_channel *_Owned _Nullable p) {
+    exr_sc_free_channels(a, p);
 }
 
 /* A part's chunk offset table (st->chunks entries). */
-__unsafe static uint64_t *__bidi_indexable wr_st_off(const wr_part_state *st) {
-    return WR_SPAN(uint64_t, st->off, st->chunks);
+static uint64_t *__bidi_indexable wr_st_off(const wr_part_state *st) {
+    return wr_trust_st_off(st);
 }
 /* The state array behind an accessor: Safe C cannot prove part/state spans
  * (allocated through the same allocator) disjoint at the init call, so the
  * array travels as an _Unchecked back-pointer, like wr_deep_arr. */
-typedef struct {
-    wr_part_state *_Unchecked _Nullable v;
-} wr_states_arr;
-__unsafe static void wr_st_set_order(wr_part_state *st, int *_Owned _Nullable order) {
-    st->order = (int *_Unchecked _Nullable)order;
+static void wr_st_set_order(wr_part_state *st, int *_Owned _Nullable order) {
+    wr_trust_st_set_order(st, order);
 }
-__unsafe static void wr_st_set_sorted(wr_part_state *st, exr_channel *_Owned _Nullable sorted) {
-    st->sorted = (exr_channel *_Unchecked _Nullable)sorted;
+static void wr_st_set_sorted(wr_part_state *st, exr_channel *_Owned _Nullable sorted) {
+    wr_trust_st_set_sorted(st, sorted);
 }
-__unsafe static void wr_states_new(const exr_allocator *a, size_t n, wr_states_arr *out) {
-    out->v = WR_ALLOC(wr_part_state, a, n);
+static void wr_states_new(const exr_allocator *a, size_t n, wr_states_arr *out) {
+    out->v = wr_trust_alloc_states(a, n);
 }
 static wr_part_state *_Nullable wr_states_ptr(const wr_states_arr *arr) {
     __unsafe { return arr->v; }
 }
-__unsafe static wr_part_state *wr_state_at(const wr_states_arr *arr, size_t n, size_t p) {
-    (void)n; /* bound only under Safe C */
-    wr_part_state *span = WR_SPAN(wr_part_state, arr->v, n);
-    return &span[p];
+static wr_part_state *wr_state_at(const wr_states_arr *arr, size_t n, size_t p) {
+    return wr_trust_state_at(arr, n, p);
 }
 
-__unsafe static void wr_states_free(const exr_allocator *a,
+static void wr_states_free(const exr_allocator *a,
                                     wr_part_state *_Unchecked _Nullable raw, int n) {
-    wr_part_state *st = WR_SPAN(wr_part_state, raw, n);
-    int p;
-    if (!raw) return;
-    for (p = 0; p < n; ++p) {
-        exr_free(a, st[p].order);
-        exr_free(a, st[p].sorted);
-        exr_free(a, st[p].off);
-        exr_free(a, st[p].written);
-    }
-    exr_free(a, raw);
+    wr_trust_states_free(a, raw, n);
 }
 
 static void wr_states_release(const exr_allocator *a, wr_states_arr *arr, int n) {
@@ -1539,8 +1292,8 @@ static exr_result wr_state_init(const exr_allocator *a,
         wr_free_channels_ptr(a, sorted);
         return EXR_ERROR_OUT_OF_MEMORY;
     }
-    wr_st_set_order(st, order);
-    wr_st_set_sorted(st, sorted);
+    wr_st_set_order(st, _Take(order));
+    wr_st_set_sorted(st, _Take(sorted));
     rc = sort_channels(a, h, wr_st_order_mut(st, nch), nch);
     if (!EXR_OK(rc)) return rc;
     for (c = 0; c < nch; ++c) wr_st_sorted_mut(st, nch)[c] = chs[wr_st_order_mut(st, nch)[c]];
@@ -1557,15 +1310,9 @@ static exr_result wr_state_init_one(const exr_allocator *a,
 }
 
 /* Allocate the offset table (and optionally the written flags) of st. */
-__unsafe static exr_result wr_state_tables(const exr_allocator *a,
+static exr_result wr_state_tables(const exr_allocator *a,
                                            wr_part_state *st, int with_written) {
-    st->off = WR_ALLOC(uint64_t, a, st->chunks);
-    if (!st->off) return EXR_ERROR_OUT_OF_MEMORY;
-    if (with_written) {
-        st->written = WR_ALLOC(uint8_t, a, st->chunks);
-        if (!st->written) return EXR_ERROR_OUT_OF_MEMORY;
-    }
-    return EXR_SUCCESS;
+    return wr_trust_state_tables(a, st, with_written);
 }
 
 static exr_result wr_state_tables_one(const exr_allocator *a, wr_part_state *st,
@@ -1573,8 +1320,8 @@ static exr_result wr_state_tables_one(const exr_allocator *a, wr_part_state *st,
     return wr_state_tables(a, st, with_written);
 }
 
-__unsafe static uint8_t *_Owned _Nullable wr_own(uint8_t *_Unchecked _Nullable p) {
-    return (uint8_t *_Owned _Nullable)p;
+static uint8_t *_Owned _Nullable wr_own(uint8_t *_Unchecked _Nullable p) {
+    return exr_sc_own_u8(p);
 }
 
 /* Gather + compress one flat block into *pl (owned by the caller). */
@@ -1630,7 +1377,7 @@ static void wr_put_tile(obuf *b, int multipart, int p, int txi, int tyi,
 }
 
 /* Emit one level (lx,ly) of a deep tiled part; level (0,0) is pt itself. */
-__unsafe static exr_result wr_emit_deep_level(obuf *b, const exr_allocator *a,
+static exr_result wr_emit_deep_level(obuf *b, const exr_allocator *a,
                                               exr_compression comp,
                                               const exr_part *pt,
                                               const uint64_t *prefix, int p,
@@ -1638,6 +1385,7 @@ __unsafe static exr_result wr_emit_deep_level(obuf *b, const exr_allocator *a,
                                               int lw, int lh,
                                               const wr_part_state *st,
                                               uint32_t *ci) {
+    __unsafe {
     exr_part lvl;
     uint64_t *_Unchecked _Nullable lpfx;
     size_t ln = 0;
@@ -1647,15 +1395,18 @@ __unsafe static exr_result wr_emit_deep_level(obuf *b, const exr_allocator *a,
                                     st->off, st->chunks, ci);
     rc = exr_deep_build_level(a, pt, prefix, lw, lh, &lvl);
     if (!EXR_OK(rc)) return rc;
-    lpfx = (uint64_t *_Unchecked)deep_prefix(a, &lvl, &ln);
+    __unsafe {
+    lpfx = exr_sc_unown_u64(deep_prefix(a, &lvl, &ln));
     if (!lpfx) rc = EXR_ERROR_OUT_OF_MEMORY;
     else {
         rc = emit_deep_tile_level(b, a, comp, &lvl, lpfx, p, multipart, lx, ly,
                                   st->off, st->chunks, ci);
-        exr_free(a, lpfx);
+        exr_sc_free_void(a, lpfx);
+    }
     }
     exr_deep_level_free(a, &lvl);
     return rc;
+    }
 }
 
 static int wr_halve(int s, int up) {
@@ -1714,14 +1465,14 @@ static exr_result wr_emit_deep_part(obuf *b, const exr_allocator *a,
 }
 
 /* Emit every tile of a MIPMAP flat part. */
-__unsafe static int wr_mip_lw(const exr_mip_pyramid *pyr, int L) {
-    return WR_SPAN(int, pyr->lw, pyr->num_levels)[L];
+static int wr_mip_lw(const exr_mip_pyramid *pyr, int L) {
+    return exr_sc_mip_lw(pyr, L);
 }
-__unsafe static int wr_mip_lh(const exr_mip_pyramid *pyr, int L) {
-    return WR_SPAN(int, pyr->lh, pyr->num_levels)[L];
+static int wr_mip_lh(const exr_mip_pyramid *pyr, int L) {
+    return exr_sc_mip_lh(pyr, L);
 }
-__unsafe static void wr_mip_img(const exr_mip_pyramid *pyr, int L, wr_planes *out) {
-    out->v = __unsafe_forge_single(void *const *, WR_SPAN(void **, pyr->img, pyr->num_levels)[L]);
+static void wr_mip_img(const exr_mip_pyramid *pyr, int L, wr_planes *out) {
+    out->v = exr_sc_mip_img_ptr(pyr, L);
 }
 
 static exr_result wr_emit_mip_part(exr_context *context, obuf *b,
@@ -1767,16 +1518,14 @@ static exr_result wr_emit_mip_part(exr_context *context, obuf *b,
 }
 
 /* Emit every tile of a RIPMAP flat part (ly outer, lx inner: reader order). */
-__unsafe static int wr_rip_lw(const exr_ripmap_pyramid *pyr, int lx) {
-    return WR_SPAN(int, pyr->lw, pyr->num_x_levels)[lx];
+static int wr_rip_lw(const exr_ripmap_pyramid *pyr, int lx) {
+    return exr_sc_rip_lw(pyr, lx);
 }
-__unsafe static int wr_rip_lh(const exr_ripmap_pyramid *pyr, int ly) {
-    return WR_SPAN(int, pyr->lh, pyr->num_y_levels)[ly];
+static int wr_rip_lh(const exr_ripmap_pyramid *pyr, int ly) {
+    return exr_sc_rip_lh(pyr, ly);
 }
-__unsafe static void wr_rip_img(const exr_ripmap_pyramid *pyr, int lx, int ly, wr_planes *out) {
-    out->v = __unsafe_forge_single(void *const *,
-        WR_SPAN(void **, pyr->img, pyr->num_x_levels * pyr->num_y_levels)
-            [lx * pyr->num_y_levels + ly]);
+static void wr_rip_img(const exr_ripmap_pyramid *pyr, int lx, int ly, wr_planes *out) {
+    out->v = exr_sc_rip_img_ptr(pyr, lx, ly);
 }
 
 static exr_result wr_emit_rip_part(obuf *b, const exr_allocator *a,
@@ -2108,49 +1857,30 @@ done:
 
 /* Owning core of exr_save_to_memory(_ctx); the void ** wrappers live in
  * exr_writer_api.c. */
-__unsafe exr_result exr_save_to_memory_ob(exr_context *context,
+exr_result exr_save_to_memory_ob(exr_context *context,
                                           const exr_allocator *alloc,
                                           const exr_image *img,
                                           exr_compression compression,
                                           exr_out_buf *out) {
+    __unsafe {
     out->size = 0;
     out->status = EXR_SUCCESS;
     if (!img || img->num_parts <= 0) return EXR_ERROR_INVALID_ARGUMENT;
     if (!alloc) alloc = exr_default_allocator();
     if (!exr_allocator_valid(alloc)) return EXR_ERROR_INVALID_ARGUMENT;
-    return serialize(context, alloc, img->parts, img->num_parts,
+    return serialize(context, alloc, exr_sc_image_parts_ptr(img), img->num_parts,
                      (int)compression, out);
+    }
 }
 
 /* exr_save_to_file lives in src/exr_stdio.c (the only stdio translation unit). */
 
 /* ---- mid-level writer ---------------------------------------------------- */
 
-struct exr_writer {
-    exr_allocator alloc;
-    exr_context *_Unchecked _Nullable context;
-    exr_part *_Unchecked _Nullable parts; /* cap entries, num_parts used */
-    int num_parts, cap;
-
-    /* streaming-encode state (active between begin_stream and end_stream) */
-    int streaming;
-    writer_name *_Unchecked _Nullable snames; /* [num_parts] or NULL */
-    exr_data_sink sink;
-    int sink_open;        /* 1 once the writer owns the sink (call close once) */
-    uint64_t pos;         /* current write offset */
-    exr_compression scomp;
-    int smultipart;
-    wr_part_state *_Unchecked _Nullable st; /* [num_parts] order/sorted/offsets/flags */
-    exr_result stream_error; /* first terminal streaming failure */
-    /* Optional GPU HTJ2K block-encode hook (set by the GPU backend); used by
-     * exr_writer_write_scanline_block_canon for HTJ2K parts. */
-    exr_jph_gpu_block_encode_fn gpu_jph_fn;
-    void *_Unchecked _Nullable gpu_jph_user;
-};
 
 /* Views of the writer's arrays (sizes tracked in the struct). */
-__unsafe static exr_part *_Nullable __bidi_indexable wr_parts(const exr_writer *w) {
-    return WR_SPAN(exr_part, w->parts, w->cap);
+static exr_part *_Nullable __bidi_indexable wr_parts(const exr_writer *w) {
+    return wr_trust_writer_parts(w);
 }
 /* begin_stream pieces over the writer's _Unchecked fields. */
 static writer_name *_Unchecked _Nullable
@@ -2160,39 +1890,37 @@ wr_preflight_of(exr_writer *w, exr_compression comp, exr_result *rc) {
                                 (int)comp, rc);
     }
 }
-__unsafe static exr_result wr_alloc_writer_st(exr_writer *w) {
-    w->st = WR_ALLOC(wr_part_state, &w->alloc, w->num_parts);
-    return w->st ? EXR_SUCCESS : EXR_ERROR_OUT_OF_MEMORY;
+static exr_result wr_alloc_writer_st(exr_writer *w) {
+    return wr_trust_writer_alloc_st(w);
 }
 static const writer_name *wr_snames(const exr_writer *w) {
     __unsafe { return w->snames; }
 }
-__unsafe static exr_result wr_sink_seek(exr_writer *w, uint64_t pos) {
-    return w->sink.seek(w->sink.user, pos);
+static exr_result wr_sink_seek(exr_writer *w, uint64_t pos) {
+    return wr_trust_sink_seek(w, pos);
 }
-__unsafe static exr_result wr_sink_write_raw(exr_writer *w,
+static exr_result wr_sink_write_raw(exr_writer *w,
                                              const uint8_t *_Nullable __counted_by_or_null(n) data,
                                              size_t n) {
-    return w->sink.write(w->sink.user, data, n);
+    return wr_trust_sink_write(w, data, n);
 }
 
 static exr_context *_Nullable wr_writer_context(const exr_writer *w) {
     __unsafe { return w->context; }
 }
 static exr_jph_gpu_block_encode_fn wr_gpu_fn(const exr_writer *w) {
-    return w->gpu_jph_fn;
+    return wr_trust_gpu_fn(w);
 }
-__unsafe static exr_result wr_jph_gpu(exr_codec_ctx *cx,
+static exr_result wr_jph_gpu(exr_codec_ctx *cx,
                                       const uint8_t *__counted_by(n) block, size_t n,
                                       exr_out_buf *gpu, const exr_writer *w) {
-    return exr_jph_compress_gpu(cx, block, n, gpu, w->gpu_jph_fn, w->gpu_jph_user);
+    return wr_trust_jph_gpu(cx, block, n, gpu, w);
 }
 
 
-__unsafe static int wr_sink_ok(const exr_data_sink *sink) {
-    return sink && sink->write && sink->seek;
+static int wr_sink_ok(const exr_data_sink *sink) {
+    return exr_sc_sink_ok(sink);
 }
-
 /* The writer's context limit on file bytes (0: none). */
 static uint64_t wr_file_limit(const exr_writer *w) {
     __unsafe { return exr_context_max_file_bytes(w->context); }
@@ -2206,48 +1934,28 @@ static uint64_t wr_image_limit(const exr_writer *w) {
     __unsafe { return exr_context_max_image_bytes(w->context); }
 }
 /* Part p (0 <= p < num_parts <= cap) of a writer. */
-__unsafe static void wr_zero_part(exr_part *pt) {
-    *pt = (exr_part){0};
+static void wr_zero_part(exr_part *pt) {
+    exr_sc_part_zero(pt);
 }
 
-__unsafe static exr_part *__counted_by(n)
-wr_alloc_parts(const exr_allocator *a, size_t n) {
-    (void)n; /* bound only under Safe C */
-    return WR_ALLOC(exr_part, a, n);
-}
-__unsafe static void wr_copy_writer_parts(exr_writer *w, uintptr_t npaddr, int count) {
-    exr_part *np = __unsafe_forge_bidi_indexable(exr_part *, (void *)npaddr,
-                                                 (size_t)count * sizeof(exr_part));
-    exr_part *old = wr_parts(w);
-    int i;
-    for (i = 0; i < count; ++i) np[i] = old[i];
-}
-__unsafe static void wr_writer_replace_parts(exr_writer *w, uintptr_t npaddr, int ncap) {
-    exr_free(&w->alloc, w->parts);
-    w->parts = __unsafe_forge_single(exr_part *, (void *)npaddr);
-    w->cap = ncap;
-}
-__unsafe static int wr_alloc_part_images(exr_part *pt, const exr_allocator *a, size_t nch) {
-    pt->images = WR_ALLOC(void *, a, nch);
-    return pt->images != NULL;
+static int wr_alloc_part_images(exr_part *pt, const exr_allocator *a, size_t nch) {
+    return exr_sc_part_alloc_images(pt, a, nch);
 }
 
-__unsafe static exr_part *wr_part(const exr_writer *w, int p) {
-    return &WR_SPAN(exr_part, w->parts, w->cap)[p];
+static exr_part *wr_part(const exr_writer *w, int p) {
+    return wr_trust_writer_part(w, p);
 }
 static void wr_part_copy(const exr_part *pt, exr_part *out) {
     *out = *pt;
 }
-__unsafe static wr_part_state *wr_st(const exr_writer *w, int p) {
-    return &WR_SPAN(wr_part_state, w->st, w->num_parts)[p];
+static wr_part_state *wr_st(const exr_writer *w, int p) {
+    return wr_trust_writer_st(w, p);
 }
-__unsafe static uint64_t *__bidi_indexable wr_soff(const exr_writer *w, int p) {
-    const wr_part_state *st = wr_st(w, p);
-    return WR_SPAN(uint64_t, st->off, st->chunks);
+static uint64_t *__bidi_indexable wr_soff(const exr_writer *w, int p) {
+    return wr_trust_st_off(wr_st(w, p));
 }
-__unsafe static uint8_t *__bidi_indexable wr_swritten(const exr_writer *w, int p) {
-    const wr_part_state *st = wr_st(w, p);
-    return WR_SPAN(uint8_t, st->written, st->chunks);
+static uint8_t *__bidi_indexable wr_swritten(const exr_writer *w, int p) {
+    return wr_trust_st_written(wr_st(w, p));
 }
 
 void exr_writer_set_gpu_jph_encoder(exr_writer *w,
@@ -2264,40 +1972,44 @@ const exr_allocator *exr_writer_allocator(const exr_writer *w) {
 }
 
 /* Owning core of exr_writer_create(_ctx) (wrappers in exr_writer_api.c). */
-__unsafe exr_writer *exr_writer_new(exr_context *context,
+exr_writer *_Owned _Nullable exr_writer_new(exr_context *context,
                                     const exr_allocator *alloc,
                                     exr_result *status) {
-    exr_writer *w;
+    exr_writer *_Owned _Nullable w;
+    __unsafe {
     *status = EXR_SUCCESS;
     if (!alloc) alloc = exr_default_allocator();
     if (!exr_allocator_valid(alloc)) {
         *status = EXR_ERROR_INVALID_ARGUMENT;
         return NULL;
     }
-    w = __unsafe_forge_single(exr_writer *, exr_calloc(alloc, 1, sizeof(*w)));
+    w = wr_trust_writer_new(alloc);
     if (!w) {
         *status = EXR_ERROR_OUT_OF_MEMORY;
         return NULL;
     }
     w->alloc = *alloc;
     w->context = context;
+    }
     return w;
 }
 
 static exr_result stream_free_state(exr_writer *w);
 
-__unsafe void exr_writer_destroy(exr_writer *w) {
+void exr_writer_destroy(exr_writer *w) {
+    __unsafe {
     int p;
     exr_part *parts;
     if (!w) return;
     if (w->streaming || w->st) (void)stream_free_state(w);
     parts = wr_parts(w);
     for (p = 0; p < w->num_parts; ++p) {
-        exr_free(&w->alloc, parts[p].images); /* pixels are caller-owned */
+        exr_sc_free_void(&w->alloc, exr_sc_part_images_cptr(&parts[p])); /* pixels are caller-owned */
         exr_header_free(&w->alloc, &parts[p].header);
     }
-    exr_free(&w->alloc, w->parts);
-    exr_free(&w->alloc, w);
+    wr_trust_free_parts(w);
+    wr_trust_free_writer(w);
+    }
 }
 
 exr_result exr_writer_add_part(exr_writer *w, const exr_header *hdr,
@@ -2310,17 +2022,10 @@ exr_result exr_writer_add_part(exr_writer *w, const exr_header *hdr,
         return EXR_ERROR_INVALID_ARGUMENT;
     if (w->num_parts == w->cap) {
         int ncap;
-        exr_part *np;
         if (w->cap >= EXR_MAX_PARTS) return EXR_ERROR_CORRUPT;
         ncap = w->cap ? w->cap * 2 : 2;
         if (ncap <= w->cap || ncap > EXR_MAX_PARTS) return EXR_ERROR_CORRUPT;
-        np = wr_alloc_parts(&w->alloc, (size_t)ncap);
-        if (!np) return EXR_ERROR_OUT_OF_MEMORY;
-        {
-            uintptr_t npaddr = (uintptr_t)np;
-            if (w->parts) wr_copy_writer_parts(w, npaddr, w->num_parts);
-            wr_writer_replace_parts(w, npaddr, ncap);
-        }
+        if (!wr_trust_writer_grow(w, ncap)) return EXR_ERROR_OUT_OF_MEMORY;
     }
     pt = wr_part(w, w->num_parts);
     wr_zero_part(pt);
@@ -2337,23 +2042,23 @@ exr_result exr_writer_add_part(exr_writer *w, const exr_header *hdr,
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_writer_set_channel(exr_writer *w, int32_t part,
+exr_result exr_writer_set_channel(exr_writer *w, int32_t part,
                                            const char *name, const void *pixels) {
     size_t c, nch;
     exr_part *pt;
     const exr_channel *chs;
-    void **imgs;
     if (!w || !name || !pixels || part < 0 || part >= w->num_parts)
         return EXR_ERROR_INVALID_ARGUMENT;
     pt = wr_part(w, part);
     nch = exr_sc_num_channels(&pt->header);
     chs = exr_sc_channels(&pt->header, nch);
-    imgs = WR_SPAN(void *, pt->images, nch);
     for (c = 0; c < nch; ++c)
-        if (exr_strcmp(__unsafe_forge_null_terminated(const char *, chs[c].name),
-                   __unsafe_forge_null_terminated(const char *, name)) == 0) {
+        if (exr_sc_ch_name_eq(chs, nch, c, name)) {
             /* exr_part::images is non-const; the writer only reads it. */
-            imgs[c] = __unsafe_forge_single(void *, (uintptr_t)pixels);
+            __unsafe {
+            exr_sc_img_set(exr_sc_part_images_cptr(pt), nch, c,
+                           exr_sc_addr_void((uintptr_t)pixels));
+            }
             return EXR_SUCCESS;
         }
     return EXR_ERROR_INVALID_ARGUMENT;
@@ -2623,21 +2328,23 @@ static exr_result sink_write(exr_writer *w,
     return rc;
 }
 
-__unsafe static exr_result stream_free_state(exr_writer *w) {
+static exr_result stream_free_state(exr_writer *w) {
+    __unsafe {
     exr_result close_rc = EXR_SUCCESS;
     wr_states_free(&w->alloc, w->st, w->num_parts);
     w->st = NULL;
-    exr_free(&w->alloc, w->snames);
+    exr_sc_free_void(&w->alloc, w->snames);
     w->snames = NULL;
     w->streaming = 0;
     /* Release the sink once (e.g. fclose for the file-backed sink). Ownership
      * is taken only when begin_stream fully succeeds (sink_open == 1). */
-    if (w->sink_open && w->sink.close) {
-        close_rc = w->sink.close(w->sink.user);
+    if (w->sink_open) {
+        close_rc = wr_trust_sink_close(w);
         if (close_rc == EXR_WOULD_BLOCK) close_rc = EXR_ERROR_IO;
     }
     w->sink_open = 0;
     return close_rc;
+    }
 }
 
 /* Find maxSamplesPerPixel's 4-byte value offset within a serialized header. */
@@ -2948,9 +2655,11 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
 /* Internal: the sorted channel order the writer uses for `part` (maps sorted
  * output position -> header.channels index), so the GPU gather can build the
  * canonical block in the same order. Returns NULL if part is out of range. */
-__unsafe const int *exr_writer_sorted_order(exr_writer *w, int32_t part) {
+const int *exr_writer_sorted_order(exr_writer *w, int32_t part) {
+    __unsafe {
     if (!w || part < 0 || part >= w->num_parts) return NULL;
-    return w->st ? __unsafe_forge_single(const int *, wr_st(w, part)->order) : NULL;
+    return w->st ? wr_trust_st_order_c(wr_st(w, part)) : NULL;
+    }
 }
 
 exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,

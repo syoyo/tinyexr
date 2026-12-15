@@ -39,12 +39,11 @@ typedef struct {
     size_t pos;
 } JphReader;
 
-__unsafe static JphComponent *_Owned _Nullable __counted_by(count)
+static JphComponent *_Owned _Nullable __counted_by(count)
 jph_alloc_components(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphComponent), &bytes)) return NULL;
-    JphComponent *p = (JphComponent *)exr_calloc(a, count, sizeof(JphComponent));
-    __unsafe { return __unsafe_forge_bidi_indexable(JphComponent *, p, bytes); }
+    __unsafe { return __unsafe_forge_bidi_indexable(JphComponent *, exr_calloc(a, count ? count : 1, sizeof(JphComponent)), bytes); }
 }
 
 void jph_profile_release(const exr_allocator *a, JphProfile *_Empties jp) {
@@ -471,12 +470,11 @@ done:
     return rc;
 }
 
-__unsafe static uint16_t *_Owned _Nullable __counted_by(count)
+static uint16_t *_Owned _Nullable __counted_by(count)
 jph_alloc_map(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(uint16_t), &bytes)) return NULL;
-    uint16_t *p = (uint16_t *)exr_malloc(a, bytes);
-    __unsafe { return __unsafe_forge_bidi_indexable(uint16_t *, p, bytes); }
+    __unsafe { return __unsafe_forge_bidi_indexable(uint16_t *, exr_malloc(a, bytes ? bytes : 1), bytes); }
 }
 
 exr_result jph_parse_ht_header(const exr_allocator *a, int32_t num_channels,

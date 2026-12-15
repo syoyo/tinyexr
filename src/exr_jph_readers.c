@@ -444,16 +444,19 @@ exr_result jph_bitreader_terminate_packet(exr_jph_bitreader *br) {
 }
 
 
-__unsafe static JphTagNode *_Owned _Nullable __counted_by(count)
+static JphTagNode *_Owned _Nullable __counted_by(count)
 jph_alloc_tag_nodes(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphTagNode), &bytes)) return NULL;
-    JphTagNode *p = (JphTagNode *)exr_calloc(a, count, sizeof(JphTagNode));
-    __unsafe { return __unsafe_forge_bidi_indexable(JphTagNode *, p, bytes); }
+    __unsafe { return __unsafe_forge_bidi_indexable(JphTagNode *, exr_calloc(a, count ? count : 1, sizeof(JphTagNode)), bytes); }
 }
 
-__unsafe static const exr_allocator *jph_tag_allocator(const exr_allocator *a) {
-    return a ? a : exr_default_allocator();
+static const exr_allocator *jph_tag_allocator(const exr_allocator *a) {
+    static const exr_allocator empty = {0};
+    const exr_allocator *d;
+    if (a) return a;
+    d = exr_default_allocator();
+    return d ? d : &empty;
 }
 
 static int jph_tag_add_level(uint32_t width, uint32_t height, size_t *total) {

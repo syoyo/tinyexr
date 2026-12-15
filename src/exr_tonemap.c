@@ -13,7 +13,7 @@
 
 /* Safe C 0.5.14 has no ownership rule for assigning this legacy-header
  * compound literal outside __unsafe. */
-__unsafe static exr_tonemap_params tm_params_zero(void) { return (exr_tonemap_params){0}; }
+static exr_tonemap_params tm_params_zero(void) { exr_tonemap_params p = {0}; return p; }
 
 static float clamp01(float x) {
     if (!(x > 0.0f)) return 0.0f;

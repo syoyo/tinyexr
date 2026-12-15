@@ -177,7 +177,7 @@ typedef struct {
     uint32_t uvlc_pair[2][JPH_UVLC_PAIR_N * JPH_UVLC_PAIR_N];
 } JphEncodeTables;
 
-__unsafe const JphEncodeTables *_Static jph_encoder_tables(void);
+const JphEncodeTables *_Static jph_encoder_tables(void);
 exr_result jph_encode_block(
     const int64_t *_Nullable __counted_by_or_null(plane_count) plane64,
     const int32_t *_Nullable __counted_by_or_null(plane_count) plane32,
@@ -186,7 +186,7 @@ exr_result jph_encode_block(
     uint32_t *out_missing_msbs, uint32_t *__counted_by(2) out_lengths,
     uint8_t *__counted_by(out_cap) out_buf, size_t out_cap, size_t *out_size);
 
-__unsafe const JphHtTables *_Static jph_ht_tables(void);
+const JphHtTables *_Static jph_ht_tables(void);
 exr_result jph_decode_block_coefficients(const JphCodeblockSeg *seg,
     const uint8_t *__counted_by(data_size) data, size_t data_size,
     const JphHtTables *htab,

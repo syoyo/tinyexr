@@ -42,3 +42,24 @@ exr_result exr_part_yc_to_rgba_float(const exr_allocator *a,
     }
     return rc;
 }
+
+/* Store helpers for the checked convert core: field stores of differently
+ * typed allocations are plain-C territory. */
+void exr_convert_zero_part(exr_part *p) { *p = (exr_part){0}; }
+
+int exr_convert_set_part_channels(exr_part *p, const exr_allocator *a, int channels) {
+    p->header.channels =
+        (exr_channel *)exr_calloc(a, (size_t)channels, sizeof(exr_channel));
+    return p->header.channels != NULL;
+}
+
+int exr_convert_set_part_images(exr_part *p, const exr_allocator *a, int channels) {
+    p->images = (void **)exr_calloc(a, (size_t)channels, sizeof(void *));
+    return p->images != NULL;
+}
+
+void exr_convert_set_image(exr_part *p, int32_t c, void *_Owned _Nullable plane) {
+    int32_t n = p->header.num_channels;
+    if (c < 0 || c >= n || !p->images) return;
+    p->images[c] = plane;
+}

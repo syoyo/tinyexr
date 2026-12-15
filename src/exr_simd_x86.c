@@ -71,17 +71,13 @@ static inline void sx_store_f32x8(float *__counted_by(8) p, __m256 v) {
     SX_COPY(p, &v, 32);
 }
 
-/* Audited: the cvtps_ph builtins take no pointer operands. */
-#define EXR_F16_RND (_MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC)
-__unsafe static inline __m128i sx_cvtps_ph8(__m256 f) {
-    return _mm256_cvtps_ph(f, EXR_F16_RND);
-}
-__unsafe static inline __m128i sx_cvtps_ph4(__m128 f) {
-    return _mm_cvtps_ph(f, EXR_F16_RND);
-}
+/* Audited: the cvtps_ph builtins take no pointer operands. Defined in
+ * exr_simd_table.c (plain C11); declared here for the kernels below. */
+__m128i sx_cvtps_ph8(__m256 f);
+__m128i sx_cvtps_ph4(__m128 f);
 
 /* exr_fpnge.c scalar tail (declared in the legacy internal header). */
-__unsafe static void sx_fpnge_lookup_tail(const exr_fpnge_table *t,
+static void sx_fpnge_lookup_tail(const exr_fpnge_table *t,
                                           const uint8_t *__counted_by(count) src,
                                           size_t count,
                                           uint8_t *__counted_by(count) nb,

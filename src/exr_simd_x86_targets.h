@@ -23,8 +23,8 @@ EXR_TARGET("sse2") static inline void sx_store_u16x8(uint16_t *p, __m128i v);
 EXR_TARGET("avx2") static inline __m256 sx_load_f32x8(const float *p);
 EXR_TARGET("avx2") static inline void sx_store_f32x8(float *p, __m256 v);
 
-EXR_TARGET("avx2,f16c") static inline __m128i sx_cvtps_ph8(__m256 f);
-EXR_TARGET("avx2,f16c") static inline __m128i sx_cvtps_ph4(__m128 f);
+EXR_TARGET("avx2,f16c") __m128i sx_cvtps_ph8(__m256 f);
+EXR_TARGET("avx2,f16c") __m128i sx_cvtps_ph4(__m128 f);
 
 EXR_TARGET("sse2")
 void exr_interleave_sse2(const uint8_t *src, uint8_t *dst, size_t n);

@@ -18,6 +18,8 @@
  */
 
 #include "exr_gpu.h"
+#include "exr_contracts.h"
+#include "exr_safec_part.h"
 #include "safec.h"
 
 #ifndef EXR_USE_CUDA
@@ -42,20 +44,20 @@ exr_result exr_gpu_device_name(int device, char *buf, size_t buf_size) {
 }
 void exr_gpu_context_destroy(exr_gpu_context *ctx) { (void)ctx; }
 
-__unsafe exr_result exr_gpu_load_from_file(exr_gpu_context *ctx, const char *path,
+exr_result exr_gpu_load_from_file(exr_gpu_context *ctx, const char *path,
                                   const exr_allocator *alloc, exr_image *out) {
-    (void)ctx;
+        (void)ctx;
     return exr_load_from_file(path, alloc, out);
 }
-__unsafe exr_result exr_gpu_load_from_memory(exr_gpu_context *ctx, const void *data,
+exr_result exr_gpu_load_from_memory(exr_gpu_context *ctx, const void *data,
                                     size_t size, const exr_allocator *alloc,
                                     exr_image *out) {
-    (void)ctx;
+        (void)ctx;
     return exr_load_from_memory(data, size, alloc, out);
 }
-__unsafe exr_result exr_gpu_save_to_file(exr_gpu_context *ctx, const char *path,
+exr_result exr_gpu_save_to_file(exr_gpu_context *ctx, const char *path,
                                 const exr_image *img, exr_compression comp) {
-    (void)ctx;
+        (void)ctx;
     return exr_save_to_file(path, img, comp);
 }
 
@@ -83,53 +85,59 @@ exr_result exr_gpu_jph_encode_plan(exr_gpu_context *ctx,
     return EXR_ERROR_UNSUPPORTED;
 }
 
-__unsafe exr_result exr_gpu_resize_float(exr_gpu_context *ctx, const float *src, int sw,
+exr_result exr_gpu_resize_float(exr_gpu_context *ctx, const float *src, int sw,
                                 int sh, size_t ss, float *dst, int dw, int dh,
                                 size_t ds, int ch, exr_resize_filter f,
                                 exr_edge_mode e, int ac) {
-    (void)ctx;
+        (void)ctx;
     return exr_resize_float(NULL, src, sw, sh, ss, dst, dw, dh, ds, ch, f, e, ac);
 }
-__unsafe exr_result exr_gpu_convert_pixels(exr_gpu_context *ctx, void *dst,
+exr_result exr_gpu_convert_pixels(exr_gpu_context *ctx, void *dst,
                                   exr_pixel_type dt, const void *src,
                                   exr_pixel_type st, size_t n,
                                   exr_convert_mode m) {
-    (void)ctx;
+        (void)ctx;
     return exr_convert_pixels(dst, dt, src, st, n, m);
 }
-__unsafe exr_result exr_gpu_color_apply_matrix(exr_gpu_context *ctx, float *dst,
+exr_result exr_gpu_color_apply_matrix(exr_gpu_context *ctx, float *dst,
                                       const float *src, size_t n, int ch,
                                       const float m[9]) {
-    (void)ctx;
-    return exr_color_apply_matrix(dst, src, n, ch, m);
+        (void)ctx;
+    return exr_color_apply_matrix(exr_sc_span_f32_v(dst, n * (size_t)ch),
+                                  exr_sc_span_f32_c(src, n * (size_t)ch), n, ch, m);
 }
-__unsafe exr_result exr_gpu_tonemap_float(exr_gpu_context *ctx, float *dst,
+exr_result exr_gpu_tonemap_float(exr_gpu_context *ctx, float *dst,
                                  const float *src, size_t n, int ch,
                                  exr_tonemap_op op,
                                  const exr_tonemap_params *p) {
-    (void)ctx;
-    return exr_tonemap_float(dst, src, n, ch, op, p);
+        (void)ctx;
+    return exr_tonemap_float(exr_sc_span_f32_v(dst, n * (size_t)ch),
+                             exr_sc_span_f32_c(src, n * (size_t)ch), n, ch, op, p);
 }
-__unsafe exr_result exr_gpu_encode_transfer(exr_gpu_context *ctx, float *dst,
+exr_result exr_gpu_encode_transfer(exr_gpu_context *ctx, float *dst,
                                    const float *src, size_t n, exr_transfer tf) {
-    (void)ctx;
-    return exr_encode_transfer(dst, src, n, tf);
+        (void)ctx;
+    return exr_encode_transfer(exr_sc_span_f32_v(dst, n),
+                               exr_sc_span_f32_c(src, n), n, tf);
 }
-__unsafe exr_result exr_gpu_decode_transfer(exr_gpu_context *ctx, float *dst,
+exr_result exr_gpu_decode_transfer(exr_gpu_context *ctx, float *dst,
                                    const float *src, size_t n, exr_transfer tf) {
-    (void)ctx;
-    return exr_decode_transfer(dst, src, n, tf);
+        (void)ctx;
+    return exr_decode_transfer(exr_sc_span_f32_v(dst, n),
+                               exr_sc_span_f32_c(src, n), n, tf);
 }
-__unsafe exr_result exr_gpu_lut3d_apply(exr_gpu_context *ctx, float *dst, const float *src,
+exr_result exr_gpu_lut3d_apply(exr_gpu_context *ctx, float *dst, const float *src,
                                size_t n, int ch, const exr_lut3d *lut,
                                exr_lut_interp interp) {
-    (void)ctx;
-    return exr_lut3d_apply(dst, src, n, ch, lut, interp);
+        (void)ctx;
+    return exr_lut3d_apply(exr_sc_span_f32_v(dst, n * (size_t)ch),
+                           exr_sc_span_f32_c(src, n * (size_t)ch), n, ch, lut,
+                           interp);
 }
-__unsafe exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_allocator *a,
+exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_allocator *a,
                                       const float *rgba, int w, int h, int ch,
                                       exr_pixel_type dt, exr_part *out) {
-    (void)ctx;
+        (void)ctx;
     return exr_rgba_float_to_part(a, rgba, w, h, ch, dt, out);
 }
 

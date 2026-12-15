@@ -43,7 +43,7 @@ static uint32_t fpnge_adler32(const uint8_t *__counted_by(n) src, size_t n) {
 
 #if defined(EXR_X86)
 /* exr_simd_x86.c kernels (not yet ported); they write count entries. */
-__unsafe static void fpnge_lookup_simd(int simd, const exr_fpnge_table *t,
+static void fpnge_lookup_simd(int simd, const exr_fpnge_table *t,
                                        const uint8_t *__counted_by(count) src,
                                        size_t count, uint8_t *__counted_by(count) nb,
                                        uint8_t *__counted_by(count) blo,
@@ -51,7 +51,7 @@ __unsafe static void fpnge_lookup_simd(int simd, const exr_fpnge_table *t,
     if (simd == 2) exr_fpnge_lookup_avx2(t, src, count, nb, blo, bhi);
     else exr_fpnge_lookup_sse41(t, src, count, nb, blo, bhi);
 }
-__unsafe static size_t fpnge_pack16_simd(int simd, const uint8_t *__counted_by(count) nb,
+static size_t fpnge_pack16_simd(int simd, const uint8_t *__counted_by(count) nb,
                                          const uint8_t *__counted_by(count) blo,
                                          const uint8_t *__counted_by(count) bhi,
                                          size_t count,

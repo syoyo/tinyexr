@@ -22,6 +22,7 @@
 #include "exr_out_buf.h"
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 /* Join one row's byte planes into 16-bit or 32-bit samples (plane b holds
  * byte b of every sample), optionally undoing the differences. The scalar
@@ -66,19 +67,20 @@ void exr_zx_join32_scalar(uint8_t *__counted_by(4 * count) dst,
 static const uint64_t zx_magic = 8248453963162350458u;
 
 /* Samples channel `c` contributes to `line`, and their size in bytes. */
-__unsafe static exr_result zx_row(const exr_zstd_layout *l, int32_t line,
-                                  int32_t c, size_t deep_total, size_t *n,
-                                  unsigned *elsize) {
+static exr_result zx_row(const exr_zstd_layout *l, int32_t line,
+                                   int32_t c, size_t deep_total, size_t *n,
+                                   unsigned *elsize) {
+    const exr_channel *chs = exr_sc_layout_channels(l, (size_t)(l->num_channels > 0 ? l->num_channels : 0));
     const exr_channel *ch;
     int nx;
     *elsize = 4;
-    if (!l->channels) { /* deep sample-count table: one uint32 per pixel */
+    if (!chs) { /* deep sample-count table: one uint32 per pixel */
         *n = (size_t)l->width;
         return EXR_SUCCESS;
     }
-    ch = &l->channels[c];
+    ch = &chs[c];
     *elsize = (unsigned)exr_pixel_size(ch->pixel_type);
-    if (l->counts || l->cum) {
+    if (exr_sc_layout_has_counts(l) || exr_sc_layout_has_cum(l)) {
         *n = deep_total;
         return EXR_SUCCESS;
     }
@@ -91,26 +93,22 @@ __unsafe static exr_result zx_row(const exr_zstd_layout *l, int32_t line,
 }
 
 /* Deep sample total of one line. */
-__unsafe static exr_result zx_line_total(const exr_zstd_layout *l, int32_t line,
-                                         size_t *out) {
+static exr_result zx_line_total(const exr_zstd_layout *l, int32_t line,
+                                          size_t *out) {
     size_t total = 0;
     int32_t x;
     *out = 0;
-    if (!l->channels || l->width <= 0) return EXR_SUCCESS;
-    if (l->cum) { /* cumulative per line: the last entry is the total */
-        const uint8_t *entry = __unsafe_forge_bidi_indexable(
-            const uint8_t *,
-            l->cum + 4u * ((size_t)line * (size_t)l->width + (size_t)l->width - 1u),
-            4);
+    if (!exr_sc_layout_channels(l, 0) || l->width <= 0) return EXR_SUCCESS;
+    if (exr_sc_layout_has_cum(l)) { /* cumulative per line: the last entry is the total */
+        const uint8_t *entry = exr_sc_layout_cum_entry(
+            l, 4u * ((size_t)line * (size_t)l->width + (size_t)l->width - 1u));
         int32_t last = exr_rd_i32(entry);
         if (last < 0) return EXR_ERROR_CORRUPT;
         *out = (size_t)last;
-    } else if (l->counts) {
+    } else if (exr_sc_layout_has_counts(l)) {
         for (x = 0; x < l->width; ++x) {
-            const int32_t *entry = __unsafe_forge_single(
-                const int32_t *,
-                l->counts + (l->first + (size_t)line * l->stride + (size_t)x));
-            int32_t v = *entry;
+            int32_t v = exr_sc_layout_count_at(
+                l, l->first + (size_t)line * l->stride + (size_t)x);
             if (v < 0 || exr_add_ovf(total, (size_t)v, &total))
                 return EXR_ERROR_CORRUPT;
         }
@@ -120,10 +118,10 @@ __unsafe static exr_result zx_line_total(const exr_zstd_layout *l, int32_t line,
 }
 
 /* Byte totals of the 16-bit and 32-bit rows; they must add up to `n`. */
-__unsafe static exr_result zx_split(const exr_zstd_layout *l, size_t n,
+static exr_result zx_split(const exr_zstd_layout *l, size_t n,
                                     size_t *half_bytes) {
     size_t total[2] = {0, 0};
-    int32_t line, c, nch = l->channels ? l->num_channels : 1;
+    int32_t line, c, nch = exr_sc_layout_channels(l, (size_t)(l->num_channels > 0 ? l->num_channels : 0)) ? l->num_channels : 1;
     for (line = 0; line < l->num_lines; ++line) {
         size_t deep = 0;
         exr_result rc = zx_line_total(l, line, &deep);
@@ -178,18 +176,18 @@ static void zx_split32(const uint8_t *__counted_by(4 * count) src,
 /* Move every row between the packed chunk and the inner stream. `seg[k]` is
  * where the byte planes of the 16-bit (k = 0) or 32-bit (k = 1) rows start in
  * `inner`, and `elems[k]` their element count. */
-__unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
-                                        int delta,
-                                        uint8_t *__counted_by(n) packed,
-                                        size_t n,
-                                        uint8_t *__counted_by(inner_size) inner,
-                                        size_t inner_size,
-                                        const size_t *__counted_by(2) seg,
-                                        const size_t *__counted_by(2) elems) {
+static exr_result zx_transform(const exr_zstd_layout *l, int encode,
+                                         int delta,
+                                         uint8_t *__counted_by(n) packed,
+                                         size_t n,
+                                         uint8_t *__counted_by(inner_size) inner,
+                                         size_t inner_size,
+                                         const size_t *__counted_by(2) seg,
+                                         const size_t *__counted_by(2) elems) {
     size_t at[2] = {0, 0}, off = 0;
     (void)n; (void)inner_size; /* bounds only under Safe C */
     if (!encode) exr_simd_init();
-    int32_t line, c, nch = l->channels ? l->num_channels : 1;
+    int32_t line, c, nch = exr_sc_layout_channels(l, (size_t)(l->num_channels > 0 ? l->num_channels : 0)) ? l->num_channels : 1;
     for (line = 0; line < l->num_lines; ++line) {
         size_t deep = 0;
         exr_result rc = zx_line_total(l, line, &deep);
@@ -209,23 +207,33 @@ __unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
                     zx_split16(packed + off, inner + e, inner + e + step,
                                count, delta);
                 else
-                    exr_simd.zx_join16(packed + off, inner + e,
-                                       inner + e + step, count, delta);
+                    exr_simd_call_zx_join16(packed + off, inner + e,
+                                            inner + e + step, count, delta);
             } else {
                 if (encode)
                     zx_split32(packed + off, inner + e, inner + e + step,
                                inner + e + 2 * step, inner + e + 3 * step,
                                count, delta);
                 else
-                    exr_simd.zx_join32(packed + off, inner + e,
-                                       inner + e + step, inner + e + 2 * step,
-                                       inner + e + 3 * step, count, delta);
+                    exr_simd_call_zx_join32(packed + off, inner + e,
+                                            inner + e + step, inner + e + 2 * step,
+                                            inner + e + 3 * step, count, delta);
             }
             off += count * es;
             at[k] += count;
         }
     }
     return EXR_SUCCESS;
+}
+static exr_result zx_transform_enc(const exr_zstd_layout *l, int delta,
+                                            const uint8_t *__counted_by(n) src,
+                                            size_t n,
+                                            uint8_t *__counted_by(inner_size) inner,
+                                            size_t inner_size,
+                                            const size_t *__counted_by(2) seg,
+                                            const size_t *__counted_by(2) elems) {
+    return zx_transform(l, 1, delta, exr_sc_u8_mut_c(src, n), n, inner,
+                        inner_size, seg, elems);
 }
 
 /* Lay out the inner stream for `n` packed bytes: where each segment's data
@@ -271,11 +279,17 @@ static exr_result zx_store(const exr_allocator *a,
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_zstd_exr_compress(const exr_allocator *a,
+static const uint8_t *__counted_by(n) zx_ob_span(const exr_out_buf *ob, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, ob->data, n); }
+}
+
+exr_result exr_zstd_exr_compress(const exr_allocator *a,
                                           const exr_zstd_layout *l,
                                           const uint8_t *__counted_by(n) src, size_t n,
                                           exr_out_buf *out) {
-    int delta = l->channels && !l->counts && !l->cum;
+    int delta = exr_sc_layout_channels(l, (size_t)(l->num_channels > 0 ? l->num_channels : 0)) && !exr_sc_layout_has_counts(l) &&
+                  !exr_sc_layout_has_cum(l);
     size_t seg[2], elems[2], half = 0, inner_size, total;
     uint8_t *_Owned _Nullable inner = NULL;
     uint8_t *_Owned _Nullable chunk = NULL;
@@ -293,13 +307,11 @@ __unsafe exr_result exr_zstd_exr_compress(const exr_allocator *a,
     if (!inner) return out->status = EXR_ERROR_OUT_OF_MEMORY;
     rc = zx_segments(inner, inner_size, n, half, 1, seg, elems);
     if (rc == EXR_SUCCESS)
-        rc = zx_transform(l, 1, delta,
-                          __unsafe_forge_bidi_indexable(uint8_t *, src, n), n,
-                          inner, inner_size, seg, elems); /* src is only read */
+        rc = zx_transform_enc(l, delta, src, n, inner, inner_size, seg, elems);
     if (rc == EXR_SUCCESS)
         rc = exr_zstd_compress(a, inner, inner_size, &frame);
     exr_safec_free(a, inner);
-    if (rc != EXR_SUCCESS) return out->status = rc;
+    if (rc != EXR_SUCCESS) { exr_safec_free(a, _Take(frame.data)); return out->status = rc; }
 
     /* Not smaller than the packed data (which includes zstd not shrinking the
      * inner stream at all): store raw, as OpenEXR does. */
@@ -317,9 +329,7 @@ __unsafe exr_result exr_zstd_exr_compress(const exr_allocator *a,
     exr_wr_u32(chunk + 8, delta ? 2u : 1u);
     exr_wr_u32(chunk + 12, delta ? ZX_DELTA : 0u);
     exr_wr_u64(chunk + 16, (uint64_t)frame.size);
-    memcpy(chunk + ZX_HEADER,
-           __unsafe_forge_bidi_indexable(const uint8_t *, frame.data, frame.size),
-           frame.size);
+    memcpy(chunk + ZX_HEADER, zx_ob_span(&frame, frame.size), frame.size);
     exr_safec_free(a, _Take(frame.data));
     (void)_Take(out->data);
     out->data = chunk;

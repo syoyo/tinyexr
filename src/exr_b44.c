@@ -112,11 +112,12 @@ static double b44_log(double x) {
     return (double)e * LN2 + s;
 }
 
-__unsafe static void b44_init_tables(void) {
+
+static void b44_init_tables(void) {
     int i;
-    int owner = exr_once_begin(&g_b44_tables_ready);
+    int owner = b44_once_begin(&g_b44_tables_ready);
     if (owner <= 0) {
-        if (owner < 0) while (exr_once_load(&g_b44_tables_ready) != 2) {}
+        if (owner < 0) while (b44_once_load(&g_b44_tables_ready) != 2) {}
         return;
     }
     for (i = 0; i < 65536; ++i) {
@@ -141,7 +142,7 @@ __unsafe static void b44_init_tables(void) {
                 g_b44_log_table[i] = b44_f2h((float)(8.0 * b44_log((double)ff)));
         }
     }
-    exr_once_finish(&g_b44_tables_ready);
+    b44_once_finish(&g_b44_tables_ready);
 }
 
 /* Internal hook for the table-correctness test (forces init, returns tables). */
@@ -201,28 +202,26 @@ typedef struct {
     int sampling, half, linear;
 } b44_channel;
 
-__unsafe static b44_channel *_Owned _Nullable __counted_by(n)
+static b44_channel *_Owned _Nullable __counted_by(n)
 b44_alloc_channels(const exr_allocator *a, size_t n) {
     size_t bytes;
     if (exr_mul_ovf(n, sizeof(b44_channel), &bytes)) return NULL;
-    b44_channel *p = (b44_channel *)exr_calloc(a, n, sizeof(b44_channel));
     __unsafe {
-        return __unsafe_forge_bidi_indexable(b44_channel *, p, bytes);
+        return __unsafe_forge_bidi_indexable(b44_channel *,
+                                            exr_calloc(a, n, sizeof(b44_channel)), bytes);
     }
 }
 
-__unsafe static exr_result b44_layout(const exr_codec_ctx *ctx,
+static exr_result b44_layout(const exr_codec_ctx *ctx,
     b44_channel *__counted_by(nc) layout, size_t nc, int decode,
     size_t canonical_size, size_t *scratch_size, size_t *packed_size) {
+    __unsafe {
     int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
     int64_t ymax = (int64_t)ctx->y + ctx->num_lines - 1;
     size_t total = 0, packed = 0, canonical = 0;
     int need_tables = 0;
-    const exr_channel *channels;
-    __unsafe {
-        channels = __unsafe_forge_bidi_indexable(const exr_channel *, ctx->channels,
-                                                   nc * sizeof(exr_channel));
-    }
+    const exr_channel *channels = ctx->channels;
+    if (!channels && nc) return EXR_ERROR_CORRUPT;
     for (size_t c = 0; c < nc; ++c) {
         const exr_channel *src = channels + c;
         b44_channel *ch = layout + c;
@@ -264,6 +263,7 @@ __unsafe static exr_result b44_layout(const exr_codec_ctx *ctx,
     *scratch_size = total;
     *packed_size = packed;
     return EXR_SUCCESS;
+    }
 }
 
 /* Move scanline rows between the canonical block and the channel planes.

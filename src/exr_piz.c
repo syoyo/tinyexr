@@ -83,33 +83,20 @@ PIZ_ALLOCATOR(HufDec, dec)
 PIZ_ALLOCATOR(PizChan, chan)
 #undef PIZ_ALLOCATOR
 
+#include "exr_piz_trust.h"
+
 /* Safe C does not infer the empty aggregate after the individual field moves. */
-__unsafe static void piz_huffman_release(const exr_allocator *a, PizHuffman *_Empties h) {
-    exr_safec_free(a, _Take(h->long_storage));
-    exr_safec_free(a, _Take(h->ids));
-    exr_safec_free(a, _Take(h->counts));
-    exr_safec_free(a, _Take(h->longdec));
-    exr_safec_free(a, _Take(h->fast));
-    exr_safec_free(a, _Take(h->hcode));
-    exr_safec_free(a, _Take(h->lengths));
-    exr_safec_free(a, _Take(h->symbols));
+
+[[maybe_unused]] static void piz_huffman_release(const exr_allocator *a, PizHuffman *_Empties h) {
+    piz_trust_huffman_release(a, h);
 }
 
-__unsafe static void piz_workspace_release(const exr_allocator *a, PizHufWorkspace *_Empties w) {
-    piz_huffman_release(a, &w->huffman);
-    exr_safec_free(a, _Take(w->channels));
-    exr_safec_free(a, _Take(w->tmp));
-    exr_safec_free(a, _Take(w->rev_lut));
-    exr_safec_free(a, _Take(w->bitmap));
+static void piz_workspace_release(const exr_allocator *a, PizHufWorkspace *_Empties w) {
+    piz_trust_workspace_release(a, w);
 }
 
-__unsafe void exr_piz_context_free(exr_context *ctx) {
-    if (!ctx || !ctx->piz_state) return;
-    PizHufWorkspace *_Owned w = ctx->piz_state;
-    const exr_allocator *a = exr_context_allocator(ctx);
-    ctx->piz_state = NULL;
-    piz_workspace_release(a, w);
-    exr_safec_free(a, w);
+void exr_piz_context_free(exr_context *ctx) {
+    piz_trust_context_free(ctx);
 }
 
 /* A serial reader can reuse its scratch. Reader workers use private scratch
@@ -118,15 +105,8 @@ static int piz_use_cached_workspace(exr_context *_Nullable ctx) {
     return ctx != NULL && exr_get_num_threads() <= 1;
 }
 
-__unsafe static PizHufWorkspace *_Nullable piz_cached_workspace(exr_context *ctx) {
-    if (!ctx->piz_state) {
-        const exr_allocator *a = exr_context_allocator(ctx);
-        PizHufWorkspace *w = (PizHufWorkspace *)exr_malloc(a, sizeof(*w));
-        if (!w) return NULL;
-        *w = (PizHufWorkspace){0};
-        ctx->piz_state = w;
-    }
-    return ctx->piz_state;
+static PizHufWorkspace *_Nullable piz_cached_workspace(exr_context *ctx) {
+    return piz_trust_cached_workspace(ctx);
 }
 
 /* ---- range LUT ------------------------------------------------------------ */
@@ -773,8 +753,8 @@ static PIZ_OPT_O3 int huf_uncompress(
 
 /* ---- orchestrator --------------------------------------------------------- */
 
-__unsafe static const exr_allocator *piz_context_allocator(exr_context *ctx) {
-    return exr_context_allocator(ctx);
+static const exr_allocator *piz_context_allocator(exr_context *ctx) {
+    return piz_trust_context_allocator(ctx);
 }
 
 static exr_result piz_layout(const exr_codec_ctx *ctx,
@@ -928,13 +908,15 @@ done:
 
 /* The codec context provides geometry only during decode. Its public
  * context is the single owner of this cached workspace. */
-__unsafe static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_context *context,
+static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_context *context,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     PizHufWorkspace *scratch = piz_cached_workspace(context);
+    exr_allocator ac;
     if (!scratch) return EXR_ERROR_OUT_OF_MEMORY;
-    return piz_decompress_with_workspace(ctx, piz_context_allocator(context), scratch,
-                                          src, src_size, dst, dst_size);
+    ac = *piz_context_allocator(context);
+    return piz_decompress_with_workspace(ctx, &ac, scratch,
+                                         src, src_size, dst, dst_size);
 }
 
 exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
