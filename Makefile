@@ -405,7 +405,7 @@ SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
     src/exr_source_part.c src/exr_deep.c src/exr_deflate.c src/exr_reader.c src/exr_writer.c \
     $(SAFE_C_FILES_JPH)
 SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_string.c \
-    sandbox/tocio/src/toc_math.c sandbox/tocio/src/toc_core.c \
+    sandbox/tocio/src/toc_math.c sandbox/tocio/src/toc_core.c sandbox/tocio/src/toc_freestanding.c \
     sandbox/tocio/src/toc_builtins.c sandbox/tocio/src/toc_aces2.c \
     sandbox/tocio/src/toc_lutfile.c sandbox/tocio/src/toc_clf.c sandbox/tocio/src/toc_csp.c \
     sandbox/tocio/src/toc_lut.c sandbox/tocio/src/toc_interp.c sandbox/tocio/src/toc_interp_simd_x86.c \
@@ -2322,7 +2322,13 @@ TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
 # Freestanding core: everything except the optional hosted stdio loader and the
 # hosted JIT (needs OS executable memory).
 TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_stdio_api.c sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_api.c,$(TOC_SRC))
-TOC_FS_OBJ   = $(patsubst sandbox/tocio/src/%.c,build/toc-fs-%.o,$(TOC_CORE_SRC))
+# TOC_FS_SAFEC=1 compiles the ratchet with strict Safe C (separate artifacts).
+TOC_FS_SAFEC ?= 0
+TOC_FS_VARIANT = $(if $(filter 1,$(TOC_FS_SAFEC)),-safec)
+TOC_FS_DIR   = build/toc-fs$(TOC_FS_VARIANT)
+TOC_FS_ARCHIVE = build/libtocio-freestanding$(TOC_FS_VARIANT).a
+TOC_FS_OBJ   = $(patsubst sandbox/tocio/src/%.c,$(TOC_FS_DIR)/%.o,$(TOC_CORE_SRC))
+TOC_FS_COMPILER = $(if $(and $(filter 1,$(TOC_FS_SAFEC)),$(filter $<,$(SAFE_C_FILES_TOCIO))),$(FS_SAFECC),$(CC))
 TOC_FS_FORBIDDEN = $(FS_FORBIDDEN)|strlen|strnlen|strcmp|strncmp|strchr|strrchr|strstr|strcpy|strncpy|strcat|strdup|strtol|strtoul|atoi|sscanf
 
 .PHONY: tocio-lib tocio-c11-gate tocio-freestanding-gate tocio-test tocio-jit-diff tocio-simd-diff
@@ -2370,21 +2376,36 @@ tocio-c11-gate: | build
 	done
 	@echo "tocio pure-C11 gate: OK"
 
-build/toc-fs-%.o: sandbox/tocio/src/%.c $(TOC_HDRS) | build
-	$(CC) -DTOC_FREESTANDING -ffreestanding -fno-builtin -fno-stack-protector $(FS_ATOMIC_FLAGS) \
+$(TOC_FS_DIR): | build
+	mkdir -p $@
+
+$(TOC_FS_DIR)/.flags: FORCE | $(TOC_FS_DIR)
+	@{ printf '%s\n' 'CC=$(CC)' \
+	   'SAFE_C=$(if $(filter 1,$(TOC_FS_SAFEC)),$(FS_SAFECC) $(SAFE_C_FILES_TOCIO))'; } > $@.tmp
+	@cmp -s $@.tmp $@ && rm -f $@.tmp || mv $@.tmp $@
+
+$(TOC_FS_DIR)/%.o: sandbox/tocio/src/%.c $(TOC_HDRS) $(TOC_FS_DIR)/.flags | $(TOC_FS_DIR)
+	$(TOC_FS_COMPILER) -DTOC_FREESTANDING -ffreestanding -fno-builtin -fno-stack-protector $(FS_ATOMIC_FLAGS) \
 	  $(V3_CSTD) $(V3_WARN) $(TOC_INC) -ffp-contract=off -O2 -g -c $< -o $@
 
-build/toc-freestanding-core.o: $(TOC_FS_OBJ)
+$(TOC_FS_DIR)/core.o: $(TOC_FS_OBJ)
 	$(freestanding-link)
 
-build/libtocio-freestanding.a: build/toc-freestanding-core.o
+$(TOC_FS_ARCHIVE): $(TOC_FS_DIR)/core.o
+	rm -f $@
 	$(AR) rcs $@ $<
 
-.PHONY: tocio-freestanding-lib
-tocio-freestanding-lib: build/libtocio-freestanding.a
+.PHONY: tocio-freestanding-lib tocio-safe-c-freestanding-lib tocio-safe-c-freestanding-gate
+tocio-freestanding-lib: $(TOC_FS_ARCHIVE)
 	@echo "built $<"
 
-tocio-freestanding-gate: build/libtocio-freestanding.a sandbox/tocio/tests/toc_fs_smoke.c | build
+tocio-safe-c-freestanding-lib:
+	$(MAKE) tocio-freestanding-lib TOC_FS_SAFEC=1
+
+tocio-safe-c-freestanding-gate:
+	$(MAKE) tocio-freestanding-gate TOC_FS_SAFEC=1
+
+tocio-freestanding-gate: $(TOC_FS_ARCHIVE) sandbox/tocio/tests/toc_fs_smoke.c | build
 	@echo "  scan: only toc_stdio.c may include <stdio.h>"
 	@bad=`grep -rl '<stdio.h>' sandbox/tocio/src/ | grep -v 'toc_stdio.c' || true`; \
 	  if [ -n "$$bad" ]; then echo "  FAIL: stdio leaked into: $$bad"; exit 1; fi
@@ -2395,8 +2416,8 @@ tocio-freestanding-gate: build/libtocio-freestanding.a sandbox/tocio/tests/toc_f
 	done
 	@echo "  run: freestanding-compiled core + custom-allocator round-trip"
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O2 \
-	  sandbox/tocio/tests/toc_fs_smoke.c build/libtocio-freestanding.a -o build/toc_fs_smoke
-	./build/toc_fs_smoke
+	  sandbox/tocio/tests/toc_fs_smoke.c $(TOC_FS_ARCHIVE) -o $(TOC_FS_DIR)/smoke
+	./$(TOC_FS_DIR)/smoke
 	@echo "tocio freestanding gate: OK"
 
 tocio-test: | build

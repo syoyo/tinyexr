@@ -11,49 +11,56 @@
  */
 
 #include "toc_internal.h"
+#include "../../../src/safec.h"
 
 #ifdef TOC_FREESTANDING
 
-#if defined(__GNUC__) || defined(__clang__)
+/*
+ * Weak so a real libc linked anyway (e.g. the hosted smoke test) takes
+ * precedence. Safe C requires strong definitions.
+ */
+#if !defined(__SAFE_C__) && (defined(__GNUC__) || defined(__clang__))
 #define TOC_FS_WEAK __attribute__((weak))
 #else
 #define TOC_FS_WEAK
 #endif
 
-TOC_FS_WEAK void *memcpy(void *dst, const void *src, size_t n) {
+/* The return value preserves the address even for a zero-byte span. */
+__unsafe TOC_FS_WEAK void *memcpy(void *__sized_by(n) dst,
+                                  const void *__sized_by(n) src, size_t n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    while (n--) *d++ = *s++;
-    return dst;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-TOC_FS_WEAK void *memmove(void *dst, const void *src, size_t n) {
+__unsafe TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
+                                   const void *__sized_by(n) src, size_t n) {
     unsigned char *d = (unsigned char *)dst;
     const unsigned char *s = (const unsigned char *)src;
-    if (d == s || n == 0) return dst;
-    if (d < s) {
-        while (n--) *d++ = *s++;
-    } else {
-        d += n;
-        s += n;
-        while (n--) *--d = *--s;
+    if (d == s || n == 0) {
+        __unsafe { return __unsafe_forge_single(void *, dst); }
     }
-    return dst;
+    if ((uintptr_t)d < (uintptr_t)s) {
+        for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    } else {
+        for (size_t i = n; i != 0; --i) d[i - 1] = s[i - 1];
+    }
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-TOC_FS_WEAK void *memset(void *dst, int c, size_t n) {
+__unsafe TOC_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
     unsigned char *d = (unsigned char *)dst;
-    while (n--) *d++ = (unsigned char)c;
-    return dst;
+    for (size_t i = 0; i < n; ++i) d[i] = (unsigned char)c;
+    __unsafe { return __unsafe_forge_single(void *, dst); }
 }
 
-TOC_FS_WEAK int memcmp(const void *a, const void *b, size_t n) {
+__unsafe TOC_FS_WEAK int memcmp(const void *__sized_by(n) a,
+                                const void *__sized_by(n) b, size_t n) {
     const unsigned char *x = (const unsigned char *)a;
     const unsigned char *y = (const unsigned char *)b;
-    while (n--) {
-        if (*x != *y) return (int)*x - (int)*y;
-        ++x;
-        ++y;
+    for (size_t i = 0; i < n; ++i) {
+        if (x[i] != y[i]) return (int)x[i] - (int)y[i];
     }
     return 0;
 }

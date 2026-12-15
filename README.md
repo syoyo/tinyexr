@@ -217,7 +217,8 @@ are available in the freestanding archive.
   and run the archive through ZIP and spectral callback round-trips.
   `make freestanding-zstd-gate` also covers Zstandard encode and decode.
 - `make tocio-freestanding-lib` builds `build/libtocio-freestanding.a` with
-  the same complete-link check.
+  the same complete-link check; `make tocio-safe-c-freestanding-gate` builds
+  it with the Safe C ratchet compiled strict and runs its smoke test.
 
 **C API migration.** Rebuild callers of `exr_context_create`,
 `exr_reader_open_file`, and `exr_reader_open_file_ctx`. These functions now

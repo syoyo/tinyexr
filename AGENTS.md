@@ -251,7 +251,8 @@ Conventions kept Safe C-clean (and harmless on other compilers):
 
 Build / test:
 - `make tocio-c11-gate`   — C11 strict gate for all `sandbox/tocio/src/*.c`
-- `make tocio-freestanding-gate` — freestanding gate (nm-scans for libm symbols)
+- `make tocio-freestanding-gate` — freestanding gate (nm-scans for libm symbols); `tocio-safe-c-freestanding-gate` is
+  the same with the Safe C ratchet compiled strict
 - `make tocio-test`       — unit tests (ASan+UBSan+LSan)
 - `make tocio-safe-c-lib` / `tocio-safe-c-test` — mixed archive
   (`build/libtocio-safec.a`: `SAFE_C_FILES_TOCIO` strict, the rest with the Safe
@@ -268,7 +269,10 @@ Build / test:
   mapping in `toc_jit.c`, with mmap/mprotect, the icache flush and the
   code-to-function-pointer step in small `__unsafe` helpers), and
   `toc_jit_api.c` holds `toc_jit_compile`. `toc_interp_table.c` defines the
-  `toc_simd` table; `toc_freestanding.c` the freestanding mem* symbols. Number parsing is index-based (`toc_scan_float/int`);
+  `toc_simd` table. `toc_freestanding.c` (strict; the mem* symbols) only
+  has bodies under `TOC_FREESTANDING`, so `make tocio-safe-c-freestanding-gate`
+  (`TOC_FS_SAFEC=1`, artifacts in `build/toc-fs-safec/`) builds the
+  freestanding core with the ratchet strict and runs its smoke test. Number parsing is index-based (`toc_scan_float/int`);
   `toc_parse_float/int` are legacy cursor wrappers.
 - `make tocio-fuzz`       — libFuzzer target (`build/toc_fuzz`); replay fixed
   findings with `./build/toc_fuzz sandbox/tocio/tests/fuzz-regression/*`
