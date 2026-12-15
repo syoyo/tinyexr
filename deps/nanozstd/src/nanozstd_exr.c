@@ -20,11 +20,11 @@
 static const uint64_t nzx_magic = 8248453963162350458ull;
 
 /* Validate the row list against `packed` and return the 16-bit byte total. */
-static int nzx_split(const nanozstd_exr_row *rows, size_t num_rows,
-                     size_t packed, size_t *half) {
+static int nzx_split(const nanozstd_exr_row *NZ_NULLABLE __counted_by(num_rows) rows,
+                     size_t num_rows, size_t packed, size_t *half) {
   size_t total[2] = {0, 0};
   size_t i;
-  for (i = 0; i < num_rows; ++i) {
+  for (i = 0; rows && i < num_rows; ++i) {
     size_t bytes;
     unsigned k;
     if (rows[i].elem_size != 2 && rows[i].elem_size != 4) return NZ_ERR_CORRUPT;
@@ -47,9 +47,10 @@ static size_t nzx_inner_size(size_t packed, size_t half) {
 }
 
 /* Write or check the per-segment length prefixes; fill seg[]/elems[]. */
-static int nzx_segments(uint8_t *inner, size_t inner_size, size_t packed,
-                        size_t half, int write, size_t seg[2],
-                        size_t elems[2]) {
+static int nzx_segments(uint8_t *__counted_by(inner_size) inner,
+                        size_t inner_size, size_t packed, size_t half,
+                        int write, size_t *__counted_by(2) seg,
+                        size_t *__counted_by(2) elems) {
   size_t len[2], pos = 0;
   int k;
   len[0] = half;
@@ -71,12 +72,17 @@ static int nzx_segments(uint8_t *inner, size_t inner_size, size_t packed,
   return NZ_OK;
 }
 
-/* Move every row between the packed chunk and the inner stream. */
-static int nzx_transform(const nanozstd_exr_row *rows, size_t num_rows,
-                         int encode, int delta, const uint8_t *src,
-                         uint8_t *packed, uint8_t *inner,
-                         const size_t seg[2], const size_t elems[2]) {
+/* Move every row of the packed chunk src into the inner stream. */
+static void nzx_pack(const nanozstd_exr_row *NZ_NULLABLE __counted_by(num_rows) rows,
+                     size_t num_rows, int delta,
+                     const uint8_t *__counted_by(src_n) src, size_t src_n,
+                     uint8_t *__counted_by(inner_n) inner, size_t inner_n,
+                     const size_t *__counted_by(2) seg,
+                     const size_t *__counted_by(2) elems) {
   size_t at[2] = {0, 0}, off = 0, r;
+  (void)src_n; /* the span lengths are for the checker */
+  (void)inner_n;
+  if (!rows) return; /* then there are no rows */
   for (r = 0; r < num_rows; ++r) {
     unsigned es = rows[r].elem_size;
     unsigned k = es == 4;
@@ -86,23 +92,44 @@ static int nzx_transform(const nanozstd_exr_row *rows, size_t num_rows,
       size_t e = seg[k] + at[k] + i;
       uint32_t v = 0, w;
       unsigned b;
-      if (encode) {
-        for (b = 0; b < es; ++b) v |= (uint32_t)src[off + b] << (8u * b);
-        w = delta ? v - prev : v;
-        prev = v;
-        for (b = 0; b < es; ++b)
-          inner[e + b * elems[k]] = (uint8_t)(w >> (8u * b));
-      } else {
-        for (b = 0; b < es; ++b)
-          v |= (uint32_t)inner[e + b * elems[k]] << (8u * b);
-        if (delta) v += prev;
-        prev = v;
-        for (b = 0; b < es; ++b) packed[off + b] = (uint8_t)(v >> (8u * b));
-      }
+      for (b = 0; b < es; ++b) v |= (uint32_t)src[off + b] << (8u * b);
+      w = delta ? v - prev : v;
+      prev = v;
+      for (b = 0; b < es; ++b)
+        inner[e + b * elems[k]] = (uint8_t)(w >> (8u * b));
     }
     at[k] += rows[r].elems;
   }
-  return NZ_OK;
+}
+
+/* Move every row of the inner stream back into the packed chunk. */
+static void nzx_unpack(const nanozstd_exr_row *NZ_NULLABLE __counted_by(num_rows) rows,
+                       size_t num_rows, int delta,
+                       uint8_t *__counted_by(packed_n) packed, size_t packed_n,
+                       const uint8_t *__counted_by(inner_n) inner,
+                       size_t inner_n, const size_t *__counted_by(2) seg,
+                       const size_t *__counted_by(2) elems) {
+  size_t at[2] = {0, 0}, off = 0, r;
+  (void)packed_n; /* the span lengths are for the checker */
+  (void)inner_n;
+  if (!rows) return; /* then there are no rows */
+  for (r = 0; r < num_rows; ++r) {
+    unsigned es = rows[r].elem_size;
+    unsigned k = es == 4;
+    uint32_t prev = 0;
+    size_t i;
+    for (i = 0; i < rows[r].elems; ++i, off += es) {
+      size_t e = seg[k] + at[k] + i;
+      uint32_t v = 0;
+      unsigned b;
+      for (b = 0; b < es; ++b)
+        v |= (uint32_t)inner[e + b * elems[k]] << (8u * b);
+      if (delta) v += prev;
+      prev = v;
+      for (b = 0; b < es; ++b) packed[off + b] = (uint8_t)(v >> (8u * b));
+    }
+    at[k] += rows[r].elems;
+  }
 }
 
 size_t nanozstd_exr_compress_bound(size_t src_size) {
@@ -111,17 +138,20 @@ size_t nanozstd_exr_compress_bound(size_t src_size) {
 
 size_t nanozstd_exr_scratch_size(size_t packed) { return packed + 16; }
 
-size_t nanozstd_exr_compress(const nanozstd_exr_row *rows, size_t num_rows,
-                             int delta, const void *src, size_t src_size,
-                             void *scratch, size_t scratch_size, void *dst,
-                             size_t dst_capacity) {
-  const uint8_t *s = (const uint8_t *)src;
-  uint8_t *d = (uint8_t *)dst;
-  uint8_t *inner = (uint8_t *)scratch;
+size_t nanozstd_exr_compress(
+    const nanozstd_exr_row *NZ_NULLABLE __counted_by(num_rows) rows,
+    size_t num_rows, int delta,
+    const void *NZ_NULLABLE __sized_by(src_size) src, size_t src_size,
+    void *NZ_NULLABLE __sized_by(scratch_size) scratch, size_t scratch_size,
+    void *NZ_NULLABLE __sized_by(dst_capacity) dst, size_t dst_capacity) {
+  const uint8_t *s = nz_dbytes_c(src, src_size);
+  uint8_t *d = nz_dbytes(dst, dst_capacity);
+  uint8_t *inner = nz_dbytes(scratch, scratch_size);
   size_t half = 0, inner_size, seg[2], elems[2], frame, total;
   int rc;
 
-  if ((!src && src_size) || (!dst && dst_capacity) || (!scratch && scratch_size))
+  if ((!src && src_size) || (!dst && dst_capacity) ||
+      (!scratch && scratch_size) || (!rows && num_rows))
     return NANOZSTD_ERROR_INVALID_ARGUMENT;
   if (dst_capacity < src_size) return NANOZSTD_ERROR_DST_TOO_SMALL;
   if (src_size == 0) return 0;
@@ -130,11 +160,10 @@ size_t nanozstd_exr_compress(const nanozstd_exr_row *rows, size_t num_rows,
   inner_size = nzx_inner_size(src_size, half);
   if (scratch_size < inner_size) return NANOZSTD_ERROR_DST_TOO_SMALL;
   rc = nzx_segments(inner, inner_size, src_size, half, 1, seg, elems);
-  if (rc == NZ_OK)
-    rc = nzx_transform(rows, num_rows, 1, delta, s, NULL, inner, seg, elems);
   if (rc != NZ_OK) return NANOZSTD_ERROR_CORRUPT;
+  nzx_pack(rows, num_rows, delta, s, src_size, inner, inner_size, seg, elems);
   if (dst_capacity < 24) return NANOZSTD_ERROR_DST_TOO_SMALL;
-  frame = nanozstd_compress(d + 24, dst_capacity - 24, inner, inner_size, 1);
+  frame = nz_compress_span(d + 24, dst_capacity - 24, inner, inner_size, 1);
   if (nanozstd_is_error(frame) || frame >= src_size ||
       24 + frame >= src_size) {
     nz_move(d, s, src_size);
@@ -148,18 +177,21 @@ size_t nanozstd_exr_compress(const nanozstd_exr_row *rows, size_t num_rows,
   return total;
 }
 
-size_t nanozstd_exr_decompress(const nanozstd_exr_row *rows, size_t num_rows,
-                               const void *src, size_t src_size,
-                               void *scratch, size_t scratch_size, void *dst,
-                               size_t dst_size) {
-  const uint8_t *s = (const uint8_t *)src;
-  uint8_t *d = (uint8_t *)dst;
-  uint8_t *inner = (uint8_t *)scratch;
+size_t nanozstd_exr_decompress(
+    const nanozstd_exr_row *NZ_NULLABLE __counted_by(num_rows) rows,
+    size_t num_rows, const void *NZ_NULLABLE __sized_by(src_size) src,
+    size_t src_size, void *NZ_NULLABLE __sized_by(scratch_size) scratch,
+    size_t scratch_size, void *NZ_NULLABLE __sized_by(dst_size) dst,
+    size_t dst_size) {
+  const uint8_t *s = nz_dbytes_c(src, src_size);
+  uint8_t *d = nz_dbytes(dst, dst_size);
+  uint8_t *inner = nz_dbytes(scratch, scratch_size);
   size_t half = 0, inner_size, seg[2], elems[2], got;
   uint32_t format, flags;
   int rc;
 
-  if ((!src && src_size) || (!dst && dst_size) || (!scratch && scratch_size))
+  if ((!src && src_size) || (!dst && dst_size) || (!scratch && scratch_size) ||
+      (!rows && num_rows))
     return NANOZSTD_ERROR_INVALID_ARGUMENT;
   if (src_size == dst_size) { /* raw chunk */
     nz_move(d, s, dst_size);
@@ -178,14 +210,13 @@ size_t nanozstd_exr_decompress(const nanozstd_exr_row *rows, size_t num_rows,
   if (rc != NZ_OK) return NANOZSTD_ERROR_CORRUPT;
   inner_size = nzx_inner_size(dst_size, half);
   if (scratch_size < inner_size) return NANOZSTD_ERROR_DST_TOO_SMALL;
-  got = nanozstd_decompress(inner, inner_size, s + NZX_HEADER,
-                            src_size - NZX_HEADER);
+  got = nz_decompress_span(inner, inner_size, s + NZX_HEADER,
+                           src_size - NZX_HEADER);
   if (nanozstd_is_error(got) || got != inner_size)
     return NANOZSTD_ERROR_CORRUPT;
   rc = nzx_segments(inner, inner_size, dst_size, half, 0, seg, elems);
-  if (rc == NZ_OK)
-    rc = nzx_transform(rows, num_rows, 0, (flags & NZX_DELTA) != 0u, NULL, d, inner,
-                       seg, elems);
   if (rc != NZ_OK) return NANOZSTD_ERROR_CORRUPT;
+  nzx_unpack(rows, num_rows, (flags & NZX_DELTA) != 0u, d, dst_size, inner,
+             inner_size, seg, elems);
   return dst_size;
 }

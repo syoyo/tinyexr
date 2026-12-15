@@ -81,6 +81,39 @@ freestanding-gate:
 	done
 	@echo "freestanding-gate: OK"
 
+# Strict Safe C (safe-c-project/safe-c): every library source is checked with
+# -fsafe-c; other compilers see the annotations as empty (src/nanozstd_safec.h).
+SAFE_C_DIR ?= /mnt/data/local/safe-c-linux-x86_64
+SAFECC ?= $(SAFE_C_DIR)/bin/safecc
+SAFECLANG ?= $(SAFE_C_DIR)/bin/clang
+SAFE_OBJS := $(LIB_SRCS:src/%.c=$(BUILD)/safec/%.o)
+
+safe-c-check:
+	@for f in $(LIB_SRCS); do \
+	  echo "SAFE-C $$f"; \
+	  $(SAFECC) -std=c11 -Wall -Wextra -Werror -I. -Isrc -ferror-limit=0 \
+	    -fsyntax-only $$f || exit 1; \
+	done
+	@echo "safe-c-check: OK"
+
+$(BUILD)/safec/%.o: src/%.c $(HEADERS) src/nanozstd_safec.h
+	@mkdir -p $(BUILD)/safec
+	$(SAFECC) -std=c11 -Wall -Wextra -Werror -I. -Isrc -O2 -g -c $< -o $@
+
+$(BUILD)/libnanozstd-safec.a: $(SAFE_OBJS)
+	$(AR) rcs $@ $^
+
+safe-c-lib: $(BUILD)/libnanozstd-safec.a
+
+# The unit and EXR suites against the strict archive (a span violation traps).
+safe-c-test: $(BUILD)/libnanozstd-safec.a
+	$(SAFECLANG) -O1 -g -std=c11 -Wall -Wextra -Werror -I. -Isrc \
+	  test/test_nanozstd.c $(BUILD)/libnanozstd-safec.a -lzstd -o $(BUILD)/test_nanozstd_safec
+	./$(BUILD)/test_nanozstd_safec
+	$(SAFECLANG) -O1 -g -std=c11 -Wall -Wextra -Werror -I. -Isrc \
+	  test/test_exr.c $(BUILD)/libnanozstd-safec.a -lzstd -o $(BUILD)/test_exr_safec
+	./$(BUILD)/test_exr_safec
+
 # Lean 4 model of the decoder (standalone package, no Mathlib).
 lean-check:
 	cd lean && lake build
@@ -99,4 +132,5 @@ lean-vectors: $(BUILD)/gen_vectors
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all test test-exr fuzz fuzz-roundtrip c11-gate freestanding-gate lean-check lean-diff lean-vectors clean
+.PHONY: all test test-exr fuzz fuzz-roundtrip c11-gate freestanding-gate lean-check lean-diff lean-vectors clean \
+        safe-c-check safe-c-lib safe-c-test

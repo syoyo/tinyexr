@@ -10,8 +10,12 @@
 #include "nanozstd.h"
 #include "tinyexr_zstd.h"
 
+/* TINYEXR_NANOZSTD_LINKED: the codec is linked from its own objects (the
+ * strict Safe C builds); otherwise this file carries it. */
+#ifndef TINYEXR_NANOZSTD_LINKED
 #include "src/nanozstd_decode.c"
 #include "src/nanozstd_encode.c"
+#endif
 
 size_t tinyexr_zstd_compress(void *dst, size_t dst_capacity, const void *src,
                              size_t src_size, int compression_level) {

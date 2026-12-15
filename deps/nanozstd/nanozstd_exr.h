@@ -25,6 +25,11 @@
 #ifndef NANOZSTD_EXR_H_
 #define NANOZSTD_EXR_H_
 
+#ifdef __SAFE_C__
+/* The public API keeps plain C types; the strict definitions add the spans. */
+#pragma clang safe_c legacy
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 

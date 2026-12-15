@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "nanozstd.h"
+#include "nanozstd_safec.h"
 
 #define NZ_MAGIC 0xFD2FB528u
 #define NZ_MAX_BLOCK_SIZE (128u * 1024u)
@@ -50,44 +51,46 @@
 
 /* ---- byte helpers (no libc) ---- */
 
-static inline void nz_copy(uint8_t *dst, const uint8_t *src, size_t n) {
+static inline void nz_copy(uint8_t *__counted_by(n) dst,
+                           const uint8_t *__counted_by(n) src, size_t n) {
   size_t i;
   for (i = 0; i < n; ++i) dst[i] = src[i];
 }
 
 /* memmove semantics. */
-static inline void nz_move(uint8_t *dst, const uint8_t *src, size_t n) {
+static inline void nz_move(uint8_t *__counted_by(n) dst,
+                           const uint8_t *__counted_by(n) src, size_t n) {
   size_t i;
   if (dst == src || n == 0) return;
-  if (dst < src) {
+  if ((uintptr_t)dst < (uintptr_t)src) {
     for (i = 0; i < n; ++i) dst[i] = src[i];
   } else {
     for (i = n; i-- > 0;) dst[i] = src[i];
   }
 }
 
-static inline void nz_fill(uint8_t *dst, uint8_t v, size_t n) {
+static inline void nz_fill(uint8_t *__counted_by(n) dst, uint8_t v, size_t n) {
   size_t i;
   for (i = 0; i < n; ++i) dst[i] = v;
 }
 
-static inline uint32_t nz_rd32(const uint8_t *p) {
+static inline uint32_t nz_rd32(const uint8_t *__counted_by(4) p) {
   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
          ((uint32_t)p[3] << 24);
 }
 
-static inline uint64_t nz_rd64(const uint8_t *p) {
+static inline uint64_t nz_rd64(const uint8_t *__counted_by(8) p) {
   return (uint64_t)nz_rd32(p) | ((uint64_t)nz_rd32(p + 4) << 32);
 }
 
-static inline void nz_wr32(uint8_t *p, uint32_t v) {
+static inline void nz_wr32(uint8_t *__counted_by(4) p, uint32_t v) {
   p[0] = (uint8_t)v;
   p[1] = (uint8_t)(v >> 8);
   p[2] = (uint8_t)(v >> 16);
   p[3] = (uint8_t)(v >> 24);
 }
 
-static inline void nz_wr64(uint8_t *p, uint64_t v) {
+static inline void nz_wr64(uint8_t *__counted_by(8) p, uint64_t v) {
   nz_wr32(p, (uint32_t)v);
   nz_wr32(p + 4, (uint32_t)(v >> 32));
 }
@@ -98,7 +101,8 @@ static inline void nz_wr64(uint8_t *p, uint64_t v) {
  * bytes this copy already wrote (with the destination 8 or more above the
  * source, every byte that word reads is final), and 4..7 bytes are two
  * overlapping words loaded before either is stored. */
-static inline void nz_copy_words(uint8_t *dst, const uint8_t *src, size_t n) {
+static inline void nz_copy_words(uint8_t *__counted_by(n) dst,
+                                 const uint8_t *__counted_by(n) src, size_t n) {
   if (n >= 8) {
     size_t k;
     for (k = 0; k + 8 <= n; k += 8) nz_wr64(dst + k, nz_rd64(src + k));
@@ -111,11 +115,12 @@ static inline void nz_copy_words(uint8_t *dst, const uint8_t *src, size_t n) {
     nz_wr32(dst + n - 4, tail);
     return;
   }
-  while (n--) *dst++ = *src++;
+  for (size_t i = 0; i < n; ++i) dst[i] = src[i];
 }
 
 /* nz_fill, eight bytes a store and the last ending at n; nothing past dst + n. */
-static inline void nz_fill_words(uint8_t *dst, uint8_t v, size_t n) {
+static inline void nz_fill_words(uint8_t *__counted_by(n) dst, uint8_t v,
+                                 size_t n) {
   if (n >= 8) {
     const uint64_t w = (uint64_t)v * 0x0101010101010101ull;
     size_t k;
@@ -123,7 +128,7 @@ static inline void nz_fill_words(uint8_t *dst, uint8_t v, size_t n) {
     if (k < n) nz_wr64(dst + n - 8, w);
     return;
   }
-  while (n--) *dst++ = v;
+  for (size_t i = 0; i < n; ++i) dst[i] = v;
 }
 
 /* Index of the highest set bit; v must be nonzero. */
@@ -139,9 +144,10 @@ static inline unsigned nz_highbit32(uint32_t v) {
 
 /* Absolute bit offset `bitpos` of a little-endian bitstream: read `n` <= 57
  * bits, LSB first.  All of them must lie inside the span. */
-static inline uint64_t nz_bits_get(const uint8_t *src, size_t bitpos,
-                                   unsigned n) {
+static inline uint64_t nz_bits_get(const uint8_t *__counted_by(size) src,
+                                   size_t size, size_t bitpos, unsigned n) {
   uint64_t v = 0;
+  (void)size; /* the span's length, for the checker */
   unsigned k = 0;
   if (n != 0) {
     /* one load of the eight bytes that end where the last wanted bit is */
@@ -162,23 +168,35 @@ static inline uint64_t nz_bits_get(const uint8_t *src, size_t bitpos,
   return v;
 }
 
+/* Byte views of the caller's buffers (NULL only with a size of 0). */
+static inline uint8_t *__counted_by(n) nz_dbytes(void *NZ_NULLABLE __sized_by(n) p,
+                                          size_t n) {
+  __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+}
+
+static inline const uint8_t *__counted_by(n)
+    nz_dbytes_c(const void *NZ_NULLABLE __sized_by(n) p, size_t n) {
+  __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+}
+
 /* ---- reverse bit reader (zstd bitstreams are read from the end) ---- */
 
-typedef struct nz_rbits {
-  const uint8_t *src;
+typedef struct _View nz_rbits {
+  const uint8_t *__counted_by(size) src;
+  size_t size;      /* bytes */
   size_t remaining; /* bits not yet consumed, counted from the stream start */
   int overflow;     /* a read needed bits that were not there */
 } nz_rbits;
 
-static inline int nz_rbits_init(nz_rbits *b, const uint8_t *src, size_t size) {
+/* Start a reader made as {src, size, 0, 0}: find the end marker. */
+static inline int nz_rbits_start(nz_rbits *b) {
   uint8_t last;
   unsigned h = 7;
-  if (size == 0) return NZ_ERR_CORRUPT;
-  last = src[size - 1];
+  if (b->size == 0) return NZ_ERR_CORRUPT;
+  last = b->src[b->size - 1];
   if (last == 0) return NZ_ERR_CORRUPT;
   while (!((last >> h) & 1u)) h--;
-  b->src = src;
-  b->remaining = 8 * (size - 1) + h;
+  b->remaining = 8 * (b->size - 1) + h;
   b->overflow = 0;
   return NZ_OK;
 }
@@ -186,8 +204,8 @@ static inline int nz_rbits_init(nz_rbits *b, const uint8_t *src, size_t size) {
 /* Peek n bits (n <= 56) without consuming; missing bits read as zero. */
 static inline uint64_t nz_rbits_peek(const nz_rbits *b, unsigned n) {
   if (n == 0) return 0;
-  if (b->remaining >= n) return nz_bits_get(b->src, b->remaining - n, n);
-  return nz_bits_get(b->src, 0, (unsigned)b->remaining) << (n - b->remaining);
+  if (b->remaining >= n) return nz_bits_get(b->src, b->size, b->remaining - n, n);
+  return nz_bits_get(b->src, b->size, 0, (unsigned)b->remaining) << (n - b->remaining);
 }
 
 static inline uint64_t nz_rbits_read(nz_rbits *b, unsigned n) {
@@ -213,8 +231,8 @@ static inline int nz_rbits_skip(nz_rbits *b, unsigned n) {
 
 /* ---- forward bit reader (FSE table descriptions) ---- */
 
-typedef struct nz_fbits {
-  const uint8_t *src;
+typedef struct _View nz_fbits {
+  const uint8_t *__counted_by(size) src;
   size_t size; /* bytes */
   size_t bitpos;
 } nz_fbits;
@@ -223,7 +241,7 @@ typedef struct nz_fbits {
 static inline uint64_t nz_fbits_peek(const nz_fbits *b, unsigned n) {
   if (b->bitpos >= b->size * 8) return 0;
   if (n > b->size * 8 - b->bitpos) n = (unsigned)(b->size * 8 - b->bitpos);
-  return nz_bits_get(b->src, b->bitpos, n);
+  return nz_bits_get(b->src, b->size, b->bitpos, n);
 }
 
 static inline void nz_fbits_skip(nz_fbits *b, unsigned n) { b->bitpos += n; }
@@ -271,11 +289,23 @@ struct nanozstd_cctx_s {
 };
 
 /* Shared codec helpers. */
-int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
-                        const int16_t *norm, unsigned max_symbol);
-int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
-                   unsigned *max_symbol, unsigned *table_log,
+int nz_fse_build_dtable(nz_fse_entry *__counted_by(1u << table_log) table,
+                        unsigned table_log,
+                        const int16_t *__counted_by(max_symbol + 1) norm,
+                        unsigned max_symbol);
+/* Reads the description at src[*pos], advancing *pos. norm has room for
+ * max_in + 1 counts; *max_symbol receives the last symbol described. */
+int nz_read_ncount(const uint8_t *__counted_by(size) src, size_t size,
+                   size_t *pos, int16_t *__counted_by(max_in + 1) norm,
+                   unsigned max_in, unsigned *max_symbol, unsigned *table_log,
                    unsigned max_table_log);
-uint64_t nz_xxh64(const void *src, size_t len, uint64_t seed);
+/* nanozstd_compress / nanozstd_decompress over checked spans. */
+size_t nz_compress_span(uint8_t *__counted_by(cap) dst, size_t cap,
+                        const uint8_t *__counted_by(n) src, size_t n,
+                        int level);
+size_t nz_decompress_span(uint8_t *__counted_by(cap) dst, size_t cap,
+                          const uint8_t *__counted_by(n) src, size_t n);
+uint64_t nz_xxh64(const uint8_t *__counted_by(len) src, size_t len,
+                  uint64_t seed);
 
 #endif /* NANOZSTD_INTERNAL_H_ */

@@ -88,7 +88,7 @@ ifeq ($(EXR_ZSTD),nanozstd)
   ZSTD_NAME = tinyexr_nanozstd
   ZSTD_SRC  = deps/nanozstd/tinyexr_nanozstd.c
   ZSTD_DEPS = deps/nanozstd/nanozstd.h $(wildcard deps/nanozstd/src/nanozstd_*.c) \
-              deps/nanozstd/src/nanozstd_internal.h
+              deps/nanozstd/src/nanozstd_internal.h deps/nanozstd/src/nanozstd_safec.h
   V3_INC   += -Ideps/nanozstd
 else ifeq ($(EXR_ZSTD),libzstd)
   ZSTD_NAME = tinyexr_zstd
@@ -505,7 +505,25 @@ $(SAFEC_V3_DIR)/plain-%.o: src/%.c | $(SAFEC_V3_DIR)
 # archive keeps no member from another choice of codec
 $(SAFEC_V3_DIR)/plain-exr_jxl_api.o: build/.jxl-flags
 
-build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags build/.jxl-flags | build
+# nanozstd's codec is strict Safe C too: its two sources as their own objects,
+# and the TinyEXR adapter (void * casts) in plain C without them.
+NANOZSTD_SAFEC_SRC = deps/nanozstd/src/nanozstd_decode.c deps/nanozstd/src/nanozstd_encode.c
+ifeq ($(EXR_ZSTD),nanozstd)
+  SAFEC_ZSTD_OBJ = $(patsubst deps/nanozstd/src/%.c,$(SAFEC_V3_DIR)/%.o,$(NANOZSTD_SAFEC_SRC)) \
+                   $(SAFEC_V3_DIR)/plain-tinyexr_nanozstd.o
+else
+  SAFEC_ZSTD_OBJ = $(ZSTD_OBJ)
+endif
+
+$(patsubst deps/nanozstd/src/%.c,$(SAFEC_V3_DIR)/%.o,$(NANOZSTD_SAFEC_SRC)): \
+    $(SAFEC_V3_DIR)/%.o: deps/nanozstd/src/%.c $(ZSTD_DEPS) | $(SAFEC_V3_DIR)
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) -Ideps/nanozstd -Ideps/nanozstd/src $(SAFE_CFLAGS) \
+	  -O2 -g -c $< -o $@
+
+$(SAFEC_V3_DIR)/plain-tinyexr_nanozstd.o: $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h build/.zstd-flags | $(SAFEC_V3_DIR)
+	$(SAFECLANG) $(V3_CSTD) $(V3_INC) -DTINYEXR_NANOZSTD_LINKED -O2 -g -w -c $< -o $@
+
+build/libtinyexr3-safec.a: $(SAFEC_V3_OBJ) $(SAFEC_V3_PLAIN_OBJ) $(SAFEC_ZSTD_OBJ) $(LD_OBJ) $(CUEW_OBJ) $(VKEW_OBJ) build/.zstd-flags build/.jxl-flags | build
 	rm -f $@
 	$(AR) rcs $@ $(filter %.o,$^)
 
@@ -2198,6 +2216,11 @@ FS_ARCHIVE = build/libtinyexr3-freestanding$(FS_VARIANT).a
 
 ifeq ($(EXR_FREESTANDING_ZSTD),1)
   FS_ZSTD_OBJ = $(FS_DIR)/$(ZSTD_NAME).o
+  ifeq ($(EXR_ZSTD)$(FS_SAFEC),nanozstd1)
+    # the codec strict, as separate objects (see SAFEC_ZSTD_OBJ)
+    FS_ZSTD_OBJ += $(FS_DIR)/nanozstd_decode.o $(FS_DIR)/nanozstd_encode.o
+    FS_NANOZSTD_LINKED = -DTINYEXR_NANOZSTD_LINKED
+  endif
   FS_SMOKE_CFG = -DEXR_FREESTANDING_ZSTD
 else
   FS_ZSTD_CFG = -DEXR_NO_ZSTD
@@ -2238,7 +2261,11 @@ $(FS_DIR)/%.o: src/%.c $(FS_HEADERS) $(FS_DIR)/.flags | $(FS_DIR)
 
 # nanozstd is freestanding as it stands.
 $(FS_DIR)/tinyexr_nanozstd.o: $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h $(FS_DIR)/.flags | $(FS_DIR)
-	$(CC) $(FS_FLAGS) -c $< -o $@
+	$(CC) $(FS_FLAGS) $(FS_NANOZSTD_LINKED) -c $< -o $@
+
+$(FS_DIR)/nanozstd_decode.o $(FS_DIR)/nanozstd_encode.o: \
+    $(FS_DIR)/%.o: deps/nanozstd/src/%.c $(ZSTD_DEPS) $(FS_DIR)/.flags | $(FS_DIR)
+	$(FS_SAFECC) $(FS_FLAGS) -Ideps/nanozstd/src -c $< -o $@
 
 # The vendored Zstandard build uses no libc allocator.
 $(FS_DIR)/tinyexr_zstd.o: deps/zstd/tinyexr_zstd.c src/freestanding/string.h Makefile $(FS_DIR)/.flags | $(FS_DIR)

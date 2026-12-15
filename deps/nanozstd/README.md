@@ -63,7 +63,15 @@ make fuzz            # libFuzzer: decoder vs strict libzstd (FUZZ_SECONDS)
 make fuzz-roundtrip  # libFuzzer: encoder frames read back by both
 make lean-check      # Lean 4 model (standalone package, no Mathlib)
 make lean-diff       # Lean decoder model vs vectors from libzstd / the C encoder
+make safe-c-check    # strict Safe C (-fsafe-c) over the library sources
+make safe-c-test     # test and test-exr against the strict build (SAFE_C_DIR)
 ```
+
+The library is written in the checked subset of
+Safe C (safe-c-project/safe-c): buffers are counted spans
+and every access is bounds-checked when built with `safecc`. Other compilers
+see the annotations as empty (`src/nanozstd_safec.h`), so the code stays plain
+C11 with the same output and speed.
 
 `make test` uses the system `libzstd` as the interoperability oracle: every
 libzstd frame at levels 1..19 must decode identically, and every frame this

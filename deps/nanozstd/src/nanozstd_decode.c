@@ -75,8 +75,10 @@ static const nz_fse_entry nz_ml_table[64] = {
 
 /* ---- FSE table construction ---- */
 
-int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
-                        const int16_t *norm, unsigned max_symbol) {
+int nz_fse_build_dtable(nz_fse_entry *__counted_by(1u << table_log) table,
+                        unsigned table_log,
+                        const int16_t *__counted_by(max_symbol + 1) norm,
+                        unsigned max_symbol) {
   uint8_t symbols[1u << NZ_MAX_FSE_LOG];
   uint16_t next[256];
   unsigned table_size, high, pos, step, mask, s, u;
@@ -144,18 +146,19 @@ int nz_fse_build_dtable(nz_fse_entry *table, unsigned table_log,
   return NZ_OK;
 }
 
-int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
-                   unsigned *max_symbol, unsigned *table_log,
+int nz_read_ncount(const uint8_t *__counted_by(size) src, size_t size,
+                   size_t *pos, int16_t *__counted_by(max_in + 1) norm,
+                   unsigned max_in, unsigned *max_symbol, unsigned *table_log,
                    unsigned max_table_log) {
   nz_fbits b;
   unsigned tl, nb_bits, charnum = 0, i;
   int remaining, threshold, previous0 = 0, done = 0;
-  unsigned max_seen;
+  const unsigned max_seen = max_in;
 
-  b.src = *ipp;
-  b.size = (size_t)(iend - *ipp);
+  if (*pos > size) return NZ_ERR_CORRUPT;
+  b.src = src + *pos;
+  b.size = size - *pos;
   b.bitpos = 0;
-  max_seen = *max_symbol;
   for (i = 0; i <= max_seen; ++i) norm[i] = 0;
   tl = (unsigned)nz_fbits_peek(&b, 4) + 5;
   if (tl > max_table_log || tl > 15) return NZ_ERR_CORRUPT;
@@ -214,7 +217,7 @@ int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
   if (remaining != 1) return NZ_ERR_CORRUPT;
   if (charnum == 0 || charnum > max_seen + 1) return NZ_ERR_CORRUPT;
   if ((b.bitpos + 7) / 8 > b.size) return NZ_ERR_CORRUPT;
-  *ipp += (b.bitpos + 7) / 8;
+  *pos += (b.bitpos + 7) / 8;
   *max_symbol = charnum - 1;
   *table_log = tl;
   for (i = charnum; i <= max_seen; ++i) norm[i] = 0;
@@ -223,8 +226,10 @@ int nz_read_ncount(const uint8_t **ipp, const uint8_t *iend, int16_t *norm,
 
 /* ---- Huffman table ---- */
 
-static int nz_huf_build(uint16_t *table, unsigned *max_bits_out,
-                        const uint8_t *weights, unsigned nb_symbols) {
+static int nz_huf_build(uint16_t *__counted_by(NZ_HUF_TABLE_SIZE) table,
+                        unsigned *max_bits_out,
+                        const uint8_t *__counted_by(nb_symbols) weights,
+                        unsigned nb_symbols) {
   uint32_t weight_total = 0, table_log, rest, last_weight, total;
   uint32_t count[NZ_HUF_MAX_BITS + 2];
   uint32_t start[NZ_HUF_MAX_BITS + 2];
@@ -308,7 +313,8 @@ static int nz_huf_build(uint16_t *table, unsigned *max_bits_out,
 }
 
 /* Parse a Huffman tree description; returns bytes consumed. */
-static int nz_huf_read_tree(nanozstd_dctx *ctx, const uint8_t *src,
+static int nz_huf_read_tree(nanozstd_dctx *ctx,
+                            const uint8_t *__counted_by(src_size) src,
                             size_t src_size, size_t *consumed) {
   uint8_t weights[256];
   unsigned nb_symbols, n;
@@ -325,23 +331,22 @@ static int nz_huf_read_tree(nanozstd_dctx *ctx, const uint8_t *src,
     *consumed = 1 + bytes;
   } else {
     nz_fse_entry dt[1u << 6];
-    nz_rbits br;
     int16_t norm[256];
-    unsigned max_symbol = 255, table_log = 0;
+    unsigned max_symbol = 0, table_log = 0;
     size_t fse_size = src[0];
-    const uint8_t *ip = src + 1;
-    const uint8_t *iend;
+    size_t ip = 0; /* in the description, src[1 .. 1 + fse_size) */
     size_t out = 0;
     unsigned state1, state2;
     int rc;
 
     if (fse_size > src_size - 1) return NZ_ERR_CORRUPT;
-    iend = ip + fse_size;
-    rc = nz_read_ncount(&ip, iend, norm, &max_symbol, &table_log, 6);
+    rc = nz_read_ncount(src + 1, fse_size, &ip, norm, 255, &max_symbol,
+                        &table_log, 6);
     if (rc != NZ_OK) return rc;
     rc = nz_fse_build_dtable(dt, table_log, norm, max_symbol);
     if (rc != NZ_OK) return rc;
-    if (nz_rbits_init(&br, ip, (size_t)(iend - ip)) != NZ_OK)
+    nz_rbits br = {src + 1 + ip, fse_size - ip, 0, 0};
+    if (nz_rbits_start(&br) != NZ_OK)
       return NZ_ERR_CORRUPT;
     state1 = (unsigned)nz_rbits_read(&br, table_log);
     state2 = (unsigned)nz_rbits_read(&br, table_log);
@@ -388,33 +393,82 @@ static int nz_huf_read_tree(nanozstd_dctx *ctx, const uint8_t *src,
  * without a 128 KB literal buffer.
  */
 
+/* One Huffman stream: bytes [off, off + size) of the block, read like an
+ * nz_rbits (which, being a view, cannot be stored here). */
 typedef struct nz_huf_stream_state {
-  nz_rbits br;
+  /* 32 bits suffice inside a block of at most 128 KB, and keep the
+   * zero-initialized nz_lit_src small enough to be stored inline (a freestanding
+   * build has no memset to call) */
+  uint32_t count; /* symbols it holds */
+  uint32_t off;
+  uint32_t size;
+  uint32_t remaining;
+  int overflow;
 } nz_huf_stream_state;
 
-typedef struct nz_lit_src {
-  unsigned type; /* 0 raw, 1 rle, 2 huf */
-  const uint8_t *raw;
+/* Where literals come from: raw (the next is hsrc[raw_off + pos]), decoded
+ * ahead (the next is lbuf[pos]), one repeated byte, or Huffman streams. */
+#define NZ_LIT_RAW 0u
+#define NZ_LIT_AHEAD 1u
+#define NZ_LIT_RLE 2u
+#define NZ_LIT_HUF 3u
+
+typedef struct _View nz_lit_src {
+  unsigned type; /* NZ_LIT_*: the two raw kinds come first */
+  size_t raw_off;
+  const uint8_t *__counted_by(NZ_DEC_LITBUF) lbuf;
   uint8_t rle;
   size_t size;
   size_t pos;
-  const uint16_t *table;
+  const uint16_t *__counted_by(NZ_HUF_TABLE_SIZE) table;
+  const uint8_t *__counted_by(hsrc_n) hsrc; /* the block, holding the streams */
+  size_t hsrc_n;
   unsigned max_bits;
   size_t seg;
   size_t next;    /* first literal of the stream after `which` */
   unsigned which; /* stream of the literal at `pos` */
-  size_t counts[4];
   nz_huf_stream_state st[4];
   unsigned nstreams;
 } nz_lit_src;
 
+/* Set up stream s over bytes [off, off + size) of the block. */
+static int nz_stream_init(nz_lit_src *ls, unsigned s, size_t off, size_t size) {
+  if (off > ls->hsrc_n || size > ls->hsrc_n - off) return NZ_ERR_CORRUPT;
+  nz_rbits b = {ls->hsrc + off, size, 0, 0};
+  if (nz_rbits_start(&b) != NZ_OK) return NZ_ERR_CORRUPT;
+  ls->st[s].off = (uint32_t)off;
+  ls->st[s].size = (uint32_t)size;
+  ls->st[s].remaining = (uint32_t)b.remaining;
+  ls->st[s].overflow = 0;
+  return NZ_OK;
+}
+
+static int nz_huf_run(nz_rbits *br,
+                      const uint16_t *__counted_by(NZ_HUF_TABLE_SIZE) table,
+                      unsigned max_bits, uint8_t *__counted_by(count) dst,
+                      size_t count);
+
+/* nz_huf_run on stream s. */
+static int nz_stream_run(nz_lit_src *ls, unsigned s,
+                         uint8_t *__counted_by(count) dst, size_t count) {
+  nz_huf_stream_state *st = &ls->st[s];
+  nz_rbits br = {ls->hsrc + st->off, st->size, st->remaining, st->overflow};
+  const int rc = nz_huf_run(&br, ls->table, ls->max_bits, dst, count);
+  st->remaining = (uint32_t)br.remaining;
+  st->overflow = br.overflow;
+  return rc;
+}
+
 /* n symbols from one stream. While 64 bits or more remain, up to four symbols
  * (at most 44 bits) come from one load; the end of the stream goes bit by
  * bit. */
-static int nz_huf_run(nz_rbits *br, const uint16_t *table, unsigned max_bits,
-                      uint8_t *dst, size_t n) {
+static int nz_huf_run(nz_rbits *br,
+                      const uint16_t *__counted_by(NZ_HUF_TABLE_SIZE) table,
+                      unsigned max_bits, uint8_t *__counted_by(count) dst,
+                      size_t count) {
   const uint32_t mask = (1u << max_bits) - 1u;
   size_t remaining = br->remaining;
+  size_t n = count, o = 0;
   while (n && remaining >= 64) {
     const size_t base = (((remaining - 1) >> 3) - 7) * 8;
     const uint64_t word = nz_rd64(br->src + base / 8);
@@ -423,11 +477,11 @@ static int nz_huf_run(nz_rbits *br, const uint16_t *table, unsigned max_bits,
     unsigned i;
     for (i = 0; i < take; ++i) {
       const uint16_t e = table[(word >> (left - max_bits)) & mask];
-      dst[i] = (uint8_t)e;
+      dst[o + i] = (uint8_t)e;
       left -= e >> 8;
     }
     remaining = base + left;
-    dst += take;
+    o += take;
     n -= take;
   }
   br->remaining = remaining;
@@ -435,7 +489,7 @@ static int nz_huf_run(nz_rbits *br, const uint16_t *table, unsigned max_bits,
     const uint16_t e = table[(unsigned)nz_rbits_peek(br, max_bits)];
     const unsigned nb = e >> 8;
     if (nb == 0) return NZ_ERR_CORRUPT;
-    *dst++ = (uint8_t)e;
+    dst[o++] = (uint8_t)e;
     if (nz_rbits_skip(br, nb) != NZ_OK) return NZ_ERR_CORRUPT;
   }
   return NZ_OK;
@@ -443,7 +497,7 @@ static int nz_huf_run(nz_rbits *br, const uint16_t *table, unsigned max_bits,
 
 /* Decode every literal of a block into out. The four streams advance together,
  * so their table lookups overlap instead of waiting for each other. */
-static int nz_huf_all(nz_lit_src *ls, uint8_t *out) {
+static int nz_huf_all(nz_lit_src *ls, uint8_t *__counted_by(NZ_DEC_LITBUF) out) {
   const uint16_t *const table = ls->table;
   const unsigned mb = ls->max_bits;
   const uint32_t mask = (1u << mb) - 1u;
@@ -451,9 +505,11 @@ static int nz_huf_all(nz_lit_src *ls, uint8_t *out) {
   unsigned s;
 
   if (ls->nstreams == 4) {
-    const size_t least = ls->counts[3]; /* the shortest stream */
-    nz_rbits *const b0 = &ls->st[0].br, *const b1 = &ls->st[1].br;
-    nz_rbits *const b2 = &ls->st[2].br, *const b3 = &ls->st[3].br;
+    const size_t least = ls->st[3].count; /* the shortest stream */
+    nz_huf_stream_state *const b0 = &ls->st[0], *const b1 = &ls->st[1];
+    nz_huf_stream_state *const b2 = &ls->st[2], *const b3 = &ls->st[3];
+    const uint8_t *const s0 = ls->hsrc + b0->off, *const s1 = ls->hsrc + b1->off;
+    const uint8_t *const s2 = ls->hsrc + b2->off, *const s3 = ls->hsrc + b3->off;
     uint8_t *const o0 = out, *const o1 = out + ls->seg;
     uint8_t *const o2 = out + 2 * ls->seg, *const o3 = out + 3 * ls->seg;
     size_t r0, r1, r2, r3;
@@ -466,7 +522,7 @@ static int nz_huf_all(nz_lit_src *ls, uint8_t *out) {
              r3 >= 64) {
 #define NZ_LOAD(k)                                                        \
   const size_t base##k = (((r##k - 1) >> 3) - 7) * 8;                     \
-  const uint64_t word##k = nz_rd64(b##k->src + base##k / 8);              \
+  const uint64_t word##k = nz_rd64(s##k + base##k / 8);                   \
   unsigned left##k = (unsigned)(r##k - base##k)
 #define NZ_SYMBOL(k)                                                      \
   do {                                                                    \
@@ -493,32 +549,35 @@ static int nz_huf_all(nz_lit_src *ls, uint8_t *out) {
 #undef NZ_LOAD
 #undef NZ_SYMBOL
       }
-      b0->remaining = r0;
-      b1->remaining = r1;
-      b2->remaining = r2;
-      b3->remaining = r3;
+      b0->remaining = (uint32_t)r0;
+      b1->remaining = (uint32_t)r1;
+      b2->remaining = (uint32_t)r2;
+      b3->remaining = (uint32_t)r3;
     }
   }
   for (s = 0; s < ls->nstreams; ++s) { /* each stream's tail */
     int rc;
-    if (ls->counts[s] == done) continue;
-    rc = nz_huf_run(&ls->st[s].br, table, mb, out + s * ls->seg + done,
-                    ls->counts[s] - done);
+    if (ls->st[s].count == done) continue;
+    rc = nz_stream_run(ls, s, out + s * ls->seg + done, ls->st[s].count - done);
     if (rc != NZ_OK) return rc;
   }
   for (s = 0; s < ls->nstreams; ++s) /* each must be used up exactly */
-    if (ls->counts[s] != 0 && ls->st[s].br.remaining != 0)
+    if (ls->st[s].count != 0 && ls->st[s].remaining != 0)
       return NZ_ERR_CORRUPT;
   return NZ_OK;
 }
 
-static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
+static int nz_lit_take(nz_lit_src *ls, uint8_t *__counted_by(count) dst,
+                       size_t count) {
+  size_t n = count, o = 0;
   if (n > ls->size - ls->pos) return NZ_ERR_CORRUPT;
-  if (ls->type == 0) {
-    nz_copy_words(dst, ls->raw, n);
-    ls->raw += n;
+  if (ls->type < NZ_LIT_RLE) {
+    nz_copy_words(dst,
+                  ls->type == NZ_LIT_AHEAD ? ls->lbuf + ls->pos
+                                : ls->hsrc + ls->raw_off + ls->pos,
+                  n);
     ls->pos += n;
-  } else if (ls->type == 1) {
+  } else if (ls->type == NZ_LIT_RLE) {
     nz_fill_words(dst, ls->rle, n);
     ls->pos += n;
   } else {
@@ -534,9 +593,9 @@ static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
         }
         if (run > ls->next - ls->pos) run = ls->next - ls->pos;
       }
-      rc = nz_huf_run(&ls->st[ls->which].br, ls->table, ls->max_bits, dst, run);
+      rc = nz_stream_run(ls, ls->which, dst + o, run);
       if (rc != NZ_OK) return rc;
-      dst += run;
+      o += run;
       ls->pos += run;
       n -= run;
     }
@@ -547,9 +606,9 @@ static int nz_lit_take(nz_lit_src *ls, uint8_t *dst, size_t n) {
 static int nz_lit_finish(const nz_lit_src *ls) {
   unsigned j;
   if (ls->pos != ls->size) return NZ_ERR_CORRUPT;
-  if (ls->type == 2) {
+  if (ls->type == NZ_LIT_HUF) {
     for (j = 0; j < ls->nstreams; ++j) {
-      if (ls->counts[j] != 0 && ls->st[j].br.remaining != 0)
+      if (ls->st[j].count != 0 && ls->st[j].remaining != 0)
         return NZ_ERR_CORRUPT;
     }
   }
@@ -559,8 +618,9 @@ static int nz_lit_finish(const nz_lit_src *ls) {
 /* ---- sequences ---- */
 
 static int nz_build_seq_table(nanozstd_dctx *ctx, unsigned which,
-                              unsigned mode, const uint8_t **ipp,
-                              const uint8_t *iend) {
+                              unsigned mode,
+                              const uint8_t *__counted_by(size) src,
+                              size_t size, size_t *pos) {
   nz_fse_entry *table;
   unsigned *logp, max_symbol, max_log;
   int16_t norm[64];
@@ -597,8 +657,8 @@ static int nz_build_seq_table(nanozstd_dctx *ctx, unsigned which,
   }
   if (mode == 1) { /* RLE */
     unsigned sym;
-    if (*ipp >= iend) return NZ_ERR_CORRUPT;
-    sym = *(*ipp)++;
+    if (*pos >= size) return NZ_ERR_CORRUPT;
+    sym = src[(*pos)++];
     if (sym > max_symbol) return NZ_ERR_CORRUPT;
     table[0].symbol = (uint8_t)sym;
     table[0].nb_bits = 0;
@@ -608,7 +668,8 @@ static int nz_build_seq_table(nanozstd_dctx *ctx, unsigned which,
   }
   if (mode == 2) { /* FSE compressed */
     unsigned tl = 0, ms = max_symbol, s, total = 0;
-    int rc = nz_read_ncount(ipp, iend, norm, &ms, &tl, max_log);
+    int rc = nz_read_ncount(src, size, pos, norm, max_symbol, &ms, &tl,
+                            max_log);
     if (rc != NZ_OK) return rc;
     for (s = 0; s <= ms; ++s)
       total += (unsigned)(norm[s] == -1 ? 1 : (norm[s] > 0 ? norm[s] : 0));
@@ -624,7 +685,8 @@ static int nz_build_seq_table(nanozstd_dctx *ctx, unsigned which,
 }
 
 /* Resolve an offset code into a distance and update the repeat offsets. */
-static uint32_t nz_resolve_offset(uint32_t rep[3], unsigned of_code,
+static uint32_t nz_resolve_offset(uint32_t *__counted_by(3) rep,
+                                  unsigned of_code,
                                   uint32_t extra, int ll0) {
   uint32_t offset;
   if (of_code == 0) {
@@ -653,6 +715,13 @@ static uint32_t nz_resolve_offset(uint32_t rep[3], unsigned of_code,
   return offset;
 }
 
+/* n, a multiple of 8, bytes in whole words. */
+static inline void nz_copy8(uint8_t *__counted_by(n) dst,
+                            const uint8_t *__counted_by(n) src, size_t n) {
+  size_t k;
+  for (k = 0; k < n; k += 8) nz_wr64(dst + k, nz_rd64(src + k));
+}
+
 /* Room for n more bytes of a block that has produced `done`: a block may not
  * exceed block_max (the frame is corrupt) nor the destination. Every write is
  * preceded by this check, so `done` never passes either limit. */
@@ -663,7 +732,8 @@ static int nz_room(size_t n, size_t done, size_t block_max, size_t dst_cap) {
 }
 
 /* The literals after the last sequence. */
-static int nz_lit_rest(nz_lit_src *ls, uint8_t *dst, size_t *done,
+static int nz_lit_rest(nz_lit_src *ls, uint8_t *__counted_by(dst_cap) dst,
+                       size_t *done,
                        size_t block_max, size_t dst_cap) {
   size_t rem = ls->size - ls->pos;
   int rc = nz_room(rem, *done, block_max, dst_cap);
@@ -674,32 +744,40 @@ static int nz_lit_rest(nz_lit_src *ls, uint8_t *dst, size_t *done,
   return nz_lit_finish(ls);
 }
 
-static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
-                           const uint8_t *src, size_t src_size,
-                           size_t block_max, size_t prefix, size_t window,
+/* Decode one compressed block to frame[prefix ..]; matches may reach back
+ * into the `prefix` bytes the frame's earlier blocks wrote. */
+static int nz_decode_block(nanozstd_dctx *ctx,
+                           uint8_t *__counted_by(frame_cap) frame,
+                           size_t frame_cap, size_t prefix,
+                           const uint8_t *__counted_by(src_size) src,
+                           size_t src_size, size_t block_max, size_t window,
                            size_t *out_size) {
   const uint8_t *ip = src;
   const uint8_t *iend = src + src_size;
+  uint8_t *dst = frame + prefix;
+  const size_t dst_cap = frame_cap - prefix;
   uint8_t *op = dst;
-  nz_lit_src ls;
+  nz_lit_src ls = {.type = NZ_LIT_RAW,
+                   .raw_off = 0,
+                   .lbuf = ctx->lit_buf,
+                   .rle = 0,
+                   .size = 0,
+                   .pos = 0,
+                   .table = ctx->huf,
+                   .hsrc = src,
+                   .hsrc_n = src_size,
+                   .max_bits = 0,
+                   .seg = 1,
+                   .next = 0,
+                   .which = 0,
+                   .st = {{0, 0, 0, 0, 0},
+                          {0, 0, 0, 0, 0},
+                          {0, 0, 0, 0, 0},
+                          {0, 0, 0, 0, 0}},
+                   .nstreams = 0};
   int rc;
 
   if (src_size < 1) return NZ_ERR_CORRUPT;
-  ls.type = 0;
-  ls.raw = NULL;
-  ls.rle = 0;
-  ls.size = 0;
-  ls.pos = 0;
-  ls.table = NULL;
-  ls.max_bits = 0;
-  ls.seg = 1;
-  ls.next = 0;
-  ls.which = 0;
-  ls.nstreams = 0;
-  {
-    unsigned j;
-    for (j = 0; j < 4; ++j) ls.counts[j] = 0;
-  }
 
   {
     unsigned lit_type = ip[0] & 3u;
@@ -723,12 +801,12 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
       ip += hdr;
       if (lit_type == 0) {
         if ((size_t)(iend - ip) < ls.size) return NZ_ERR_CORRUPT;
-        ls.type = 0;
-        ls.raw = ip;
+        ls.type = NZ_LIT_RAW;
+        ls.raw_off = (size_t)(ip - src);
         ip += ls.size;
       } else {
         if (ip >= iend) return NZ_ERR_CORRUPT;
-        ls.type = 1;
+        ls.type = NZ_LIT_RLE;
         ls.rle = ip[0];
         ip += 1;
       }
@@ -777,16 +855,16 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         if (!ctx->huf_valid) return NZ_ERR_CORRUPT;
       }
       ip += hdr;
-      ls.type = 2;
+      ls.type = NZ_LIT_HUF;
       ls.table = ctx->huf;
       ls.max_bits = ctx->huf_max_bits;
       if (single_stream) {
         ls.nstreams = 1;
         ls.seg = ls.size ? ls.size : 1;
-        ls.counts[0] = ls.size;
+        ls.st[0].count = (uint32_t)ls.size;
         if (ls.size) {
           if (lit_csize == 0) return NZ_ERR_CORRUPT;
-          if (nz_rbits_init(&ls.st[0].br, ip, lit_csize) != NZ_OK)
+          if (nz_stream_init(&ls, 0, (size_t)(ip - src), lit_csize) != NZ_OK)
             return NZ_ERR_CORRUPT;
         }
       } else {
@@ -802,10 +880,10 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
         if (rest > seg) return NZ_ERR_CORRUPT;
         ls.nstreams = 4;
         ls.seg = seg ? seg : 1;
-        ls.counts[0] = seg;
-        ls.counts[1] = seg;
-        ls.counts[2] = seg;
-        ls.counts[3] = rest;
+        ls.st[0].count = (uint32_t)seg;
+        ls.st[1].count = (uint32_t)seg;
+        ls.st[2].count = (uint32_t)seg;
+        ls.st[3].count = (uint32_t)rest;
         ls.next = ls.seg;
         {
           const uint8_t *sp = ip + 6;
@@ -817,10 +895,10 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
           ss[3] = s4;
           for (jj = 0; jj < 4; ++jj) {
             if (ss[jj] == 0) {
-              if (ls.counts[jj] != 0) return NZ_ERR_CORRUPT;
+              if (ls.st[jj].count != 0) return NZ_ERR_CORRUPT;
               continue;
             }
-            if (nz_rbits_init(&ls.st[jj].br, sp, ss[jj]) != NZ_OK)
+            if (nz_stream_init(&ls, jj, (size_t)(sp - src), ss[jj]) != NZ_OK)
               return NZ_ERR_CORRUPT;
             sp += ss[jj];
           }
@@ -830,8 +908,7 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
       if (ls.size <= NZ_DEC_LITBUF) {
         rc = nz_huf_all(&ls, ctx->lit_buf);
         if (rc != NZ_OK) return rc;
-        ls.type = 0; /* from here on they are raw literals */
-        ls.raw = ctx->lit_buf;
+        ls.type = NZ_LIT_AHEAD; /* from here on they are raw literals */
       }
     }
   }
@@ -871,18 +948,26 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
     if (ip >= iend) return NZ_ERR_CORRUPT;
     modes = *ip++;
     if (modes & 3u) return NZ_ERR_CORRUPT;
-    if (nz_build_seq_table(ctx, 0, (modes >> 6) & 3u, &ip, iend) != NZ_OK)
-      return NZ_ERR_CORRUPT;
-    if (nz_build_seq_table(ctx, 1, (modes >> 4) & 3u, &ip, iend) != NZ_OK)
-      return NZ_ERR_CORRUPT;
-    if (nz_build_seq_table(ctx, 2, (modes >> 2) & 3u, &ip, iend) != NZ_OK)
-      return NZ_ERR_CORRUPT;
+    {
+      const size_t avail = (size_t)(iend - ip);
+      size_t at = 0;
+      if (nz_build_seq_table(ctx, 0, (modes >> 6) & 3u, ip, avail, &at) !=
+          NZ_OK)
+        return NZ_ERR_CORRUPT;
+      if (nz_build_seq_table(ctx, 1, (modes >> 4) & 3u, ip, avail, &at) !=
+          NZ_OK)
+        return NZ_ERR_CORRUPT;
+      if (nz_build_seq_table(ctx, 2, (modes >> 2) & 3u, ip, avail, &at) !=
+          NZ_OK)
+        return NZ_ERR_CORRUPT;
+      ip += at;
+    }
     if (ip >= iend) return NZ_ERR_CORRUPT;
     {
-      nz_rbits br;
+      nz_rbits br = {ip, (size_t)(iend - ip), 0, 0};
       unsigned state_ll, state_of, state_ml;
       size_t i;
-      if (nz_rbits_init(&br, ip, (size_t)(iend - ip)) != NZ_OK)
+      if (nz_rbits_start(&br) != NZ_OK)
         return NZ_ERR_CORRUPT;
       state_ll = (unsigned)nz_rbits_read(&br, ctx->ll_log);
       state_of = (unsigned)nz_rbits_read(&br, ctx->of_log);
@@ -949,16 +1034,17 @@ static int nz_decode_block(nanozstd_dctx *ctx, uint8_t *dst, size_t dst_cap,
           offset = nz_resolve_offset(ctx->rep, of_code, of_extra,
                                      ll_code == 0);
         }
-        if (ls.type == 0 && ll < ls.size - ls.pos &&
+        if (ls.type < NZ_LIT_RLE && ll < ls.size - ls.pos &&
             ls.size - ls.pos - ll >= 8 && ((ll + 7u) & ~7u) - ll <= ml &&
             nz_room((size_t)ll + ml, (size_t)(op - dst), block_max,
                     dst_cap) == NZ_OK) {
           /* Whole 8-byte words: the reads stay inside the literals, and the
            * at most 7 bytes past op + ll lie where the match writes next. */
-          const uint8_t *ls_src = ls.raw;
-          uint32_t k;
-          for (k = 0; k < ll; k += 8) nz_wr64(op + k, nz_rd64(ls_src + k));
-          ls.raw += ll;
+          const size_t n8 = ((size_t)ll + 7u) & ~(size_t)7u;
+          if (ls.type == NZ_LIT_AHEAD)
+            nz_copy8(op, ls.lbuf + ls.pos, n8);
+          else
+            nz_copy8(op, ls.hsrc + ls.raw_off + ls.pos, n8);
           ls.pos += ll;
         } else {
           rc = nz_room(ll, (size_t)(op - dst), block_max, dst_cap);
@@ -1013,7 +1099,8 @@ typedef struct nz_frame_header {
   unsigned dict_id;
 } nz_frame_header;
 
-static int nz_parse_frame_header(const uint8_t *src, size_t size,
+static int nz_parse_frame_header(const uint8_t *__counted_by(size) src,
+                                 size_t size,
                                  nz_frame_header *h) {
   unsigned fhd, fcs_flag, single, did_flag, dict_size, fcs_size;
   size_t pos = 4;
@@ -1069,8 +1156,10 @@ static int nz_parse_frame_header(const uint8_t *src, size_t size,
   return NZ_OK;
 }
 
-static int nz_decompress_frame(nanozstd_dctx *ctx, uint8_t *dst,
-                               size_t dst_cap, const uint8_t *src,
+static int nz_decompress_frame(nanozstd_dctx *ctx,
+                               uint8_t *__counted_by(dst_cap) dst,
+                               size_t dst_cap,
+                               const uint8_t *__counted_by(src_size) src,
                                size_t src_size, size_t *out_size) {
   nz_frame_header h;
   const uint8_t *ip;
@@ -1112,8 +1201,8 @@ static int nz_decompress_frame(nanozstd_dctx *ctx, uint8_t *dst,
     } else {
       size_t regen = 0;
       if (bsize > (size_t)(iend - ip)) return NZ_ERR_CORRUPT;
-      rc = nz_decode_block(ctx, op, (size_t)(dst + dst_cap - op), ip, bsize,
-                           block_max, (size_t)(op - dst),
+      rc = nz_decode_block(ctx, dst, dst_cap, (size_t)(op - dst), ip, bsize,
+                           block_max,
                            (size_t)(h.window_size < (uint64_t)SIZE_MAX
                                         ? h.window_size
                                         : SIZE_MAX),
@@ -1152,7 +1241,22 @@ static void nz_dctx_reset(nanozstd_dctx *ctx) {
 
 size_t nanozstd_estimate_dctx_size(void) { return sizeof(nanozstd_dctx); }
 
-nanozstd_dctx *nanozstd_init_static_dctx(void *workspace,
+static size_t nz_decompress_with(nanozstd_dctx *dctx,
+                                 uint8_t *__counted_by(cap) dst, size_t cap,
+                                 const uint8_t *__counted_by(n) src,
+                                 size_t n) {
+  size_t out = 0;
+  int rc;
+  nz_dctx_reset(dctx);
+  rc = nz_decompress_frame(dctx, dst, cap, src, n, &out);
+  if (rc == NZ_ERR_DST_TOO_SMALL) return NANOZSTD_ERROR_DST_TOO_SMALL;
+  if (rc == NZ_ERR_UNSUPPORTED) return NANOZSTD_ERROR_UNSUPPORTED;
+  if (rc != NZ_OK) return NANOZSTD_ERROR_CORRUPT;
+  return out;
+}
+
+/* The workspace becomes the context: a cast the checker cannot follow. */
+__unsafe nanozstd_dctx *NZ_NULLABLE nanozstd_init_static_dctx(void *NZ_NULLABLE workspace,
                                          size_t workspace_size) {
   uintptr_t base, aligned;
   size_t pad;
@@ -1162,26 +1266,29 @@ nanozstd_dctx *nanozstd_init_static_dctx(void *workspace,
   pad = (size_t)(aligned - base);
   if (workspace_size < pad || workspace_size - pad < sizeof(nanozstd_dctx))
     return NULL;
-  return (nanozstd_dctx *)aligned;
+  return __unsafe_forge_single(nanozstd_dctx *, aligned);
 }
 
-size_t nanozstd_decompress_dctx(nanozstd_dctx *dctx, void *dst,
-                                size_t dst_capacity, const void *src,
+size_t nanozstd_decompress_dctx(nanozstd_dctx *NZ_NULLABLE dctx,
+                                void *NZ_NULLABLE __sized_by(dst_capacity) dst,
+                                size_t dst_capacity,
+                                const void *NZ_NULLABLE __sized_by(src_size) src,
                                 size_t src_size) {
-  size_t out = 0;
-  int rc;
   if (!dctx || (!dst && dst_capacity) || (!src && src_size))
     return NANOZSTD_ERROR_INVALID_ARGUMENT;
-  nz_dctx_reset(dctx);
-  rc = nz_decompress_frame(dctx, (uint8_t *)dst, dst_capacity,
-                           (const uint8_t *)src, src_size, &out);
-  if (rc == NZ_ERR_DST_TOO_SMALL) return NANOZSTD_ERROR_DST_TOO_SMALL;
-  if (rc == NZ_ERR_UNSUPPORTED) return NANOZSTD_ERROR_UNSUPPORTED;
-  if (rc != NZ_OK) return NANOZSTD_ERROR_CORRUPT;
-  return out;
+  return nz_decompress_with(dctx, nz_dbytes(dst, dst_capacity), dst_capacity,
+                            nz_dbytes_c(src, src_size), src_size);
 }
 
-size_t nanozstd_decompress(void *dst, size_t dst_capacity, const void *src,
+size_t nz_decompress_span(uint8_t *__counted_by(cap) dst, size_t cap,
+                          const uint8_t *__counted_by(n) src, size_t n) {
+  nanozstd_dctx ctx;
+  return nz_decompress_with(&ctx, dst, cap, src, n);
+}
+
+size_t nanozstd_decompress(void *NZ_NULLABLE __sized_by(dst_capacity) dst,
+                           size_t dst_capacity,
+                           const void *NZ_NULLABLE __sized_by(src_size) src,
                            size_t src_size) {
   nanozstd_dctx ctx;
   return nanozstd_decompress_dctx(&ctx, dst, dst_capacity, src, src_size);
@@ -1204,12 +1311,12 @@ const char *nanozstd_error_string(size_t code) {
   }
 }
 
-int nanozstd_frame_scan(const void *src, size_t src_size,
-                        nanozstd_frame_info *info) {
+int nanozstd_frame_scan(const void *NZ_NULLABLE __sized_by(src_size) src,
+                        size_t src_size, nanozstd_frame_info *NZ_NULLABLE info) {
   nz_frame_header h;
   int rc;
   if (!src || !info) return -1;
-  rc = nz_parse_frame_header((const uint8_t *)src, src_size, &h);
+  rc = nz_parse_frame_header(nz_dbytes_c(src, src_size), src_size, &h);
   if (rc != NZ_OK) return -1;
   info->frame_content_size_flag = h.fcs_flag;
   info->single_segment = h.single_segment;
@@ -1240,8 +1347,9 @@ static uint64_t nz_xxh64_round(uint64_t acc, uint64_t input) {
   return acc * NZ_P64_1;
 }
 
-uint64_t nz_xxh64(const void *src, size_t len, uint64_t seed) {
-  const uint8_t *p = (const uint8_t *)src;
+uint64_t nz_xxh64(const uint8_t *__counted_by(len) src, size_t len,
+                  uint64_t seed) {
+  const uint8_t *p = src;
   const uint8_t *end = p + len;
   uint64_t h;
   if (len >= 32) {

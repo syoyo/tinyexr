@@ -91,6 +91,19 @@ lean-diff`, and `fuzz` / `fuzz-roundtrip` after codec changes. Every decoder
 write must be bounds-checked against both the destination and the block limit.
 After an encoder change regenerate the vectors (`make lean-vectors`).
 
+The library sources are strict Safe C: `make -C deps/nanozstd safe-c-check
+safe-c-test` (the unit and EXR suites against `build/libnanozstd-safec.a`).
+`src/nanozstd_safec.h` empties the annotations for other compilers (use
+`NZ_NULLABLE`, not `_Nullable`, which `-pedantic` clang rejects); the public
+headers stay `safe_c legacy` and the definitions add the spans. Buffers are
+passed as counted spans with indices, never stored cursors; `nz_rbits` and
+`nz_wbits` are `_View`s made by an initializer, and Huffman streams are offsets
+into the block. Keep the codec free of external symbols: a large struct
+assignment or zero-initialization becomes a `memcpy`/`memset` call under clang
+(`freestanding-gate CC=clang`). With `EXR_ZSTD=nanozstd`, `safe-c-lib` and
+`safe-c-freestanding-lib` build the codec strict as its own objects
+(`tinyexr_nanozstd.c` with `TINYEXR_NANOZSTD_LINKED`).
+
 ## lean/ — Lean 4 formalization of the OpenEXR format
 
 `lean/` holds the machine-checked model: the structural encode/decode

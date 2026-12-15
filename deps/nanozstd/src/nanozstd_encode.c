@@ -47,13 +47,14 @@ typedef struct nz_fse_ctable {
   unsigned table_log;
 } nz_fse_ctable;
 
+/* The coding state; the table it codes with is passed alongside. */
 typedef struct nz_fse_cstate {
-  const nz_fse_ctable *ct;
   uint32_t value;
 } nz_fse_cstate;
 
 static int nz_fse_build_ctable(nz_fse_ctable *ct, unsigned table_log,
-                               const int16_t *norm, unsigned max_symbol) {
+                               const int16_t *__counted_by(max_symbol + 1) norm,
+                               unsigned max_symbol) {
   uint8_t symbols[1u << NZ_ENC_MAX_FSE_LOG];
   uint16_t cumul[65];
   uint32_t total = 0;
@@ -177,8 +178,17 @@ static const nz_fse_ctable nz_ml_ctable = {
      {393152u, 61}, {393152u, 62}},
     6};
 
+/* Element by element: a struct assignment this large is a memcpy call, which a
+ * freestanding build does not have. */
+static void nz_ctable_copy(nz_fse_ctable *dst, const nz_fse_ctable *src) {
+  unsigned i;
+  for (i = 0; i < (1u << NZ_ENC_MAX_FSE_LOG); ++i)
+    dst->state_table[i] = src->state_table[i];
+  for (i = 0; i < 64; ++i) dst->symbol_tt[i] = src->symbol_tt[i];
+  dst->table_log = src->table_log;
+}
+
 static void nz_fse_init_cstate(nz_fse_cstate *st, const nz_fse_ctable *ct) {
-  st->ct = ct;
   st->value = 1u << ct->table_log;
 }
 
@@ -195,34 +205,28 @@ static void nz_fse_init_cstate2(nz_fse_cstate *st, const nz_fse_ctable *ct,
 
 /* ---- forward bit writer ---- */
 
-typedef struct nz_wbits {
-  uint8_t *ptr;
-  uint8_t *end;
+/* Writes dst[pos ..]; made as {dst, cap, 0, 0, 0, 0}. */
+typedef struct _View nz_wbits {
+  uint8_t *__counted_by(cap) dst;
+  size_t cap;
+  size_t pos;
   uint64_t container;
   unsigned bitpos;
   int overflow;
 } nz_wbits;
 
-static void nz_wbits_init(nz_wbits *w, uint8_t *dst, size_t cap) {
-  w->ptr = dst;
-  w->end = dst + cap;
-  w->container = 0;
-  w->bitpos = 0;
-  w->overflow = 0;
-}
-
 /* Move every whole byte out of the container, in one store while there is
  * room for it. */
 static void nz_wbits_flush(nz_wbits *w) {
   const unsigned bytes = w->bitpos >> 3;
-  if ((size_t)(w->end - w->ptr) >= 8) {
-    nz_wr64(w->ptr, w->container);
-    w->ptr += bytes;
+  if (w->cap - w->pos >= 8) {
+    nz_wr64(w->dst + w->pos, w->container);
+    w->pos += bytes;
   } else {
     unsigned i;
     for (i = 0; i < bytes; ++i) {
-      if (w->ptr < w->end)
-        *w->ptr++ = (uint8_t)(w->container >> (8 * i));
+      if (w->pos < w->cap)
+        w->dst[w->pos++] = (uint8_t)(w->container >> (8 * i));
       else
         w->overflow = 1;
     }
@@ -247,25 +251,26 @@ static inline void nz_wbits_put(nz_wbits *w, uint64_t value, unsigned n) {
 }
 
 static inline void nz_fse_put_symbol(nz_wbits *w, nz_fse_cstate *st,
-                                     unsigned symbol) {
-  const nz_fse_ct *tt = &st->ct->symbol_tt[symbol];
+                                     const nz_fse_ctable *ct, unsigned symbol) {
+  const nz_fse_ct *tt = &ct->symbol_tt[symbol];
   const uint32_t nb = (st->value + tt->delta_nb_bits) >> 16;
   nz_wbits_put(w, st->value & ((1u << nb) - 1u), nb);
-  st->value = st->ct->state_table[(st->value >> nb) +
-                                  (uint32_t)tt->delta_find_state];
+  st->value = ct->state_table[(st->value >> nb) +
+                              (uint32_t)tt->delta_find_state];
 }
 
 static void nz_fse_encode_symbol(nz_wbits *w, nz_fse_cstate *st,
-                                 unsigned symbol) {
-  const nz_fse_ct *tt = &st->ct->symbol_tt[symbol];
+                                 const nz_fse_ctable *ct, unsigned symbol) {
+  const nz_fse_ct *tt = &ct->symbol_tt[symbol];
   uint32_t nb = (st->value + tt->delta_nb_bits) >> 16;
   nz_wbits_add(w, st->value, nb);
-  st->value = st->ct->state_table[(st->value >> nb) +
-                                 (uint32_t)tt->delta_find_state];
+  st->value = ct->state_table[(st->value >> nb) +
+                              (uint32_t)tt->delta_find_state];
 }
 
-static void nz_fse_flush_cstate(nz_wbits *w, const nz_fse_cstate *st) {
-  nz_wbits_add(w, st->value, st->ct->table_log);
+static void nz_fse_flush_cstate(nz_wbits *w, const nz_fse_cstate *st,
+                                const nz_fse_ctable *ct) {
+  nz_wbits_add(w, st->value, ct->table_log);
 }
 
 /* Close the stream: append the 1-bit end marker and pad to a byte. */
@@ -273,8 +278,8 @@ static int nz_wbits_close(nz_wbits *w) {
   nz_wbits_add(w, 1, 1);
   nz_wbits_flush(w);
   if (w->bitpos > 0) {
-    if (w->ptr < w->end)
-      *w->ptr++ = (uint8_t)w->container;
+    if (w->pos < w->cap)
+      w->dst[w->pos++] = (uint8_t)w->container;
     else
       w->overflow = 1;
     w->container = 0;
@@ -285,8 +290,9 @@ static int nz_wbits_close(nz_wbits *w) {
 
 /* ---- sequence table choice ---- */
 
-static size_t nz_write_ncount(uint8_t *dst, size_t cap, const int16_t *norm,
-                              unsigned table_log);
+static size_t nz_write_ncount(uint8_t *__counted_by(cap) dst, size_t cap,
+                              const int16_t *__counted_by(norm_n) norm,
+                              size_t norm_n, unsigned table_log);
 
 /* The predefined distributions of RFC 8878, section 3.1.1.3.2.2 (-1 read as
  * 1), for estimating what a stream costs under them. */
@@ -309,9 +315,10 @@ static uint32_t nz_log2_q8(uint32_t x) {
 }
 
 /* Bits (in 1/256) to code `count` with a table of 2^log and these counts. */
-static uint64_t nz_fse_cost_q8(const uint32_t *count, unsigned max_symbol,
-                               const int16_t *norm, unsigned norm_symbols,
-                               unsigned log) {
+static uint64_t nz_fse_cost_q8(const uint32_t *__counted_by(max_symbol + 1) count,
+                               unsigned max_symbol,
+                               const int16_t *__counted_by(norm_symbols) norm,
+                               unsigned norm_symbols, unsigned log) {
   uint64_t bits = 0;
   unsigned s;
   for (s = 0; s <= max_symbol; ++s) {
@@ -341,8 +348,10 @@ static unsigned nz_fse_table_log(size_t total, unsigned max_symbol,
 
 /* Scale counts (at least two symbols present) to sum to 2^log, each present
  * symbol getting at least 1; the rounding error goes where it costs least. */
-static int nz_normalize_counts(const uint32_t *count, unsigned max_symbol,
-                               uint32_t total, unsigned log, int16_t *norm) {
+static int nz_normalize_counts(const uint32_t *__counted_by(max_symbol + 1) count,
+                               unsigned max_symbol, uint32_t total,
+                               unsigned log,
+                               int16_t *__counted_by(max_symbol + 1) norm) {
   const uint32_t size = 1u << log;
   int32_t sum = 0;
   unsigned s;
@@ -383,11 +392,14 @@ static int nz_normalize_counts(const uint32_t *count, unsigned max_symbol,
 /* One sequence stream's coding: mode 0 (predefined), 1 (RLE) or 2 (a table
  * described in the block). `ct` is the table to code with; for mode 2 the
  * description is written at dst and its size returned through *desc. */
-static unsigned nz_choose_table(const uint32_t *count, unsigned max_symbol,
-                                size_t nseq, const nz_fse_ctable *predefined,
-                                const int16_t *pre_norm, unsigned pre_symbols,
-                                unsigned max_log, nz_fse_ctable *ct,
-                                uint8_t *dst, size_t cap, size_t *desc) {
+static unsigned nz_choose_table(const uint32_t *__counted_by(max_symbol + 1) count,
+                                unsigned max_symbol, size_t nseq,
+                                const nz_fse_ctable *predefined,
+                                const int16_t *__counted_by(pre_symbols) pre_norm,
+                                unsigned pre_symbols, unsigned max_log,
+                                nz_fse_ctable *ct,
+                                uint8_t *__counted_by(cap) dst, size_t cap,
+                                size_t *desc) {
   int16_t norm[64];
   unsigned s, present = 0, last = 0, log;
   uint64_t pre, custom;
@@ -416,7 +428,7 @@ static unsigned nz_choose_table(const uint32_t *count, unsigned max_symbol,
   log = nz_fse_table_log(nseq, last, max_log);
   if (!nz_normalize_counts(count, last, (uint32_t)nseq, log, norm)) return 0;
   custom = nz_fse_cost_q8(count, last, norm, last + 1, log);
-  header = nz_write_ncount(dst, cap, norm, log);
+  header = nz_write_ncount(dst, cap, norm, 64, log);
   if (!header) return 0;
   if (pre != UINT64_MAX && (custom >> 8) + 8 * header + 8 >= (pre >> 8))
     return 0;
@@ -452,7 +464,8 @@ static unsigned nz_ml_code(uint32_t ml) {
 }
 
 /* Emit a raw/RLE literals section header; returns bytes written or 0. */
-static size_t nz_write_lit_header(uint8_t *dst, size_t cap, unsigned type,
+static size_t nz_write_lit_header(uint8_t *__counted_by(cap) dst, size_t cap,
+                                  unsigned type,
                                  size_t size) {
   if (size < 32) {
     if (cap < 1) return 0;
@@ -488,8 +501,8 @@ typedef struct nz_huf_enc {
  * returns the longest. The leaves are radix sorted once and merged with the
  * internal nodes, which are born in order; ties go to the leaf, then to the
  * lower symbol. */
-static unsigned nz_huf_lengths(const uint32_t *freq, unsigned k,
-                               uint8_t *length) {
+static unsigned nz_huf_lengths(const uint32_t *__counted_by(k) freq, unsigned k,
+                               uint8_t *__counted_by(k) length) {
   uint16_t leaf[256], tmp[256], parent[511];
   uint32_t w[511];
   uint8_t depth[511];
@@ -564,7 +577,8 @@ static unsigned nz_huf_lengths(const uint32_t *freq, unsigned k,
 
 /* Build code lengths and canonical codes from frequencies.
  * The code assignment matches the decoder's table construction. */
-static int nz_huf_enc_build(nz_huf_enc *h, const uint32_t freq[256]) {
+static int nz_huf_enc_build(nz_huf_enc *h,
+                            const uint32_t *__counted_by(256) freq) {
   uint32_t w[256];
   uint8_t length[256];
   unsigned present[256];
@@ -605,8 +619,9 @@ static uint8_t nz_huf_weight(const nz_huf_enc *h, unsigned symbol) {
 /* Scale the counts of the weight values to a table of 64. No value gets more
  * than half of it, so that every state transition reads a bit: the decoder
  * finds the end of the stream by running out of them. */
-static int nz_normalize_weights(const uint32_t *count, uint32_t total,
-                                int16_t *norm) {
+static int nz_normalize_weights(
+    const uint32_t *__counted_by(NZ_HUF_MAX_BITS + 1) count, uint32_t total,
+    int16_t *__counted_by(NZ_HUF_MAX_BITS + 1) norm) {
   unsigned v, present = 0;
   int sum = 0;
   for (v = 0; v <= NZ_HUF_MAX_BITS; ++v) {
@@ -635,14 +650,15 @@ static int nz_normalize_weights(const uint32_t *count, uint32_t total,
 }
 
 /* The normalised counts in zstd's table description format. */
-static size_t nz_write_ncount(uint8_t *dst, size_t cap, const int16_t *norm,
-                              unsigned table_log) {
-  nz_wbits w;
+static size_t nz_write_ncount(uint8_t *__counted_by(cap) dst, size_t cap,
+                              const int16_t *__counted_by(norm_n) norm,
+                              size_t norm_n, unsigned table_log) {
+  nz_wbits w = {dst, cap, 0, 0, 0, 0};
   unsigned symbol = 0, nb_bits = table_log + 1;
   int remaining = (1 << table_log) + 1, threshold = 1 << table_log;
   int previous0 = 0;
 
-  nz_wbits_init(&w, dst, cap);
+  (void)norm_n; /* the span length is for the checker */
   nz_wbits_add(&w, table_log - 5, 4);
   while (remaining > 1) {
     int count, max;
@@ -667,21 +683,20 @@ static size_t nz_write_ncount(uint8_t *dst, size_t cap, const int16_t *norm,
   }
   nz_wbits_flush(&w);
   if (w.bitpos > 0) { /* no end marker: pad with zeros */
-    if (w.ptr >= w.end) return 0;
-    *w.ptr++ = (uint8_t)w.container;
+    if (w.pos >= w.cap) return 0;
+    w.dst[w.pos++] = (uint8_t)w.container;
   }
-  return w.overflow ? 0 : (size_t)(w.ptr - dst);
+  return w.overflow ? 0 : w.pos;
 }
 
 /* The weights, FSE coded with two interleaved states; 0 when they cannot be. */
-static size_t nz_huf_write_tree_fse(uint8_t *dst, size_t cap,
+static size_t nz_huf_write_tree_fse(uint8_t *__counted_by(cap) dst, size_t cap,
                                     const nz_huf_enc *h) {
   const unsigned n = h->last; /* weights for symbols 0..n-1 */
   uint32_t count[NZ_HUF_MAX_BITS + 1];
   int16_t norm[NZ_HUF_MAX_BITS + 1];
   nz_fse_ctable ct;
   nz_fse_cstate s1, s2;
-  nz_wbits w;
   unsigned i, k;
   size_t header, total;
 
@@ -689,29 +704,29 @@ static size_t nz_huf_write_tree_fse(uint8_t *dst, size_t cap,
   for (i = 0; i <= NZ_HUF_MAX_BITS; ++i) count[i] = 0;
   for (i = 0; i < n; ++i) count[nz_huf_weight(h, i)]++;
   if (!nz_normalize_weights(count, n, norm)) return 0;
-  header = nz_write_ncount(dst + 1, cap - 1, norm, 6);
+  header = nz_write_ncount(dst + 1, cap - 1, norm, NZ_HUF_MAX_BITS + 1, 6);
   if (!header ||
       nz_fse_build_ctable(&ct, 6, norm, NZ_HUF_MAX_BITS) != NZ_OK)
     return 0;
-  nz_wbits_init(&w, dst + 1 + header, cap - 1 - header);
+  nz_wbits w = {dst + 1 + header, cap - 1 - header, 0, 0, 0, 0};
   /* backward, so that the first state the decoder uses holds weight 0 */
   k = n;
   if (n & 1u) {
     nz_fse_init_cstate2(&s1, &ct, nz_huf_weight(h, --k));
     nz_fse_init_cstate2(&s2, &ct, nz_huf_weight(h, --k));
-    nz_fse_encode_symbol(&w, &s1, nz_huf_weight(h, --k));
+    nz_fse_encode_symbol(&w, &s1, &ct, nz_huf_weight(h, --k));
   } else {
     nz_fse_init_cstate2(&s2, &ct, nz_huf_weight(h, --k));
     nz_fse_init_cstate2(&s1, &ct, nz_huf_weight(h, --k));
   }
   while (k > 0) {
-    nz_fse_encode_symbol(&w, &s2, nz_huf_weight(h, --k));
-    nz_fse_encode_symbol(&w, &s1, nz_huf_weight(h, --k));
+    nz_fse_encode_symbol(&w, &s2, &ct, nz_huf_weight(h, --k));
+    nz_fse_encode_symbol(&w, &s1, &ct, nz_huf_weight(h, --k));
   }
-  nz_fse_flush_cstate(&w, &s2);
-  nz_fse_flush_cstate(&w, &s1);
+  nz_fse_flush_cstate(&w, &s2, &ct);
+  nz_fse_flush_cstate(&w, &s1, &ct);
   if (nz_wbits_close(&w) != NZ_OK) return 0;
-  total = (size_t)(w.ptr - (dst + 1));
+  total = header + w.pos;
   if (total > 127) return 0; /* the header byte holds the size */
   dst[0] = (uint8_t)total;
   return 1 + total;
@@ -719,7 +734,8 @@ static size_t nz_huf_write_tree_fse(uint8_t *dst, size_t cap,
 
 /* The tree description, direct or FSE coded, whichever is smaller; returns
  * bytes written or 0. */
-static size_t nz_huf_write_tree(uint8_t *dst, size_t cap, const nz_huf_enc *h) {
+static size_t nz_huf_write_tree(uint8_t *__counted_by(cap) dst, size_t cap,
+                                const nz_huf_enc *h) {
   const unsigned o_size = h->last; /* weights for symbols 0..o_size-1 */
   const size_t direct = o_size <= 128 ? 1 + (o_size + 1) / 2 : 0;
   const size_t fse = nz_huf_write_tree_fse(dst, cap, h);
@@ -737,11 +753,11 @@ static size_t nz_huf_write_tree(uint8_t *dst, size_t cap, const nz_huf_enc *h) {
 
 /* One Huffman bitstream of n literals. The decoder reads it backward, so the
  * last literal is written first. */
-static size_t nz_huf_encode(uint8_t *dst, size_t cap, const uint8_t *lit,
-                            size_t n, const nz_huf_enc *h) {
-  nz_wbits w;
+static size_t nz_huf_encode(uint8_t *__counted_by(cap) dst, size_t cap,
+                            const uint8_t *__counted_by(n) lit, size_t n,
+                            const nz_huf_enc *h) {
+  nz_wbits w = {dst, cap, 0, 0, 0, 0};
   size_t k = n;
-  nz_wbits_init(&w, dst, cap);
 #define NZ_PUT(c)                                                         \
   do {                                                                    \
     const uint32_t e = h->entry[c];                                       \
@@ -755,10 +771,10 @@ static size_t nz_huf_encode(uint8_t *dst, size_t cap, const uint8_t *lit,
   nz_wbits_flush(&w);
   /* Five codes of at most 11 bits, and at most 7 bits left over. The room for
    * all of them is checked once. */
-  if ((size_t)(w.end - w.ptr) >= k * NZ_HUF_MAX_BITS / 8 + 16) {
+  if (w.cap - w.pos >= k * NZ_HUF_MAX_BITS / 8 + 16) {
     uint64_t bits = w.container;
     unsigned count = w.bitpos;
-    uint8_t *out = w.ptr;
+    size_t out = w.pos;
     while (k > 0) {
       unsigned i;
       k -= 5;
@@ -767,14 +783,14 @@ static size_t nz_huf_encode(uint8_t *dst, size_t cap, const uint8_t *lit,
         bits |= (uint64_t)(e & 0xffffu) << count;
         count += e >> 16;
       }
-      nz_wr64(out, bits);
+      nz_wr64(w.dst + out, bits);
       out += count >> 3;
       bits >>= count & ~7u;
       count &= 7u;
     }
     w.container = bits;
     w.bitpos = count;
-    w.ptr = out;
+    w.pos = out;
   } else {
     while (k > 0) {
       unsigned i;
@@ -785,11 +801,11 @@ static size_t nz_huf_encode(uint8_t *dst, size_t cap, const uint8_t *lit,
   }
 #undef NZ_PUT
   if (nz_wbits_close(&w) != NZ_OK) return 0;
-  return (size_t)(w.ptr - dst);
+  return w.pos;
 }
 
 /* Single-stream literals header (3 bytes). */
-static int nz_write_huf_header1(uint8_t *dst, size_t lit_size,
+static int nz_write_huf_header1(uint8_t *__counted_by(3) dst, size_t lit_size,
                                 size_t lit_csize) {
   if (lit_size > 1023 || lit_csize > 1023) return 0;
   dst[0] = (uint8_t)(2u | (((unsigned)lit_size & 15u) << 4));
@@ -799,7 +815,7 @@ static int nz_write_huf_header1(uint8_t *dst, size_t lit_size,
 }
 
 /* Four-stream literals header (5 bytes, size format 3). */
-static int nz_write_huf_header4(uint8_t *dst, size_t lit_size,
+static int nz_write_huf_header4(uint8_t *__counted_by(5) dst, size_t lit_size,
                                 size_t lit_csize) {
   if (lit_size >= (1u << 18) || lit_csize >= (1u << 18)) return 0;
   dst[0] = (uint8_t)(2u | (3u << 2) | (((unsigned)lit_size & 15u) << 4));
@@ -823,35 +839,39 @@ static unsigned nz_lowest_byte(uint64_t x) { /* x != 0 */
 #endif
 }
 
-/* How far p and q < p agree, looking no further than end. */
-static size_t nz_count(const uint8_t *p, const uint8_t *q, const uint8_t *end) {
-  const uint8_t *const start = p;
-  while ((size_t)(end - p) >= 8) {
-    const uint64_t x = nz_rd64(p) ^ nz_rd64(q);
-    if (x) return (size_t)(p - start) + nz_lowest_byte(x);
+/* How far src[p ..] and src[q ..], q < p, agree, looking no further than
+ * end. */
+static size_t nz_count(const uint8_t *__counted_by(src_n) src, size_t src_n,
+                       size_t p, size_t q, size_t end) {
+  const size_t start = p;
+  (void)src_n; /* the span length is for the checker */
+  while (end - p >= 8) {
+    const uint64_t x = nz_rd64(src + p) ^ nz_rd64(src + q);
+    if (x) return (p - start) + nz_lowest_byte(x);
     p += 8;
     q += 8;
   }
-  while (p < end && *p == *q) {
+  while (p < end && src[p] == src[q]) {
     p++;
     q++;
   }
-  return (size_t)(p - start);
+  return p - start;
 }
 
 /* Hash of the seven bytes at p. Matches are still accepted from four bytes on:
  * the longer key only picks better candidates. */
 /* The hash of the 4 bytes at p. */
-static uint32_t nz_hash(const uint8_t *p, unsigned log) {
+static uint32_t nz_hash(const uint8_t *__counted_by(4) p, unsigned log) {
   return (uint32_t)(((uint64_t)nz_rd32(p) * 58295818150454627ull) >>
                     (64 - log));
 }
 
 /* Record position p (8 bytes readable) under its hash, chaining it to the
  * position there before. */
-static inline void nz_insert(nanozstd_cctx *ctx, const uint8_t *src, size_t p,
+static inline void nz_insert(nanozstd_cctx *ctx,
+                             const uint8_t *__counted_by(4) at, size_t p,
                              unsigned log) {
-  const uint32_t h = nz_hash(src + p, log);
+  const uint32_t h = nz_hash(at, log);
   const uint32_t prev = ctx->hash[h];
   const size_t d = prev ? (size_t)((uint32_t)p + 1 - prev) : 0;
   ctx->chain[p & (NZ_ENC_CHAIN_SIZE - 1)] =
@@ -861,14 +881,15 @@ static inline void nz_insert(nanozstd_cctx *ctx, const uint8_t *src, size_t p,
 
 /* The longest match (at least 4 bytes) for position pos among the positions
  * chained under its hash; 0 if none. Inserts pos. */
-static size_t nz_find(nanozstd_cctx *ctx, const uint8_t *src, size_t pos,
-                      const uint8_t *end, unsigned log, size_t *offset_out) {
+static size_t nz_find(nanozstd_cctx *ctx, const uint8_t *__counted_by(src_n) src,
+                      size_t src_n, size_t pos, size_t end, unsigned log,
+                      size_t *offset_out) {
   const uint32_t h = nz_hash(src + pos, log);
   uint32_t cand = ctx->hash[h];
   size_t best = 0, best_off = 0;
   unsigned depth = ctx->depth;
   const uint32_t first = nz_rd32(src + pos);
-  nz_insert(ctx, src, pos, log);
+  nz_insert(ctx, src + pos, pos, log);
   while (cand && depth--) {
     /* uint32 positions wrap on huge inputs; the checks keep that harmless */
     const size_t c = cand - 1;
@@ -877,11 +898,12 @@ static size_t nz_find(nanozstd_cctx *ctx, const uint8_t *src, size_t pos,
     if (offset == 0 || offset > pos || offset > NZ_ENC_WINDOW) break;
     if (nz_rd32(src + pos - offset) == first &&
         (best == 0 || src[pos + best] == src[pos + best - offset])) {
-      const size_t len = 4 + nz_count(src + pos + 4, src + pos + 4 - offset, end);
+      const size_t len =
+          4 + nz_count(src, src_n, pos + 4, pos + 4 - offset, end);
       if (len > best) {
         best = len;
         best_off = offset;
-        if (src + pos + len >= end) break;
+        if (pos + len >= end) break;
       }
     }
     if (offset >= NZ_ENC_CHAIN_SIZE) break; /* its link may be reused */
@@ -893,23 +915,30 @@ static size_t nz_find(nanozstd_cctx *ctx, const uint8_t *src, size_t pos,
   return best;
 }
 
-/* Append literals [from, to). Eight bytes at a time, so up to seven bytes past
- * `to` are read; `end` bounds that. */
-static void nz_push_literals(uint8_t *out, const uint8_t *from, size_t len,
-                             const uint8_t *end) {
-  if ((size_t)(end - from) >= len + 8) {
+/* Append the len literals at src[from ..] to ctx->lits[at ..]. Eight bytes at
+ * a time, so up to seven bytes past them are read; `end` bounds that (and the
+ * literal buffer has 16 bytes to spare). */
+static void nz_push_literals(nanozstd_cctx *ctx, size_t at,
+                             const uint8_t *__counted_by(src_n) src,
+                             size_t src_n, size_t from, size_t len,
+                             size_t end) {
+  uint8_t *const out = ctx->lits + at;
+  (void)src_n; /* the span length is for the checker */
+  if (end - from >= len + 8) {
     size_t i;
-    for (i = 0; i < len; i += 8) nz_wr64(out + i, nz_rd64(from + i));
+    for (i = 0; i < len; i += 8) nz_wr64(out + i, nz_rd64(src + from + i));
   } else {
-    nz_copy(out, from, len);
+    nz_copy(out, src + from, len);
   }
 }
 
 /* Find the matches of block [start, start + n) of src, collecting sequences and
  * literals. Matches may reach into earlier blocks, within the window. */
-static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
-                             size_t start, size_t n, size_t *lit_total) {
-  const uint8_t *const end = src + start + n;
+static size_t nz_parse_block(nanozstd_cctx *ctx,
+                             const uint8_t *__counted_by(src_n) src,
+                             size_t src_n, size_t start, size_t n,
+                             size_t *lit_total) {
+  const size_t end = start + n;
   const unsigned log = ctx->hash_log;
   uint32_t rep0 = ctx->rep[0], rep1 = ctx->rep[1], rep2 = ctx->rep[2];
   size_t pos = start, anchor = start, nseq = 0, lits = 0;
@@ -922,14 +951,14 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
 
     if (rep0 <= pos + 1 && nz_rd32(src + pos + 1) == nz_rd32(src + pos + 1 - rep0)) {
       /* the previous offset, one byte on: it has a literal before it */
-      nz_insert(ctx, src, pos, log);
+      nz_insert(ctx, src + pos, pos, log);
       ins = pos + 1;
       at = pos + 1;
-      len = 4 + nz_count(src + at + 4, src + at + 4 - rep0, end);
+      len = 4 + nz_count(src, src_n, at + 4, at + 4 - rep0, end);
       value = 1;
     } else {
       size_t off2 = 0, len2;
-      len = nz_find(ctx, src, pos, end, log, &offset);
+      len = nz_find(ctx, src, src_n, pos, end, log, &offset);
       ins = pos + 1;
       if (!len) {
         pos += 1 + ((pos - anchor) >> 6); /* skip through what never matches */
@@ -937,7 +966,7 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
       }
       /* one step lazy: take a literal if the next position matches better */
       if (ctx->lazy && pos + 1 <= last && len < 64) {
-        len2 = nz_find(ctx, src, pos + 1, end, log, &off2);
+        len2 = nz_find(ctx, src, src_n, pos + 1, end, log, &off2);
         ins = pos + 2;
         if (len2 &&
             4 * len2 - nz_highbit32((uint32_t)off2 + 1) >
@@ -957,7 +986,7 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
       rep0 = (uint32_t)offset;
     }
 
-    nz_push_literals(ctx->lits + lits, src + anchor, at - anchor, end);
+    nz_push_literals(ctx, lits, src, src_n, anchor, at - anchor, end);
     lits += at - anchor;
     ctx->seqs[nseq].litlen = (uint16_t)(at - anchor);
     ctx->seqs[nseq].matchlen = (uint16_t)len;
@@ -971,16 +1000,16 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
       size_t q = at + 1 > ins ? at + 1 : ins;
       for (; q < pos; ++q) {
         if (q == at + 17 && pos - q > 16) q = pos - 16;
-        nz_insert(ctx, src, q, log);
+        nz_insert(ctx, src + q, q, log);
       }
       /* With no literals, repeat code 1 names the second offset. */
       while (pos <= last && nseq < NZ_ENC_MAX_SEQS && rep1 <= pos &&
              nz_rd32(src + pos) == nz_rd32(src + pos - rep1)) {
         const uint32_t swap = rep1;
-        len = 4 + nz_count(src + pos + 4, src + pos + 4 - rep1, end);
+        len = 4 + nz_count(src, src_n, pos + 4, pos + 4 - rep1, end);
         rep1 = rep0;
         rep0 = swap;
-        nz_insert(ctx, src, pos, log);
+        nz_insert(ctx, src + pos, pos, log);
         ctx->seqs[nseq].litlen = 0;
         ctx->seqs[nseq].matchlen = (uint16_t)len;
         ctx->seqs[nseq].offset_value = 1;
@@ -990,7 +1019,7 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
       }
     }
   }
-  nz_push_literals(ctx->lits + lits, src + anchor, start + n - anchor, end);
+  nz_push_literals(ctx, lits, src, src_n, anchor, start + n - anchor, end);
   lits += start + n - anchor;
   ctx->rep[0] = rep0;
   ctx->rep[1] = rep1;
@@ -1000,8 +1029,9 @@ static size_t nz_parse_block(nanozstd_cctx *ctx, const uint8_t *src,
 }
 
 /* A Huffman literals section, or 0 when it would not beat raw literals. */
-static size_t nz_huf_section(uint8_t *dst, size_t cap, const uint8_t *lit,
-                             size_t n, const uint32_t freq[256]) {
+static size_t nz_huf_section(uint8_t *__counted_by(cap) dst, size_t cap,
+                             const uint8_t *__counted_by(n) lit, size_t n,
+                             const uint32_t *__counted_by(256) freq) {
   const size_t raw = n + (n < 32 ? 1u : n < 4096 ? 2u : 3u);
   const int single = n <= 1023;
   const size_t hdr = single ? 3u : 5u;
@@ -1042,18 +1072,20 @@ static size_t nz_huf_section(uint8_t *dst, size_t cap, const uint8_t *lit,
   return op < raw ? op : 0;
 }
 
-static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
-                                size_t start, size_t n, uint8_t *dst,
-                                size_t cap) {
+static size_t nz_compress_block(nanozstd_cctx *ctx,
+                                const uint8_t *__counted_by(src_n) src,
+                                size_t src_n, size_t start, size_t n,
+                                uint8_t *__counted_by(cap) dst, size_t cap) {
   const nz_seq *seqs = ctx->seqs;
   const uint8_t *lit = ctx->lits;
-  const nz_fse_ctable *tll, *tof, *tml;
-  nz_fse_ctable ct_ll, ct_of, ct_ml; /* tables described in the block */
+  nz_fse_ctable ct_ll, ct_of, ct_ml; /* the tables the sequences use */
+  const nz_fse_ctable *const tll = &ct_ll, *const tof = &ct_of,
+                      *const tml = &ct_ml;
   size_t lit_total, nseq, k;
   uint8_t *op = dst;
   uint8_t *const limit = dst + cap;
 
-  nseq = nz_parse_block(ctx, src, start, n, &lit_total);
+  nseq = nz_parse_block(ctx, src, src_n, start, n, &lit_total);
   if (lit_total + nseq > cap) {
     /* raw block payload is chosen by the caller */
     return 0;
@@ -1131,15 +1163,15 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
     op += d;
     *modes = (uint8_t)((mll << 6) | (mof << 4) | (mml << 2));
     if (limit - op < 1) return 0;
-    tll = mll ? &ct_ll : &nz_ll_ctable;
-    tof = mof ? &ct_of : &nz_of_ctable;
-    tml = mml ? &ct_ml : &nz_ml_ctable;
+    /* code with the local tables, holding the predefined ones where chosen */
+    if (!mll) nz_ctable_copy(&ct_ll, &nz_ll_ctable);
+    if (!mof) nz_ctable_copy(&ct_of, &nz_of_ctable);
+    if (!mml) nz_ctable_copy(&ct_ml, &nz_ml_ctable);
   }
 
   {
     nz_fse_cstate st_ll, st_of, st_ml;
-    nz_wbits w;
-    nz_wbits_init(&w, op, (size_t)(limit - op));
+    nz_wbits w = {op, (size_t)(limit - op), 0, 0, 0, 0};
     /* The last sequence sets the states; each one before it moves them. In the
      * container: at most 7 bits left over and 26 of states; then 7 and 28 of
      * lengths; then 7 and 17 of offset. */
@@ -1154,9 +1186,9 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
       const unsigned lc = nz_ll_code(ll), mc = nz_ml_code(ml);
       const unsigned oc = nz_highbit32(ov);
       if (k != nseq - 1) {
-        nz_fse_put_symbol(&w, &st_of, oc);
-        nz_fse_put_symbol(&w, &st_ml, mc);
-        nz_fse_put_symbol(&w, &st_ll, lc);
+        nz_fse_put_symbol(&w, &st_of, tof, oc);
+        nz_fse_put_symbol(&w, &st_ml, tml, mc);
+        nz_fse_put_symbol(&w, &st_ll, tll, lc);
         nz_wbits_flush(&w);
       }
       nz_wbits_put(&w, ll - nz_e_ll_base[lc], nz_e_ll_bits[lc]);
@@ -1167,17 +1199,19 @@ static size_t nz_compress_block(nanozstd_cctx *ctx, const uint8_t *src,
       if (k == 0) break;
       --k;
     }
-    nz_fse_flush_cstate(&w, &st_ml);
-    nz_fse_flush_cstate(&w, &st_of);
-    nz_fse_flush_cstate(&w, &st_ll);
+    nz_fse_flush_cstate(&w, &st_ml, tml);
+    nz_fse_flush_cstate(&w, &st_of, tof);
+    nz_fse_flush_cstate(&w, &st_ll, tll);
     if (nz_wbits_close(&w) != NZ_OK) return 0;
-    op = w.ptr;
+    op += w.pos;
   }
   return (size_t)(op - dst);
 }
 
-static size_t nz_compress_into(nanozstd_cctx *ctx, uint8_t *dst, size_t cap,
-                               const uint8_t *src, size_t n, int level) {
+static size_t nz_compress_into(nanozstd_cctx *ctx,
+                               uint8_t *__counted_by(cap) dst, size_t cap,
+                               const uint8_t *__counted_by(n) src, size_t n,
+                               int level) {
   size_t op = 0;
   size_t pos = 0;
   if (cap < 14) return NANOZSTD_ERROR_DST_TOO_SMALL;
@@ -1229,7 +1263,7 @@ static size_t nz_compress_into(nanozstd_cctx *ctx, uint8_t *dst, size_t cap,
     rep[0] = ctx->rep[0];
     rep[1] = ctx->rep[1];
     rep[2] = ctx->rep[2];
-    content = nz_compress_block(ctx, src, pos, bsize, dst + op + 3, bsize);
+    content = nz_compress_block(ctx, src, n, pos, bsize, dst + op + 3, bsize);
     if (content > 0 && content < bsize) {
       dst[op] = (uint8_t)((last ? 1u : 0u) | (2u << 1) | (content << 3));
       dst[op + 1] = (uint8_t)((content >> 5) & 0xFF);
@@ -1275,13 +1309,22 @@ size_t nanozstd_compress_bound(size_t src_size) {
   return src_size + 3 * blocks + 16;
 }
 
-size_t nanozstd_compress(void *dst, size_t dst_capacity, const void *src,
+size_t nanozstd_compress(void *NZ_NULLABLE __sized_by(dst_capacity) dst,
+                         size_t dst_capacity,
+                         const void *NZ_NULLABLE __sized_by(src_size) src,
                          size_t src_size, int level) {
   nanozstd_cctx ctx;
   if ((!dst && dst_capacity) || (!src && src_size))
     return NANOZSTD_ERROR_INVALID_ARGUMENT;
-  return nz_compress_into(&ctx, (uint8_t *)dst, dst_capacity,
-                         (const uint8_t *)src, src_size, level);
+  return nz_compress_into(&ctx, nz_dbytes(dst, dst_capacity), dst_capacity,
+                          nz_dbytes_c(src, src_size), src_size, level);
+}
+
+size_t nz_compress_span(uint8_t *__counted_by(cap) dst, size_t cap,
+                        const uint8_t *__counted_by(n) src, size_t n,
+                        int level) {
+  nanozstd_cctx ctx;
+  return nz_compress_into(&ctx, dst, cap, src, n, level);
 }
 
 size_t nanozstd_estimate_cctx_size(int level) {
@@ -1289,8 +1332,9 @@ size_t nanozstd_estimate_cctx_size(int level) {
   return sizeof(nanozstd_cctx);
 }
 
-nanozstd_cctx *nanozstd_init_static_cctx(void *workspace,
-                                         size_t workspace_size) {
+/* The workspace becomes the context: a cast the checker cannot follow. */
+__unsafe nanozstd_cctx *NZ_NULLABLE nanozstd_init_static_cctx(
+    void *NZ_NULLABLE workspace, size_t workspace_size) {
   uintptr_t base, aligned;
   size_t pad;
   if (!workspace) return NULL;
@@ -1299,14 +1343,16 @@ nanozstd_cctx *nanozstd_init_static_cctx(void *workspace,
   pad = (size_t)(aligned - base);
   if (workspace_size < pad || workspace_size - pad < sizeof(nanozstd_cctx))
     return NULL;
-  return (nanozstd_cctx *)aligned;
+  return __unsafe_forge_single(nanozstd_cctx *, aligned);
 }
 
-size_t nanozstd_compress_cctx(nanozstd_cctx *cctx, void *dst,
-                              size_t dst_capacity, const void *src,
+size_t nanozstd_compress_cctx(nanozstd_cctx *NZ_NULLABLE cctx,
+                              void *NZ_NULLABLE __sized_by(dst_capacity) dst,
+                              size_t dst_capacity,
+                              const void *NZ_NULLABLE __sized_by(src_size) src,
                               size_t src_size, int level) {
   if (!cctx || (!dst && dst_capacity) || (!src && src_size))
     return NANOZSTD_ERROR_INVALID_ARGUMENT;
-  return nz_compress_into(cctx, (uint8_t *)dst, dst_capacity,
-                          (const uint8_t *)src, src_size, level);
+  return nz_compress_into(cctx, nz_dbytes(dst, dst_capacity), dst_capacity,
+                          nz_dbytes_c(src, src_size), src_size, level);
 }
