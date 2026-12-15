@@ -8,7 +8,7 @@
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  */
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #include "exr_math.h"
 #include "exr_math_impl.h"

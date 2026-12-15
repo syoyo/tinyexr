@@ -10,7 +10,7 @@
 
 #include "safec.h"
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_part.h"
 
 #if defined(__GNUC__) || defined(__clang__)

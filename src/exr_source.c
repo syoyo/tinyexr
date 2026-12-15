@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 #define INPUT_REQUEST_MAX 65536u
@@ -36,7 +36,7 @@ input_parts(const exr_reader *r, size_t n) {
 }
 
 static const uint8_t *__counted_by(n)
-input_chunk_bytes(const uint8_t *hdr, size_t n) {
+input_chunk_bytes(const uint8_t *__unsafe_indexable hdr, size_t n) {
     (void)n;
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, hdr, n); }
 }
@@ -104,15 +104,15 @@ __unsafe exr_result exr_source_prefix(exr_reader *r, size_t needed) {
     return rc;
 }
 
-__unsafe static int input_add_overflow(size_t offset, size_t length, size_t *out) {
+static int input_add_overflow(size_t offset, size_t length, size_t *out) {
     return exr_add_ovf(offset, length, out);
 }
 
-__unsafe static uint32_t input_read_u32(const uint8_t *__counted_by(4) bytes) {
+static uint32_t input_read_u32(const uint8_t *__counted_by(4) bytes) {
     return exr_rd_u32(bytes);
 }
 
-__unsafe static int32_t input_read_i32(const uint8_t *__counted_by(4) bytes) {
+static int32_t input_read_i32(const uint8_t *__counted_by(4) bytes) {
     return exr_rd_i32(bytes);
 }
 

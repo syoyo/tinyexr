@@ -18,7 +18,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 /* Process-global worker count (always present; >1 only matters with threads). */
 /* Safe C rejects mutable globals; _Atomic makes the setter/getter race-free. */

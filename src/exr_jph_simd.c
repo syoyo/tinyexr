@@ -13,7 +13,7 @@
  */
 
 #include "exr_jph_entropy_reader.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #if defined(EXR_X86)
 #include <immintrin.h>

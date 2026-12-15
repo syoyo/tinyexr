@@ -11,7 +11,7 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -299,7 +299,7 @@ static exr_result b44_reorder(const exr_codec_ctx *ctx,
 exr_result exr_b44_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size, int optimize_flat) {
-    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     if (ctx->num_channels <= 0 || ctx->width <= 0 || ctx->num_lines <= 0)
         return EXR_ERROR_CORRUPT;
     size_t nc = (size_t)ctx->num_channels, scratch_size, packed_size, pos = 0;
@@ -432,7 +432,7 @@ static int b44_pack(uint8_t *__counted_by(14) out,
 
 exr_result exr_b44_compress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out, int optimize_flat) {
-    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     out->size = 0;
     if (ctx->num_channels <= 0 || ctx->width <= 0 || ctx->num_lines <= 0)
         return out->status = EXR_ERROR_CORRUPT;

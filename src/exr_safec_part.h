@@ -107,10 +107,10 @@ exr_sc_alloc_f32(const exr_allocator *a, size_t n) {
 }
 
 /* Checked size arithmetic (exr_internal.h has no ownership contract). */
-__unsafe static inline int exr_sc_mul_ovf(size_t a, size_t b, size_t *out) {
+static inline int exr_sc_mul_ovf(size_t a, size_t b, size_t *out) {
     return exr_mul_ovf(a, b, out);
 }
-__unsafe static inline int exr_sc_add_ovf(size_t a, size_t b, size_t *out) {
+static inline int exr_sc_add_ovf(size_t a, size_t b, size_t *out) {
     return exr_add_ovf(a, b, out);
 }
 

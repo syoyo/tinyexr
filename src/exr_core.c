@@ -6,7 +6,7 @@
  */
 
 #include "safec.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include <limits.h>
 #define EXR_SC_CORE_TU 1 /* this TU defines exr_part_free / exr_default_allocator */
 #include "exr_safec_part.h"
@@ -96,7 +96,7 @@ __unsafe static const uint8_t *__counted_by(n) core_attr_bytes(const exr_attribu
     (void)n; /* bound only under Safe C: callers checked a->size >= n */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, a->data, n); }
 }
-__unsafe static uint32_t core_rd_u32(const uint8_t *__counted_by(4) p) { return exr_rd_u32(p); }
+static uint32_t core_rd_u32(const uint8_t *__counted_by(4) p) { return exr_rd_u32(p); }
 /* The preview view borrows the attribute's bytes (documented: valid while
  * the header is unchanged). */
 __unsafe static void core_preview_view(exr_preview_image *out, const uint8_t *px) {

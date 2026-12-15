@@ -19,7 +19,7 @@
 #endif
 #endif
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #include <stdio.h>
 

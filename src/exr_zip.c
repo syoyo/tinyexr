@@ -6,20 +6,23 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 /* Inflate into dst (the pre-reconstruction buffer); no predictor/interleave. */
-__unsafe exr_result exr_zip_inflate_only(const uint8_t *src, size_t src_size,
-                                uint8_t *dst, size_t dst_size) {
+exr_result exr_zip_inflate_only(const uint8_t *__counted_by(src_size) src,
+                                size_t src_size,
+                                uint8_t *__counted_by(dst_size) dst,
+                                size_t dst_size) {
     size_t out_size = 0;
     exr_result rc = exr_zlib_inflate(src, src_size, dst, dst_size, &out_size);
     if (EXR_OK(rc) && out_size != dst_size) rc = EXR_ERROR_CORRUPT;
     return rc;
 }
 
-__unsafe exr_result exr_zip_decompress(const exr_allocator *a, const uint8_t *src,
-                              size_t src_size, uint8_t *dst, size_t dst_size) {
+exr_result exr_zip_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     uint8_t *_Owned _Nullable tmp;
     size_t tmp_size;
     exr_result rc;
@@ -43,7 +46,7 @@ __unsafe exr_result exr_zip_decompress(const exr_allocator *a, const uint8_t *sr
     return rc;
 }
 
-__unsafe exr_result exr_zip_compress(const exr_allocator *a,
+exr_result exr_zip_compress(const exr_allocator *a,
                                      const uint8_t *__counted_by(n) src, size_t n,
                                      exr_out_buf *out) {
     uint8_t *_Owned _Nullable tmp;

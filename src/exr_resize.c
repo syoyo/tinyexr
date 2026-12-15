@@ -12,7 +12,7 @@
  */
 
 #include "safec.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 /* Scalar reference for the dispatched vertical-accumulation kernel. */
@@ -102,10 +102,10 @@ RESIZE_ALLOCATOR(float, f32)
  * (width * channels samples of io_type per row; height rows of row_stride).
  * These helpers attach that computed size to the caller's pointer once. */
 /* Checked size arithmetic (exr_internal.h has no ownership contract). */
-__unsafe static int resize_mul_ovf(size_t a, size_t b, size_t *out) {
+static int resize_mul_ovf(size_t a, size_t b, size_t *out) {
     return exr_mul_ovf(a, b, out);
 }
-__unsafe static int resize_add_ovf(size_t a, size_t b, size_t *out) {
+static int resize_add_ovf(size_t a, size_t b, size_t *out) {
     return exr_add_ovf(a, b, out);
 }
 

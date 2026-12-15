@@ -102,7 +102,7 @@ __unsafe exr_result exr_vk_rgba_float_to_part(exr_vk_context *c, const exr_alloc
 
 #else /* EXR_USE_VULKAN ===================================================== */
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "vkew.h"
 
 #include <stdio.h>

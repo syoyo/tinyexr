@@ -7,7 +7,7 @@
 
 #include "exr_jph_block.h"
 #include "exr_jph_entropy_writer.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #if defined(EXR_X86)
 __unsafe static void jph_enc_proc_pixel_8q_checked(

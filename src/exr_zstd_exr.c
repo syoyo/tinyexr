@@ -20,14 +20,14 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 /* Join one row's byte planes into 16-bit or 32-bit samples (plane b holds
  * byte b of every sample), optionally undoing the differences. The scalar
  * references for exr_simd.zx_join16 / zx_join32; kept outside EXR_NO_ZSTD
  * because the dispatch table names them. */
-__unsafe void exr_zx_join16_scalar(uint8_t *__counted_by(2 * count) dst,
+void exr_zx_join16_scalar(uint8_t *__counted_by(2 * count) dst,
                           const uint8_t *__counted_by(count) p0,
                           const uint8_t *__counted_by(count) p1, size_t count,
                           int delta) {
@@ -40,7 +40,7 @@ __unsafe void exr_zx_join16_scalar(uint8_t *__counted_by(2 * count) dst,
         exr_wr_u16(dst + 2 * i, (uint16_t)v);
     }
 }
-__unsafe void exr_zx_join32_scalar(uint8_t *__counted_by(4 * count) dst,
+void exr_zx_join32_scalar(uint8_t *__counted_by(4 * count) dst,
                           const uint8_t *__counted_by(count) p0,
                           const uint8_t *__counted_by(count) p1,
                           const uint8_t *__counted_by(count) p2,
@@ -145,7 +145,7 @@ __unsafe static exr_result zx_split(const exr_zstd_layout *l, size_t n,
 
 /* One row of 16-bit or 32-bit samples to or from its byte planes (plane b holds
  * byte b of every sample), optionally as differences modulo the sample width. */
-__unsafe static void zx_split16(const uint8_t *__counted_by(2 * count) src,
+static void zx_split16(const uint8_t *__counted_by(2 * count) src,
                        uint8_t *__counted_by(count) p0,
                        uint8_t *__counted_by(count) p1, size_t count,
                        int delta) {
@@ -158,7 +158,7 @@ __unsafe static void zx_split16(const uint8_t *__counted_by(2 * count) src,
         p1[i] = (uint8_t)(w >> 8);
     }
 }
-__unsafe static void zx_split32(const uint8_t *__counted_by(4 * count) src,
+static void zx_split32(const uint8_t *__counted_by(4 * count) src,
                        uint8_t *__counted_by(count) p0,
                        uint8_t *__counted_by(count) p1,
                        uint8_t *__counted_by(count) p2,
@@ -231,7 +231,7 @@ __unsafe static exr_result zx_transform(const exr_zstd_layout *l, int encode,
 /* Lay out the inner stream for `n` packed bytes: where each segment's data
  * starts and its element count. With `write`, stores the lengths; without it,
  * checks them. */
-__unsafe static exr_result zx_segments(uint8_t *__counted_by(inner_size) inner,
+static exr_result zx_segments(uint8_t *__counted_by(inner_size) inner,
                                        size_t inner_size, size_t n, size_t half,
                                        int write, size_t *__counted_by(2) seg,
                                        size_t *__counted_by(2) elems) {
@@ -327,7 +327,7 @@ __unsafe exr_result exr_zstd_exr_compress(const exr_allocator *a,
     return EXR_SUCCESS;
 }
 
-__unsafe exr_result exr_zstd_exr_decompress(const exr_allocator *a,
+exr_result exr_zstd_exr_decompress(const exr_allocator *a,
                                             const exr_zstd_layout *l,
                                             const uint8_t *__counted_by(src_size) src, size_t src_size,
                                             uint8_t *__counted_by(dst_size) dst, size_t dst_size) {

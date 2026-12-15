@@ -10,7 +10,7 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include <limits.h>
 
@@ -773,26 +773,19 @@ static PIZ_OPT_O3 int huf_uncompress(
 
 /* ---- orchestrator --------------------------------------------------------- */
 
-__unsafe static exr_context *_Nullable piz_codec_context(const exr_codec_ctx *ctx) {
-    return ctx->context;
-}
-
 __unsafe static const exr_allocator *piz_context_allocator(exr_context *ctx) {
     return exr_context_allocator(ctx);
 }
 
-__unsafe static exr_result piz_layout(const exr_codec_ctx *ctx,
+static exr_result piz_layout(const exr_codec_ctx *ctx,
     PizChan *__counted_by(count) layout, size_t count, size_t total) {
-    const exr_channel *channels;
     int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
     int64_t ymax = (int64_t)ctx->y + ctx->num_lines - 1;
     size_t offset = 0;
-    __unsafe {
-        channels = __unsafe_forge_bidi_indexable(const exr_channel *, ctx->channels,
-                                                   count * sizeof(exr_channel));
-    }
+    const exr_channel *_Nullable chs = ctx->channels;
+    if (!chs) return EXR_ERROR_INVALID_ARGUMENT;
     for (size_t c = 0; c < count; ++c) {
-        const exr_channel *src = channels + c;
+        const exr_channel *src = &chs[c];
         PizChan *ch = layout + c;
         if (src->x_sampling <= 0 || src->y_sampling <= 0) return EXR_ERROR_CORRUPT;
         ch->width = (size_t)exr_num_samples(ctx->x, xmax, src->x_sampling);
@@ -947,10 +940,10 @@ __unsafe static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_conte
 exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    exr_context *context = piz_codec_context(ctx);
+    exr_context *_Nullable context = ctx->context;
     if (context && piz_use_cached_workspace(context))
         return piz_decode_cached(ctx, context, src, src_size, dst, dst_size);
-    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     PizHufWorkspace scratch = {0};
     exr_result rc = piz_decompress_with_workspace(ctx, a, &scratch, src, src_size, dst, dst_size);
     piz_workspace_release(a, &scratch);
@@ -1302,7 +1295,7 @@ static PIZ_OPT_O3 size_t huf_compress(const exr_allocator *a,
 
 exr_result exr_piz_compress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out) {
-    const exr_allocator *a = exr_safec_codec_allocator(ctx);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     out->size = 0;
     if (ctx->num_channels <= 0 || ctx->num_channels > 1024 || (n & 1))
         return out->status = EXR_ERROR_INVALID_ARGUMENT;

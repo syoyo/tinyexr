@@ -23,7 +23,7 @@ __unsafe static const exr_allocator *jph_wavelet_allocator(const exr_allocator *
     return a ? a : exr_default_allocator();
 }
 
-__unsafe static int jph_wavelet_bad_size(size_t width, size_t height, size_t *count) {
+static int jph_wavelet_bad_size(size_t width, size_t height, size_t *count) {
     return exr_mul_ovf(width, height, count);
 }
 
@@ -701,7 +701,7 @@ __unsafe static exr_result jph_fused_emit(const JphFusedCtx *f,
 
 /* int32 entries a band's rows take: four rows per component, then the
  * horizontal step's even/odd scratch. */
-__unsafe static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
+static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
                                         size_t *total) {
     return exr_mul_ovf(count * 4u, w, rows) || exr_add_ovf(*rows, w + 16u, total);
 }

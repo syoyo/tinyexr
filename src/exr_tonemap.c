@@ -9,7 +9,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 /* Safe C 0.5.14 has no ownership rule for assigning this legacy-header
  * compound literal outside __unsafe. */

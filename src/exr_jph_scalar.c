@@ -5,7 +5,7 @@
  */
 
 #include "exr_jph_scalar.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 exr_result exr_jph_inverse_53_i32(const int32_t *_Nullable __counted_by_or_null(low_count) low, size_t low_count,
                                   const int32_t *_Nullable __counted_by_or_null(high_count) high, size_t high_count,

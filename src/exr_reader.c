@@ -6,7 +6,7 @@
  */
 
 #include "safec.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_part.h"
 
 /* ----------------------------------------------------------------------------
@@ -20,6 +20,12 @@ static uint8_t *__counted_by(n) rd_bytes(void *p, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
 }
 static const uint8_t *__counted_by(n) rd_cbytes(const void *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+}
+/* n bytes at a raw source position (exr_input_range). */
+static const uint8_t *__counted_by(n)
+rd_range_bytes(const uint8_t *__unsafe_indexable p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
@@ -513,6 +519,12 @@ __unsafe static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
     }
     if (!!h->tiled != (h->part_type == EXR_PART_TILED ||
                        h->part_type == EXR_PART_DEEP_TILED))
+        return EXR_ERROR_CORRUPT;
+    /* A tiled part (by its type, or a single-part file by the version's
+     * tiled bit) needs its tile description, as in OpenEXR ("Tiled image has
+     * no tile description attribute"). */
+    if ((h->tiled || (r->is_tiled && !r->is_multipart)) &&
+        !exr_attr_find(h->attrs, "tiles"))
         return EXR_ERROR_CORRUPT;
     {
         const exr_attr *ms = exr_attr_find(h->attrs, "maxSamplesPerPixel");
@@ -1810,7 +1822,7 @@ __unsafe static exr_result block_geometry(const exr_int_part *p, uint32_t idx,
 /* Validate the identity before any scatter or sample allocation. */
 /* hdr_raw is the chunk's leading header: [part i32 when multipart] then
  * y (scanline) or tile x/y/level x/y (tiled), as the caller fetched it. */
-__unsafe exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
+exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
                                            const uint8_t *hdr_raw) {
     exr_block_info bi;
     exr_result rc;
@@ -1942,7 +1954,7 @@ __unsafe exr_result exr_reader_decode_block(exr_reader *r, int32_t part, uint32_
     rc = exr_reader_block_raw_range(r, part, idx, &bi, &cdata, &csize, &ctx);
     if (rc != EXR_SUCCESS) return rc; /* incl. EXR_WOULD_BLOCK (which is EXR_OK) */
     if (dst_size < bi.uncompressed_size) return EXR_ERROR_INVALID_ARGUMENT;
-    return exr_decompress_block(&ctx, rd_cbytes(cdata.data, csize), csize,
+    return exr_decompress_block(&ctx, rd_range_bytes(cdata.data, csize), csize,
                                 rd_bytes(dst, bi.uncompressed_size),
                                 bi.uncompressed_size);
 }

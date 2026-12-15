@@ -10,7 +10,7 @@
 
 #include "safec.h"
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_part.h"
 
 /* ----------------------------------------------------------------------------
@@ -151,13 +151,13 @@ static void ob_bytes(obuf *b, const void *__sized_by_or_null(n) p, size_t n) {
     b->len += n;
 }
 static void ob_u8(obuf *b, uint8_t v) { ob_bytes(b, &v, 1); }
-__unsafe static void ob_u32(obuf *b, uint32_t v) {
+static void ob_u32(obuf *b, uint32_t v) {
     uint8_t t[4];
     exr_wr_u32(t, v);
     ob_bytes(b, t, 4);
 }
 static void ob_i32(obuf *b, int32_t v) { ob_u32(b, (uint32_t)v); }
-__unsafe static void ob_u64(obuf *b, uint64_t v) {
+static void ob_u64(obuf *b, uint64_t v) {
     uint8_t t[8];
     exr_wr_u64(t, v);
     ob_bytes(b, t, 8);
@@ -242,7 +242,7 @@ static const char *part_type_string(exr_part_type t) {
     return "scanlineimage";
 }
 
-__unsafe static void write_box2i(obuf *b, const char *name, const exr_box2i *w) {
+static void write_box2i(obuf *b, const char *name, const exr_box2i *w) {
     uint8_t t[16];
     exr_wr_i32(t, w->min_x);
     exr_wr_i32(t + 4, w->min_y);
@@ -2417,7 +2417,7 @@ fail:
 /* exr_writer_begin_stream_file lives in src/exr_stdio.c (the only stdio TU). */
 
 /* Emit one flat chunk: record its offset, write the chunk header + payload. */
-__unsafe static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci,
+static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci,
                                    int tiled, int tx, int ty, int lx, int ly,
                                    int y0, const wr_blob *pl) {
     uint8_t hdr[24];
@@ -2437,7 +2437,8 @@ __unsafe static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci
     exr_wr_i32(hdr + hl, (int32_t)pl->size); hl += 4;
     rc = sink_write(w, hdr, hl);
     if (!EXR_OK(rc)) return rc;
-    return sink_write(w, wr_cbytes(pl->data, pl->size), pl->size);
+    /* pl owns its payload (_Unchecked field, size beside it) */
+    __unsafe { return sink_write(w, wr_cbytes(pl->data, pl->size), pl->size); }
 }
 
 __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
@@ -2648,7 +2649,7 @@ static void stream_track_max(exr_writer *w, int part,
 }
 
 /* Emit one deep chunk (scanline or tile). */
-__unsafe static exr_result stream_emit_deep(exr_writer *w, int part, uint32_t ci,
+static exr_result stream_emit_deep(exr_writer *w, int part, uint32_t ci,
                                    int tiled, int tx, int ty, int lx, int ly,
                                    int y0, const wr_blob *poff,
                                    const wr_blob *psamp, uint64_t usamp) {
@@ -2670,9 +2671,10 @@ __unsafe static exr_result stream_emit_deep(exr_writer *w, int part, uint32_t ci
     exr_wr_u64(hdr + hl, usamp); hl += 8;
     rc = sink_write(w, hdr, hl);
     if (!EXR_OK(rc)) return rc;
-    rc = sink_write(w, wr_cbytes(poff->data, poff->size), poff->size);
+    /* the blobs own their payloads (_Unchecked fields, sizes beside them) */
+    __unsafe { rc = sink_write(w, wr_cbytes(poff->data, poff->size), poff->size); }
     if (!EXR_OK(rc)) return rc;
-    return sink_write(w, wr_cbytes(psamp->data, psamp->size), psamp->size);
+    __unsafe { return sink_write(w, wr_cbytes(psamp->data, psamp->size), psamp->size); }
 }
 
 __unsafe exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t part,

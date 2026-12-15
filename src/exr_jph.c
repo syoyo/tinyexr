@@ -77,29 +77,26 @@ __unsafe static const exr_allocator *_Static jph_default_allocator(void) {
     return a ? a : &empty;
 }
 
-__unsafe static const exr_allocator *jph_allocator(const exr_codec_ctx *ctx) {
-    return ctx->alloc ? ctx->alloc : jph_default_allocator();
+static const exr_allocator *jph_allocator(const exr_allocator *_Nullable a) {
+    return a ? a : jph_default_allocator();
 }
 
 static const exr_allocator *jph_cached_allocator(const exr_context *ctx) {
     return &ctx->alloc;
 }
 
-__unsafe static exr_context *_Nullable jph_codec_context(const exr_codec_ctx *ctx) {
-    return ctx->context;
+static const exr_channel *_Nullable __counted_by_or_null(count)
+jph_channels(const exr_channel *_Nullable __counted_by_or_null(n) chs, int32_t n,
+             size_t count) {
+    if (n < 0 || (size_t)n != count) return NULL;
+    return chs;
 }
 
-__unsafe static const exr_channel *_Nullable __counted_by_or_null(count)
-jph_channels(const exr_codec_ctx *ctx, size_t count) {
-    if (ctx->num_channels < 0 || (size_t)ctx->num_channels != count) return NULL;
-    return ctx->channels;
-}
-
-__unsafe static int jph_add_ovf(size_t a, size_t b, size_t *sum) {
+static int jph_add_ovf(size_t a, size_t b, size_t *sum) {
     return exr_add_ovf(a, b, sum);
 }
 
-__unsafe static int jph_mul_ovf(size_t a, size_t b, size_t *product) {
+static int jph_mul_ovf(size_t a, size_t b, size_t *product) {
     return exr_mul_ovf(a, b, product);
 }
 
@@ -122,7 +119,7 @@ static exr_result jph_validate_siz_component(const exr_codec_ctx *ctx,
     int is_signed = (components[c].ssiz & 0x80u) != 0;
     uint32_t want_bits, want_signed, recon_w, recon_h;
 
-    const exr_channel *channels = jph_channels(ctx, map_count);
+    const exr_channel *channels = jph_channels(ctx->channels, ctx->num_channels, map_count);
     if (!channels || file_c >= map_count) return EXR_ERROR_CORRUPT;
     ch = &channels[file_c];
     want_bits = (ch->pixel_type == EXR_PIXEL_HALF) ? 16u : 32u;
@@ -784,7 +781,7 @@ static exr_result jph_prepare_encode_planes(const exr_codec_ctx *ctx,
     if (rc != EXR_SUCCESS) return rc;
     JphPlane *list = planes->data;
     if (!list) return EXR_ERROR_OUT_OF_MEMORY;
-    const exr_channel *channels = jph_channels(ctx, (size_t)ctx->num_channels);
+    const exr_channel *channels = jph_channels(ctx->channels, ctx->num_channels, (size_t)ctx->num_channels);
     if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
     int64_t x_end = (int64_t)ctx->x + ctx->width - 1;
     int64_t y_end = (int64_t)ctx->y + ctx->num_lines - 1;
@@ -1485,7 +1482,7 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
         jp->csiz != map_count || map_count != (size_t)ctx->num_channels)
         return EXR_ERROR_CORRUPT;
     if (!collect && !dst) return EXR_ERROR_INVALID_ARGUMENT;
-    const exr_channel *channels = jph_channels(ctx, map_count);
+    const exr_channel *channels = jph_channels(ctx->channels, ctx->num_channels, map_count);
     if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
     size_t expected;
     JphPixelWindow window = {ctx->x, ctx->y, ctx->width, ctx->num_lines};
@@ -1494,8 +1491,8 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
     if ((!collect || collect->gpu_fn) && expected != dst_size) return EXR_ERROR_CORRUPT;
     if (jp->mc_trans && ctx->num_channels < 3) return EXR_ERROR_CORRUPT;
 
-    const exr_allocator *a = jph_allocator(ctx);
-    exr_context *context = jph_codec_context(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
+    exr_context *_Nullable context = ctx->context;
     if (context) context = jph_cache_home(context, a);
     if (context && jph_context_can_cache(context, a)) {
         JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
@@ -1520,7 +1517,7 @@ static exr_result jph_decode_tile_parts(const exr_codec_ctx *ctx, const JphProfi
     const uint16_t *__counted_by(map_count) map, size_t map_count,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size) {
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     size_t total = 0, pos = 0;
     if (jp->num_parts > JPH_MAX_TILE_PARTS) return EXR_ERROR_CORRUPT;
     for (uint32_t i = 0; i < jp->num_parts; ++i) {
@@ -1548,7 +1545,7 @@ static exr_result jph_validate_profile(const exr_codec_ctx *ctx,
                                        const uint8_t *__counted_by(src_size) src, size_t src_size,
                                        uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
                                        JphCollectState *_Nullable collect) {
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     JphProfile jp = {0};
     exr_result rc = jph_parse_profile(a, src, src_size, &jp);
 
@@ -1598,7 +1595,7 @@ static exr_result jph_decode_chunk(const exr_codec_ctx *ctx,
     uint8_t *_Nullable __counted_by_or_null(dst_size) dst, size_t dst_size,
     JphCollectState *_Nullable collect) {
     JphChunkHeader header = {0};
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     exr_result rc = jph_parse_ht_header(a, ctx->num_channels, src, src_size, &header);
     if (rc == EXR_SUCCESS) {
         const uint16_t *map = header.map;
@@ -1624,7 +1621,7 @@ exr_result exr_jph_decompress(const exr_codec_ctx *ctx,
 exr_result exr_jph_collect_codeblocks(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size, exr_jph_cb_plan *out) {
     if (!ctx || !src || !out) return EXR_ERROR_INVALID_ARGUMENT;
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     JphCollectState collect = {0};
     if (out->records) return EXR_ERROR_INVALID_ARGUMENT;
     if (out->data) return EXR_ERROR_INVALID_ARGUMENT;
@@ -1677,7 +1674,7 @@ exr_result exr_jph_decompress_gpu(const exr_codec_ctx *ctx,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size,
     exr_jph_gpu_block_decode_fn fn, void *user) {
     if (!ctx || !src || !dst || !fn) return EXR_ERROR_INVALID_ARGUMENT;
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     JphCollectState collect = {.gpu_fn = fn, .gpu_user = user};
     exr_result rc = jph_decode_chunk(ctx, src, src_size, dst, dst_size, &collect);
     jph_buffer_free_decode_record(a, &collect.records);
@@ -2156,9 +2153,9 @@ static exr_result jph_compress_with_planes(const exr_codec_ctx *ctx,
     if (!ctx || !block || (!collect && !out) ||
         ctx->num_channels <= 0 || ctx->num_channels > UINT16_MAX)
         return EXR_ERROR_INVALID_ARGUMENT;
-    a = jph_allocator(ctx);
+    a = jph_allocator(ctx->alloc);
     size_t count = (size_t)ctx->num_channels;
-    const exr_channel *channels = jph_channels(ctx, count);
+    const exr_channel *channels = jph_channels(ctx->channels, ctx->num_channels, count);
     if (!channels) return EXR_ERROR_INVALID_ARGUMENT;
 
     for (c = 0; c < (uint32_t)ctx->num_channels; ++c) {
@@ -2363,8 +2360,8 @@ done:
 static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(n) block, size_t n,
     exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect) {
-    const exr_allocator *a = jph_allocator(ctx);
-    exr_context *context = jph_codec_context(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
+    exr_context *_Nullable context = ctx->context;
     /* Saves without a context use the process cache, as loads do. */
     if (!context) context = jph_save_cache(a);
     if (context && jph_context_can_cache(context, a)) {
@@ -2398,7 +2395,7 @@ exr_result exr_jph_compress_gpu(const exr_codec_ctx *ctx,
     exr_jph_gpu_block_encode_fn fn, void *user) {
     if (!ctx || !block || !out || out->data || !fn)
         return EXR_ERROR_INVALID_ARGUMENT;
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     JphEncCollect collect;
     jph_enc_collect_init(&collect);
     collect.gpu_enc_fn = fn;
@@ -2419,7 +2416,7 @@ exr_result exr_jph_collect_encode_blocks(const exr_codec_ctx *ctx,
     out->records = NULL;
     out->coeff_count = 0;
     out->coeffs = NULL;
-    const exr_allocator *a = jph_allocator(ctx);
+    const exr_allocator *a = jph_allocator(ctx->alloc);
     JphEncCollect collect;
     jph_enc_collect_init(&collect);
     exr_result rc = jph_compress_impl(ctx, block, n, NULL, &collect);

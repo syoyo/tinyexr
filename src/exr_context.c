@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #define EXR_DEFAULT_RESOURCE_LIMIT (UINT64_C(1) << 30)
 #define EXR_DEFAULT_HEADER_LIMIT (UINT64_C(64) << 20)
@@ -35,7 +35,7 @@ __unsafe static const exr_allocator *_Static _Nullable context_default_allocator
     return exr_default_allocator();
 }
 
-__unsafe static int context_allocator_valid(const exr_allocator *a) {
+static int context_allocator_valid(const exr_allocator *a) {
     return exr_allocator_valid(a);
 }
 

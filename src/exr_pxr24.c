@@ -10,7 +10,7 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 static size_t pxr_bpc(exr_pixel_type t) {
@@ -22,20 +22,10 @@ static size_t pxr_bpc(exr_pixel_type t) {
     return 2;
 }
 
-/* A codec context supplies num_channels channel descriptors. */
-__unsafe static const exr_channel *__counted_by(n)
-pxr_channels(const exr_codec_ctx *ctx, size_t n) {
-    (void)n;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(const exr_channel *, ctx->channels, n * sizeof(*ctx->channels));
-    }
-}
-
-__unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
+exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    const exr_allocator *a = ctx->alloc;
-    const exr_channel *channels = pxr_channels(ctx, (size_t)ctx->num_channels);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
     int line, c;
     size_t inter = 0;
@@ -43,19 +33,21 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
     const uint8_t *in;
     uint8_t *out, *out_end;
     exr_result rc = EXR_SUCCESS;
+    const exr_channel *_Nullable chs = ctx->channels;
+    if (!chs) return EXR_ERROR_INVALID_ARGUMENT;
 
     /* Pass 1: intermediate (planar, delta-coded) size. */
     for (line = 0; line < ctx->num_lines; ++line) {
         int yy = ctx->y + line;
         for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = channels[c].y_sampling, xs = channels[c].x_sampling;
+            int ys = chs[c].y_sampling, xs = chs[c].x_sampling;
             int w;
             size_t add;
             if (ys <= 0 || xs <= 0) return EXR_ERROR_CORRUPT;
             if ((yy % ys) != 0) continue;
             w = exr_num_samples(xmin, xmax, xs);
             if (w < 0) w = 0;
-            if (exr_mul_ovf((size_t)w, pxr_bpc(channels[c].pixel_type), &add))
+            if (exr_mul_ovf((size_t)w, pxr_bpc(chs[c].pixel_type), &add))
                 return EXR_ERROR_CORRUPT;
             if (exr_add_ovf(inter, add, &inter)) return EXR_ERROR_CORRUPT;
         }
@@ -83,19 +75,19 @@ __unsafe exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
     for (line = 0; line < ctx->num_lines; ++line) {
         int yy = ctx->y + line;
         for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = channels[c].y_sampling, xs = channels[c].x_sampling;
+            int ys = chs[c].y_sampling, xs = chs[c].x_sampling;
             int w, x;
             uint32_t pixel = 0;
             if ((yy % ys) != 0) continue;
             w = exr_num_samples(xmin, xmax, xs);
             if (w < 0) w = 0;
             /* the whole row's output must fit (checked once, not per pixel) */
-            if ((size_t)(out_end - out) / (channels[c].pixel_type == EXR_PIXEL_HALF ? 2 : 4) <
+            if ((size_t)(out_end - out) / (chs[c].pixel_type == EXR_PIXEL_HALF ? 2 : 4) <
                 (size_t)w) {
                 rc = EXR_ERROR_CORRUPT;
                 goto done;
             }
-            switch (channels[c].pixel_type) {
+            switch (chs[c].pixel_type) {
             case EXR_PIXEL_UINT: {
                 const uint8_t *p0 = in, *p1 = in + w, *p2 = in + 2 * w,
                               *p3 = in + 3 * w;
@@ -163,10 +155,9 @@ static uint32_t float_to_float24(float f) {
     return (s >> 8) | i;
 }
 
-__unsafe exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
+exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out) {
-    const exr_allocator *a = ctx->alloc;
-    const exr_channel *channels = pxr_channels(ctx, (size_t)ctx->num_channels);
+    const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     int xmin = ctx->x, xmax = ctx->x + (ctx->width - 1);
     int line, c;
     size_t inter = 0;
@@ -177,11 +168,13 @@ __unsafe exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
 
     out->size = 0;
     out->status = EXR_SUCCESS;
+    const exr_channel *_Nullable chs = ctx->channels;
+    if (!chs) return out->status = EXR_ERROR_INVALID_ARGUMENT;
 
     for (line = 0; line < ctx->num_lines; ++line) {
         int yy = ctx->y + line;
         for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = channels[c].y_sampling, xs = channels[c].x_sampling;
+            int ys = chs[c].y_sampling, xs = chs[c].x_sampling;
             int w;
             if (ys <= 0 || xs <= 0) return out->status = EXR_ERROR_CORRUPT;
             if ((yy % ys) != 0) continue;
@@ -189,7 +182,7 @@ __unsafe exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
             if (w < 0) w = 0;
             {
                 size_t add;
-                if (exr_mul_ovf((size_t)w, pxr_bpc(channels[c].pixel_type),
+                if (exr_mul_ovf((size_t)w, pxr_bpc(chs[c].pixel_type),
                                 &add) ||
                     exr_add_ovf(inter, add, &inter))
                     return out->status = EXR_ERROR_CORRUPT;
@@ -204,12 +197,12 @@ __unsafe exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
     for (line = 0; line < ctx->num_lines; ++line) {
         int yy = ctx->y + line;
         for (c = 0; c < ctx->num_channels; ++c) {
-            int ys = channels[c].y_sampling, xs = channels[c].x_sampling;
+            int ys = chs[c].y_sampling, xs = chs[c].x_sampling;
             int w, x;
             uint32_t prev = 0;
             if ((yy % ys) != 0) continue;
             w = exr_num_samples(xmin, xmax, xs);
-            switch (channels[c].pixel_type) {
+            switch (chs[c].pixel_type) {
             case EXR_PIXEL_UINT: {
                 uint8_t *p0 = op, *p1 = op + w, *p2 = op + 2 * w, *p3 = op + 3 * w;
                 op += (size_t)w * 4;

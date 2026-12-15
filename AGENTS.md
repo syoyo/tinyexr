@@ -251,6 +251,33 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   audited `exr_safec_malloc_u8` (`__unsafe` + `__unsafe_forge_bidi_indexable`,
   `__counted_by(n)`) and `exr_safec_free` (`_Owned`), plus
   `#pragma clang assume_nonnull` for stock-clang nullability.
+- **Contracts for legacy declarations:** `src/exr_contracts.h` includes
+  `exr_internal.h` and, under `#pragma clang safe_c types`, re-declares its
+  functions with their spans and ownership, so strict files call them
+  directly instead of through `__unsafe` wrappers. Strict files include it in
+  place of `exr_internal.h`. A contract must match the definition's
+  annotations exactly (the definition gets the same spans). When a strict
+  function needs a legacy-declared callee, add its contract here; then run the
+  fixpoint (remove `__unsafe` from every function Safe C reports as "body
+  passes them", recompile, repeat).
+- **Checked internal structs:** a struct strict code reads must be defined
+  in a non-legacy header included *before* the legacy pragma in
+  `exr_internal.h` (the pragma also covers headers included after it).
+  `src/exr_codec_ctx.h` makes `exr_codec_ctx` a `_View`: codecs read
+  `ctx->alloc` / `ctx->channels` (counted by `num_channels`) directly, and
+  helpers that return one of its pointers take that field, not the context.
+  `exr_input_range.data` is a raw (`__unsafe_indexable`) source position: an
+  empty chunk at the end of the file points one past it.
+- **Strict fuzzing:** `make safe-c-fuzz` / `safe-c-fuzz-jxl` /
+  `tocio-safe-c-fuzz` build the libFuzzer targets with the ratchet compiled by
+  `safecc` (ASan + UBSan on every object; the system clang links, since the
+  Safe C toolchain ships no sanitizer or fuzzer runtimes), and
+  `safe-c-fuzz-corpus` / `tocio-safe-c-fuzz-corpus` replay the regression
+  corpora on them. Some findings trap only there
+  (`safec-empty-chunk-at-eof.exr`). Safe C 0.5.14 miscompiles UBSan's
+  pointer-overflow check for `p - n` with unsigned `n` once `p` has been
+  advanced (it compares against p's lower bound), so strict objects are built
+  with `-fno-sanitize=pointer-overflow`; their bounds checks still trap.
 - **Legacy struct views:** `src/exr_safec_part.h` holds the audited
   `exr_sc_*` accessors (channel arrays, part planes, checked arithmetic,
   default allocator) for ratchet files that read `exr_header` / `exr_part`.

@@ -136,7 +136,7 @@ __unsafe exr_result exr_gpu_rgba_float_to_part(exr_gpu_context *ctx, const exr_a
 #else /* EXR_USE_CUDA ======================================================= */
 
 #include "exr_jph_block.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "cuew.h"
 
 #include <stdio.h>

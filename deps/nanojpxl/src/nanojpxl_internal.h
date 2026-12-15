@@ -42,6 +42,13 @@
 #define NJ_ASAN 1
 #endif
 #endif
+/* Red zones between arena blocks need ASan's interface header; a toolchain
+ * without it (Safe C's, whose bounds checks cover the arena) goes without. */
+#if defined(NJ_ASAN) && defined(__has_include)
+#if !__has_include(<sanitizer/asan_interface.h>)
+#undef NJ_ASAN
+#endif
+#endif
 #ifdef NJ_ASAN
 #include <sanitizer/asan_interface.h>
 #define NJ_REDZONE 32u

@@ -40,7 +40,7 @@
  */
 
 #include "safec.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include "exr_safec_part.h"
 #include "exr_math.h"
@@ -153,11 +153,11 @@ sf_find_attr(const exr_header *h, const char *name, const char *type, size_t *si
 }
 
 /* Little-endian float i of a byte span of n bytes. */
-__unsafe static void sf_put_f32(uint8_t *__counted_by(n) buf, size_t n, size_t i, float v) {
+static void sf_put_f32(uint8_t *__counted_by(n) buf, size_t n, size_t i, float v) {
     (void)n;
     exr_wr_f32(buf + 4 * i, v);
 }
-__unsafe static float sf_get_f32(const uint8_t *__counted_by(n) buf, size_t n, size_t i) {
+static float sf_get_f32(const uint8_t *__counted_by(n) buf, size_t n, size_t i) {
     (void)n;
     return exr_rd_f32(buf + 4 * i);
 }

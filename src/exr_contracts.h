@@ -1,0 +1,129 @@
+/*
+ * TinyEXR - Safe C contracts for internal functions declared in the legacy
+ * exr_internal.h: the same functions, re-declared with their bounds and
+ * ownership so that strict files call them without __unsafe wrappers.
+ *
+ * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+#ifndef TINYEXR_EXR_CONTRACTS_H_
+#define TINYEXR_EXR_CONTRACTS_H_
+
+#include "exr_internal.h"
+
+#ifdef __SAFE_C__
+/* Safe C believes these declarations as the functions' contracts. */
+#pragma clang safe_c types
+#endif
+
+/* ---- checked arithmetic and allocators (exr_internal.h, exr_core.c) ----- */
+static inline int exr_mul_ovf(size_t a, size_t b, size_t *out);
+static inline int exr_add_ovf(size_t a, size_t b, size_t *out);
+int exr_allocator_valid(const exr_allocator *a);
+uint32_t exr_adler32(const uint8_t *__counted_by(n) data, size_t n,
+                     uint32_t adler);
+
+/* ---- byte transforms shared by RLE and ZIP (exr_codec.c) ---------------- */
+void exr_predictor_decode(uint8_t *__counted_by(n) p, size_t n);
+void exr_predictor_encode(uint8_t *__counted_by(n) p, size_t n);
+void exr_interleave_decode(const uint8_t *__counted_by(n) src,
+                           uint8_t *__counted_by(n) dst, size_t n);
+void exr_interleave_encode(const uint8_t *__counted_by(n) src,
+                           uint8_t *__counted_by(n) dst, size_t n);
+
+/* ---- little-endian bytes (static inline in exr_internal.h) -------------- */
+static inline uint16_t exr_rd_u16(const uint8_t *__counted_by(2) p);
+static inline uint32_t exr_rd_u32(const uint8_t *__counted_by(4) p);
+static inline int32_t exr_rd_i32(const uint8_t *__counted_by(4) p);
+static inline uint64_t exr_rd_u64(const uint8_t *__counted_by(8) p);
+static inline float exr_rd_f32(const uint8_t *__counted_by(4) p);
+static inline void exr_wr_u16(uint8_t *__counted_by(2) p, uint16_t v);
+static inline void exr_wr_u32(uint8_t *__counted_by(4) p, uint32_t v);
+static inline void exr_wr_i32(uint8_t *__counted_by(4) p, int32_t v);
+static inline void exr_wr_u64(uint8_t *__counted_by(8) p, uint64_t v);
+static inline void exr_wr_f32(uint8_t *__counted_by(4) p, float f);
+
+/* ---- one chunk's codecs (exr_codec.c dispatches) ------------------------- */
+exr_result exr_decompress_block(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by_or_null(src_size) src, size_t src_size,
+    uint8_t *__counted_by_or_null(dst_size) dst, size_t dst_size);
+exr_result exr_compress_block_owned(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out);
+
+exr_result exr_rle_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_rle_expand_only(const uint8_t *__counted_by(src_size) src,
+    size_t src_size, uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_rle_compress(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out);
+
+exr_result exr_zip_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_zip_inflate_only(const uint8_t *__counted_by(src_size) src,
+    size_t src_size, uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_zip_compress(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out);
+
+exr_result exr_pxr24_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_pxr24_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out);
+
+exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_piz_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out);
+
+exr_result exr_b44_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size, int optimize_flat);
+exr_result exr_b44_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out,
+    int optimize_flat);
+
+exr_result exr_zstd_exr_decompress(const exr_allocator *a,
+    const exr_zstd_layout *l,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_zstd_exr_compress(const exr_allocator *a,
+    const exr_zstd_layout *l, const uint8_t *__counted_by(n) src, size_t n,
+    exr_out_buf *out);
+exr_result exr_zstd_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+
+exr_result exr_jph_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_jph_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out);
+
+exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *out);
+
+/* zlib streams: the selected backend (exr_codec.c), the in-tree one
+ * (exr_deflate.c) and libdeflate's (exr_libdeflate.c). */
+exr_result exr_zlib_inflate(const uint8_t *__counted_by(src_size) src,
+    size_t src_size, uint8_t *__counted_by(dst_cap) dst, size_t dst_cap,
+    size_t *out_size);
+exr_result exr_zlib_deflate(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out);
+exr_result exr_inflate_zlib(const uint8_t *__counted_by(src_size) src,
+    size_t src_size, uint8_t *__counted_by(dst_cap) dst, size_t dst_cap,
+    size_t *out_size);
+exr_result exr_deflate_zlib(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *result);
+exr_result exr_ld_inflate_zlib(const uint8_t *__counted_by(src_size) src,
+    size_t src_size, uint8_t *__counted_by(dst_cap) dst, size_t dst_cap,
+    size_t *out_size);
+exr_result exr_ld_deflate_zlib(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *result);
+
+#endif

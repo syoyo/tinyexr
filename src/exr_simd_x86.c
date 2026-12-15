@@ -10,7 +10,7 @@
  */
 
 #include "safec.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #if defined(EXR_X86)
 

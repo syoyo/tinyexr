@@ -10,6 +10,7 @@
 
 /* Non-legacy declarations must be included before the legacy pragma. */
 #include "exr_string.h"
+#include "exr_codec_ctx.h"
 
 #ifdef __SAFE_C__
 /* not yet ported to strict Safe C: trust declarations, do not check code */
@@ -896,7 +897,10 @@ exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
                                 exr_part *out);
 void exr_source_operation_free(exr_reader *r);
-typedef struct { const uint8_t *data; } exr_input_range;
+/* A position in the reader's source; its size travels beside it. Raw (not a
+ * one-element pointer): an empty chunk at the end of the file points one past
+ * the last byte, which a bounds-checked pointer may not become. */
+typedef struct { const uint8_t *__unsafe_indexable data; } exr_input_range;
 exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                   exr_input_range *out);
 exr_result exr_flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,
@@ -1014,20 +1018,7 @@ exr_result exr_deep_encode_tile_ob(const exr_allocator *a, exr_compression comp,
  * scanline then per channel, sample data of width/x_sampling samples.
  * ========================================================================== */
 
-typedef struct exr_codec_ctx {
-    const exr_allocator *alloc;
-    exr_context *context;
-    exr_compression compression;
-    const exr_channel *__counted_by_or_null(num_channels) channels;
-    int32_t num_channels;
-    int32_t x; /* data window x origin (for sampling alignment) */
-    int32_t y; /* first scanline of this block (data window coords) */
-    int32_t width;
-    int32_t num_lines; /* scanlines in this block */
-    int32_t jxl_mantissa_bits; /* JPEG XL compression only; 0: lossless */
-    float jxl_distance;        /* JPEG XL compression only; > 0: lossy */
-    int32_t threads; /* workers this block may use inside the codec; 0, 1: none */
-} exr_codec_ctx;
+
 
 /* Core of exr_reader_block_raw (exr_reader_api.c). */
 exr_result exr_reader_block_raw_range(exr_reader *r, int32_t part, uint32_t idx,

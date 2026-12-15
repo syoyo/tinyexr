@@ -12,7 +12,7 @@
 #ifndef TINYEXR_EXR_SAFEC_HELPERS_H_
 #define TINYEXR_EXR_SAFEC_HELPERS_H_
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 /* Stock clang with -Wnullability-completeness wants every pointer in a header
  * that mentions _Nullable marked; Safe C assumes non-null by default, so this
@@ -21,25 +21,31 @@
 #pragma clang assume_nonnull begin
 #endif
 
-/* Read the borrowed allocator from the legacy codec context. */
-__unsafe static inline const exr_allocator *exr_safec_codec_allocator(const exr_codec_ctx *ctx) {
-    return ctx->alloc;
+/* A codec context's allocator: NULL means the default one (none in
+ * freestanding builds, where allocation then fails cleanly). */
+__unsafe static inline const exr_allocator *
+exr_codec_alloc(const exr_allocator *_Nullable a) {
+    static const exr_allocator none = {0};
+    const exr_allocator *_Nullable d;
+    if (a) return a;
+    d = exr_default_allocator();
+    return d ? d : &none;
 }
 
-/* Fixed-size endian primitives from the legacy internal header. */
-__unsafe static inline uint16_t exr_safec_rd_u16(const uint8_t *__counted_by(2) p) {
+/* Fixed-size endian primitives (contracts in exr_contracts.h). */
+static inline uint16_t exr_safec_rd_u16(const uint8_t *__counted_by(2) p) {
     return exr_rd_u16(p);
 }
 
-__unsafe static inline void exr_safec_wr_u16(uint8_t *__counted_by(2) p, uint16_t v) {
+static inline void exr_safec_wr_u16(uint8_t *__counted_by(2) p, uint16_t v) {
     exr_wr_u16(p, v);
 }
 
-__unsafe static inline uint32_t exr_safec_rd_u32(const uint8_t *__counted_by(4) p) {
+static inline uint32_t exr_safec_rd_u32(const uint8_t *__counted_by(4) p) {
     return exr_rd_u32(p);
 }
 
-__unsafe static inline void exr_safec_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
+static inline void exr_safec_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
     exr_wr_u32(p, v);
 }
 

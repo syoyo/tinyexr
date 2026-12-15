@@ -6,7 +6,7 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 __unsafe static exr_channel *_Owned _Nullable __counted_by(count)

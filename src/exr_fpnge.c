@@ -17,7 +17,7 @@
 
 #include "safec.h"
 #include "exr_out_buf.h" /* before exr_internal.h (legacy): keep _Owned visible */
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 
 /* ---- audited Safe C boundary helpers ------------------------------------ */
@@ -34,10 +34,10 @@ FPNGE_ALLOCATOR(uint64_t, u64)
 FPNGE_ALLOCATOR(uint32_t, u32)
 #undef FPNGE_ALLOCATOR
 
-__unsafe static int fpnge_add_ovf(size_t a, size_t b, size_t *out) { return exr_add_ovf(a, b, out); }
-__unsafe static int fpnge_mul_ovf(size_t a, size_t b, size_t *out) { return exr_mul_ovf(a, b, out); }
+static int fpnge_add_ovf(size_t a, size_t b, size_t *out) { return exr_add_ovf(a, b, out); }
+static int fpnge_mul_ovf(size_t a, size_t b, size_t *out) { return exr_mul_ovf(a, b, out); }
 
-__unsafe static uint32_t fpnge_adler32(const uint8_t *__counted_by(n) src, size_t n) {
+static uint32_t fpnge_adler32(const uint8_t *__counted_by(n) src, size_t n) {
     return exr_adler32(src, n, 1);
 }
 

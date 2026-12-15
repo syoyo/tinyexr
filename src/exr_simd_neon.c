@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
-#include "exr_internal.h"
+#include "exr_contracts.h"
 
 #if defined(EXR_NEON)
 

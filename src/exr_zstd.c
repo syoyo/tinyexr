@@ -6,7 +6,7 @@
  */
 
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include "tinyexr_zstd.h"
 
@@ -14,8 +14,9 @@
  * size as OpenEXR's. */
 #define EXR_ZSTD_LEVEL 5
 
-__unsafe exr_result exr_zstd_decompress(const exr_allocator *a, const uint8_t *src,
-                               size_t src_size, uint8_t *dst, size_t dst_size) {
+__unsafe exr_result exr_zstd_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     size_t n;
 
 #ifdef EXR_FREESTANDING

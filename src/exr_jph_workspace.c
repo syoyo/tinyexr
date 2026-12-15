@@ -7,7 +7,7 @@
 #include "exr_jph_workspace.h"
 #include "exr_safec_helpers.h"
 
-__unsafe static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
+static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
     return exr_mul_ovf(count, element, bytes);
 }
 

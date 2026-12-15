@@ -16,10 +16,10 @@
 #define JPH_VLC_DBUF_CAP 4096u
 
 /* The little-endian helpers live in the legacy header. */
-__unsafe static inline uint64_t jph_vlc_load64(const uint8_t *__counted_by(8) p) {
+static inline uint64_t jph_vlc_load64(const uint8_t *__counted_by(8) p) {
     return exr_rd_u64(p);
 }
-__unsafe static inline void jph_vlc_fill64(uint8_t *__counted_by(8) p, uint64_t v) {
+static inline void jph_vlc_fill64(uint8_t *__counted_by(8) p, uint64_t v) {
     exr_wr_u64(p, v);
 }
 

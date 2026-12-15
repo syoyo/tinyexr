@@ -6,7 +6,7 @@
  */
 #include "safec.h"
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_part.h"
 
 #define SOURCE_BATCH_CAP 64

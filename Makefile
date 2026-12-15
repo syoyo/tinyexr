@@ -2129,6 +2129,67 @@ fuzz-corpus: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.
 	done
 	./build/fuzz_replay test/unit/regression/* build/fuzz-corpus-v3/* data/asakusa.exr data/deepscanline.exr
 
+# ---- strict Safe C fuzz builds ---------------------------------------------
+# The fuzz targets over objects whose Safe C ratchet files are compiled strict
+# (safecc), so a bounds or null check that fails at run time traps like a
+# sanitizer report. The rest is the system clang; every object gets ASan and
+# UBSan, and the system clang links (the Safe C toolchain has no sanitizer or
+# fuzzer runtimes). Corpus/replay: see safe-c-fuzz-corpus.
+SAFEC_FUZZ_DIR = build/safec-fuzz
+SAFEC_FUZZ_SAN = -O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
+# Safe C 0.5.14 miscompiles UBSan's pointer-overflow check for `p - n` with an
+# unsigned n: it compares the result with p's lower bound instead of p, so it
+# fires whenever p has been advanced (e.g. `d + a - b`, or `q = d + 6; q - 2u`).
+# The strict objects go without that one check; their bounds checks still trap
+# every out-of-range access, and `make fuzz` keeps it for the plain build.
+SAFEC_FUZZ_NOPO = -fno-sanitize=pointer-overflow
+safec_fuzz_cc = $(if $(filter $(1),$(2)),$(SAFECC) $(SAFE_CFLAGS),clang)
+safec_fuzz_no = $(if $(filter $(1),$(2)),$(SAFEC_FUZZ_NOPO))
+
+SAFEC_FUZZ_V3_OBJ = $(V3_SRC:src/%.c=$(SAFEC_FUZZ_DIR)/v3/%.o) \
+                    $(ZSTD_SRC:%.c=$(SAFEC_FUZZ_DIR)/zstd/%.o)
+$(SAFEC_FUZZ_DIR)/v3/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(call safec_fuzz_cc,$<,$(SAFE_C_FILES_V3)) $(V3_CSTD) $(V3_INC) $(SAFE_C_INC) \
+	  $(SAFEC_FUZZ_SAN) $(call safec_fuzz_no,$<,$(SAFE_C_FILES_V3)) -w -c $< -o $@
+$(SAFEC_FUZZ_DIR)/zstd/%.o: %.c
+	@mkdir -p $(@D)
+	clang $(V3_CSTD) $(V3_INC) $(SAFEC_FUZZ_SAN) -w -c $< -o $@
+
+safe-c-fuzz: test/fuzzer/fuzz_v3.c $(SAFEC_FUZZ_V3_OBJ) | build
+	clang $(V3_CSTD) $(V3_INC) -O1 -g -w -fsanitize=fuzzer,address,undefined \
+	  test/fuzzer/fuzz_v3.c $(SAFEC_FUZZ_V3_OBJ) -lm -o build/fuzz_v3_safec
+	@echo "built build/fuzz_v3_safec - e.g. ./build/fuzz_v3_safec -dict=test/fuzzer/exr.dict -max_total_time=600 build/fuzz-corpus-v3-safec test/unit/regression"
+
+# Replay the regression corpus on the strict fuzzer: some findings trap only
+# under Safe C (safec-empty-chunk-at-eof.exr: a bounds-checked pointer one past
+# the end of the file).
+safe-c-fuzz-corpus: safe-c-fuzz
+	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
+	./build/fuzz_v3_safec test/unit/regression/* build/fuzz-corpus-v3/* \
+	  data/asakusa.exr data/deepscanline.exr
+
+# The JPEG XL chunk decoder with TinyEXR's and nanojpxl's strict objects.
+SAFEC_FUZZ_JXL_OBJ = $(V3_SRC:src/%.c=$(SAFEC_FUZZ_DIR)/jxl/%.o) \
+                     $(NANOJPXL_SRC:deps/nanojpxl/src/%.c=$(SAFEC_FUZZ_DIR)/jxl/%.o) \
+                     $(ZSTD_SRC:%.c=$(SAFEC_FUZZ_DIR)/zstd/%.o)
+$(SAFEC_FUZZ_DIR)/jxl/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(call safec_fuzz_cc,$<,$(SAFE_C_FILES_V3)) $(V3_CSTD) -DEXR_ENABLE_JXL_DECODE \
+	  $(V3_INC) -Ideps/nanojpxl $(SAFE_C_INC) $(SAFEC_FUZZ_SAN) \
+	  $(call safec_fuzz_no,$<,$(SAFE_C_FILES_V3)) -w -c $< -o $@
+$(SAFEC_FUZZ_DIR)/jxl/nanojpxl_%.o: deps/nanojpxl/src/nanojpxl_%.c $(NANOJPXL_HDR)
+	@mkdir -p $(@D)
+	$(SAFECC) $(SAFE_CFLAGS) $(V3_CSTD) -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  $(SAFEC_FUZZ_SAN) $(SAFEC_FUZZ_NOPO) -w -c $< -o $@
+
+safe-c-fuzz-jxl: test/fuzzer/fuzz_jxl.c $(SAFEC_FUZZ_JXL_OBJ) | build
+	clang $(V3_CSTD) -DEXR_ENABLE_JXL_DECODE $(V3_INC) -Ideps/nanojpxl -O1 -g -w \
+	  -fsanitize=fuzzer,address,undefined test/fuzzer/fuzz_jxl.c $(SAFEC_FUZZ_JXL_OBJ) \
+	  -lm -o build/fuzz_jxl_safec
+
+.PHONY: safe-c-fuzz safe-c-fuzz-jxl tocio-safe-c-fuzz safe-c-fuzz-corpus tocio-safe-c-fuzz-corpus
+
 # Some local sandboxes/debug wrappers use ptrace. LeakSanitizer cannot run
 # under ptrace, so this target preserves ASan+UBSan corpus coverage there while
 # keeping fuzz-corpus as the strict LSan gate for CI/native hosts.
@@ -2477,6 +2538,24 @@ tocio-simd-diff: build/toc_parity
 # -fno-sanitize=function: UBSan's indirect-call type check reads the 8 bytes
 # before the callee, which faults on JIT code placed at the start of a page.
 #   ./build/toc_fuzz -max_total_time=600 build/toc-fuzz-corpus
+# tocio: its ratchet strict. The JIT calls generated code through a cast
+# function pointer, which -fsanitize=function rejects (as in tocio-fuzz).
+SAFEC_FUZZ_TOC_OBJ = $(TOC_SRC:sandbox/tocio/src/%.c=$(SAFEC_FUZZ_DIR)/toc/%.o)
+$(SAFEC_FUZZ_DIR)/toc/%.o: sandbox/tocio/src/%.c
+	@mkdir -p $(@D)
+	$(call safec_fuzz_cc,$<,$(SAFE_C_FILES_TOCIO)) $(V3_CSTD) $(TOC_INC) \
+	  $(SAFEC_FUZZ_SAN) -fno-sanitize=function \
+	  $(call safec_fuzz_no,$<,$(SAFE_C_FILES_TOCIO)) -w -c $< -o $@
+
+tocio-safe-c-fuzz: sandbox/tocio/tests/toc_fuzz.c $(SAFEC_FUZZ_TOC_OBJ) | build
+	clang $(V3_CSTD) $(TOC_INC) -O1 -g -w -fsanitize=fuzzer,address,undefined \
+	  -fno-sanitize=function sandbox/tocio/tests/toc_fuzz.c $(SAFEC_FUZZ_TOC_OBJ) \
+	  -lm -ldl -o build/toc_fuzz_safec
+	@echo "built build/toc_fuzz_safec - replay: ./build/toc_fuzz_safec sandbox/tocio/tests/fuzz-regression/*"
+
+tocio-safe-c-fuzz-corpus: tocio-safe-c-fuzz
+	./build/toc_fuzz_safec sandbox/tocio/tests/fuzz-regression/*
+
 tocio-fuzz: sandbox/tocio/tests/toc_fuzz.c | build
 	clang $(V3_CSTD) $(TOC_INC) -O1 -g -w -fsanitize=fuzzer,address,undefined \
 	  -fno-sanitize=function \

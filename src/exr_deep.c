@@ -12,7 +12,7 @@
 
 #include "safec.h"
 #include "exr_out_buf.h"
-#include "exr_internal.h"
+#include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include "exr_safec_part.h"
 
@@ -101,35 +101,35 @@ __unsafe static exr_result dp_alloc_plane(const exr_allocator *a, exr_part *out,
 
 
 /* Little-endian field access and codec entry points (legacy declarations). */
-__unsafe static uint64_t dp_rd_u64(const uint8_t *__counted_by(8) p) { return exr_rd_u64(p); }
-__unsafe static int32_t dp_rd_i32(const uint8_t *__counted_by(4) p) { return exr_rd_i32(p); }
-__unsafe static void dp_wr_i32(uint8_t *__counted_by(4) p, int32_t v) { exr_wr_i32(p, v); }
-__unsafe static exr_result dp_rle_decompress(const exr_allocator *a,
+static uint64_t dp_rd_u64(const uint8_t *__counted_by(8) p) { return exr_rd_u64(p); }
+static int32_t dp_rd_i32(const uint8_t *__counted_by(4) p) { return exr_rd_i32(p); }
+static void dp_wr_i32(uint8_t *__counted_by(4) p, int32_t v) { exr_wr_i32(p, v); }
+static exr_result dp_rle_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, uint8_t *__counted_by(m) dst, size_t m) {
     return exr_rle_decompress(a, src, n, dst, m);
 }
-__unsafe static exr_result dp_zip_decompress(const exr_allocator *a,
+static exr_result dp_zip_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, uint8_t *__counted_by(m) dst, size_t m) {
     return exr_zip_decompress(a, src, n, dst, m);
 }
-__unsafe static exr_result dp_rle_compress(const exr_allocator *a,
+static exr_result dp_rle_compress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out) {
     return exr_rle_compress(a, src, n, out);
 }
-__unsafe static exr_result dp_zip_compress(const exr_allocator *a,
+static exr_result dp_zip_compress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out) {
     return exr_zip_compress(a, src, n, out);
 }
 #ifndef EXR_NO_ZSTD
-__unsafe static exr_result dp_zstd_decompress(const exr_allocator *a,
+static exr_result dp_zstd_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(n) src, size_t n, uint8_t *__counted_by(m) dst, size_t m) {
     return exr_zstd_decompress(a, src, n, dst, m);
 }
-__unsafe static exr_result dp_zstd_exr_compress(const exr_allocator *a,
+static exr_result dp_zstd_exr_compress(const exr_allocator *a,
     exr_zstd_layout l, const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out) {
     return exr_zstd_exr_compress(a, &l, src, n, out);
 }
-__unsafe static exr_result dp_zstd_exr_decompress(const exr_allocator *a,
+static exr_result dp_zstd_exr_decompress(const exr_allocator *a,
     exr_zstd_layout l, const uint8_t *__counted_by(n) src, size_t n,
     uint8_t *__counted_by(m) dst, size_t m) {
     return exr_zstd_exr_decompress(a, &l, src, n, dst, m);

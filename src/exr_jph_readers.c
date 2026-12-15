@@ -456,7 +456,7 @@ __unsafe static const exr_allocator *jph_tag_allocator(const exr_allocator *a) {
     return a ? a : exr_default_allocator();
 }
 
-__unsafe static int jph_tag_add_level(uint32_t width, uint32_t height, size_t *total) {
+static int jph_tag_add_level(uint32_t width, uint32_t height, size_t *total) {
     size_t nodes;
     return exr_mul_ovf(width, height, &nodes) || exr_add_ovf(*total, nodes, total);
 }
