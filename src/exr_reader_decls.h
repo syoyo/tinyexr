@@ -37,10 +37,21 @@ exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
                                 exr_part *out);
 exr_result exr_source_select(exr_reader *r, int32_t part, uint32_t index);
+exr_result exr_source_headers(exr_reader *r);
+exr_result exr_source_prefix(exr_reader *r, size_t needed);
 exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
                             int counts_only, exr_out_buf *out);
 exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                   exr_input_range *out);
 uint64_t exr_reader_image_limit(const exr_reader *r);
+/* exr_context holds _Atomic fields too; its limits (0: none). */
+uint64_t exr_context_max_image_bytes(const exr_context *ctx);
+uint64_t exr_context_max_file_bytes(const exr_context *ctx);
+uint64_t exr_context_max_header_bytes(const exr_context *ctx);
+struct exr_int_part; /* exr_internal.h */
+exr_result exr_read_deep_scanline_part(exr_reader *r, struct exr_int_part *p,
+                                       int32_t part_idx, exr_part *out);
+exr_result exr_read_deep_tiled_part(exr_reader *r, struct exr_int_part *p,
+                                    int32_t part_idx, exr_part *out);
 
 #endif /* TINYEXR_EXR_READER_DECLS_H_ */

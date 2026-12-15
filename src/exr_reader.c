@@ -23,6 +23,14 @@ static const uint8_t *__counted_by(n) rd_cbytes(const void *p, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
 }
+/* An empty block description. */
+__unsafe static void rd_block_info_zero(exr_block_info *bi) {
+    memset(bi, 0, sizeof(*bi));
+}
+/* The reader's context (NULL: defaults), for its limits. */
+__unsafe static const exr_context *_Nullable rd_ctx(const exr_reader *r) {
+    return r->context;
+}
 /* n bytes at a fetched range's source position. */
 static const uint8_t *__counted_by(n)
 rd_range_bytes(const exr_input_range *range, size_t n) {
@@ -364,7 +372,7 @@ __unsafe static exr_result parse_one_header(exr_reader *r,
         if (sz < 0 || (uint32_t)sz > EXR_MAX_ATTR_SIZE) return EXR_ERROR_CORRUPT;
         if (!cur_need(size, *pos, (size_t)sz)) return EXR_ERROR_CORRUPT;
         {
-            uint64_t lim = exr_context_max_header_bytes(r->context);
+            uint64_t lim = exr_context_max_header_bytes(rd_ctx(r));
             uint64_t next = (uint64_t)*pos + (uint64_t)(uint32_t)sz;
             if (next < (uint64_t)*pos || (lim && next > lim))
                 return EXR_ERROR_LIMIT_EXCEEDED;
@@ -376,7 +384,7 @@ __unsafe static exr_result parse_one_header(exr_reader *r,
         *pos += (size_t)sz;
         r->metadata_bytes = (uint64_t)*pos;
         {
-            uint64_t lim = exr_context_max_header_bytes(r->context);
+            uint64_t lim = exr_context_max_header_bytes(rd_ctx(r));
             if (lim && r->metadata_bytes > lim)
                 return EXR_ERROR_LIMIT_EXCEEDED;
         }
@@ -647,6 +655,45 @@ static exr_result part_chunk_count(exr_reader *r, exr_int_part *part,
     return EXR_ERROR_UNSUPPORTED;
 }
 
+/* r->parts grown to ncap slots (> parts_cap), the parsed ones moved over;
+ * 0 when out of memory (r unchanged). */
+__unsafe static int rd_grow_parts(exr_reader *r, int32_t ncap) {
+    exr_int_part *npb = (exr_int_part *)exr_calloc(&r->alloc, (size_t)ncap,
+                                                   sizeof(exr_int_part));
+    if (!npb) return 0;
+    if (r->parts) {
+        exr_int_part *__bidi_indexable dst = __unsafe_forge_bidi_indexable(
+            exr_int_part *, npb, (size_t)ncap * sizeof(exr_int_part));
+        const exr_int_part *src = rd_parts(r, (size_t)r->num_parts);
+        int32_t k;
+        for (k = 0; k < r->num_parts; ++k) dst[k] = src[k];
+        exr_free(&r->alloc, r->parts);
+    }
+    r->parts = npb;
+    r->parts_cap = ncap;
+    return 1;
+}
+
+
+/* Callback input: free the header prefix buffer once the headers are
+ * parsed (r->mem pointed into it). */
+__unsafe static void rd_drop_prefix(exr_reader *r) {
+    exr_free(&r->alloc, r->prefix.data);
+    r->prefix = (exr_input_buffer){0};
+    r->mem = NULL; r->mem_size = 0;
+}
+
+/* An empty part slot. */
+__unsafe static void rd_part_zero(exr_int_part *p) {
+    memset(p, 0, sizeof(*p));
+}
+
+/* p->offsets: n zeroed entries owned by the part; 0 when out of memory. */
+__unsafe static int rd_alloc_offsets(exr_reader *r, exr_int_part *p, size_t n) {
+    p->offsets = (uint64_t *)exr_calloc(&r->alloc, n, sizeof(uint64_t));
+    return p->offsets != NULL;
+}
+
 /* ============================================================================
  * Parse header (public)
  * ========================================================================== */
@@ -655,7 +702,7 @@ exr_result exr_reader_parse_header(exr_reader *r) {
     return exr_reader_parse(r);
 }
 
-__unsafe exr_result exr_reader_parse(exr_reader *r) {
+exr_result exr_reader_parse(exr_reader *r) {
     size_t pos;
     uint32_t ver;
     int vnum;
@@ -726,25 +773,13 @@ __unsafe exr_result exr_reader_parse(exr_reader *r) {
                 rc = EXR_ERROR_CORRUPT;
                 goto fail;
             }
-            exr_int_part *npb = (exr_int_part *)exr_calloc(
-                &r->alloc, (size_t)ncap, sizeof(exr_int_part));
-            if (!npb) {
+            if (!rd_grow_parts(r, ncap)) {
                 rc = EXR_ERROR_OUT_OF_MEMORY;
                 goto fail;
             }
-            if (r->parts) {
-                exr_int_part *__bidi_indexable dst = __unsafe_forge_bidi_indexable(
-                    exr_int_part *, npb, (size_t)ncap * sizeof(exr_int_part));
-                const exr_int_part *src = rd_parts(r, (size_t)r->num_parts);
-                int32_t k;
-                for (k = 0; k < r->num_parts; ++k) dst[k] = src[k];
-                exr_free(&r->alloc, r->parts);
-            }
-            r->parts = npb;
-            r->parts_cap = ncap;
         }
         np = &rd_parts(r, (size_t)r->parts_cap)[r->num_parts];
-        *np = (exr_int_part){0};
+        rd_part_zero(np);
         rc = parse_one_header(r, rd_mem(r, r->mem_size), r->mem_size, &pos, np);
         if (rc != EXR_SUCCESS) {
             r->num_parts++; /* so cleanup frees its attrs */
@@ -791,8 +826,8 @@ offset_resume:
         if ((uint64_t)r->metadata_end > r->file_size) {
             rc = EXR_ERROR_CORRUPT; goto fail;
         }
-        if (exr_context_max_header_bytes(r->context) &&
-            r->metadata_end > exr_context_max_header_bytes(r->context)) {
+        if (exr_context_max_header_bytes(rd_ctx(r)) &&
+            r->metadata_end > exr_context_max_header_bytes(rd_ctx(r))) {
             rc = EXR_ERROR_LIMIT_EXCEEDED; goto fail;
         }
         r->parse_stage = 2;
@@ -822,15 +857,14 @@ offset_resume:
             goto fail;
         }
         {
-            uint64_t lim = exr_context_max_header_bytes(r->context);
+            uint64_t lim = exr_context_max_header_bytes(rd_ctx(r));
             uint64_t next = (uint64_t)pos + (uint64_t)need;
             if (next < (uint64_t)pos || (lim && next > lim)) {
                 rc = EXR_ERROR_LIMIT_EXCEEDED; goto fail;
             }
             r->metadata_bytes = next;
         }
-        p->offsets = (uint64_t *)exr_calloc(&r->alloc, n ? n : 1, sizeof(uint64_t));
-        if (!p->offsets) {
+        if (!rd_alloc_offsets(r, p, n ? n : 1)) {
             rc = EXR_ERROR_OUT_OF_MEMORY;
             goto fail;
         }
@@ -856,9 +890,7 @@ offset_resume:
     }
 
     if (r->kind == EXR_SRC_CALLBACK) {
-        exr_free(&r->alloc, r->prefix.data);
-        r->prefix = (exr_input_buffer){0};
-        r->mem = NULL; r->mem_size = 0;
+        rd_drop_prefix(r);
     }
     r->parsed = 1;
     r->parse_done = 1;
@@ -1350,7 +1382,7 @@ exr_result exr_reader_read_part(exr_reader *r, int32_t part, exr_part *out) {
     return exr_reader_read_part_core(r, part, out);
 }
 
-__unsafe exr_result exr_reader_read_part_core(exr_reader *r, int32_t part,
+exr_result exr_reader_read_part_core(exr_reader *r, int32_t part,
                                               exr_part *out) {
     exr_int_part *p;
     exr_result rc;
@@ -1371,7 +1403,7 @@ __unsafe exr_result exr_reader_read_part_core(exr_reader *r, int32_t part,
         if (rc != EXR_SUCCESS) return rc;
     }
 
-    memset(out, 0, sizeof(*out));
+    exr_sc_part_zero(out);
     rc = exr_header_copy(&r->alloc, &out->header, &p->header);
     if (rc != EXR_SUCCESS) return rc;
     out->width = p->width;
@@ -1771,12 +1803,12 @@ static exr_result block_locate(const exr_int_part *p, uint32_t idx, int *out_lx,
 }
 
 /* Block geometry for chunk `idx` (no pixel I/O). */
-__unsafe static exr_result block_geometry(const exr_int_part *p, uint32_t idx,
+static exr_result block_geometry(const exr_int_part *p, uint32_t idx,
                                  exr_block_info *bi) {
     const exr_header *h = &p->header;
     int deep = (h->part_type == EXR_PART_DEEP_SCANLINE ||
                 h->part_type == EXR_PART_DEEP_TILED);
-    *bi = (exr_block_info){0};
+    rd_block_info_zero(bi);
     bi->is_deep = (uint8_t)deep;
     if (idx >= p->num_chunks) return EXR_ERROR_INVALID_ARGUMENT;
     if (h->tiled) {

@@ -260,9 +260,9 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   function needs a legacy-declared callee, add its contract here; then run the
   fixpoint (remove `__unsafe` from every function Safe C reports as "body
   passes them", recompile, repeat).
-- **Functions taking an `exr_reader`:** the reader holds `_Atomic` fields,
-  and Safe C rejects a checked call that passes one to a function first
-  declared legacy. Declare such internal functions in
+- **Functions taking an `exr_reader` or `exr_context`:** both hold `_Atomic`
+  fields, and Safe C rejects a checked call that passes one to a function
+  first declared legacy. Declare such internal functions in
   `src/exr_reader_decls.h` (plain C, included before the legacy pragma); a
   public one gets an internal core there (`exr_reader_parse`,
   `exr_reader_read_part_core`) that the public name forwards to.

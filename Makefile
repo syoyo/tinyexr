@@ -76,6 +76,9 @@ ifeq ($(EXR_JPH_HOST_NEON),1)
   JPH_HOST_OPT += -O3 -mcpu=apple-m1
 endif
 V3_SRC   = $(wildcard src/*.c)
+# Private headers (and the generated .inc tables): every object depends on
+# all of them, so a header change rebuilds what includes it.
+V3_PRIV_HDR = $(wildcard src/*.h) include/exr.h
 V3_OBJ   = $(patsubst src/%.c,build/%.o,$(V3_SRC))
 # Core shared by hosted and freestanding builds. File paths and GPU loaders
 # live in optional hosted adapters.
@@ -260,7 +263,7 @@ build/exr_math.o: src/exr_math.c deps/math/exr_math.h deps/math/exr_math_impl.h 
                   src/exr_internal.h include/exr.h | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(V3_OPT) -ffp-contract=off -g -c $< -o $@
 
-build/%.o: src/%.c include/exr.h src/exr_internal.h deps/zstd/tinyexr_zstd.h | build
+build/%.o: src/%.c $(V3_PRIV_HDR) deps/zstd/tinyexr_zstd.h | build
 	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(V3_OPT) $(V3_ARCH) -g -c $< -o $@
 
 build/exr_jph_profile.o build/test-exr_jph_profile.o: src/exr_jph_profile.h src/exr_safec_helpers.h
@@ -494,7 +497,7 @@ SAFEC_V3_PLAIN_OBJ = $(patsubst src/%.c,$(SAFEC_V3_DIR)/plain-%.o,$(SAFEC_V3_PLA
 $(SAFEC_V3_DIR):
 	@mkdir -p $@
 
-$(SAFEC_V3_DIR)/%.o: src/%.c | $(SAFEC_V3_DIR)
+$(SAFEC_V3_DIR)/%.o: src/%.c $(V3_PRIV_HDR) | $(SAFEC_V3_DIR)
 	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) $(SAFE_CFLAGS) \
 	  -O2 -g -c $< -o $@
 
@@ -1522,7 +1525,7 @@ build/.v3-test-flags: FORCE | build
 	@cmp -s $@.tmp $@ || mv $@.tmp $@
 	@rm -f $@.tmp
 
-build/test-%.o: src/%.c include/exr.h src/exr_internal.h deps/zstd/tinyexr_zstd.h build/.v3-test-flags | build
+build/test-%.o: src/%.c $(V3_PRIV_HDR) deps/zstd/tinyexr_zstd.h build/.v3-test-flags | build
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) -c $< -o $@
 
 build/test-exr_math.o: src/exr_math.c deps/math/exr_math.h deps/math/exr_math_impl.h \
@@ -2148,7 +2151,7 @@ safec_fuzz_no = $(if $(filter $(1),$(2)),$(SAFEC_FUZZ_NOPO))
 
 SAFEC_FUZZ_V3_OBJ = $(V3_SRC:src/%.c=$(SAFEC_FUZZ_DIR)/v3/%.o) \
                     $(ZSTD_SRC:%.c=$(SAFEC_FUZZ_DIR)/zstd/%.o)
-$(SAFEC_FUZZ_DIR)/v3/%.o: src/%.c
+$(SAFEC_FUZZ_DIR)/v3/%.o: src/%.c $(V3_PRIV_HDR)
 	@mkdir -p $(@D)
 	$(call safec_fuzz_cc,$<,$(SAFE_C_FILES_V3)) $(V3_CSTD) $(V3_INC) $(SAFE_C_INC) \
 	  $(SAFEC_FUZZ_SAN) $(call safec_fuzz_no,$<,$(SAFE_C_FILES_V3)) -w -c $< -o $@
@@ -2173,7 +2176,7 @@ safe-c-fuzz-corpus: safe-c-fuzz
 SAFEC_FUZZ_JXL_OBJ = $(V3_SRC:src/%.c=$(SAFEC_FUZZ_DIR)/jxl/%.o) \
                      $(NANOJPXL_SRC:deps/nanojpxl/src/%.c=$(SAFEC_FUZZ_DIR)/jxl/%.o) \
                      $(ZSTD_SRC:%.c=$(SAFEC_FUZZ_DIR)/zstd/%.o)
-$(SAFEC_FUZZ_DIR)/jxl/%.o: src/%.c
+$(SAFEC_FUZZ_DIR)/jxl/%.o: src/%.c $(V3_PRIV_HDR)
 	@mkdir -p $(@D)
 	$(call safec_fuzz_cc,$<,$(SAFE_C_FILES_V3)) $(V3_CSTD) -DEXR_ENABLE_JXL_DECODE \
 	  $(V3_INC) -Ideps/nanojpxl $(SAFE_C_INC) $(SAFEC_FUZZ_SAN) \
@@ -2310,7 +2313,7 @@ FS_OBJ = $(patsubst src/%.c,$(FS_DIR)/%.o,$(FS_CORE_SRC)) $(FS_ZSTD_OBJ)
 FS_FORBIDDEN = fopen|fread|fwrite|fseek|ftell|fclose|fprintf|printf|snprintf|malloc|calloc|realloc|free|abort|exit|qsort|$(LIBM_FORBIDDEN)
 FS_SAFECC = $(SAFECC) $(SAFE_C_INC) $(SAFE_CFLAGS) -mllvm -safec-panic-messages=false
 FS_COMPILER = $(if $(and $(filter 1,$(FS_SAFEC)),$(filter $<,$(SAFE_C_FILES_V3))),$(FS_SAFECC),$(CC))
-FS_HEADERS = include/exr.h src/exr_internal.h src/safec.h src/exr_string.h src/exr_out_buf.h src/exr_safec_helpers.h \
+FS_HEADERS = $(V3_PRIV_HDR) src/safec.h src/exr_string.h src/exr_out_buf.h src/exr_safec_helpers.h \
              src/exr_jph_profile.h src/exr_jph_readers.h src/exr_jph_scalar.h src/exr_jph_workspace.h \
              src/exr_jph_writer.h src/exr_jph_entropy_writer.h src/exr_jph_entropy_reader.h src/exr_jph_block.h \
              src/exr_jph_x86_targets.h src/exr_jph_packet_encode.h src/exr_jph_plan.h \

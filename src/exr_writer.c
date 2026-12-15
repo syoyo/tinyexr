@@ -524,6 +524,25 @@ static uint32_t wr_scanline_block_index(exr_line_order order, uint32_t n,
         T *, exr_calloc((a), (n) ? (size_t)(n) : 1, sizeof(T)),                \
         ((n) ? (size_t)(n) : 1) * sizeof(T))
 
+/* Whether a caller's channel buffer has storage. */
+__unsafe static int wr_cbuf_has_data(const exr_const_buffer *b) {
+    return b->data != NULL;
+}
+
+/* A caller's per-channel buffer array (n entries). */
+__unsafe static const exr_const_buffer *__counted_by(n)
+wr_cbufs(const exr_const_buffer *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    return WR_SPAN(const exr_const_buffer, p, n);
+}
+
+/* A caller's per-pixel deep sample counts (n entries). */
+static const int32_t *__counted_by(n)
+wr_ccounts(const int32_t *p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return WR_SPAN(const int32_t, p, n); }
+}
+
 /* A compressed payload owned by the writer (freed with exr_free). */
 typedef struct {
     uint8_t *_Unchecked _Nullable data;
@@ -1135,12 +1154,11 @@ wr_part_name(const writer_name *_Unchecked _Nullable names, int np, int p,
 
 /* Count before allocating even the generated-name table. Placeholder names
  * give a lower bound; a second pass checks the final resolved names exactly. */
-__unsafe static exr_result writer_metadata_size(exr_context *ctx,
+static exr_result writer_metadata_size(exr_context *ctx,
                                                 const exr_allocator *a,
-                                                const exr_part *parts_in, int np,
-                                                int override,
+                                                const exr_part *__counted_by(np) parts,
+                                                int np, int override,
                                                 const writer_name *_Unchecked _Nullable names) {
-    const exr_part *parts = WR_SPAN(const exr_part, parts_in, np);
     obuf count = {0};
     int p;
     count.a = a; count.count_only = 1;
@@ -1181,7 +1199,7 @@ __unsafe static writer_name *_Unchecked _Nullable writer_preflight(
     exr_result rc;
     int p, j;
     unsigned candidate = 0;
-    rc = writer_metadata_size(ctx, a, parts_in, np, override, NULL);
+    rc = writer_metadata_size(ctx, a, parts, np, override, NULL);
     *rc_out = rc;
     if (rc != EXR_SUCCESS) return NULL;
     if (np > 1) {
@@ -1210,7 +1228,7 @@ __unsafe static writer_name *_Unchecked _Nullable writer_preflight(
             } while (collision);
         }
     }
-    rc = writer_metadata_size(ctx, a, parts_in, np, override, names);
+    rc = writer_metadata_size(ctx, a, parts, np, override, names);
     *rc_out = rc;
     if (rc != EXR_SUCCESS) { exr_free(a, names); return NULL; }
     return names;
@@ -1255,6 +1273,12 @@ typedef struct {
     int32_t max;
 } wr_part_state;
 
+/* A part's channel write order (n = the header's channel count). */
+static const int *__counted_by(n)
+wr_st_order(const wr_part_state *st, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return WR_SPAN(const int, st->order, n); }
+}
 /* A part's sorted channel list (n = the header's channel count). */
 __unsafe static const exr_channel *__counted_by(n)
 wr_st_sorted(const wr_part_state *st, size_t n) {
@@ -2022,17 +2046,17 @@ static int header_is_deep(const exr_header *h) {
 /* Gather one block from caller-provided block-local planar channels into the
  * canonical block layout (per scanline, then per sorted channel). chan[c] holds
  * this block's samples for original channel c, row 0 = block top. */
-__unsafe static void gather_block_local(const exr_header *h,
-                                        const int *_Unchecked _Nullable order_raw,
+static void gather_block_local(const exr_header *h,
+                                        const int *__counted_by(norder) order,
+                                        size_t norder,
                                         const exr_const_buffer *chan,
                                         size_t nchan, int x0, int y0, int w,
                                         int hgt,
                                         uint8_t *__counted_by(bsize) block,
                                         size_t bsize) {
-    (void)bsize; /* bound only under Safe C */
+    (void)bsize; (void)norder; /* bound only under Safe C */
     size_t nch = exr_sc_num_channels(h);
     const exr_channel *chs = exr_sc_channels(h, nch);
-    const int *order = WR_SPAN(const int, order_raw, nch);
     size_t off = 0, oi;
     int line;
     for (line = 0; line < hgt; ++line) {
@@ -2055,7 +2079,7 @@ __unsafe static void gather_block_local(const exr_header *h,
     }
 }
 
-__unsafe static exr_result validate_flat_buffers(const exr_header *h,
+static exr_result validate_flat_buffers(const exr_header *h,
                                                  const exr_const_buffer *bufs_in,
                                                  size_t channel_count,
                                                  uint64_t limit, int x0, int y0,
@@ -2066,7 +2090,7 @@ __unsafe static exr_result validate_flat_buffers(const exr_header *h,
     size_t total = 0;
     if (!bufs_in || channel_count != nch)
         return EXR_ERROR_INVALID_ARGUMENT;
-    bufs = WR_SPAN(const exr_const_buffer, bufs_in, nch);
+    bufs = wr_cbufs(bufs_in, nch);
     for (c = 0; c < nch; ++c) {
         int nx = exr_num_samples(x0, (int64_t)x0 + width - 1, chs[c].x_sampling);
         int ny = exr_num_samples(y0, (int64_t)y0 + height - 1, chs[c].y_sampling);
@@ -2077,13 +2101,13 @@ __unsafe static exr_result validate_flat_buffers(const exr_header *h,
             return EXR_ERROR_CORRUPT;
         if (exr_sc_add_ovf(total, bytes, &total) || (limit && (uint64_t)total > limit))
             return EXR_ERROR_LIMIT_EXCEEDED;
-        if (bufs[c].size < bytes || (!bufs[c].data && bytes))
+        if (bufs[c].size < bytes || (!wr_cbuf_has_data(&bufs[c]) && bytes))
             return EXR_ERROR_INVALID_ARGUMENT;
     }
     return EXR_SUCCESS;
 }
 
-__unsafe static exr_result validate_deep_buffers(const exr_header *h,
+static exr_result validate_deep_buffers(const exr_header *h,
                                                  const int32_t *counts_in,
                                                  size_t npix,
                                                  size_t counts_capacity,
@@ -2099,8 +2123,8 @@ __unsafe static exr_result validate_deep_buffers(const exr_header *h,
     if (exr_sc_mul_ovf(npix, sizeof(int32_t), &owned)) return EXR_ERROR_LIMIT_EXCEEDED;
     if (!counts_in || !bufs_in || counts_capacity < npix || channel_count != nch)
         return EXR_ERROR_INVALID_ARGUMENT;
-    counts = WR_SPAN(const int32_t, counts_in, npix);
-    bufs = WR_SPAN(const exr_const_buffer, bufs_in, nch);
+    counts = wr_ccounts(counts_in, npix);
+    bufs = wr_cbufs(bufs_in, nch);
     for (i = 0; i < npix; ++i) {
         if (counts[i] < 0 || exr_sc_add_ovf(total, (size_t)counts[i], &total))
             return EXR_ERROR_INVALID_ARGUMENT;
@@ -2111,7 +2135,7 @@ __unsafe static exr_result validate_deep_buffers(const exr_header *h,
             return EXR_ERROR_LIMIT_EXCEEDED;
         if (exr_sc_add_ovf(owned, bytes, &owned) || (limit && (uint64_t)owned > limit))
             return EXR_ERROR_LIMIT_EXCEEDED;
-        if (bufs[c].size < bytes || (!bufs[c].data && bytes))
+        if (bufs[c].size < bytes || (!wr_cbuf_has_data(&bufs[c]) && bytes))
             return EXR_ERROR_INVALID_ARGUMENT;
     }
     *out_total = (uint64_t)total;
@@ -2500,7 +2524,8 @@ __unsafe exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(a, blk_size);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
-    gather_block_local(h, wr_st(w, part)->order, channel_rows, channel_count,
+    gather_block_local(h, wr_st_order(wr_st(w, part), exr_sc_num_channels(h)),
+                       exr_sc_num_channels(h), channel_rows, channel_count,
                        h->data_window.min_x, y0, pt->width, nlines,
                        wr_bytes(block, blk_size), blk_size);
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
@@ -2637,7 +2662,8 @@ __unsafe exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t t
     if (!EXR_OK(rc)) return rc;
     block = wr_alloc_block(a, blk_size);
     if (!block) return EXR_ERROR_OUT_OF_MEMORY;
-    gather_block_local(h, wr_st(w, part)->order, channel_data, channel_count,
+    gather_block_local(h, wr_st_order(wr_st(w, part), exr_sc_num_channels(h)),
+                       exr_sc_num_channels(h), channel_data, channel_count,
                        abs_x0, abs_y0, tw, th, wr_bytes(block, blk_size),
                        blk_size);
     wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,

@@ -235,6 +235,12 @@ static exr_result deep_decompress_counts(const exr_allocator *a,
  * plane, so chunks run in parallel. The offset table (pass 1) has already filled
  * starts[]/totals[]; here we only touch the read-only file buffer (concurrent
  * fetch is safe) and a private scratch buffer. */
+/* A part's chunk offset table, for the job contexts below (which keep it
+ * as an _Unchecked borrow for the duration of the pass). */
+__unsafe static const uint64_t *_Unchecked dp_part_offsets(const exr_int_part *p) {
+    return p->offsets;
+}
+
 typedef struct {
     exr_reader *_Unchecked r;
     const exr_header *_Unchecked h;
@@ -304,6 +310,10 @@ __unsafe static void deep_p2_job(void *vc, int job) {
     deep_p2_ctx *c = (deep_p2_ctx *)vc;
     deep_p2_one(c, (uint32_t)job + 1u); /* chunk 0 done serially first */
 }
+/* Chunks 1..n on the thread pool (c outlives the call). */
+__unsafe static void deep_p2_run(deep_p2_ctx *c, int n) {
+    exr_parallel_for(exr_get_num_threads(), n, deep_p2_job, c);
+}
 
 /* Typed owning arrays for per-chunk scratch (sizes checked by the caller). */
 __unsafe static uint64_t *_Owned _Nullable __counted_by(n)
@@ -317,7 +327,7 @@ dp_alloc_rc(const exr_allocator *a, size_t n) {
         exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
 }
 
-__unsafe exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
+exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
                                        int32_t part_idx, exr_part *out) {
     const exr_allocator *a = &r->alloc;
     const exr_header *h = &p->header;
@@ -402,6 +412,7 @@ __unsafe exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
             if (!otab) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
             otab_cap = need;
         }
+        if (!otab) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; } /* need == 0 */
         pos = off + hsz;
         const uint8_t *packed = dp_fetch(r, pos, (size_t)pots, &rc);
         if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
@@ -454,7 +465,7 @@ __unsafe exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
      * (computed in pass 1), so they run in parallel with private scratch. */
     {
         deep_p2_ctx pc;
-        pc.r = r; pc.h = h; pc.offsets = p->offsets; pc.starts = starts;
+        pc.r = r; pc.h = h; pc.offsets = dp_part_offsets(p); pc.starts = starts;
         pc.totals = totals; pc.out = out; pc.rcs = rcs;
         pc.sample_size = sample_size; pc.is_multipart = r->is_multipart;
         pc.nch = nch; pc.nchunks = p->num_chunks;
@@ -462,8 +473,7 @@ __unsafe exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
             exr_simd_init();          /* warm the half/predictor vtbl */
             deep_p2_one(&pc, 0);      /* chunk 0 serially (warm codec lazy init) */
             if (EXR_OK(rcs[0]))
-                exr_parallel_for(exr_get_num_threads(),
-                                 (int)(p->num_chunks - 1u), deep_p2_job, &pc);
+                deep_p2_run(&pc, (int)(p->num_chunks - 1u));
             for (ci = 0; ci < p->num_chunks; ++ci)
                 if (!EXR_OK(rcs[ci])) { rc = rcs[ci]; goto done; }
         }
@@ -956,8 +966,12 @@ __unsafe static void deep_t2_job(void *vc, int job) {
     deep_t2_ctx *c = (deep_t2_ctx *)vc;
     deep_t2_one(c, (uint32_t)job + 1u); /* tile 0 done serially first */
 }
+/* Tiles 1..n on the thread pool (c outlives the call). */
+__unsafe static void deep_t2_run(deep_t2_ctx *c, int n) {
+    exr_parallel_for(exr_get_num_threads(), n, deep_t2_job, c);
+}
 
-__unsafe exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
+exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
                                     int32_t part_idx, exr_part *out) {
     const exr_allocator *a = &r->alloc;
     const exr_header *h = &p->header;
@@ -1042,6 +1056,7 @@ __unsafe exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
                 if (!otab) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; }
                 otab_cap = need;
             }
+            if (!otab) { rc = EXR_ERROR_OUT_OF_MEMORY; goto done; } /* need == 0 */
             const uint8_t *packed = dp_fetch(r, off + hsz, (size_t)pots, &rc);
             if (!packed) { if (rc == EXR_SUCCESS) rc = EXR_ERROR_IO; goto done; }
             rc = deep_decompress_counts(a, h, 1, tw, th, packed, (size_t)pots,
@@ -1104,7 +1119,7 @@ __unsafe exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
     {
         uint32_t ntiles = (uint32_t)nxt * (uint32_t)nyt, ti;
         deep_t2_ctx tc;
-        tc.r = r; tc.h = h; tc.offsets = p->offsets;
+        tc.r = r; tc.h = h; tc.offsets = dp_part_offsets(p);
         tc.prefix = prefix; tc.out = out; tc.rcs = rcs;
         tc.sample_size = sample_size; tc.is_multipart = r->is_multipart;
         tc.nch = nch; tc.width = width; tc.height = height;
@@ -1115,8 +1130,7 @@ __unsafe exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
             exr_simd_init();         /* warm the half/predictor vtbl */
             deep_t2_one(&tc, 0);     /* tile 0 serially (warm codec lazy init) */
             if (EXR_OK(rcs[0]))
-                exr_parallel_for(exr_get_num_threads(), (int)(ntiles - 1u),
-                                 deep_t2_job, &tc);
+                deep_t2_run(&tc, (int)(ntiles - 1u));
             for (ti = 0; ti < ntiles; ++ti)
                 if (!EXR_OK(rcs[ti])) { rc = rcs[ti]; goto done; }
         }
