@@ -87,8 +87,8 @@ struct exr_preview_image {
     const uint8_t *_Nullable pixels;
 };
 struct exr_attr {
-    char *name;
-    char *type_name;
+    char *__counted_by(EXR_MAX_NAME) name;
+    char *__counted_by(EXR_MAX_NAME) type_name;
     uint8_t *_Nullable data;
     uint32_t size;
 };
@@ -141,6 +141,38 @@ struct exr_reader {
     void *_Nullable read_operation;
     void *_Nullable owned_source;
     void (*_Nullable close_source)(void *);
+};
+struct exr_buffer {
+    void *_Nullable data;
+    size_t size;
+};
+struct exr_const_buffer {
+    const void *_Nullable data;
+    size_t size;
+};
+struct exr_spectral_image {
+    int32_t width, height;
+    exr_spectrum_type type;
+    int32_t num_wavelengths;
+    float *_Owned _Nullable wavelengths;
+    float *_Owned _Nullable stokes[4];
+    char units[64];
+    char handedness[8];
+    exr_allocator alloc;
+};
+struct exr_lut3d {
+    int size;
+    const float *_Nullable data;
+    float domain_min[3];
+    float domain_max[3];
+};
+struct exr_zstd_layout {
+    const exr_channel *_Nullable __counted_by_or_null(num_channels) channels;
+    int32_t num_channels;
+    int32_t x, y, width, num_lines;
+    const int32_t *__unsafe_indexable counts;
+    size_t first, stride;
+    const uint8_t *__unsafe_indexable cum;
 };
 struct exr_int_part {
     exr_header header;
