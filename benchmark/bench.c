@@ -402,7 +402,12 @@ static void bench_deflate(const char *path) {
                     out = compressed.data;
                     os = compressed.size;
                 }
-                else exr_fpnge_deflate(a, tmp, n, &out, &os, v[k].kind == 2);
+                else {
+                    exr_out_buf compressed = {0};
+                    exr_fpnge_deflate(a, tmp, n, &compressed, v[k].kind == 2);
+                    out = compressed.data;
+                    os = compressed.size;
+                }
                 ++it;
             } while (now_sec() - t0 < 0.3);
             t = (now_sec() - t0) / it;

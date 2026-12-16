@@ -226,8 +226,7 @@ Two tiers (mirror the `c11-gate` naming):
   `safe-c-lib` builds the v3 mixed archive (`build/libtinyexr3-safec.a`: the
   ratchet with `safecc`, the rest of `src/` plus vendored deps with the Safe C
   toolchain's plain clang); `safe-c-lib-test` links and runs both v3 unit suites
-  against it. Vendored v3 zstd/libdeflate stay plain C. Knob
-  `SAFE_C_OWNERSHIP=0` -> `-mllvm -safe-c-ownership=false`.
+  against it. Vendored v3 zstd/libdeflate stay plain C.
   Vendored deps are `-isystem`; **not-ready headers** use `#pragma clang
   safe_c legacy` (guard `#ifdef __SAFE_C__`; applied to not-yet-ported
   `include/exr.h`, `include/exr_gpu.h`, `include/exr_vk.h`,

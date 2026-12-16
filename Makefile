@@ -391,8 +391,7 @@ SAFE_C_DIR ?= /mnt/data/local/safe-c-linux-x86_64
 SAFECC    ?= $(SAFE_C_DIR)/bin/safecc      # clang -fsafe-c
 SAFECLANG ?= $(SAFE_C_DIR)/bin/clang       # safe-c toolchain clang, plain C
 # Ownership checker (Safe C _Owned/_Take): 1=on (default), 0=off for porting.
-SAFE_C_OWNERSHIP ?= 1
-SAFE_CFLAGS = $(if $(filter 0,$(SAFE_C_OWNERSHIP)),-mllvm -safe-c-ownership=false,)
+SAFE_CFLAGS =
 # Vendored Safe C headers ship safec.h; -isystem keeps vendored deps trusted.
 SAFE_C_INC = -isystem deps/zstd -isystem deps/math -isystem deps/libdeflate \
              -isystem third_party/cuew -isystem third_party/vkew
@@ -2941,7 +2940,6 @@ help:
 	@echo "  make tir-safe-c-test     run the tir unit suite against the mixed archive"
 	@echo "  make tir-neon-safe-c-check cross-check the NEON kernels with safecc --target=aarch64"
 	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"
-	@echo "  knob: SAFE_C_OWNERSHIP=0 -> -mllvm -safe-c-ownership=false"
 	@echo "make lean-check - build Lean 4 + mathlib formalization of the OpenEXR format (lean/)"
 	@echo "make lean-diff - differential structural check: Lean model vs tinyexr v3 + corpus"
 	@echo "make lean-gen  - generate valid structural EXR files with the Lean exrgen tool"
