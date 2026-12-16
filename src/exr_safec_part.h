@@ -1273,7 +1273,7 @@ exr_sc_attribute_bytes(const exr_attribute *a, size_t n) {
 __unsafe static inline int exr_sc_attribute_type_eq(const exr_attribute *a, const char *type) {
     return exr_strcmp(__unsafe_forge_null_terminated(const char *, a->type_name), type) == 0;
 }
-__unsafe static inline const uint8_t *exr_sc_preview_pixels(const exr_preview_image *p) {
+static inline const uint8_t *_Nullable exr_sc_preview_pixels(const exr_preview_image *p) {
     return p->pixels;
 }
 __unsafe static inline void exr_sc_preview_set_pixels(exr_preview_image *out, const uint8_t *px) {

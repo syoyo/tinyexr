@@ -76,6 +76,11 @@ struct exr_attribute {
     const void *__sized_by(size) data;
     uint32_t size;
 };
+struct exr_preview_image {
+    uint32_t width;
+    uint32_t height;
+    const uint8_t *_Nullable pixels;
+};
 struct exr_attr {
     char *name;
     char *type_name;
