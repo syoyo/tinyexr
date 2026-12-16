@@ -6,6 +6,12 @@
  * runtime HWCAP gate in tir_cpu.c is sound. Without SVE compiler support it
  * degrades to a stub exporting tir__have_sve_kernels = 0.
  *
+ * The signatures carry the counted spans from tir_kernels.h so ARM
+ * builds type-check against the kernel table. The bodies themselves
+ * are not strict-checked: Safe C 0.5.14's ClangIR ownership pass has
+ * no support for SVE builtins at all (even inside __unsafe), unlike
+ * NEON where only a few builtins needed audited helpers.
+ *
  * Loop shape: bulk whole-vector iterations under an all-true predicate,
  * then exactly one predicated tail via whilelt - no scalar tails. Deployed
  * cores are mostly VL=128, so gains come from predication, not width; the
@@ -24,7 +30,8 @@
 
 const int tir__have_sve_kernels = 1;
 
-static void v_mul_sve(float *dst, const float *src, float w, size_t n) {
+static void v_mul_sve(float *__counted_by(n) dst,
+                      const float *__counted_by(n) src, float w, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
     for (; i + vl <= n; i += vl)
@@ -36,7 +43,8 @@ static void v_mul_sve(float *dst, const float *src, float w, size_t n) {
     }
 }
 
-static void v_fma_sve(float *dst, const float *src, float w, size_t n) {
+static void v_fma_sve(float *__counted_by(n) dst,
+                      const float *__counted_by(n) src, float w, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
     for (; i + vl <= n; i += vl)
@@ -51,8 +59,11 @@ static void v_fma_sve(float *dst, const float *src, float w, size_t n) {
     }
 }
 
-static void v_fma4_sve(float *dst, const float *r0, const float *r1,
-                       const float *r2, const float *r3, float wa, float wb,
+static void v_fma4_sve(float *__counted_by(n) dst,
+                       const float *__counted_by(n) r0,
+                       const float *__counted_by(n) r1,
+                       const float *__counted_by(n) r2,
+                       const float *__counted_by(n) r3, float wa, float wb,
                        float wc, float wd, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
@@ -75,9 +86,13 @@ static void v_fma4_sve(float *dst, const float *r0, const float *r1,
     }
 }
 
-static void h_dot1_sve(float *dst, const float *src, const int32_t *start,
-                       const int32_t *count, const float *w, int padded,
-                       int x0, int x1) {
+static void h_dot1_sve(float *__counted_by((size_t)x1 * (size_t)ch) dst,
+                       const float *__unsafe_indexable src,
+                       const int32_t *__counted_by(x1) start,
+                       const int32_t *__counted_by(x1) count,
+                       const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                       int padded, int x0, int x1, int ch) {
+    (void)ch; /* bound only under Safe C */
     size_t vl = svcntw();
     svbool_t pg = svptrue_b32();
     int x;
@@ -100,8 +115,10 @@ static void h_dot1_sve(float *dst, const float *src, const int32_t *start,
     }
 }
 
-static void minmax_combine_sve(float *mn, float *mx, const float *rmn,
-                               const float *rmx, size_t n) {
+static void minmax_combine_sve(float *__counted_by(n) mn,
+                               float *__counted_by(n) mx,
+                               const float *__counted_by(n) rmn,
+                               const float *__counted_by(n) rmx, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
     for (; i + vl <= n; i += vl) {
@@ -123,7 +140,9 @@ static void minmax_combine_sve(float *mn, float *mx, const float *rmn,
     }
 }
 
-static void antiring_apply_sve(float *dst, const float *mn, const float *mx,
+static void antiring_apply_sve(float *__counted_by(n) dst,
+                               const float *__counted_by(n) mn,
+                               const float *__counted_by(n) mx,
                                float s, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
@@ -146,7 +165,8 @@ static void antiring_apply_sve(float *dst, const float *mn, const float *mx,
     }
 }
 
-static void clamp_range_sve(float *dst, float lo, float hi, size_t n) {
+static void clamp_range_sve(float *__counted_by(n) dst, float lo, float hi,
+                            size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
     for (; i + vl <= n; i += vl) {

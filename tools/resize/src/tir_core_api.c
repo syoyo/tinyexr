@@ -16,11 +16,11 @@
 
 /* The default allocator's vtable: plain C so the (legacy, unannotated)
  * tir_allocator function-pointer types need no ownership contract. */
-__unsafe static void *tir__malloc_shim(void *user, size_t size) {
+static void *tir__malloc_shim(void *user, size_t size) {
     (void)user;
     return malloc(size);
 }
-__unsafe static void tir__free_shim(void *user, void *ptr) {
+static void tir__free_shim(void *user, void *ptr) {
     (void)user;
     free(ptr);
 }

@@ -434,7 +434,7 @@ SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c,\
         safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
         texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test \
-        tir-safe-c-clang-gate tir-safe-c-clang-lib tir-safe-c-check tir-safe-c-lib tir-safe-c-test
+        tir-safe-c-clang-gate tir-safe-c-clang-lib tir-safe-c-check tir-safe-c-lib tir-safe-c-test tir-neon-safe-c-check
 
 # ---- Tier A: safe-c toolchain, plain C11 (no Safe C checking) --------------
 safe-c-clang-gate: | build
@@ -503,6 +503,18 @@ tir-safe-c-check: | build
 	    -ffp-contract=off -ferror-limit=0 -fsyntax-only $$f || exit 1; \
 	done
 	@echo "tir safe-c check: OK"
+
+# tir_kernels_neon.c is empty on x86 (TIR_NEON undefined), so the ratchet
+# above never checks it; cross-check it with safecc --target. The SVE
+# translation unit stays out: Safe C 0.5.14's ClangIR pass has no SVE
+# builtin support at all (its signatures still match tir_kernels.h).
+tir-neon-safe-c-check: | build
+	@for m in "-fsyntax-only" "-O1 -c -o /dev/null"; do \
+	  $(SAFECC) --target=aarch64-linux-gnu $(V3_CSTD) $(V3_WARN) $(TIR_INC) \
+	    $(SAFE_CFLAGS) -ffp-contract=off -ferror-limit=0 $$m \
+	    tools/resize/src/tir_kernels_neon.c || exit 1; \
+	done
+	@echo "tir NEON safe-c cross-check: OK"
 
 # Non-gating report over ALL sources; seeds the SAFE_C_FILES_* ratchet lists.
 safe-c-report: | build
@@ -2927,6 +2939,7 @@ help:
 	@echo "  make tir-safe-c-check    strict Safe C check over the tools/resize ratchet"
 	@echo "  make tir-safe-c-lib      build libtir-safec.a using Safe C for the current ratchet"
 	@echo "  make tir-safe-c-test     run the tir unit suite against the mixed archive"
+	@echo "  make tir-neon-safe-c-check cross-check the NEON kernels with safecc --target=aarch64"
 	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"
 	@echo "  knob: SAFE_C_OWNERSHIP=0 -> -mllvm -safe-c-ownership=false"
 	@echo "make lean-check - build Lean 4 + mathlib formalization of the OpenEXR format (lean/)"
