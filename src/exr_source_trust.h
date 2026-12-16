@@ -28,24 +28,28 @@ __unsafe static inline source_operation *sp_op(exr_reader *r) {
     return (source_operation *)exr_sc_reader_operation(r);
 }
 
-__unsafe static inline uint8_t *_Owned _Nullable sp_job_take_data(source_job *j) {
-    return (uint8_t *_Owned _Nullable)j->data;
+static inline uint8_t *_Owned _Nullable sp_job_take_data(source_job *j) {
+    return _Take(j->data);
 }
 
-__unsafe static inline uint8_t *_Owned _Nullable sp_job_take_scratch(source_job *j) {
-    return (uint8_t *_Owned _Nullable)j->scratch;
+static inline uint8_t *_Owned _Nullable sp_job_take_scratch(source_job *j) {
+    return _Take(j->scratch);
 }
 
 __unsafe static inline void sp_free_op(const exr_allocator *a, source_operation *op) {
     exr_free(a, op);
 }
 
-__unsafe static inline uint64_t *_Owned _Nullable sp_op_take_prefix(source_operation *op) {
-    return (uint64_t *_Owned _Nullable)op->prefix;
+static inline uint64_t *_Owned _Nullable sp_op_take_prefix(source_operation *op) {
+    return _Take(op->prefix);
 }
 
 __unsafe static inline exr_context *_Owned _Nullable sp_op_codec_context(const source_operation *op) {
     return (exr_context *_Owned _Nullable)op->codec_context;
+}
+
+static inline exr_context *_Owned _Nullable sp_op_take_codec_context(source_operation *op) {
+    return _Take(op->codec_context);
 }
 
 __unsafe static inline source_operation *_Owned _Nullable sp_alloc_op(const exr_allocator *a) {
@@ -62,22 +66,25 @@ __unsafe static inline void sp_shadow_copy(const source_operation *op, exr_reade
     *out = *op->reader;
 }
 
-__unsafe static inline void sp_set_codec_context(source_operation *op, exr_context *_Owned _Nullable ctx) {
-    op->codec_context = (exr_context *_Unchecked _Nullable)ctx;
+static inline void sp_set_codec_context(source_operation *op, exr_context *_Owned _Nullable ctx) {
+    (void)_Take(op->codec_context);
+    op->codec_context = ctx;
 }
 
-__unsafe static inline void sp_job_set_scratch(source_job *j, uint8_t *_Owned _Nullable p) {
-    j->scratch = (uint8_t *_Unchecked)p;
+static inline void sp_job_set_scratch(source_job *j, uint8_t *_Owned _Nullable p) {
+    (void)_Take(j->scratch);
+    j->scratch = p;
 }
 
-__unsafe static inline void sp_op_set_prefix(source_operation *op, uint64_t *_Owned _Nullable p) {
-    op->prefix = (uint64_t *_Unchecked)p;
+static inline void sp_op_set_prefix(source_operation *op, uint64_t *_Owned _Nullable p) {
+    (void)_Take(op->prefix);
+    op->prefix = p;
 }
 
-__unsafe static inline void job_take_chunk(source_job *j, exr_out_buf *_Empties chunk) {
-    j->data = chunk->data;
+static inline void job_take_chunk(source_job *j, exr_out_buf *_Empties chunk) {
+    (void)_Take(j->data);
+    j->data = _Take(chunk->data);
     j->size = chunk->size;
-    chunk->data = NULL;
     chunk->size = 0;
 }
 

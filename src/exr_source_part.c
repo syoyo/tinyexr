@@ -11,13 +11,13 @@
 
 #define SOURCE_BATCH_CAP 64
 
-/* Pointer fields are _Unchecked: the operation owns them manually across
- * resumable calls and worker threads (released by exr_source_operation_free),
- * and the audited op_* / job_* accessors below forge sized views. */
+/* The operation owns its buffer and prefix pointers; they are freed by
+ * exr_source_operation_free or handed back to the reader by job_recycle.
+ * The audited op_* / job_* accessors below attach sized views to them. */
 typedef struct source_job {
-    uint8_t *_Unchecked _Nullable data;
+    uint8_t *_Owned _Nullable data;
     size_t size;
-    uint8_t *_Unchecked _Nullable scratch;
+    uint8_t *_Owned _Nullable scratch;
     size_t scratch_size;
     uint32_t index;
     exr_block_info bi;
@@ -33,10 +33,10 @@ typedef struct source_operation {
     uint32_t next, end;
     size_t owned;
     uint64_t total;
-    uint64_t *_Unchecked _Nullable prefix;
+    uint64_t *_Owned _Nullable prefix;
     source_job jobs[SOURCE_BATCH_CAP];
     exr_reader *_Unchecked reader;
-    exr_context *_Unchecked _Nullable codec_context;
+    exr_context *_Owned _Nullable codec_context;
     exr_wait_queue *_Unchecked _Nullable queue;
     int queue_open, queue_next, queue_left, stop, warmed;
     exr_result result;
@@ -74,7 +74,7 @@ void exr_source_operation_free(exr_reader *r) {
         exr_wait_queue_free(a2, sp_op_queue(op));
     }
     {
-        exr_context *_Owned _Nullable cc = sp_op_codec_context(op);
+        exr_context *_Owned _Nullable cc = sp_op_take_codec_context(op);
         exr_context_destroy_core(cc);
     }
     {
@@ -90,8 +90,8 @@ static exr_int_part *sp_part(exr_reader *r, int32_t part) {
     return &exr_sc_reader_parts(r, (size_t)r->num_parts)[part];
 }
 
-static uint8_t *sp_job_data(const source_job *j) {
-    __unsafe { return j->data; }
+static uint8_t *_Nullable sp_job_data(const source_job *j) {
+    return j->data;
 }
 static void sp_set_shadow_mem(exr_reader *shadow, const source_job *j) {
     exr_sc_reader_set_mem(shadow, sp_job_data(j), j->size);
@@ -109,11 +109,8 @@ static uint64_t sp_chunk_offset(const exr_int_part *sp, uint32_t idx) {
 static uint8_t *_Owned _Nullable sp_alloc_u8(const exr_allocator *a, size_t n) {
     return exr_safec_malloc_u8(a, n);
 }
-static uint8_t *sp_job_scratch_ptr(const source_job *j) {
-    __unsafe { return j->scratch; }
-}
-static void sp_job_copy(const source_job *j, source_job *out) {
-    __unsafe { *out = *j; }
+static uint8_t *_Nullable sp_job_scratch_ptr(const source_job *j) {
+    return j->scratch;
 }
 static void *_Owned _Nullable sp_plane_data(const exr_buffer *__counted_by(n) planes, size_t c, size_t n) {
     return exr_sc_plane_data(planes, c, n);
@@ -124,8 +121,7 @@ static void sp_set_plane_data(exr_buffer *__counted_by(n) planes, size_t c, size
 }
 
 static void sp_job_scratch_release(const exr_allocator *a, source_job *j) {
-    sp_free_any(a, sp_job_take_scratch(j));
-    j->scratch = NULL;
+    sp_free_any(a, _Take(j->scratch));
 }
 static int32_t *_Owned _Nullable __counted_by(n) sp_alloc_i32(const exr_allocator *a, size_t n) {
     (void)n; /* bound only under Safe C */
@@ -136,12 +132,6 @@ sp_alloc_planes(const exr_allocator *a, size_t nbytes) {
     (void)nbytes; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, exr_calloc(a, nbytes ? nbytes : 1, 1), nbytes); }
 }
-static const uint8_t *__counted_by(n)
-sp_job_scratch_span(const source_job *j, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, sp_job_scratch_ptr(j), n); }
-}
-
 static int32_t *__counted_by(n) op_counts(const source_operation *op, size_t n) {
     return exr_sc_dp_counts_mut_c(&op->output, n);
 }
@@ -196,7 +186,7 @@ static uint64_t op_image_limit(const source_operation *op) {
 /* The job takes the chunk bytes; job_recycle / the operation free return them. */
 /* Return any chunk bytes a failed fetch left behind to the reader. */
 static void sp_job_clear(source_job *j) {
-    j->data = NULL;
+    (void)_Take(j->data);
     j->size = 0;
 }
 
@@ -327,11 +317,10 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
     return EXR_SUCCESS;
 }
 
-static exr_result scatter_flat(source_operation *op, const source_job *j,
+static exr_result scatter_flat(source_operation *op, const exr_block_info *bi,
                                 const uint8_t *__counted_by(data_size) data,
                                 size_t data_size) {
     const exr_header *h = &op->output.header;
-    const exr_block_info *bi = &j->bi;
     size_t off = 0;
     int line, c;
     const int32_t dw_min_x = h->data_window.min_x, dw_min_y = h->data_window.min_y,
@@ -391,19 +380,20 @@ static void source_job_run(source_operation *op, int index) {
             sp_job_set_scratch(j, sp_alloc_u8(a, j->scratch_size ? j->scratch_size : 1));
             if (!j->scratch) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
         }
-        j->rc = exr_reader_decode_block_core(&shadow, op->part, j->index, sp_job_scratch_ptr(j), j->bi.uncompressed_size);
-        if (j->rc == EXR_SUCCESS)
-            {
-                source_job jc;
-                const uint8_t *jdata;
-                size_t jss;
-                sp_job_copy(j, &jc);
-                jss = jc.scratch_size;
-                jdata = sp_job_scratch_span(&jc, jss);
-                op->jobs[index].rc = scatter_flat(op, &jc, jdata, jss);
-                jc.data = NULL;
-                jc.scratch = NULL;
-            }
+        {
+            uint8_t *scratch = sp_job_scratch_ptr(j);
+            if (!scratch) { j->rc = EXR_ERROR_OUT_OF_MEMORY; return; }
+            j->rc = exr_reader_decode_block_core(&shadow, op->part, j->index, scratch, j->bi.uncompressed_size);
+        }
+        if (j->rc == EXR_SUCCESS) {
+            size_t jss = j->scratch_size;
+            exr_block_info sbi = j->bi;
+            uint8_t *_Owned _Nullable scratch = sp_job_take_scratch(j);
+            const uint8_t *jdata = exr_sc_span_u8_c(scratch, jss);
+            op->jobs[index].rc = scatter_flat(op, &sbi, jdata, jss);
+            j = &op->jobs[index];
+            sp_job_set_scratch(j, _Take(scratch));
+        }
         return;
     }
     if (exr_sc_mul_ovf((size_t)j->bi.width, (size_t)j->bi.height, &npix)) {
