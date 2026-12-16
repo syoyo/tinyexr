@@ -796,7 +796,7 @@ static void determine_search_range(toc_aces2 *a) {
 #include "toc_aces2_trust.h"
 
 toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
-                                    const float lim[8]) {
+                                    const float *__counted_by(8) lim) {
     toc_aces2 *_Nullable t;
     toc_jmh reach;
     float RGBc[A2_TOTAL_CORNERS][3], JMhc[A2_TOTAL_CORNERS][3];

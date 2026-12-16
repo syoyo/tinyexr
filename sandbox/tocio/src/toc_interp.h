@@ -12,6 +12,7 @@
 
 #include "../../../src/safec.h"
 #include "toc_internal.h"
+#include <string.h>
 
 #ifdef __SAFE_C__
 #pragma clang safe_c types
@@ -48,6 +49,7 @@ void toc_cdl_batch_scalar(const toc_op *op,
                           size_t npix, int ch);
 
 /* Zero a scratch op (toc_op holds pointers in its union, so no `= {0}`). */
-__unsafe static inline void toc_interp_op_init(toc_op *op) { *op = (toc_op){0}; }
+__unsafe static inline void toc_interp_op_zero(toc_op *op) { memset(op, 0, sizeof(*op)); }
+static inline void toc_interp_op_init(toc_op *op) { toc_interp_op_zero(op); }
 
 #endif /* TOCIO_INTERP_H_ */

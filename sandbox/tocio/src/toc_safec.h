@@ -377,9 +377,13 @@ static inline const toc_node *_Nullable toc_sc_cfg_root(const toc_config *cfg) {
 __unsafe static inline void toc_sc_cfg_set_root(toc_config *cfg, toc_node *root) {
     cfg->root = root;
 }
-__unsafe static inline toc_config *_Owned _Nullable toc_sc_cfg_alloc_raw(const toc_allocator *a) {
-    toc_config *cfg = (toc_config *)toc_malloc(a, sizeof(toc_config));
-    if (cfg) *cfg = (toc_config){0};
+__unsafe static inline void toc_sc_cfg_zero(toc_config *cfg) {
+    memset(cfg, 0, sizeof(*cfg));
+}
+static inline toc_config *_Owned _Nullable toc_sc_cfg_alloc_raw(const toc_allocator *a) {
+    toc_config *_Owned _Nullable cfg;
+    __unsafe { cfg = (toc_config *)toc_malloc(a, sizeof(toc_config)); }
+    if (cfg) toc_sc_cfg_zero(cfg);
     return cfg;
 }
 __unsafe static inline void toc_sc_free_cfg(const toc_allocator *a, toc_config *cfg) {

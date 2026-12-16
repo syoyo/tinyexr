@@ -9,6 +9,7 @@
 #include "texcomp.h"
 #include "texcomp_internal.h"
 #include "texcomp_contracts.h"
+#include "texcomp_trust.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -54,7 +55,6 @@ static void tc_cpuidex(int out[4], int leaf, int subleaf) {
 }
 static unsigned long long tc_xgetbv0(void) { return _xgetbv(0); }
 #else
-#include "texcomp_trust.h"
 static void tc_cpuidex(int out[4], int leaf, int subleaf) {
     tc_cpuidex_trust(out, leaf, subleaf);
 }

@@ -16,6 +16,10 @@
 #pragma clang safe_c types
 #endif
 
+#if defined(__clang__)
+#pragma clang assume_nonnull begin
+#endif
+
 /* ---- struct field annotations (types redeclarations) ---------------------
  * Redeclarations of the legacy structs with their documented invariants
  * (see toc_safec.h), believed under the types pragma above. Layout is
@@ -148,10 +152,10 @@ void *_Owned _Nullable toc_malloc(const toc_allocator *a, size_t size);
 
 toc_op *_Nullable toc_op_list_push(toc_op_list *list, toc_op_kind kind);
 toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op);
-const toc_node *_Nullable toc_node_map_get(const toc_node *n, const char *key);
-const char *_Nullable toc_node_scalar(const toc_node *n);
+const toc_node *_Nullable toc_node_map_get(const toc_node *_Nullable n, const char *_Nullable __null_terminated key);
+const char *_Nullable __null_terminated toc_node_scalar(const toc_node *_Nullable n);
 toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
-                                    const float lim[8]);
+                                    const float *__counted_by(8) lim);
 int toc_op_list_own(toc_op_list *list, float *data);
 void toc_free(const toc_allocator *a, void *_Owned _Nullable ptr);
 char *_Nullable toc_arena_strndup(toc_arena *ar, const char *s, size_t n);
@@ -185,5 +189,9 @@ void toc_sb_init(toc_sb *sb, const toc_allocator *a);
 int toc_sb_putc(toc_sb *sb, char c);
 int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n);
 void toc_sb_free(toc_sb *sb);
+
+#if defined(__clang__)
+#pragma clang assume_nonnull end
+#endif
 
 #endif /* TOCIO_CONTRACTS_H_ */

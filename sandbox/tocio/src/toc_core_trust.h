@@ -80,10 +80,6 @@ __unsafe char *_Nullable toc_strndup(const toc_allocator *a, const char *s, size
     return (char *)raw;
 }
 
-#if defined(__clang__)
-#pragma clang assume_nonnull end
-#endif
-
 __unsafe toc_op *_Nullable toc_op_list_push(toc_op_list *list, toc_op_kind kind) {
     /* Bound the flattened list so exponential transform expansion fails. */
     if (list->count >= TOC_MAX_OPS) return NULL;
@@ -117,5 +113,9 @@ __unsafe toc_op *_Nullable toc_op_list_push(toc_op_list *list, toc_op_kind kind)
         return op;
     }
 }
+
+#if defined(__clang__)
+#pragma clang assume_nonnull end
+#endif
 
 #endif /* TOCIO_CORE_TRUST_H */

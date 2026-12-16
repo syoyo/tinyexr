@@ -360,7 +360,7 @@ typedef struct toc_aces2 {
  * primaries (8 chromaticities: rx,ry,gx,gy,bx,by,wx,wy). Allocated with `a`;
  * register it in the op list's owned[] so it is freed with the list. */
 toc_aces2 *toc_aces2_init(const toc_allocator *a, float peak_luminance,
-                          const float lim_prims[8]);
+                          const float *__counted_by(8) lim_prims);
 /* Apply the forward output transform to one pixel (RGB in px[0..2]). */
 void toc_aces2_apply_pixel(const toc_op *op, float *px, int ch);
 

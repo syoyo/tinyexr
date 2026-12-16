@@ -2563,7 +2563,7 @@ tocio-freestanding-gate: $(TOC_FS_ARCHIVE) sandbox/tocio/tests/toc_fs_smoke.c | 
 	@echo "tocio freestanding gate: OK"
 
 tocio-test: | build
-	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g $(SAN) \
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g $(SAN) -ffp-contract=off \
 	  sandbox/tocio/tests/toc_test.c $(TOC_SRC) -lm -ldl -o build/toc_test
 	./build/toc_test
 

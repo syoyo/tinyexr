@@ -23,8 +23,10 @@ static exr_result jph_inverse_plane(const exr_allocator *_Nullable a, JphPlane *
     uint8_t ssiz, unsigned num_decomps, unsigned stop, JphDecodeWorkspace *ws);
 static exr_result jph_forward_plane_i32(const exr_allocator *_Nullable a, JphPlane *plane,
                                         unsigned levels);
+#if defined(EXR_X86)
 static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
                                         size_t *total);
+#endif
 
 typedef struct {
     const exr_allocator *_Unchecked _Nullable a;
@@ -76,6 +78,7 @@ __unsafe static inline void jph_inverse_run(int threads, JphInverseCtx *ctx) {
     exr_parallel_for(threads, (int)ctx->count, jph_inverse_job, ctx);
 }
 
+#if defined(EXR_X86)
 __unsafe static inline exr_result jph_fused_hrow(const JphFusedCtx *f, size_t k, size_t r,
                                           int32_t *out, int32_t *ev, int32_t *od) {
     const JphPlane *planes = __unsafe_forge_bidi_indexable(const JphPlane *, f->planes,
@@ -202,6 +205,8 @@ __unsafe static inline exr_result jph_fused_run(JphFusedCtx *f, int threads, Jph
     f->rcs = NULL;
     return rc;
 }
+
+#endif /* EXR_X86 (fused path) */
 
 __unsafe static inline void jph_forward_job(void *vctx, int job) {
     JphForwardCtx *c = (JphForwardCtx *)vctx;

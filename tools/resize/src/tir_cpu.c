@@ -10,6 +10,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <stdatomic.h>
+
 #include "../../../src/safec.h"
 #include "tir_internal.h"
 #include "tir_safec.h"
@@ -74,18 +76,20 @@ static int sve_usable(void) {
 static uint32_t caps_cached(void) {
     static _Atomic int ready = 0;
     static _Atomic uint32_t caps = 0;
-    if (!ready) {
+    if (!atomic_load_explicit(&ready, memory_order_relaxed)) {
+        uint32_t v;
 #if defined(TIR_X86)
-        caps = detect_x86();
+        v = detect_x86();
 #elif defined(TIR_NEON)
-        caps = (1u << TIR_SIMD_SCALAR) | (1u << TIR_SIMD_NEON);
-        if (sve_usable()) caps |= 1u << TIR_SIMD_SVE;
+        v = (1u << TIR_SIMD_SCALAR) | (1u << TIR_SIMD_NEON);
+        if (sve_usable()) v |= 1u << TIR_SIMD_SVE;
 #else
-        caps = 1u << TIR_SIMD_SCALAR;
+        v = 1u << TIR_SIMD_SCALAR;
 #endif
-        ready = 1;
+        atomic_store_explicit(&caps, v, memory_order_relaxed);
+        atomic_store_explicit(&ready, 1, memory_order_relaxed);
     }
-    return caps;
+    return atomic_load_explicit(&caps, memory_order_relaxed);
 }
 
 uint32_t tir_simd_available(void) { return caps_cached(); }
@@ -114,7 +118,7 @@ static void build_table(int level) {
             tir__kernels_set_sve(&tir__k);
     }
 #endif
-    g_level = level;
+    atomic_store_explicit(&g_level, level, memory_order_relaxed);
 }
 
 static int best_level(void) {
@@ -126,7 +130,7 @@ static int best_level(void) {
 }
 
 void tir__kernels_init(void) {
-    if (g_level < 0) build_table(best_level());
+    if (atomic_load_explicit(&g_level, memory_order_relaxed) < 0) build_table(best_level());
 }
 
 tir_result tir_simd_force(tir_simd_level level) {
@@ -138,7 +142,8 @@ tir_result tir_simd_force(tir_simd_level level) {
 }
 
 const char *tir_simd_info(void) {
-    int l = g_level < 0 ? best_level() : g_level;
+    int gl = atomic_load_explicit(&g_level, memory_order_relaxed);
+    int l = gl < 0 ? best_level() : gl;
     switch (l) {
         case TIR_SIMD_SSE2: return "sse2";
         case TIR_SIMD_SSE41: return "sse4.1";

@@ -310,6 +310,7 @@ static exr_result jph_decode32_with_workspace(const JphCodeblockSeg *seg,
     int use_frwd32 = 0;
     int step2_done = 0;
     uint32_t dbuf_limit = 0u;
+    (void)dbuf_limit; /* frwd paths are x86-only */
     int i;
     exr_result rc;
     (void)i;

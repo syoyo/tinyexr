@@ -206,6 +206,12 @@ void jph_encode_prepare_quad_i32_sse2(const int64_t *__counted_by(((size_t)y0 + 
                                        uint32_t shift, uint32_t p,
                                        int *rho, int *e_qmax, int *__counted_by(4) e_q,
                                        uint64_t *__counted_by(4) s, uint64_t *max_val);
+#if !defined(__x86_64__) && !defined(_M_X64) && !defined(__i386__) && !defined(_M_IX86)
+/* The typedef lives in exr_internal.h's x86 block; forward-declare it on
+ * other arches so the AVX2 contracts below still parse (the functions
+ * themselves are x86-only and never defined/called here). */
+typedef struct JphFrwdAvx2 JphFrwdAvx2;
+#endif
 void jph_decode_two_quad32_frwd_avx2(uint32_t *__counted_by(4) row0, uint32_t *__counted_by(4) row1,
                                      uint32_t *__counted_by(4) bottom_vn,
                                      const uint16_t *__counted_by(4) inf_uq,

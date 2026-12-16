@@ -1442,7 +1442,7 @@ static void test_codegen_c(void) {
     if (!TOC_OK(rc)) { toc_op_list_free(l); return; }
     f = fopen("build/toc_gen.c", "w");
     if (f) { fwrite(src, 1, len, f); fclose(f); }
-    if (system("cc -O2 -fPIC -shared build/toc_gen.c -o build/toc_gen.so") != 0) {
+    if (system("cc -O2 -ffp-contract=off -fPIC -shared build/toc_gen.c -o build/toc_gen.so") != 0) {
         CHECK(0, "compile emitted C");
         free(src);
         toc_op_list_free(l);
@@ -1495,7 +1495,7 @@ static void test_codegen_c_hdr(void) {
     if (!TOC_OK(rc)) { toc_op_list_free(l); return; }
     f = fopen("build/toc_gen_hdr.c", "w");
     if (f) { fwrite(src, 1, len, f); fclose(f); }
-    if (system("cc -O2 -fPIC -shared build/toc_gen_hdr.c -o build/toc_gen_hdr.so") != 0) {
+    if (system("cc -O2 -ffp-contract=off -fPIC -shared build/toc_gen_hdr.c -o build/toc_gen_hdr.so") != 0) {
         CHECK(0, "compile emitted C (PQ/HLG)");
         free(src); toc_op_list_free(l); return;
     }
@@ -1759,7 +1759,7 @@ static void test_codegen_exp_linear(void) {
     if (TOC_OK(rc)) {
         f = fopen("build/toc_gen_el.c", "w");
         if (f) { fwrite(src, 1, len, f); fclose(f); }
-        if (system("cc -O2 -fPIC -shared build/toc_gen_el.c -o build/toc_gen_el.so") == 0 &&
+        if (system("cc -O2 -ffp-contract=off -fPIC -shared build/toc_gen_el.c -o build/toc_gen_el.so") == 0 &&
             (h = dlopen("./build/toc_gen_el.so", RTLD_NOW)) != NULL) {
             fn = (apply_fn)dlsym(h, "tocio_apply");
             if (fn) {
@@ -1834,7 +1834,7 @@ static void test_codegen_aces(void) {
     if (TOC_OK(rc)) {
         f = fopen("build/toc_gen_aces.c", "w");
         if (f) { fwrite(src, 1, len, f); fclose(f); }
-        if (system("cc -O2 -fPIC -shared build/toc_gen_aces.c -o build/toc_gen_aces.so") == 0 &&
+        if (system("cc -O2 -ffp-contract=off -fPIC -shared build/toc_gen_aces.c -o build/toc_gen_aces.so") == 0 &&
             (h = dlopen("./build/toc_gen_aces.so", RTLD_NOW)) != NULL) {
             fn = (apply_fn)dlsym(h, "tocio_apply");
             if (fn) {
@@ -1914,7 +1914,7 @@ static void test_cdl_op_inverse(void) {
     if (TOC_OK(rc) && src) {
         f = fopen("build/toc_gen_cdlinv.c", "w");
         if (f) { fwrite(src, 1, len, f); fclose(f); }
-        if (system("cc -O2 -fPIC -shared build/toc_gen_cdlinv.c -o build/toc_gen_cdlinv.so") == 0 &&
+        if (system("cc -O2 -ffp-contract=off -fPIC -shared build/toc_gen_cdlinv.c -o build/toc_gen_cdlinv.so") == 0 &&
             (h = dlopen("./build/toc_gen_cdlinv.so", RTLD_NOW)) != NULL) {
             fn = (apply_fn)dlsym(h, "tocio_apply");
             ok = 1;
