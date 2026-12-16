@@ -95,7 +95,7 @@ static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
 static void attr_list_set_items(exr_attr_list *list,
                                 exr_attr *_Owned _Nullable __counted_by_or_null(capacity) items,
                                 uint32_t capacity) {
-    exr_sc_attr_list_set_items(list, _Take(items), capacity);
+    exr_sc_attr_list_set_items(list, items, capacity);
 }
 static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
                                       uint8_t *_Owned _Nullable tn,
@@ -423,7 +423,11 @@ static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
         exr_channel_list list = {0};
         exr_result rc = exr_parse_chlist(a, rd_attr_data(at, at->size), at->size, &list);
         if (rc != EXR_SUCCESS) { (void)_Take(list.channels); return rc; }
-        exr_sc_header_move_channels(h, _Take(list.channels), list.count);
+        {
+            /* A local owner keeps the field's count for Safe C 0.4.6. */
+            exr_channel *_Owned _Nullable chs = _Take(list.channels);
+            exr_sc_header_move_channels(h, chs, list.count);
+        }
     }
 
     at = exr_sc_find_attr(h, "compression");
