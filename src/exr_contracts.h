@@ -87,6 +87,51 @@ struct exr_attr_list {
     uint32_t count;
     uint32_t capacity;
 };
+struct exr_reader {
+    exr_allocator alloc;
+    exr_context *_Nullable context;
+    exr_context codec_context;
+    exr_context *_Nullable codec_cache;
+    int codec_threads;
+
+    exr_src_kind kind;
+    const uint8_t *_Nullable __counted_by_or_null(mem_size) mem;
+    size_t mem_size;
+    int free_mem;
+    exr_data_source src;
+
+    int parsed;
+    int parse_done;
+    exr_result parse_rc;
+    uint64_t metadata_bytes;
+    uint64_t image_limit_override;
+    int has_image_limit_override;
+    uint32_t version_flags;
+    int is_tiled;
+    int is_multipart;
+    int is_deep;
+    int long_names;
+
+    exr_int_part *_Nullable __counted_by_or_null(parts_cap) parts;
+    int32_t num_parts;
+    int32_t parts_cap;
+
+    uint64_t file_size, source_base;
+    exr_input_buffer prefix, ranges[3];
+    exr_input_buffer *_Nullable pending_buffer;
+    uint64_t input_clock;
+    int have_pending;
+    exr_pending_read pending;
+    size_t scan_pos, scan_length, header_end, metadata_end;
+    int scan_state, parse_stage;
+    uint32_t scan_payload;
+    int active_chunk;
+    int32_t active_part;
+    uint32_t active_index;
+    void *_Nullable read_operation;
+    void *_Nullable owned_source;
+    void (*_Nullable close_source)(void *);
+};
 struct exr_int_part {
     exr_header header;
     uint64_t *_Nullable __counted_by_or_null(num_chunks) offsets;

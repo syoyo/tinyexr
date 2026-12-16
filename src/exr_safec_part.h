@@ -268,12 +268,12 @@ exr_sc_spec_alloc_plane_u8(exr_part *part, const exr_allocator *a, int32_t c,
 }
 
 /* Reader input-state accessors (the reader's buffers are legacy fields). */
-__unsafe static inline const uint8_t *exr_sc_reader_mem(const exr_reader *r) {
+static inline const uint8_t *_Nullable exr_sc_reader_mem(const exr_reader *r) {
     return r->mem;
 }
 __unsafe static inline void exr_sc_reader_set_mem(exr_reader *r, const uint8_t *_Nullable mem,
                                                   size_t size) {
-    r->mem = mem;
+    r->mem = mem ? __unsafe_forge_bidi_indexable(const uint8_t *, mem, size) : NULL;
     r->mem_size = size;
 }
 __unsafe static inline exr_int_part *__counted_by(n)
@@ -317,7 +317,7 @@ static inline exr_input_buffer *exr_sc_reader_range(exr_reader *r, int i) {
 static inline exr_input_buffer *exr_sc_reader_prefix(exr_reader *r) {
     return &r->prefix;
 }
-__unsafe static inline exr_input_buffer *exr_sc_reader_pending_buffer(const exr_reader *r) {
+static inline exr_input_buffer *_Nullable exr_sc_reader_pending_buffer(const exr_reader *r) {
     return r->pending_buffer;
 }
 __unsafe static inline void exr_sc_reader_set_pending(exr_reader *r,
@@ -332,7 +332,7 @@ static inline void exr_sc_reader_clear_pending(exr_reader *r) {
     r->have_pending = 0;
     r->pending_buffer = NULL;
 }
-__unsafe static inline exr_context *_Nullable exr_sc_reader_context(const exr_reader *r) {
+static inline exr_context *_Nullable exr_sc_reader_context(const exr_reader *r) {
     return r->context;
 }
 __unsafe static inline exr_result exr_sc_reader_read(exr_reader *r, uint64_t offset,
@@ -478,7 +478,7 @@ exr_sc_dp_bufs(exr_buffer *p, size_t n) {
     (void)n; /* bound only under Safe C */
     return __unsafe_forge_bidi_indexable(exr_buffer *, p, n * sizeof(exr_buffer));
 }
-__unsafe static inline uintptr_t exr_sc_reader_op_addr(const exr_reader *r) {
+static inline uintptr_t exr_sc_reader_op_addr(const exr_reader *r) {
     return (uintptr_t)r->read_operation;
 }
 static inline void exr_sc_reader_set_context(exr_reader *r,
@@ -495,7 +495,7 @@ __unsafe static inline void exr_sc_plane_set_data(exr_buffer *__counted_by(n) pl
     (void)n; /* bound only under Safe C */
     planes[c].data = p;
 }
-__unsafe static inline void *exr_sc_reader_operation(const exr_reader *r) {
+static inline void *_Nullable exr_sc_reader_operation(const exr_reader *r) {
     return r->read_operation;
 }
 __unsafe static inline uint8_t *__counted_by(n)
@@ -530,7 +530,7 @@ __unsafe static inline void *exr_sc_plane_data_ptr(const exr_buffer *__counted_b
 }
 
 /* Reader internals (legacy exr_reader / exr_int_part fields). */
-__unsafe static inline const exr_context *_Nullable
+static inline const exr_context *_Nullable
 exr_sc_reader_context_ptr(const exr_reader *r) {
     return r->context;
 }
@@ -600,7 +600,8 @@ __unsafe static inline int exr_sc_reader_grow_parts(exr_reader *r, int32_t ncap)
         for (k = 0; k < r->num_parts; ++k) dst[k] = src[k];
         exr_free(&r->alloc, r->parts);
     }
-    r->parts = npb;
+    r->parts = __unsafe_forge_bidi_indexable(exr_int_part *, npb,
+                                             (size_t)ncap * sizeof(exr_int_part));
     r->parts_cap = ncap;
     return 1;
 }
@@ -629,18 +630,19 @@ __unsafe static inline void exr_sc_free_reader(const exr_allocator *a,
                                                exr_reader *r) {
     exr_free(a, r);
 }
-__unsafe static inline exr_int_part *exr_sc_reader_parts_ptr(const exr_reader *r) {
+static inline exr_int_part *_Nullable exr_sc_reader_parts_ptr(const exr_reader *r) {
     return r->parts;
 }
 __unsafe static inline void exr_sc_reader_set_parts(exr_reader *r, exr_int_part *_Nullable p,
                                                     int32_t cap) {
-    r->parts = p;
+    r->parts = p ? __unsafe_forge_bidi_indexable(exr_int_part *, p,
+                                                 (size_t)cap * sizeof(exr_int_part)) : NULL;
     r->parts_cap = cap;
 }
 __unsafe static inline void exr_sc_reader_close_source(exr_reader *r) {
     if (r->close_source) r->close_source(r->owned_source);
 }
-__unsafe static inline exr_context *exr_sc_reader_codec_cache(const exr_reader *r) {
+static inline exr_context *_Nullable exr_sc_reader_codec_cache(const exr_reader *r) {
     return r->codec_cache;
 }
 __unsafe static inline int exr_sc_streq(const char *a, const char *b) {
