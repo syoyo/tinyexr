@@ -76,6 +76,11 @@ struct exr_attribute {
     const void *__sized_by(size) data;
     uint32_t size;
 };
+struct exr_input_buffer {
+    uint8_t *_Owned _Nullable __counted_by_or_null(capacity) data;
+    size_t capacity, size, target;
+    uint64_t offset, stamp;
+};
 struct exr_preview_image {
     uint32_t width;
     uint32_t height;

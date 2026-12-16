@@ -288,10 +288,10 @@ exr_sc_part_offsets(const exr_int_part *part, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, part->offsets,
                                          n * sizeof(uint64_t)); }
 }
-__unsafe static inline uint8_t *__counted_by(n)
+static inline uint8_t *__counted_by(n)
 exr_sc_buffer_data(exr_input_buffer *b, size_t n) {
     (void)n; /* bound only under Safe C */
-    return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n);
+    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
 }
 __unsafe static inline uint8_t *_Owned _Nullable
 exr_sc_buffer_take_data(exr_input_buffer *b) {
@@ -307,7 +307,7 @@ __unsafe static inline void exr_sc_buffer_set_data(exr_input_buffer *b,
 __unsafe static inline void exr_sc_buffer_zero(exr_input_buffer *b) {
     memset(b, 0, sizeof(*b));
 }
-__unsafe static inline int exr_sc_buffer_ptr_eq(const exr_input_buffer *b,
+static inline int exr_sc_buffer_ptr_eq(const exr_input_buffer *b,
                                                  const uint8_t *_Nullable p) {
     return b->data == p;
 }
@@ -346,7 +346,7 @@ __unsafe static inline void exr_sc_buffer_store(exr_input_buffer *b,
     b->data = data;
     b->capacity = size;
 }
-__unsafe static inline uint8_t *exr_sc_buffer_ptr(const exr_input_buffer *b) {
+static inline uint8_t *_Nullable exr_sc_buffer_ptr(const exr_input_buffer *b) {
     return b->data;
 }
 __unsafe static inline void exr_sc_free_u8(const exr_allocator *a, uint8_t *_Nullable p) {
@@ -605,9 +605,12 @@ __unsafe static inline int exr_sc_reader_grow_parts(exr_reader *r, int32_t ncap)
     r->parts_cap = ncap;
     return 1;
 }
-__unsafe static inline void exr_sc_reader_drop_prefix(exr_reader *r) {
-    exr_free(&r->alloc, r->prefix.data);
-    r->prefix = (exr_input_buffer){0};
+__unsafe static inline void exr_sc_reader_free_prefix(exr_reader *r) {
+    exr_free(&r->alloc, (void *)(uintptr_t)r->prefix.data);
+}
+static inline void exr_sc_reader_drop_prefix(exr_reader *r) {
+    exr_sc_reader_free_prefix(r);
+    exr_sc_buffer_zero(&r->prefix);
     r->mem = NULL;
     r->mem_size = 0;
 }
