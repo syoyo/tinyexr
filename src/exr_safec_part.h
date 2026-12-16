@@ -293,19 +293,23 @@ exr_sc_buffer_data(exr_input_buffer *b, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
 }
-__unsafe static inline uint8_t *_Owned _Nullable
+static inline uint8_t *_Owned _Nullable
 exr_sc_buffer_take_data(exr_input_buffer *b) {
-    return (uint8_t *_Owned _Nullable)b->data;
+    return _Take(b->data);
 }
-__unsafe static inline void exr_sc_buffer_set_data(exr_input_buffer *b,
+static inline void exr_sc_buffer_set_data(exr_input_buffer *b,
                                                    uint8_t *_Owned _Nullable __counted_by(cap) p,
                                                    size_t cap) {
-    (void)__unsafe_forge_single(void *, p); /* provenance-preserving store below */
-    b->data = (uint8_t *_Unchecked)p;
+    uint8_t *_Owned _Nullable q = _Take(p);
     b->capacity = cap;
+    b->data = q;
 }
-__unsafe static inline void exr_sc_buffer_zero(exr_input_buffer *b) {
-    memset(b, 0, sizeof(*b));
+static inline void exr_sc_buffer_zero(exr_input_buffer *b) {
+    b->size = 0;
+    b->target = 0;
+    b->offset = 0;
+    b->stamp = 0;
+    _Set(b->data, b->capacity, NULL, 0);
 }
 static inline int exr_sc_buffer_ptr_eq(const exr_input_buffer *b,
                                                  const uint8_t *_Nullable p) {
@@ -352,11 +356,10 @@ static inline uint8_t *_Nullable exr_sc_buffer_ptr(const exr_input_buffer *b) {
 __unsafe static inline void exr_sc_free_u8(const exr_allocator *a, uint8_t *_Nullable p) {
     exr_free(a, __unsafe_forge_single(void *, (void *)p));
 }
-__unsafe static inline const exr_channel *_Nullable __counted_by_or_null(n)
+static inline const exr_channel *_Nullable __counted_by_or_null(n)
 exr_sc_layout_channels(const exr_zstd_layout *l, size_t n) {
     (void)n; /* bound only under Safe C */
-    return __unsafe_forge_bidi_indexable(const exr_channel *, l->channels,
-                                         n * sizeof(exr_channel));
+    return l->channels;
 }
 static inline int exr_sc_layout_has_counts(const exr_zstd_layout *l) {
     return l->counts != NULL;
@@ -551,14 +554,12 @@ static inline const uint8_t *_Nullable
 exr_sc_attr_ptr(const exr_attr *at) {
     return at ? at->data : NULL;
 }
-__unsafe static inline void exr_sc_attr_items_copy(exr_attr *dst, uint32_t ncap,
+static inline void exr_sc_attr_items_copy(exr_attr *__counted_by(ncap) dst, uint32_t ncap,
                                                    uint32_t n,
                                                    const exr_attr *__counted_by(n) src) {
     (void)ncap; /* bound only under Safe C */
-    exr_attr *__bidi_indexable d =
-        __unsafe_forge_bidi_indexable(exr_attr *, dst, ncap * sizeof(exr_attr));
     uint32_t k;
-    for (k = 0; k < n; ++k) d[k] = src[k];
+    for (k = 0; k < n; ++k) dst[k] = src[k];
 }
 __unsafe static inline void exr_sc_attr_items_free(const exr_allocator *a,
                                                    exr_attr_list *list) {
@@ -605,8 +606,8 @@ __unsafe static inline int exr_sc_reader_grow_parts(exr_reader *r, int32_t ncap)
     r->parts_cap = ncap;
     return 1;
 }
-__unsafe static inline void exr_sc_reader_free_prefix(exr_reader *r) {
-    exr_free(&r->alloc, (void *)(uintptr_t)r->prefix.data);
+static inline void exr_sc_reader_free_prefix(exr_reader *r) {
+    exr_safec_free(&r->alloc, _Take(r->prefix.data));
 }
 static inline void exr_sc_reader_drop_prefix(exr_reader *r) {
     exr_sc_reader_free_prefix(r);
@@ -636,11 +637,9 @@ __unsafe static inline void exr_sc_free_reader(const exr_allocator *a,
 static inline exr_int_part *_Nullable exr_sc_reader_parts_ptr(const exr_reader *r) {
     return r->parts;
 }
-__unsafe static inline void exr_sc_reader_set_parts(exr_reader *r, exr_int_part *_Nullable p,
+static inline void exr_sc_reader_set_parts(exr_reader *r, exr_int_part *_Owned _Nullable __counted_by_or_null(cap) p,
                                                     int32_t cap) {
-    r->parts = p ? __unsafe_forge_bidi_indexable(exr_int_part *, p,
-                                                 (size_t)cap * sizeof(exr_int_part)) : NULL;
-    r->parts_cap = cap;
+    _Set(r->parts, r->parts_cap, p, cap);
 }
 __unsafe static inline void exr_sc_reader_close_source(exr_reader *r) {
     if (r->close_source) r->close_source(r->owned_source);
@@ -648,13 +647,11 @@ __unsafe static inline void exr_sc_reader_close_source(exr_reader *r) {
 static inline exr_context *_Nullable exr_sc_reader_codec_cache(const exr_reader *r) {
     return r->codec_cache;
 }
-__unsafe static inline int exr_sc_streq(const char *a, const char *b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
-                      __unsafe_forge_null_terminated(const char *, b)) == 0;
+static inline int exr_sc_streq(const char *__null_terminated a, const char *__null_terminated b) {
+    return exr_strcmp(a, b) == 0;
 }
-__unsafe static inline int exr_sc_strcmp(const char *a, const char *b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a),
-                      __unsafe_forge_null_terminated(const char *, b));
+static inline int exr_sc_strcmp(const char *__null_terminated a, const char *__null_terminated b) {
+    return exr_strcmp(a, b);
 }
 static inline exr_context *exr_sc_reader_codec_context_ptr(exr_reader *r) {
     return &r->codec_context;
@@ -671,7 +668,7 @@ exr_sc_alloc_attrs(const exr_allocator *a, size_t n) {
             n * sizeof(exr_attr));
     }
 }
-static inline char *_Nullable __counted_by_or_null(EXR_MAX_NAME)
+static inline char *_Nullable __null_terminated
 exr_sc_attr_type_ptr(const exr_attr *at) {
     return at ? at->type_name : NULL;
 }
@@ -686,7 +683,7 @@ __unsafe static inline void exr_sc_free_attrs(const exr_allocator *a,
                                               exr_attr *_Owned _Nullable p) {
     exr_free(a, p);
 }
-static inline const char *__counted_by(EXR_MAX_NAME)
+static inline const char *__null_terminated
 exr_sc_attr_name(const exr_attr *at) {
     return at->name;
 }
@@ -798,17 +795,17 @@ exr_sc_header_attr_items(const exr_header *h, size_t n) {
     (void)n; /* bound only under Safe C */
     return __unsafe_forge_bidi_indexable(const exr_attr *, h->attrs->items, n * sizeof(exr_attr));
 }
-static inline const char *__counted_by(EXR_MAX_NAME)
+static inline const char *__null_terminated
 exr_sc_attr_name_c(const exr_attr *at) {
     return at->name;
 }
-static inline const char *__counted_by(EXR_MAX_NAME)
+static inline const char *__null_terminated
 exr_sc_attr_type_c(const exr_attr *at) {
     return at->type_name;
 }
-__unsafe static inline const char *__null_terminated
+static inline const char *__null_terminated
 exr_sc_attr_name_nt(const exr_attr *at) {
-    return __unsafe_forge_null_terminated(const char *, at->name);
+    return at->name;
 }
 static inline uint32_t exr_sc_attr_size_v(const exr_attr *at) {
     return at->size;
@@ -889,9 +886,9 @@ __unsafe static inline void *_Unchecked _Nullable
 exr_sc_unown_void(void *_Owned _Nullable p) {
     return (void *_Unchecked)p;
 }
-__unsafe static inline const char *__null_terminated
+static inline const char *__null_terminated
 exr_sc_attr_type_nt(const exr_attr *at) {
-    return __unsafe_forge_null_terminated(const char *, at->type_name);
+    return at->type_name;
 }
 __unsafe static inline int exr_sc_part_alloc_images(exr_part *pt,
                                                     const exr_allocator *a,
@@ -940,12 +937,11 @@ exr_sc_span_u8_c(const void *_Nullable base, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, base, n); }
 }
 
-__unsafe static inline int exr_sc_ch_name_eq(const exr_channel *__counted_by(n) chs,
+static inline int exr_sc_ch_name_eq(const exr_channel *__counted_by(n) chs,
                                              size_t n, size_t c,
-                                             const char *name) {
+                                             const char *__null_terminated name) {
     (void)n; /* bound only under Safe C */
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, chs[c].name),
-                      __unsafe_forge_null_terminated(const char *, name)) == 0;
+    return exr_streq_counted(chs[c].name, exr_strlen(name), name);
 }
 
 __unsafe static inline uint64_t *_Unchecked _Nullable
@@ -1152,10 +1148,9 @@ exr_sc_u8_mut_c(const uint8_t *p, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
 }
 
-__unsafe static inline int exr_sc_ch_name_eq1(const exr_channel *ch,
-                                              const char *name) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, ch->name),
-                      __unsafe_forge_null_terminated(const char *, name)) == 0;
+static inline int exr_sc_ch_name_eq1(const exr_channel *ch,
+                                            const char *__null_terminated name) {
+    return exr_streq_counted(ch->name, exr_strlen(name), name);
 }
 __unsafe static inline const void *exr_sc_ptr_add_c(const void *_Nullable __unsafe_indexable base, size_t off) {
     const uint8_t *b = __unsafe_forge_bidi_indexable(const uint8_t *, base, off + 1);
@@ -1200,18 +1195,17 @@ __unsafe static inline void exr_sc_attr_list_inc_count(exr_attr_list *l) {
 static inline void exr_sc_attr_list_set_capacity(exr_attr_list *l, uint32_t n) {
     l->capacity = n;
 }
-static inline char *exr_sc_attr_name_ptr(const exr_attr *a) {
+static inline char *__null_terminated exr_sc_attr_name_ptr(const exr_attr *a) {
     return a->name;
 }
-static inline char *exr_sc_attr_type_ptr_mut(const exr_attr *a) {
+static inline char *__null_terminated exr_sc_attr_type_ptr_mut(const exr_attr *a) {
     return a->type_name;
 }
 static inline uint8_t *_Nullable exr_sc_attr_data_ptr_mut(exr_attr *a) {
     return a->data;
 }
-__unsafe static inline int exr_sc_attr_name_eq(const exr_attr *a, const char *name) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a->name),
-                      __unsafe_forge_null_terminated(const char *, name)) == 0;
+static inline int exr_sc_attr_name_eq(const exr_attr *a, const char *__null_terminated name) {
+    return exr_strcmp(a->name, name) == 0;
 }
 __unsafe static inline void exr_sc_attr_set_type_data(exr_attr *slot,
     uint8_t *_Owned _Nullable type_name, uint8_t *_Owned _Nullable data,
@@ -1274,8 +1268,8 @@ exr_sc_attribute_bytes(const exr_attribute *a, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, a->data, n); }
 }
-__unsafe static inline int exr_sc_attribute_type_eq(const exr_attribute *a, const char *type) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a->type_name), type) == 0;
+static inline int exr_sc_attribute_type_eq(const exr_attribute *a, const char *__null_terminated type) {
+    return exr_strcmp(a->type_name, type) == 0;
 }
 static inline const uint8_t *_Nullable exr_sc_preview_pixels(const exr_preview_image *p) {
     return p->pixels;
@@ -1298,8 +1292,8 @@ static inline int32_t exr_sc_image_num_parts(const exr_image *img) {
 static inline const exr_allocator *exr_sc_image_alloc(const exr_image *img) {
     return &img->alloc;
 }
-__unsafe static inline void exr_sc_image_zero(exr_image *img) {
-    memset(img, 0, sizeof(*img));
+static inline void exr_sc_image_zero(exr_image *img) {
+    *img = (exr_image){0};
 }
 __unsafe static inline exr_part *__counted_by(n)
 exr_sc_image_parts_span(exr_image *img, size_t n) {
@@ -1314,12 +1308,6 @@ __unsafe static inline void exr_sc_image_set_parts(exr_image *img, exr_part *_Ow
             exr_part *, parts, nalloc * sizeof(exr_part)) : NULL;
     }
     img->num_parts = num_parts;
-}
-__unsafe static inline int exr_sc_streq_void(const void *a, const char *b) {
-    return exr_strcmp(__unsafe_forge_null_terminated(const char *, a), b) == 0;
-}
-__unsafe static inline size_t exr_sc_strlen_void(const void *s) {
-    return exr_strlen(__unsafe_forge_null_terminated(const char *, s));
 }
 __unsafe static inline uint8_t *_Owned _Nullable
 exr_sc_dup_str(const exr_allocator *a, const char *__null_terminated s) {

@@ -14,8 +14,8 @@
 
 #include "safec.h"
 
-size_t exr_strlen(const char *__null_terminated s);
-int exr_strcmp(const char *__null_terminated a, const char *__null_terminated b);
+size_t exr_strlen(const char *__null_terminated _Noescape s);
+int exr_strcmp(const char *__null_terminated _Noescape a, const char *__null_terminated _Noescape b);
 /* Whether the counted string s[0..n) equals the NUL-terminated literal. */
 int exr_streq_counted(const char *__counted_by(n) s, size_t n,
                       const char *__null_terminated lit);

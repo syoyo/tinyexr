@@ -91,17 +91,17 @@ static uint32_t core_rd_u32(const uint8_t *__counted_by(4) p) { return exr_rd_u3
 static void core_preview_view(exr_preview_image *out, const uint8_t *px) {
     exr_sc_preview_set_pixels(out, px);
 }
-static int core_attr_is(const exr_attribute *a, const char *type) {
+static int core_attr_is(const exr_attribute *a, const char *__null_terminated type) {
     return exr_sc_attribute_type_eq(a, type);
 }
-static size_t core_strlen(const void *s) {
-    return exr_sc_strlen_void(s);
+static size_t core_strlen(const char *__null_terminated s) {
+    return exr_strlen(s);
 }
 static exr_int_part *__counted_by(n) core_rparts(const exr_reader *r, size_t n) {
     return exr_sc_reader_parts(r, n);
 }
 
-size_t exr_strlen(const char *__null_terminated s) {
+size_t exr_strlen(const char *__null_terminated _Noescape s) {
     size_t n = 0;
     const char *__unsafe_indexable p = (const char *__unsafe_indexable)s;
     if (!s) return 0;
@@ -111,7 +111,7 @@ size_t exr_strlen(const char *__null_terminated s) {
     return n;
 }
 
-int exr_strcmp(const char *__null_terminated a, const char *__null_terminated b) {
+int exr_strcmp(const char *__null_terminated _Noescape a, const char *__null_terminated _Noescape b) {
     const char *__unsafe_indexable x = (const char *__unsafe_indexable)a;
     const char *__unsafe_indexable y = (const char *__unsafe_indexable)b;
     size_t i = 0;
@@ -225,8 +225,8 @@ void exr_attr_list_free(const exr_allocator *a, exr_attr_list *_Owned _Nullable 
     n = exr_sc_attr_list_count_v(list);
     items = core_items(list, n);
     for (i = 0; i < n; ++i) {
-        exr_sc_free_void(a, exr_sc_attr_name_ptr(&items[i]));
-        exr_sc_free_void(a, exr_sc_attr_type_ptr_mut(&items[i]));
+        exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_name_ptr(&items[i])));
+        exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_type_ptr_mut(&items[i])));
         exr_sc_free_void(a, exr_sc_attr_data_ptr_mut(&items[i]));
     }
     exr_sc_attr_items_free(a, list);
@@ -550,7 +550,7 @@ exr_result exr_header_set_attribute(const exr_allocator *_Nullable alloc, exr_he
             }
             memcpy(core_bytes(nt, tn + 1), core_str_bytes(type_name, tn + 1), tn + 1);
             if (size) memcpy(nd, core_cbytes(data, size), size);
-            exr_sc_free_void(a, exr_sc_attr_type_ptr_mut(&items[i]));
+            exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_type_ptr_mut(&items[i])));
             exr_sc_free_void(a, exr_sc_attr_data_ptr_mut(&items[i]));
             exr_sc_attr_set_type_data(&items[i], _Take(nt), _Take(nd), size);
             return EXR_SUCCESS;

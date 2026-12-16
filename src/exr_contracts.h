@@ -87,8 +87,8 @@ struct exr_preview_image {
     const uint8_t *_Nullable pixels;
 };
 struct exr_attr {
-    char *__counted_by(EXR_MAX_NAME) name;
-    char *__counted_by(EXR_MAX_NAME) type_name;
+    char *__null_terminated name;
+    char *__null_terminated type_name;
     uint8_t *_Nullable data;
     uint32_t size;
 };

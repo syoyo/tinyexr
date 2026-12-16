@@ -85,7 +85,7 @@ static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n)
 /* Trust-base pieces of exr_attr_list_append: forge the destination span for
  * the slot copy, free the old slot array, store the new one, and fill a slot
  * with the owned name/type/data allocations. */
-static void attr_items_copy(exr_attr *dst, uint32_t ncap,
+static void attr_items_copy(exr_attr *__counted_by(ncap) dst, uint32_t ncap,
                                       const exr_attr *__counted_by(n) src, uint32_t n) {
     exr_sc_attr_items_copy(dst, ncap, n, src);
 }
@@ -257,7 +257,7 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
         ncap = list->capacity ? list->capacity * 2 : 8;
         if (ncap <= list->capacity || ncap > EXR_MAX_ATTRIBUTES)
             return EXR_ERROR_CORRUPT;
-        ni = exr_safec_calloc_attrs(a, ncap);
+        ni = exr_sc_alloc_attrs(a, ncap);
         if (!ni) return EXR_ERROR_OUT_OF_MEMORY;
         if (rd_has_items(list)) {
             attr_items_copy(ni, ncap, rd_items(list, list->count), list->count);
@@ -293,7 +293,6 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
 /* Stable merge sort by name, then reject duplicates. */
 static exr_result attr_list_sort_unique(const exr_allocator *a,
                                                  exr_attr_list *list) {
-    __unsafe {
     size_t n = list->count;
     exr_attr *_Owned _Nullable __counted_by(n) tmp_raw;
     exr_attr *__bidi_indexable tmp;
@@ -335,7 +334,6 @@ static exr_result attr_list_sort_unique(const exr_allocator *a,
     }
     exr_sc_free_attrs(a, _Take(tmp_raw));
     return EXR_SUCCESS;
-    }
 }
 
 /* Parse one header's attribute list (until empty-name terminator) from
@@ -397,7 +395,7 @@ static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_term
     if (!at) return 0;
     {
         char *_Nullable tn = exr_sc_attr_type_ptr(at);
-        return tn && exr_sc_streq_void(tn, type) ? 1 : 0;
+        return tn && exr_sc_streq(tn, type) ? 1 : 0;
     }
 }
 static int attr_schema(const exr_attr *_Nullable a, const char *__null_terminated type,
