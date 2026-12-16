@@ -20,14 +20,13 @@
 #include <stdio.h>
 
 /* n bytes from the allocator (caller frees with buf_free), or NULL. */
-__unsafe static char *_Owned _Nullable __counted_by(n) buf_alloc(const toc_allocator *a,
+static char *_Owned _Nullable __counted_by(n) buf_alloc(const toc_allocator *a,
                                                                  size_t n) {
-    void *__single p = toc_malloc(a, n ? n : 1);
-    __unsafe { return __unsafe_forge_bidi_indexable(char *, p, p ? n : 0); }
+    __unsafe { return __unsafe_forge_bidi_indexable(char *, toc_malloc(a, n ? n : 1), n); }
 }
 /* Return a buffer to the allocator it came from. */
-__unsafe static void buf_free(const toc_allocator *a, char *_Owned buf) {
-    toc_free(a, (void *)buf);
+static void buf_free(const toc_allocator *a, char *_Owned buf) {
+    toc_sc_free_char(a, buf);
 }
 
 /* The whole file at `path` in a fresh allocation from `a` (NUL-terminated,
@@ -109,7 +108,7 @@ char *_Owned _Nullable __counted_by(*len) toc_stdio_read_rel(const char *_Nullab
     return read_whole_file(path, a, len, rc);
 }
 
-__unsafe static const toc_allocator *_Static sc_default_allocator(void) {
+static const toc_allocator *_Static sc_default_allocator(void) {
     return toc_default_allocator();
 }
 
@@ -130,7 +129,7 @@ toc_config *_Owned _Nullable toc_stdio_load_config(const char *__null_terminated
 }
 
 /* Copy s[0..n) into the config's arena (toc_arena_strndup). */
-__unsafe static char *_Nullable cfg_strndup(toc_config *cfg, const char *__null_terminated s,
+static char *_Nullable cfg_strndup(toc_config *cfg, const char *__null_terminated s,
                                             size_t n) {
     return toc_arena_strndup(&cfg->ar, s, n);
 }

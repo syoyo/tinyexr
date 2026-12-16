@@ -17,6 +17,7 @@
  */
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_contracts.h"
 #include "texcomp_spans.h"
 
 #include <string.h>
@@ -755,22 +756,22 @@ static void tc_astc_hdr_write_void_extent(uint16_t r, uint16_t g, uint16_t b,
 
 /* The ASTC block encoders live in texcomp_astc.c, declared through the legacy
  * internal header with no ownership contract, so call them from wrappers. */
-__unsafe static uint64_t astc_hdr_cem11_block(const int lns[16][3],
+static uint64_t astc_hdr_cem11_block(const int lns[16][3],
                                               uint8_t out[16]) {
     return tc_encode_astc_hdr_cem11_block(lns, out);
 }
 
-__unsafe static uint64_t astc_hdr_cem15_block(const int lns[16][4],
+static uint64_t astc_hdr_cem15_block(const int lns[16][4],
                                               uint8_t out[16]) {
     return tc_encode_astc_hdr_cem15_block(lns, out);
 }
 
-__unsafe static uint64_t astc_hdr_cem11_2subset_block(const int lns[16][3],
+static uint64_t astc_hdr_cem11_2subset_block(const int lns[16][3],
                                                        uint8_t out[16]) {
     return tc_encode_astc_hdr_cem11_2subset_block(lns, out);
 }
 
-__unsafe static uint64_t astc_hdr_cem7_block(const int lns[16][3],
+static uint64_t astc_hdr_cem7_block(const int lns[16][3],
                                              uint8_t out[16]) {
     return tc_encode_astc_hdr_cem7_block(lns, out);
 }

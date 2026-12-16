@@ -13,6 +13,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "toc_contracts.h"
 #include "toc_internal.h"
 #include "toc_safec.h"
 
@@ -792,13 +793,7 @@ static void determine_search_range(toc_aces2 *a) {
 /* A zeroed toc_aces2 from the allocator (default when NULL), or NULL.
  * toc_malloc returns at least sizeof(toc_aces2) suitably aligned bytes, so the
  * cast views exactly one blob. */
-__unsafe static toc_aces2 *_Nullable a2_alloc_blob(const toc_allocator *_Nullable a) {
-    toc_aces2 *_Nullable t;
-    if (!a) a = toc_default_allocator();
-    __unsafe { t = (toc_aces2 *)toc_malloc(a, sizeof(toc_aces2)); }
-    if (t) *t = (toc_aces2){0};
-    return t;
-}
+#include "toc_aces2_trust.h"
 
 toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
                                     const float lim[8]) {

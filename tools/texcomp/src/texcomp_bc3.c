@@ -7,19 +7,20 @@
 
 #include "safec.h"
 #include "texcomp.h"
+#include "texcomp_contracts.h"
 #include "texcomp_spans.h"
 
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-__unsafe static void bc3_encode_pair(const uint8_t block[16][4], const uint8_t alpha[16],
+static void bc3_encode_pair(const uint8_t block[16][4], const uint8_t alpha[16],
                                       uint8_t *__counted_by(16) encoded) {
     tc_encode_bc4_block(alpha, encoded);
     tc_encode_bc1_color_block(block, 0, encoded + 8u);
 }
 
-__unsafe static void bc3_decode_pair(const uint8_t *__counted_by(16) encoded,
+static void bc3_decode_pair(const uint8_t *__counted_by(16) encoded,
                                       uint8_t alpha[16], uint8_t block[16][4]) {
     tc_decode_bc4_block(encoded, alpha);
     tc_decode_bc1_color_block(encoded + 8u, 0, block);

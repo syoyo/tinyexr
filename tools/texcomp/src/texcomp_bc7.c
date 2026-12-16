@@ -7,6 +7,8 @@
 
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_contracts.h"
+#include "texcomp_trust.h"
 #include "texcomp_spans.h"
 
 #include <limits.h>
@@ -78,15 +80,15 @@ static const uint8_t tc_bc7_alpha_part_lut[8][12] = {
     {26, 29, 44, 47, 48, 49, 50, 51}
 };
 
-__unsafe static uint8_t *_Owned _Nullable __counted_by(n) bc7_alloc(size_t n) {
+static uint8_t *_Owned _Nullable __counted_by(n) bc7_alloc(size_t n) {
     __unsafe {
-        return __unsafe_forge_bidi_indexable(uint8_t *, (uint8_t *)malloc(n), n);
+        return __unsafe_forge_bidi_indexable(uint8_t *, malloc(n), n);
     }
 }
 
 /* Safe C 0.5.14 has no ownership rule for assigning this compound literal
  * outside __unsafe. */
-__unsafe static void tc_bc7_options_zero(tc_bc7_options *opt) { *opt = (tc_bc7_options){0}; }
+static void tc_bc7_options_zero(tc_bc7_options *opt) { tc_bc7_options_zero_trust(opt); }
 
 void tc_bc7_options_init(tc_bc7_options *opt) {
     if (!opt) return;
@@ -98,13 +100,13 @@ void tc_bc7_options_init(tc_bc7_options *opt) {
     opt->mode_mask = 0xffu;
 }
 
-__unsafe static int bc7_mul_ovf(size_t a, size_t b, size_t *out) {
+static int bc7_mul_ovf(size_t a, size_t b, size_t *out) {
     return tc_mul_ovf_size(a, b, out);
 }
 
-__unsafe static void bc7_set_bits(uint8_t *dst, uint32_t *bitpos,
+static void bc7_set_bits(uint8_t *dst, uint32_t *bitpos,
                                   uint32_t val, uint32_t nbits) {
-    tc_set_bits(dst, bitpos, val, nbits);
+    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
 }
 
 size_t tc_bc7_compressed_size(uint32_t width, uint32_t height) {
@@ -129,7 +131,7 @@ static uint32_t tc_quant(uint32_t v, uint32_t bits) {
     return (v * maxv + 127u) / 255u;
 }
 
-__unsafe static uint32_t bc7_luma(const uint8_t *p) {
+static uint32_t bc7_luma(const uint8_t *__counted_by(3) p) {
     return tc_luma_u8(p);
 }
 

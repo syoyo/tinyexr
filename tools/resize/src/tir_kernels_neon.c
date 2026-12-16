@@ -31,23 +31,24 @@ static void v_fma_neon(float *dst, const float *src, float w, size_t n) {
     for (; i < n; ++i) dst[i] += src[i] * w;
 }
 
-static void v_fma4_neon(float *dst, const float *const src[4], const float *w,
-                        size_t n) {
+static void v_fma4_neon(float *dst, const float *r0, const float *r1,
+                        const float *r2, const float *r3, float wa, float wb,
+                        float wc, float wd, size_t n) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         float32x4_t acc = vld1q_f32(dst + i);
-        acc = vfmaq_n_f32(acc, vld1q_f32(src[0] + i), w[0]);
-        acc = vfmaq_n_f32(acc, vld1q_f32(src[1] + i), w[1]);
-        acc = vfmaq_n_f32(acc, vld1q_f32(src[2] + i), w[2]);
-        acc = vfmaq_n_f32(acc, vld1q_f32(src[3] + i), w[3]);
+        acc = vfmaq_n_f32(acc, vld1q_f32(r0 + i), wa);
+        acc = vfmaq_n_f32(acc, vld1q_f32(r1 + i), wb);
+        acc = vfmaq_n_f32(acc, vld1q_f32(r2 + i), wc);
+        acc = vfmaq_n_f32(acc, vld1q_f32(r3 + i), wd);
         vst1q_f32(dst + i, acc);
     }
     for (; i < n; ++i) {
         float v = dst[i];
-        v += src[0][i] * w[0];
-        v += src[1][i] * w[1];
-        v += src[2][i] * w[2];
-        v += src[3][i] * w[3];
+        v += r0[i] * wa;
+        v += r1[i] * wb;
+        v += r2[i] * wc;
+        v += r3[i] * wd;
         dst[i] = v;
     }
 }

@@ -66,34 +66,34 @@ static inline float ff_clampf(float x, float lo, float hi) {
 
 /* ---- Legacy entry points (toc_internal.h has no ownership contracts) ----- */
 /* Each wrapper only forwards: the op list / YAML tree own everything returned. */
-__unsafe static toc_op *_Nullable bi_push(toc_op_list *list, toc_op_kind kind) {
+static toc_op *_Nullable bi_push(toc_op_list *list, toc_op_kind kind) {
     return toc_op_list_push(list, kind);
 }
 /* Invert ops[i] in place (i < list->count). */
-__unsafe static toc_result bi_invert_op(toc_op_list *list, size_t i) {
+static toc_result bi_invert_op(toc_op_list *list, size_t i) {
     toc_op *ops = toc_sc_ops(list, list->count);
     return toc_invert_op(list, &ops[i]);
 }
-__unsafe static const toc_node *_Nullable bi_map_get(const toc_node *_Nullable n,
+static const toc_node *_Nullable bi_map_get(const toc_node *_Nullable n,
                                                      const char *key) {
     return toc_node_map_get(n, key);
 }
-__unsafe static const char *_Nullable __null_terminated
+static const char *_Nullable __null_terminated
 bi_scalar(const toc_node *_Nullable n) {
     return toc_sc_str(toc_node_scalar(n));
 }
 /* Build the ACES 2.0 blob, hand it to the op list's owned[] array and push the
  * TOC_OP_ACES_OUTPUT op reading it. Returns 0 on OOM (blob freed if unowned). */
-__unsafe static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
+static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
     toc_op *op;
     toc_aces2 *blob = toc_aces2_init(&list->alloc, peak, lim);
-    if (!blob || !toc_op_list_own(list, (float *)blob)) {
-        if (blob) toc_free(&list->alloc, blob);
+    if (!blob || !toc_op_list_own(list, toc_sc_aces2_as_floats(blob))) {
+        if (blob) toc_sc_free_aces2(&list->alloc, blob);
         return 0;
     }
     op = toc_op_list_push(list, TOC_OP_ACES_OUTPUT);
     if (!op) return 0;
-    op->aces.t = blob;
+    op->aces.t = toc_sc_aces2_as_void(blob);
     op->aces.inverse = 0;
     return 1;
 }

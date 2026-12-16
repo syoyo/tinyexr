@@ -7,94 +7,131 @@
  * after both passes; ring rows are never clamped) -> expand -> unpremult ->
  * renormalize -> output clamp -> encode.
  *
+ * Every arena buffer is reached through the counted views in tir_safec.h;
+ * the sampler's own layout is the contract.
+ *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
 #include "tir_internal.h"
+#include "tir_safec.h"
 
-static float *ring_row(tir_sampler *s, float *base, int src_y) {
+/* Ring slot holding source row `src_y`; `base` is the whole ring. */
+static const float *__bidi_indexable ring_row(const float *__bidi_indexable base,
+                                              tir_sampler *s, int src_y) {
     return base + (size_t)(src_y % s->ring_cap) * s->ring_stride;
+}
+
+/* Floats per filtering-domain row (decode_row / vstaging). */
+static size_t row_len(const tir_sampler *s) {
+    return ((size_t)s->sw + (size_t)s->fx.padded) * (size_t)s->wc;
 }
 
 void tir__reset(tir_sampler *s) {
     int i;
+    size_t decn = row_len(s);
+    float *__bidi_indexable dec = tir_sc_decode_row(s, decn);
+    int32_t *__bidi_indexable srcy = tir_sc_srcy(s, (size_t)s->ring_cap);
+
     s->rows_pushed = 0;
     s->push_base = 0;
     s->cur_dst = 0;
     s->last_pending = 0;
     s->err_sticky = TIR_SUCCESS;
-    for (i = 0; i < s->ring_cap; ++i) s->ring_srcy[i] = -1;
+    for (i = 0; i < s->ring_cap; ++i) srcy[i] = -1;
     /* zero the decode-row slack so padded horizontal taps read finite 0s */
     {
         size_t used = (size_t)s->sw * (size_t)s->wc;
-        size_t total = ((size_t)s->sw + (size_t)s->fx.padded) * (size_t)s->wc;
-        memset(s->decode_row + used, 0, (total - used) * sizeof(float));
-        if (s->vstaging)
-            memset(s->vstaging + used, 0, (total - used) * sizeof(float));
+        memset(dec + used, 0, (decn - used) * sizeof(float));
+        if (tir_sc_has_vstaging(s)) {
+            float *__bidi_indexable vs = tir_sc_vstaging(s, decn);
+            memset(vs + used, 0, (decn - used) * sizeof(float));
+        }
     }
 }
 
 /* ---- horizontal helpers ----------------------------------------------------- */
 
 /* Wrap-border exception outputs: scalar gather over explicit indices. */
-static void h_exc_dot(const tir__axis *ax, const float *src, float *dst,
-                      int wc, int x) {
+static void h_exc_dot(const tir__axis *ax, int dw,
+                      const float *__unsafe_indexable src,
+                      float *__counted_by(dn) dst, size_t dn, int wc, int x) {
     int e = (x < ax->fast_lo) ? x : ax->fast_lo + (x - ax->fast_hi);
-    const int32_t *idx = ax->exc_idx + (size_t)e * (size_t)ax->taps;
-    const float *ew = ax->exc_w + (size_t)e * (size_t)ax->taps;
-    int c, t, n = ax->count[x];
+    size_t taps = (size_t)ax->taps;
+    size_t nex = (size_t)ax->n_exc * taps;
+    const int32_t *__bidi_indexable idx =
+        tir_sc_axis_exc_idx(ax, nex) + (size_t)e * taps;
+    const float *__bidi_indexable ew =
+        tir_sc_axis_exc_w(ax, nex) + (size_t)e * taps;
+    int c, t, cnt = tir_sc_axis_count(ax, (size_t)dw)[x];
+    (void)dn; /* bound only under Safe C */
     for (c = 0; c < wc; ++c) {
         float acc = 0.0f;
-        for (t = 0; t < n; ++t)
-            acc += ew[t] * src[(size_t)idx[t] * (size_t)wc + c];
+        for (t = 0; t < cnt; ++t) {
+            int32_t si = idx[t];
+            /* the (index, weight) pairs are the caller's run table; every
+             * index lands inside the source row the caller sized */
+            __unsafe { acc += ew[t] * src[(size_t)si * (size_t)wc + c]; }
+        }
         dst[(size_t)x * (size_t)wc + c] = acc;
     }
 }
 
 /* Convert one raw source row into f32 at dst. */
-static void convert_in(tir_sampler *s, float *dst, const void *src, size_t n) {
+static void convert_in(tir_sampler *s, float *__counted_by(n) dst,
+                       const void *src, size_t n) {
     switch (s->st) {
         case TIR_F32:
-            memcpy(dst, src, n * sizeof(float));
+            memcpy(dst, tir_sc_u8_cspan(src, n * sizeof(float)),
+                   n * sizeof(float));
             break;
         case TIR_F16:
-            s->k.f16_to_f32(dst, (const uint16_t *)src, n);
+            s->k.f16_to_f32(dst, tir_sc_u16_cspan(src, n), n);
             break;
         case TIR_U8:
-            s->k.u8_to_f32(dst, (const uint8_t *)src, n);
+            s->k.u8_to_f32(dst, tir_sc_u8_cspan(src, n), n);
             break;
         default:
-            s->k.u16_to_f32(dst, (const uint16_t *)src, n);
+            s->k.u16_to_f32(dst, tir_sc_u16_cspan(src, n), n);
             break;
     }
 }
 
-static void convert_out(tir_sampler *s, void *dst, const float *src, size_t n) {
+static void convert_out(tir_sampler *s, void *dst, const float *__counted_by(n) src,
+                        size_t n) {
     switch (s->dt) {
         case TIR_F32:
-            memcpy(dst, src, n * sizeof(float));
+            memcpy(tir_sc_u8_span(dst, n * sizeof(float)), src,
+                   n * sizeof(float));
             break;
         case TIR_F16:
-            s->k.f32_to_f16((uint16_t *)dst, src, n);
+            s->k.f32_to_f16(tir_sc_u16_span(dst, n), src, n);
             break;
         case TIR_U8:
-            s->k.f32_to_u8((uint8_t *)dst, src, n);
+            s->k.f32_to_u8(tir_sc_u8_span(dst, n), src, n);
             break;
         default:
-            s->k.f32_to_u16((uint16_t *)dst, src, n);
+            s->k.f32_to_u16(tir_sc_u16_span(dst, n), src, n);
             break;
     }
 }
 
 /* Horizontal pass: one filtering-domain source-width row -> dst-width row. */
-static void h_pass(tir_sampler *s, const float *src, float *out) {
+static void h_pass(tir_sampler *s, const float *__unsafe_indexable src,
+                   float *__counted_by(n) out, size_t n) {
     int x;
-    for (x = 0; x < s->fx.fast_lo; ++x) h_exc_dot(&s->fx, src, out, s->wc, x);
-    s->k.h_dot[s->wc - 1](out, src, s->fx.start, s->fx.count, s->fx.w,
-                          s->fx.padded, s->fx.fast_lo, s->fx.fast_hi);
+    (void)n; /* bound only under Safe C */
+    for (x = 0; x < s->fx.fast_lo; ++x)
+        h_exc_dot(&s->fx, s->dw, src, out, n, s->wc, x);
+    s->k.h_dot[s->wc - 1](out, src,
+                          tir_sc_axis_start(&s->fx, (size_t)s->dw),
+                          tir_sc_axis_count(&s->fx, (size_t)s->dw),
+                          tir_sc_axis_w(&s->fx, (size_t)s->dw *
+                                                   (size_t)s->fx.padded),
+                          s->fx.padded, s->fx.fast_lo, s->fx.fast_hi, s->wc);
     for (x = s->fx.fast_hi; x < s->dw; ++x)
-        h_exc_dot(&s->fx, src, out, s->wc, x);
+        h_exc_dot(&s->fx, s->dw, src, out, n, s->wc, x);
 }
 
 /* decode_row holds the final filtering-domain row: run the horizontal pass
@@ -102,29 +139,34 @@ static void h_pass(tir_sampler *s, const float *src, float *out) {
  * for the vertical-first pipeline. */
 static void finalize_row(tir_sampler *s, int r) {
     int slot = r % s->ring_cap;
-    float *out = s->ring + (size_t)slot * s->ring_stride;
+    size_t nring = (size_t)s->ring_cap * s->ring_stride;
+    size_t rowf = (size_t)s->dw * (size_t)s->wc;
+    float *__bidi_indexable dec = tir_sc_decode_row(s, row_len(s));
+    float *__bidi_indexable ring = tir_sc_ring(s, nring);
+    float *__bidi_indexable out = ring + (size_t)slot * s->ring_stride;
 
-    if (s->opt.mode == TIR_MODE_NORMAL_MAP)
-        tir__normal_decode_row(s, s->decode_row);
-    if (s->premult) s->k.premult4(s->decode_row, (size_t)s->sw);
+    if (s->opt.mode == TIR_MODE_NORMAL_MAP) tir__normal_decode_row(s, dec);
+    if (s->premult) s->k.premult4(dec, (size_t)s->sw);
     if (s->hicomp_ch)
-        tir__rangecompress_row(s->decode_row, (size_t)s->sw, s->wc,
-                               s->hicomp_ch);
+        tir__rangecompress_row(dec, (size_t)s->sw, s->wc, s->hicomp_ch);
 
     if (s->v_first) {
-        memcpy(out, s->decode_row,
-               (size_t)s->sw * (size_t)s->wc * sizeof(float));
+        memcpy(out, dec, (size_t)s->sw * (size_t)s->wc * sizeof(float));
     } else {
-        h_pass(s, s->decode_row, out);
-        if (s->ring_mn) {
-            float *mn = s->ring_mn + (size_t)slot * s->ring_stride;
-            float *mx = s->ring_mx + (size_t)slot * s->ring_stride;
+        h_pass(s, (const float *__unsafe_indexable)dec, out, rowf);
+        if (tir_sc_has_ring_mn(s)) {
+            float *__bidi_indexable mn =
+                tir_sc_ring_mn(s, nring) + (size_t)slot * s->ring_stride;
+            float *__bidi_indexable mx =
+                tir_sc_ring_mx(s, nring) + (size_t)slot * s->ring_stride;
             /* anti-ring runs are contiguous for every output, borders incl. */
-            s->k.h_minmax(mn, mx, s->decode_row, s->fx.ar_start,
-                          s->fx.ar_count, 0, s->dw, s->wc);
+            s->k.h_minmax(mn, mx, (const float *__unsafe_indexable)dec,
+                          tir_sc_axis_ar_start(&s->fx, (size_t)s->dw),
+                          tir_sc_axis_ar_count(&s->fx, (size_t)s->dw), 0,
+                          s->dw, s->wc);
         }
     }
-    s->ring_srcy[slot] = r;
+    tir_sc_srcy(s, (size_t)s->ring_cap)[slot] = r;
 }
 
 /* ---- push -------------------------------------------------------------------- */
@@ -133,18 +175,21 @@ static void finalize_row(tir_sampler *s, int r) {
  * held in repwin, then run the horizontal pass. */
 static void finalize_from_repwin(tir_sampler *s, int r) {
     size_t nraw = (size_t)s->sw * (size_t)s->ch;
-    const float *prev = s->repwin + (size_t)((r > 0 ? r - 1 : 0) % 3) * nraw;
-    const float *cur = s->repwin + (size_t)(r % 3) * nraw;
-    const float *next =
-        s->repwin + (size_t)((r < s->sh - 1 ? r + 1 : r) % 3) * nraw;
-    tir__nonfinite_repair(s->decode_row, prev, cur, next, s->sw, s->ch);
+    float *__bidi_indexable rep = tir_sc_repwin(s, 3u * nraw);
+    const float *__bidi_indexable prev =
+        rep + (size_t)((r > 0 ? r - 1 : 0) % 3) * nraw;
+    const float *__bidi_indexable cur = rep + (size_t)(r % 3) * nraw;
+    const float *__bidi_indexable next =
+        rep + (size_t)((r < s->sh - 1 ? r + 1 : r) % 3) * nraw;
+    tir__nonfinite_repair(tir_sc_decode_row(s, row_len(s)), prev, cur, next,
+                          s->sw, s->ch);
     finalize_row(s, r);
 }
 
 tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
     int fin = -1, repair;
     size_t nraw;
-    float *dec;
+    float *__bidi_indexable dec;
 
     if (!s || !src_row) return TIR_ERROR_INVALID_ARGUMENT;
     if (s->err_sticky < 0) return s->err_sticky;
@@ -162,12 +207,14 @@ tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
      * drain pull_row first. Impossible when the ring holds the full image
      * (wrap-y), where slots are unique. */
     if (fin >= 0 && s->ring_cap < s->sh && s->cur_dst < s->dh) {
-        int old = s->ring_srcy[fin % s->ring_cap];
-        if (old >= 0 && old >= s->fy.start[s->cur_dst])
+        int old = tir_sc_srcy(s, (size_t)s->ring_cap)[fin % s->ring_cap];
+        if (old >= 0 &&
+            old >= tir_sc_axis_start(&s->fy, (size_t)s->dh)[s->cur_dst])
             return TIR_WOULD_BLOCK;
     }
 
-    dec = repair ? s->repwin + (size_t)(src_y % 3) * nraw : s->decode_row;
+    dec = repair ? tir_sc_repwin(s, 3u * nraw) + (size_t)(src_y % 3) * nraw
+                 : tir_sc_decode_row(s, row_len(s));
     convert_in(s, dec, src_row, nraw);
 
     if (s->opt.nonfinite == TIR_NONFINITE_ERROR) {
@@ -201,7 +248,7 @@ tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
  * pull window its slot can only hold a row older than the window start, so
  * eviction is always safe here). */
 static int row_ready(tir_sampler *s, int r) {
-    if (s->ring_srcy[r % s->ring_cap] == r) return 1;
+    if (tir_sc_srcy(s, (size_t)s->ring_cap)[r % s->ring_cap] == r) return 1;
     if (s->last_pending && r == s->sh - 1) {
         finalize_from_repwin(s, r);
         s->last_pending = 0;
@@ -211,7 +258,8 @@ static int row_ready(tir_sampler *s, int r) {
 }
 
 /* Pre-normalization |N| for normal_length_out when renormalize is off. */
-static void lengths_only(const float *xyz, float *len, size_t npix) {
+static void lengths_only(const float *__counted_by(3 * npix) xyz,
+                         float *__counted_by(npix) len, size_t npix) {
     size_t i;
     for (i = 0; i < npix; ++i) {
         float x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
@@ -221,9 +269,9 @@ static void lengths_only(const float *xyz, float *len, size_t npix) {
 
 tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
     int oy, t, count, is_fast;
-    const int32_t *rows_idx = NULL;
-    const float *wt;
-    size_t rowf;
+    const int32_t *__bidi_indexable rows_idx;
+    const float *__bidi_indexable wt;
+    size_t dh, rowf, nring;
 
     if (!s || !out_dst_y) return TIR_ERROR_INVALID_ARGUMENT;
     if (s->err_sticky < 0) return s->err_sticky;
@@ -232,22 +280,30 @@ tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
         *out_dst_y = s->dh;
         return TIR_SUCCESS;
     }
+    dh = (size_t)s->dh;
+    rowf = (size_t)s->dw * (size_t)s->wc;
+    nring = (size_t)s->ring_cap * s->ring_stride;
     is_fast = (oy >= s->fy.fast_lo && oy < s->fy.fast_hi);
-    count = s->fy.count[oy];
+    count = tir_sc_axis_count(&s->fy, dh)[oy];
     if (is_fast) {
-        int first = s->fy.start[oy];
+        int first = tir_sc_axis_start(&s->fy, dh)[oy];
+        size_t etaps = (size_t)s->fy.taps;
         for (t = 0; t < count; ++t) {
             if (!row_ready(s, first + t)) {
                 *out_dst_y = -1;
                 return TIR_WOULD_BLOCK;
             }
         }
-        wt = s->fy.w + (size_t)oy * (size_t)s->fy.padded;
+        wt = tir_sc_axis_w(&s->fy, dh * (size_t)s->fy.padded) +
+             (size_t)oy * (size_t)s->fy.padded;
+        rows_idx = tir_sc_axis_exc_idx(&s->fy, (size_t)s->fy.n_exc * etaps);
     } else {
         int e = (oy < s->fy.fast_lo) ? oy
                                      : s->fy.fast_lo + (oy - s->fy.fast_hi);
-        rows_idx = s->fy.exc_idx + (size_t)e * (size_t)s->fy.taps;
-        wt = s->fy.exc_w + (size_t)e * (size_t)s->fy.taps;
+        size_t etaps = (size_t)s->fy.taps;
+        size_t nex = (size_t)s->fy.n_exc * etaps;
+        rows_idx = tir_sc_axis_exc_idx(&s->fy, nex) + (size_t)e * etaps;
+        wt = tir_sc_axis_exc_w(&s->fy, nex) + (size_t)e * etaps;
         for (t = 0; t < count; ++t) {
             if (!row_ready(s, rows_idx[t])) {
                 *out_dst_y = -1;
@@ -257,24 +313,29 @@ tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
     }
     if (!dst_row) return TIR_ERROR_INVALID_ARGUMENT;
 
-    rowf = (size_t)s->dw * (size_t)s->wc;
     {
         /* vertical blend target: dst-width staging (h-first) or the
          * src-width vstaging that still needs the horizontal pass */
-        float *vdst = s->v_first ? s->vstaging : s->staging;
-        size_t vn = s->v_first ? (size_t)s->sw * (size_t)s->wc : rowf;
-        int first = is_fast ? s->fy.start[oy] : 0;
+        float *__bidi_indexable ring = tir_sc_ring(s, nring);
+        float *__bidi_indexable vdst;
+        size_t vn;
+        int first = is_fast ? tir_sc_axis_start(&s->fy, dh)[oy] : 0;
+
+        if (s->v_first) {
+            vdst = tir_sc_vstaging(s, row_len(s));
+            vn = (size_t)s->sw * (size_t)s->wc;
+        } else {
+            vdst = tir_sc_staging(s, rowf + 4);
+            vn = rowf;
+        }
 #define TIR__VROW(T) \
-    ring_row(s, s->ring, is_fast ? first + (T) : rows_idx[T])
+    ring_row(ring, s, is_fast ? first + (T) : rows_idx[T])
         s->k.v_mul(vdst, TIR__VROW(0), wt[0], vn);
         t = 1;
         while (t + 4 <= count) {
-            const float *rows4[4];
-            rows4[0] = TIR__VROW(t + 0);
-            rows4[1] = TIR__VROW(t + 1);
-            rows4[2] = TIR__VROW(t + 2);
-            rows4[3] = TIR__VROW(t + 3);
-            s->k.v_fma4(vdst, rows4, wt + t, vn);
+            s->k.v_fma4(vdst, TIR__VROW(t + 0), TIR__VROW(t + 1),
+                        TIR__VROW(t + 2), TIR__VROW(t + 3), wt[t + 0],
+                        wt[t + 1], wt[t + 2], wt[t + 3], vn);
             t += 4;
         }
         for (; t < count; ++t) s->k.v_fma(vdst, TIR__VROW(t), wt[t], vn);
@@ -282,59 +343,80 @@ tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
     }
 
     if (s->v_first) {
-        h_pass(s, s->vstaging, s->staging);
-        if (s->vs_mn && s->ar_strength > 0.0f) {
+        float *__bidi_indexable vs = tir_sc_vstaging(s, row_len(s));
+        float *__bidi_indexable stg = tir_sc_staging(s, rowf + 4);
+        h_pass(s, (const float *__unsafe_indexable)vs, stg, rowf);
+        if (tir_sc_has_vs_mn(s) && s->ar_strength > 0.0f) {
             /* min/max of the reduced 2D footprint, transposed order: raw
              * ring rows combine vertically, then reduce horizontally */
-            int alo = s->fy.ar_start[oy], acnt = s->fy.ar_count[oy];
+            int alo = tir_sc_axis_ar_start(&s->fy, dh)[oy];
+            int acnt = tir_sc_axis_ar_count(&s->fy, dh)[oy];
             size_t vn = (size_t)s->sw * (size_t)s->wc;
-            memcpy(s->vs_mn, ring_row(s, s->ring, alo), vn * sizeof(float));
-            memcpy(s->vs_mx, s->vs_mn, vn * sizeof(float));
+            const float *__bidi_indexable ring = tir_sc_ring(s, nring);
+            float *__bidi_indexable vmn = tir_sc_vs_mn(s, vn);
+            float *__bidi_indexable vmx = tir_sc_vs_mx(s, vn);
+            float *__bidi_indexable smn = tir_sc_stage_mn(s, rowf + 4);
+            float *__bidi_indexable smx = tir_sc_stage_mx(s, rowf + 4);
+            float *__bidi_indexable stmp = tir_sc_stage_tmp(s, rowf + 4);
+            memcpy(vmn, ring_row(ring, s, alo), vn * sizeof(float));
+            memcpy(vmx, vmn, vn * sizeof(float));
             for (t = 1; t < acnt; ++t) {
-                const float *r = ring_row(s, s->ring, alo + t);
-                s->k.minmax_combine(s->vs_mn, s->vs_mx, r, r, vn);
+                const float *r = ring_row(ring, s, alo + t);
+                s->k.minmax_combine(vmn, vmx, r, r, vn);
             }
-            s->k.h_minmax(s->stage_mn, s->stage_tmp, s->vs_mn,
-                          s->fx.ar_start, s->fx.ar_count, 0, s->dw, s->wc);
-            s->k.h_minmax(s->stage_tmp, s->stage_mx, s->vs_mx,
-                          s->fx.ar_start, s->fx.ar_count, 0, s->dw, s->wc);
-            s->k.antiring_apply(s->staging, s->stage_mn, s->stage_mx,
-                                s->ar_strength, rowf);
+            s->k.h_minmax(smn, stmp, (const float *__unsafe_indexable)vmn,
+                          tir_sc_axis_ar_start(&s->fx, (size_t)s->dw),
+                          tir_sc_axis_ar_count(&s->fx, (size_t)s->dw), 0,
+                          s->dw, s->wc);
+            s->k.h_minmax(stmp, smx, (const float *__unsafe_indexable)vmx,
+                          tir_sc_axis_ar_start(&s->fx, (size_t)s->dw),
+                          tir_sc_axis_ar_count(&s->fx, (size_t)s->dw), 0,
+                          s->dw, s->wc);
+            s->k.antiring_apply(stg, smn, smx, s->ar_strength, rowf);
         }
-    } else if (s->ring_mn && s->ar_strength > 0.0f) {
-        int alo = s->fy.ar_start[oy], acnt = s->fy.ar_count[oy];
-        memcpy(s->stage_mn, ring_row(s, s->ring_mn, alo),
-               rowf * sizeof(float));
-        memcpy(s->stage_mx, ring_row(s, s->ring_mx, alo),
-               rowf * sizeof(float));
+    } else if (tir_sc_has_ring_mn(s) && s->ar_strength > 0.0f) {
+        int alo = tir_sc_axis_ar_start(&s->fy, dh)[oy];
+        int acnt = tir_sc_axis_ar_count(&s->fy, dh)[oy];
+        float *__bidi_indexable mn = tir_sc_ring_mn(s, nring);
+        float *__bidi_indexable mx = tir_sc_ring_mx(s, nring);
+        float *__bidi_indexable smn = tir_sc_stage_mn(s, rowf + 4);
+        float *__bidi_indexable smx = tir_sc_stage_mx(s, rowf + 4);
+        memcpy(smn, ring_row(mn, s, alo), rowf * sizeof(float));
+        memcpy(smx, ring_row(mx, s, alo), rowf * sizeof(float));
         for (t = 1; t < acnt; ++t) {
-            s->k.minmax_combine(s->stage_mn, s->stage_mx,
-                                ring_row(s, s->ring_mn, alo + t),
-                                ring_row(s, s->ring_mx, alo + t), rowf);
+            s->k.minmax_combine(smn, smx, ring_row(mn, s, alo + t),
+                                ring_row(mx, s, alo + t), rowf);
         }
-        s->k.antiring_apply(s->staging, s->stage_mn, s->stage_mx,
+        s->k.antiring_apply(tir_sc_staging(s, rowf + 4), smn, smx,
                             s->ar_strength, rowf);
     }
 
-    if (s->hicomp_ch)
-        tir__rangeexpand_row(s->staging, (size_t)s->dw, s->wc, s->hicomp_ch);
-    if (s->premult) s->k.unpremult4(s->staging, (size_t)s->dw);
-    if (s->opt.mode == TIR_MODE_NORMAL_MAP) {
-        if (s->opt.normal_renormalize)
-            s->k.normalize3(s->staging,
-                            s->nlen_out ? s->nlen_out + (size_t)oy * s->dw
-                                        : NULL,
-                            (size_t)s->dw);
-        else if (s->nlen_out)
-            lengths_only(s->staging, s->nlen_out + (size_t)oy * s->dw,
-                         (size_t)s->dw);
-        tir__normal_encode_row(s, s->staging);
+    {
+        float *__bidi_indexable stg = tir_sc_staging(s, rowf + 4);
+        if (s->hicomp_ch)
+            tir__rangeexpand_row(stg, (size_t)s->dw, s->wc, s->hicomp_ch);
+        if (s->premult) s->k.unpremult4(stg, (size_t)s->dw);
+        if (s->opt.mode == TIR_MODE_NORMAL_MAP) {
+            float *__bidi_indexable nlen =
+                tir_sc_nlen_out(s, (size_t)s->dh * (size_t)s->dw);
+            if (s->opt.normal_renormalize)
+                s->k.normalize3(stg,
+                                tir_sc_has_nlen_out(s)
+                                    ? nlen + (size_t)oy * (size_t)s->dw
+                                    : NULL,
+                                (size_t)s->dw);
+            else if (tir_sc_has_nlen_out(s))
+                lengths_only(stg, nlen + (size_t)oy * (size_t)s->dw,
+                             (size_t)s->dw);
+            tir__normal_encode_row(s, stg);
+        }
     }
     {
         size_t nout = (size_t)s->dw * (size_t)s->ch;
+        float *__bidi_indexable stg = tir_sc_staging(s, rowf + 4);
         if (s->do_clamp)
-            s->k.clamp_range(s->staging, s->clamp_lo, s->clamp_hi, nout);
-        convert_out(s, dst_row, s->staging, nout);
+            s->k.clamp_range(stg, s->clamp_lo, s->clamp_hi, nout);
+        convert_out(s, dst_row, stg, nout);
     }
     *out_dst_y = oy;
     s->cur_dst = oy + 1;

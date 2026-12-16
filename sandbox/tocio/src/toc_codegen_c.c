@@ -533,10 +533,7 @@ static const char *_Static __null_terminated xyz_call(int idx, int inv) {
 }
 
 /* opts->func_name: a NUL-terminated caller string (legacy struct field). */
-__unsafe static const char *_Nullable __null_terminated
-cg_func_name(const toc_codegen_c_opts *opts) {
-    __unsafe { return __unsafe_forge_null_terminated(const char *, opts->func_name); }
-}
+#include "toc_codegen_trust.h"
 
 /* Checked core of toc_emit_c (toc_codegen_api.c): builds the source into
  * *sb. On success *sb holds the text (the caller takes it); on failure *sb

@@ -15,6 +15,7 @@
 #include "../../../src/safec.h"
 #include "toc_internal.h"
 #include "toc_safec.h"
+#include "toc_contracts.h"
 #include "toc_lutfile.h"
 
 /* ============================================================================
@@ -252,13 +253,13 @@ static size_t xfloats(xr *r, float *__counted_by(max) arr, size_t max) {
 
 /* ---- legacy op builders (toc_processor.c) -------------------------------- */
 
-__unsafe static toc_result clf_push_exp_linear(toc_op_list *list, const float *__counted_by(4) g,
+static toc_result clf_push_exp_linear(toc_op_list *list, const float *__counted_by(4) g,
                                                const float *__counted_by(4) o, int rev,
                                                int mirror) {
     return toc_push_exp_linear(list, g, o, rev, mirror);
 }
 /* lslope: 3 floats, or NULL for none. */
-__unsafe static toc_result clf_push_logcam(toc_op_list *list, float base,
+static toc_result clf_push_logcam(toc_op_list *list, float base,
                                            const float *__counted_by(3) ls,
                                            const float *__counted_by(3) lo,
                                            const float *__counted_by(3) ns,
@@ -268,7 +269,7 @@ __unsafe static toc_result clf_push_logcam(toc_op_list *list, float base,
                                            int inverse) {
     return toc_push_logcam(list, base, ls, lo, ns, no, brk, lslope, inverse);
 }
-__unsafe static toc_result clf_push_cdl(toc_op_list *list, const float *__counted_by(3) sl,
+static toc_result clf_push_cdl(toc_op_list *list, const float *__counted_by(3) sl,
                                         const float *__counted_by(3) of,
                                         const float *__counted_by(3) pw, float sat,
                                         int clamp_val, int invert) {

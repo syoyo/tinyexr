@@ -12,6 +12,8 @@
 #include <stdlib.h>
 
 #include "tir_internal.h"
+#include "tir_core_trust.h"
+#include "tir_safec.h"
 
 /* ---- result strings / allocator --------------------------------------------- */
 
@@ -38,25 +40,11 @@ const char *tir_result_string(tir_result r) {
     }
 }
 
-static void *tir__malloc_shim(void *user, size_t size) {
-    (void)user;
-    return malloc(size);
-}
-static void tir__free_shim(void *user, void *ptr) {
-    (void)user;
-    free(ptr);
-}
-
-const tir_allocator *tir__default_allocator(void) {
-    static const tir_allocator a = {NULL, tir__malloc_shim, tir__free_shim};
-    return &a;
-}
-
 /* ---- options ------------------------------------------------------------------ */
 
 void tir_options_init(tir_options *opt) {
     if (!opt) return;
-    memset(opt, 0, sizeof(*opt));
+    tir_core_options_zero(opt);
     opt->filter_x = TIR_FILTER_AUTO;
     opt->filter_y = TIR_FILTER_AUTO;
     opt->edge_x = TIR_EDGE_CLAMP;
@@ -189,12 +177,8 @@ static size_t arena_pushm(arena_builder *b, size_t a, size_t c, size_t add,
     return arena_push(b, count, elem);
 }
 
-typedef struct axis_offs {
-    size_t start, count, w, exc_idx, exc_w, ar_start, ar_count;
-} axis_offs;
-
 static void axis_layout(arena_builder *b, int d, const tir__axis_dims *dm,
-                        axis_offs *o) {
+                        tir__axis_offs *o) {
     o->start = arena_push(b, (size_t)d, sizeof(int32_t));
     o->count = arena_push(b, (size_t)d, sizeof(int32_t));
     o->w = arena_pushm(b, (size_t)d, (size_t)dm->padded, 0, sizeof(float));
@@ -206,27 +190,18 @@ static void axis_layout(arena_builder *b, int d, const tir__axis_dims *dm,
     o->ar_count = arena_push(b, (size_t)d, sizeof(int32_t));
 }
 
-static void axis_bind(char *base, const axis_offs *o, tir__axis *ax, int n_exc) {
-    ax->start = (int32_t *)(base + o->start);
-    ax->count = (int32_t *)(base + o->count);
-    ax->w = (float *)(base + o->w);
-    ax->exc_idx = n_exc ? (int32_t *)(base + o->exc_idx) : NULL;
-    ax->exc_w = n_exc ? (float *)(base + o->exc_w) : NULL;
-    ax->ar_start = (int32_t *)(base + o->ar_start);
-    ax->ar_count = (int32_t *)(base + o->ar_count);
-}
-
 /* ---- sampler create / destroy ------------------------------------------------------ */
 
 void tir_sampler_destroy(tir_sampler *s) {
     if (!s) return;
-    s->alloc.free(s->alloc.user, s);
+    /* the sampler's own memory: one block handed back to the allocator */
+    tir_core_free_sampler(s);
 }
 
-tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
-                              int dst_w, int dst_h, int channels,
-                              tir_pixel_type src_type, tir_pixel_type dst_type,
-                              const tir_options *opt, tir_sampler **out) {
+tir_result tir__sampler_create(const tir_allocator *a, int src_w, int src_h,
+                               int dst_w, int dst_h, int channels,
+                               tir_pixel_type src_type, tir_pixel_type dst_type,
+                               const tir_options *opt, tir_sampler_out *out) {
     tir_options o;
     tir__axis_params px, py;
     tir__axis_dims dx, dy;
@@ -235,8 +210,8 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
     float ar_strength;
     size_t ring_stride;
 
-    if (out) *out = NULL;
     if (!out) return TIR_ERROR_INVALID_ARGUMENT;
+    out->p = NULL;
     if (!a) a = tir__default_allocator();
     if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0)
         return TIR_ERROR_INVALID_ARGUMENT;
@@ -324,13 +299,14 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
     /* -- arena layout -------------------------------------------------------- */
     {
         arena_builder b;
-        axis_offs ox, oy;
+        tir__axis_offs ox, oy;
+        tir__arena_map am;
         size_t off_ring, off_mn = 0, off_mx = 0, off_srcy, off_dec, off_stg;
         size_t off_smn = 0, off_smx = 0, off_rep = 0, off_scratch;
         size_t off_vstg = 0, off_vmn = 0, off_vmx = 0, off_stmp = 0;
         size_t win_max, nrep, dec_w = 0;
         tir_sampler *s;
-        char *base;
+        void *__single mem;
 
         b.total = sizeof(tir_sampler);
         b.ok = 1;
@@ -378,10 +354,30 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
         off_scratch = arena_pushm(&b, 2u, win_max, 0, sizeof(double));
         if (!b.ok) return TIR_ERROR_TOO_LARGE;
 
-        base = (char *)a->alloc(a->user, b.total);
-        if (!base) return TIR_ERROR_OUT_OF_MEMORY;
-        s = (tir_sampler *)base;
-        memset(s, 0, sizeof(*s));
+        mem = tir_core_alloc(a, b.total);
+        if (!mem) return TIR_ERROR_OUT_OF_MEMORY;
+        am.ring = off_ring;
+        am.mn = off_mn;
+        am.mx = off_mx;
+        am.srcy = off_srcy;
+        am.dec = off_dec;
+        am.stg = off_stg;
+        am.smn = off_smn;
+        am.smx = off_smx;
+        am.vstg = off_vstg;
+        am.vmn = off_vmn;
+        am.vmx = off_vmx;
+        am.stmp = off_stmp;
+        am.rep = off_rep;
+        am.fx = ox;
+        am.fy = oy;
+        am.fx_exc = dx.n_exc;
+        am.fy_exc = dy.n_exc;
+        am.do_ar = do_ar;
+        am.v_first = v_first;
+        am.nrep = nrep != 0;
+        s = tir_core_bind_sampler(mem, b.total, &am);
+        if (!s) return TIR_ERROR_OUT_OF_MEMORY;
         s->alloc = *a;
         s->arena_size = b.total;
         s->opt = o;
@@ -393,24 +389,9 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
         s->wc = wc;
         s->st = src_type;
         s->dt = dst_type;
-        axis_bind(base, &ox, &s->fx, dx.n_exc);
-        axis_bind(base, &oy, &s->fy, dy.n_exc);
         s->v_first = v_first;
         s->ring_cap = ring_cap;
         s->ring_stride = ring_stride;
-        s->ring = (float *)(base + off_ring);
-        s->ring_mn = (do_ar && !v_first) ? (float *)(base + off_mn) : NULL;
-        s->ring_mx = (do_ar && !v_first) ? (float *)(base + off_mx) : NULL;
-        s->ring_srcy = (int32_t *)(base + off_srcy);
-        s->decode_row = (float *)(base + off_dec);
-        s->staging = (float *)(base + off_stg);
-        s->stage_mn = do_ar ? (float *)(base + off_smn) : NULL;
-        s->stage_mx = do_ar ? (float *)(base + off_smx) : NULL;
-        s->vstaging = v_first ? (float *)(base + off_vstg) : NULL;
-        s->vs_mn = (v_first && do_ar) ? (float *)(base + off_vmn) : NULL;
-        s->vs_mx = (v_first && do_ar) ? (float *)(base + off_vmx) : NULL;
-        s->stage_tmp = (v_first && do_ar) ? (float *)(base + off_stmp) : NULL;
-        s->repwin = nrep ? (float *)(base + off_rep) : NULL;
 
         s->premult = premult;
         s->already_premult = (o.alpha == TIR_ALPHA_PREMULTIPLIED);
@@ -423,24 +404,21 @@ tir_result tir_sampler_create(const tir_allocator *a, int src_w, int src_h,
     s->clamp_lo = hicomp_ch && o.clamp_min < 0.0f ? 0.0f : o.clamp_min;
         s->clamp_hi = o.clamp_max;
         s->do_clamp = (s->clamp_lo > -TIR_INF_F) || (s->clamp_hi < TIR_INF_F);
-        s->nlen_out = o.normal_length_out;
+        tir_core_take_nlen(s, &o);
         normal_map_coeffs(o.normal_encoding, src_type, &s->n_dec_a,
                           &s->n_dec_b);
         normal_map_coeffs(o.normal_encoding, dst_type, &s->n_enc_a,
                           &s->n_enc_b);
 
         /* kernels: deterministic pins the scalar reference set */
-        if (o.deterministic) {
-            tir__kernels_set_scalar(&s->k);
-        } else {
-            tir__kernels_init();
-            s->k = tir__k;
-        }
+        tir_core_set_kernels(s, o.deterministic);
 
-        tir__axis_fill(&px, &dx, &s->fx, (double *)(base + off_scratch));
-        tir__axis_fill(&py, &dy, &s->fy, (double *)(base + off_scratch));
+        tir__axis_fill(&px, &dx, &s->fx,
+                       tir_core_arena_f64(mem, b.total, off_scratch));
+        tir__axis_fill(&py, &dy, &s->fy,
+                       tir_core_arena_f64(mem, b.total, off_scratch));
         tir__reset(s);
-        *out = s;
+        out->p = s;
     }
     return TIR_SUCCESS;
 }
@@ -490,9 +468,10 @@ tir_result tir__run_range(tir_sampler *s, const void *src,
              * skipped -- otherwise the band deadlocks (pull waits on a row the
              * push cursor stepped past). */
             int q;
-            first = s->fy.start[y0];
+            first = tir_sc_axis_start(&s->fy, (size_t)s->dh)[y0];
             for (q = y0 + 1; q < y1; ++q)
-                if (s->fy.start[q] < first) first = s->fy.start[q];
+                if (tir_sc_axis_start(&s->fy, (size_t)s->dh)[q] < first)
+                    first = tir_sc_axis_start(&s->fy, (size_t)s->dh)[q];
         }
         if (s->opt.nonfinite == TIR_NONFINITE_REPAIR && first > 0)
             first--; /* one extra row so the repair window is complete */
@@ -501,12 +480,16 @@ tir_result tir__run_range(tir_sampler *s, const void *src,
     }
     while (s->cur_dst < y1) {
         int dy;
-        char *drow = (char *)dst + (size_t)s->cur_dst * dst_row_stride_bytes;
+        void *__single drow = tir_core_row_at(dst,
+                                     (size_t)s->cur_dst * dst_row_stride_bytes,
+                                     dst_row_stride_bytes);
         tir_result rc = tir__pull_row(s, &dy, drow);
         if (rc == TIR_WOULD_BLOCK) {
-            const char *srow =
-                (const char *)src +
-                (size_t)s->rows_pushed * src_row_stride_bytes;
+            const void *__single srow =
+                tir_core_row_at_c(src,
+                                  (size_t)s->rows_pushed *
+                                      src_row_stride_bytes,
+                                  src_row_stride_bytes);
             if (s->rows_pushed >= s->sh)
                 return TIR_ERROR_INVALID_ARGUMENT; /* unreachable */
             rc = tir__push_row(s, s->rows_pushed, srow);
@@ -519,8 +502,8 @@ tir_result tir__run_range(tir_sampler *s, const void *src,
     return TIR_SUCCESS;
 }
 
-tir_result tir_sampler_run(tir_sampler *s, const void *src,
-                           size_t src_row_stride_bytes, void *dst,
+tir_result tir_sampler_run(tir_sampler *s, const void *_Nullable src,
+                           size_t src_row_stride_bytes, void *_Nullable dst,
                            size_t dst_row_stride_bytes) {
     if (!s || !src || !dst) return TIR_ERROR_INVALID_ARGUMENT;
     if (src_row_stride_bytes == 0)
@@ -540,17 +523,20 @@ tir_result tir_sampler_run(tir_sampler *s, const void *src,
 
 tir_result tir_resize(const tir_allocator *a, const tir_image_view *src,
                       const tir_image_view *dst, const tir_options *opt) {
-    tir_sampler *s = NULL;
+    tir_sampler_out o;
+    tir_sampler *s;
     tir_result rc;
-    if (!src || !dst || !src->data || !dst->data)
+    if (!src || !dst || !tir_sc_view_data(src) || !tir_sc_view_data(dst))
         return TIR_ERROR_INVALID_ARGUMENT;
     if (src->channels != dst->channels) return TIR_ERROR_INVALID_ARGUMENT;
-    rc = tir_sampler_create(a, src->width, src->height, dst->width,
-                            dst->height, src->channels, src->type, dst->type,
-                            opt, &s);
+    rc = tir__sampler_create(a, src->width, src->height, dst->width,
+                             dst->height, src->channels, src->type, dst->type,
+                             opt, &o);
     if (!TIR_OK(rc)) return rc;
-    rc = tir_sampler_run(s, src->data, src->row_stride_bytes, dst->data,
-                         dst->row_stride_bytes);
+    __unsafe { s = o.p; }
+    if (!s) return TIR_ERROR_OUT_OF_MEMORY;
+    rc = tir_sampler_run(s, tir_sc_view_data(src), src->row_stride_bytes,
+                         tir_sc_view_data(dst), dst->row_stride_bytes);
     tir_sampler_destroy(s);
     return rc;
 }

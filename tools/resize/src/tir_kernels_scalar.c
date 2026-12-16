@@ -10,29 +10,36 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "tir_internal.h"
+#include "tir_contracts.h"
 
 /* ---- vertical pass -------------------------------------------------------- */
 
-void tir__v_mul_sc(float *dst, const float *src, float w, size_t n) {
+void tir__v_mul_sc(float *__counted_by(n) dst, const float *__counted_by(n) src,
+                   float w, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) dst[i] = src[i] * w;
 }
 
-void tir__v_fma_sc(float *dst, const float *src, float w, size_t n) {
+void tir__v_fma_sc(float *__counted_by(n) dst, const float *__counted_by(n) src,
+                   float w, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) dst[i] += src[i] * w;
 }
 
-void tir__v_fma4_sc(float *dst, const float *const src[4], const float *w,
-                    size_t n) {
+void tir__v_fma4_sc(float *__counted_by(n) dst, const float *__counted_by(n) r0,
+                    const float *__counted_by(n) r1,
+                    const float *__counted_by(n) r2,
+                    const float *__counted_by(n) r3, float wa, float wb,
+                    float wc, float wd, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         float v = dst[i];
-        v += src[0][i] * w[0];
-        v += src[1][i] * w[1];
-        v += src[2][i] * w[2];
-        v += src[3][i] * w[3];
+        v += r0[i] * wa;
+        v += r1[i] * wb;
+        v += r2[i] * wc;
+        v += r3[i] * wd;
         dst[i] = v;
     }
 }
@@ -41,63 +48,93 @@ void tir__v_fma4_sc(float *dst, const float *const src[4], const float *w,
 
 #define TIR__H_DOT_BODY(CH)                                              \
     int x;                                                               \
+    (void)ch; /* bound only under Safe C */                              \
     for (x = x0; x < x1; ++x) {                                          \
         const float *wr = w + (size_t)x * (size_t)padded;                \
-        const float *sp = src + (size_t)start[x] * (CH);                 \
         int t, c;                                                        \
         float acc[CH];                                                   \
-        int nblk = (count[x] + 3) & ~3;                                  \
-        for (c = 0; c < (CH); ++c) acc[c] = 0.0f;                        \
-        for (t = 0; t < nblk; ++t)                                       \
-            for (c = 0; c < (CH); ++c)                                   \
-                acc[c] += wr[t] * sp[(size_t)t * (CH) + c];              \
+        /* start[]/count[] are the caller's per-output run table; the     \
+         * reads land inside the source row the caller sized. */         \
+        __unsafe {                                                       \
+            const float *__unsafe_indexable sp =                          \
+                src + (size_t)start[x] * (CH);                            \
+            int nblk = (count[x] + 3) & ~3;                               \
+            for (c = 0; c < (CH); ++c) acc[c] = 0.0f;                    \
+            for (t = 0; t < nblk; ++t)                                   \
+                for (c = 0; c < (CH); ++c)                               \
+                    acc[c] += wr[t] * sp[(size_t)t * (CH) + c];          \
+        }                                                                \
         for (c = 0; c < (CH); ++c) dst[(size_t)x * (CH) + c] = acc[c];   \
     }
 
-void tir__h_dot1_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1) {
+void tir__h_dot1_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
+                    const float *__unsafe_indexable src,
+                    const int32_t *__counted_by(x1) start,
+                    const int32_t *__counted_by(x1) count,
+                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                    int padded, int x0, int x1, int ch) {
     TIR__H_DOT_BODY(1)
 }
-void tir__h_dot2_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1) {
+void tir__h_dot2_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
+                    const float *__unsafe_indexable src,
+                    const int32_t *__counted_by(x1) start,
+                    const int32_t *__counted_by(x1) count,
+                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                    int padded, int x0, int x1, int ch) {
     TIR__H_DOT_BODY(2)
 }
-void tir__h_dot3_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1) {
+void tir__h_dot3_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
+                    const float *__unsafe_indexable src,
+                    const int32_t *__counted_by(x1) start,
+                    const int32_t *__counted_by(x1) count,
+                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                    int padded, int x0, int x1, int ch) {
     TIR__H_DOT_BODY(3)
 }
-void tir__h_dot4_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1) {
+void tir__h_dot4_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
+                    const float *__unsafe_indexable src,
+                    const int32_t *__counted_by(x1) start,
+                    const int32_t *__counted_by(x1) count,
+                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                    int padded, int x0, int x1, int ch) {
     TIR__H_DOT_BODY(4)
 }
 
 /* ---- anti-ringing --------------------------------------------------------- */
 
-void tir__h_minmax_sc(float *mn, float *mx, const float *src,
-                      const int32_t *start, const int32_t *count, int x0,
-                      int x1, int ch) {
+void tir__h_minmax_sc(float *__counted_by((size_t)x1 * (size_t)ch) mn,
+                      float *__counted_by((size_t)x1 * (size_t)ch) mx,
+                      const float *__unsafe_indexable src,
+                      const int32_t *__counted_by(x1) start,
+                      const int32_t *__counted_by(x1) count, int x0, int x1,
+                      int ch) {
     int x, t, c;
     for (x = x0; x < x1; ++x) {
-        const float *sp = src + (size_t)start[x] * (size_t)ch;
+        float *lo_out = mn + (size_t)x * (size_t)ch;
+        float *hi_out = mx + (size_t)x * (size_t)ch;
         for (c = 0; c < ch; ++c) {
-            float lo = sp[c], hi = sp[c];
-            for (t = 1; t < count[x]; ++t) {
-                float v = sp[(size_t)t * (size_t)ch + c];
-                if (v < lo) lo = v;
-                if (v > hi) hi = v;
+            float lo, hi;
+            __unsafe { /* start[] is a data-dependent run offset into src */
+                const float *__unsafe_indexable sp =
+                    src + (size_t)start[x] * (size_t)ch;
+                int nrun = count[x];
+                lo = sp[c];
+                hi = sp[c];
+                for (t = 1; t < nrun; ++t) {
+                    float v = sp[(size_t)t * (size_t)ch + c];
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
             }
-            mn[(size_t)x * (size_t)ch + c] = lo;
-            mx[(size_t)x * (size_t)ch + c] = hi;
+            lo_out[c] = lo;
+            hi_out[c] = hi;
         }
     }
 }
 
-void tir__minmax_combine_sc(float *mn, float *mx, const float *rmn,
-                            const float *rmx, size_t n) {
+void tir__minmax_combine_sc(float *__counted_by(n) mn, float *__counted_by(n) mx,
+                            const float *__counted_by(n) rmn,
+                            const float *__counted_by(n) rmx, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         if (rmn[i] < mn[i]) mn[i] = rmn[i];
@@ -105,8 +142,10 @@ void tir__minmax_combine_sc(float *mn, float *mx, const float *rmn,
     }
 }
 
-void tir__antiring_apply_sc(float *dst, const float *mn, const float *mx,
-                            float s, size_t n) {
+void tir__antiring_apply_sc(float *__counted_by(n) dst,
+                            const float *__counted_by(n) mn,
+                            const float *__counted_by(n) mx, float s,
+                            size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         float v = dst[i];
@@ -115,7 +154,8 @@ void tir__antiring_apply_sc(float *dst, const float *mn, const float *mx,
     }
 }
 
-void tir__clamp_range_sc(float *dst, float lo, float hi, size_t n) {
+void tir__clamp_range_sc(float *__counted_by(n) dst, float lo, float hi,
+                         size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         float v = dst[i];
@@ -127,7 +167,9 @@ void tir__clamp_range_sc(float *dst, float lo, float hi, size_t n) {
 
 /* ---- domain kernels -------------------------------------------------------- */
 
-void tir__normalize3_sc(float *xyz, float *len_out_or_null, size_t npix) {
+void tir__normalize3_sc(float *__counted_by(3 * npix) xyz,
+                        float *_Nullable __counted_by(npix) len_out_or_null,
+                        size_t npix) {
     size_t i;
     for (i = 0; i < npix; ++i) {
         float x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
@@ -146,7 +188,7 @@ void tir__normalize3_sc(float *xyz, float *len_out_or_null, size_t npix) {
     }
 }
 
-void tir__premult4_sc(float *rgba, size_t npix) {
+void tir__premult4_sc(float *__counted_by(4 * npix) rgba, size_t npix) {
     size_t i;
     for (i = 0; i < npix; ++i) {
         float a = rgba[i * 4 + 3];
@@ -156,7 +198,7 @@ void tir__premult4_sc(float *rgba, size_t npix) {
     }
 }
 
-void tir__unpremult4_sc(float *rgba, size_t npix) {
+void tir__unpremult4_sc(float *__counted_by(4 * npix) rgba, size_t npix) {
     size_t i;
     for (i = 0; i < npix; ++i) {
         float a = rgba[i * 4 + 3];

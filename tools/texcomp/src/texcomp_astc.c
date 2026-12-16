@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "texcomp_contracts.h"
 #include "texcomp.h"
 #include "texcomp_internal.h"
 #include "texcomp_spans.h"
@@ -22,42 +23,42 @@
 #endif
 
 /* Small audited bridges to legacy (unannotated) internal functions. */
-__unsafe static uint32_t w_luma_u8(const uint8_t *p) { return tc_luma_u8(p); }
-__unsafe static void w_options_init(tc_astc_options *o) {
+static uint32_t w_luma_u8(const uint8_t *__counted_by(3) p) { return tc_luma_u8(p); }
+static void w_options_init(tc_astc_options *o) {
     tc_astc_options_init(o);
 }
-__unsafe static size_t w_compressed_size(uint32_t w, uint32_t h,
+static size_t w_compressed_size(uint32_t w, uint32_t h,
                                          const tc_astc_options *o) {
     return tc_astc_compressed_size(w, h, o);
 }
-__unsafe static void w_cem11_pack(const int l0[3], const int l1[3], int level,
+static void w_cem11_pack(const int l0[3], const int l1[3], int level,
                                   uint8_t v[6]) {
     tc_astc_cem11_pack(l0, l1, level, v);
 }
-__unsafe static void w_cem15_pack(const int l0[3], const int l1[3], int al0,
+static void w_cem15_pack(const int l0[3], const int l1[3], int al0,
                                   int al1, int level, uint8_t v[8]) {
     tc_astc_cem15_pack(l0, l1, al0, al1, level, v);
 }
-__unsafe static void w_cem7_pack(const int e0[3], const int e1[3], int level,
+static void w_cem7_pack(const int e0[3], const int e1[3], int level,
                                  uint8_t v[4]) {
     tc_astc_cem7_pack(e0, e1, level, v);
 }
-__unsafe static int w_cem11_unpack(const uint8_t v[6], int o0[3], int o1[3]) {
+static int w_cem11_unpack(const uint8_t v[6], int o0[3], int o1[3]) {
     return tc_astc_cem11_unpack(v, o0, o1);
 }
-__unsafe static int w_cem15_unpack(const uint8_t v[8], int o0[4], int o1[4]) {
+static int w_cem15_unpack(const uint8_t v[8], int o0[4], int o1[4]) {
     return tc_astc_cem15_unpack(v, o0, o1);
 }
-__unsafe static int w_cem7_unpack(const uint8_t v[4], int o0[3], int o1[3]) {
+static int w_cem7_unpack(const uint8_t v[4], int o0[3], int o1[3]) {
     return tc_astc_cem7_unpack(v, o0, o1);
 }
 
-__unsafe static void astc_set_bits(uint8_t *dst, uint32_t *bitpos,
+static void astc_set_bits(uint8_t *dst, uint32_t *bitpos,
                                    uint32_t val, uint32_t nbits) {
-    tc_set_bits(dst, bitpos, val, nbits);
+    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
 }
 
-__unsafe static void w_wr_u24(uint8_t p[3], uint32_t v) {
+static void w_wr_u24(uint8_t p[3], uint32_t v) {
     tc_wr_u24(p, v);
 }
 
@@ -6674,6 +6675,8 @@ typedef struct tc_astc_thread_job {
     tc_result result;
 } tc_astc_thread_job;
 
+#include "texcomp_astc_trust.h"
+
 static int tc_astc_thread_worker(tc_astc_thread_job *job) {
     __unsafe {
         uint8_t *out = astc_out_span(job->out_astc, job->out_size);
@@ -6686,17 +6689,6 @@ static int tc_astc_thread_worker(tc_astc_thread_job *job) {
 }
 
 /* thrd_create's void * entry point; the cast is audited here. */
-__unsafe static int tc_astc_thread_entry(void *arg) {
-    return tc_astc_thread_worker((tc_astc_thread_job *)arg);
-}
-
-__unsafe static int tc_astc_start_thread(thrd_t *tid, tc_astc_thread_job *job) {
-    return thrd_create(tid, (thrd_start_t)tc_astc_thread_entry, (void *)job);
-}
-
-__unsafe static int tc_astc_join_thread(thrd_t tid, int *res) {
-    return thrd_join(tid, res);
-}
 #endif
 
 tc_result tc_astc_compress_rgba8(const uint8_t *rgba, uint32_t width,

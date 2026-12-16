@@ -10,7 +10,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "tir_internal.h"
+#include "tir_safec.h"
 
 #if defined(TIR_X86)
 #if defined(_MSC_VER)
@@ -21,23 +23,7 @@ static void cpuidex_(int out[4], int leaf, int subleaf) {
 static unsigned long long xgetbv0_(void) { return _xgetbv(0); }
 #else
 #include <cpuid.h>
-static void cpuidex_(int out[4], int leaf, int subleaf) {
-    unsigned int a, b, c, d;
-    if (!__get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b,
-                           &c, &d)) {
-        out[0] = out[1] = out[2] = out[3] = 0;
-        return;
-    }
-    out[0] = (int)a;
-    out[1] = (int)b;
-    out[2] = (int)c;
-    out[3] = (int)d;
-}
-static unsigned long long xgetbv0_(void) {
-    unsigned int eax, edx;
-    __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
-    return ((unsigned long long)edx << 32) | eax;
-}
+#include "tir_cpu_trust.h"
 #endif
 
 static uint32_t detect_x86(void) {
@@ -86,8 +72,8 @@ static int sve_usable(void) {
 #endif /* TIR_NEON */
 
 static uint32_t caps_cached(void) {
-    static int ready = 0;
-    static uint32_t caps = 0;
+    static _Atomic int ready = 0;
+    static _Atomic uint32_t caps = 0;
     if (!ready) {
 #if defined(TIR_X86)
         caps = detect_x86();
@@ -105,8 +91,8 @@ static uint32_t caps_cached(void) {
 uint32_t tir_simd_available(void) { return caps_cached(); }
 
 /* Active table + the level it was built for (for tir_simd_info). */
-tir_kernels tir__k;
-static int g_level = -1; /* -1 = not initialized */
+__unsafe tir_kernels tir__k;
+static _Atomic int g_level = -1; /* -1 = not initialized */
 
 static void build_table(int level) {
     tir__kernels_set_scalar(&tir__k);
@@ -152,8 +138,13 @@ tir_result tir_simd_force(tir_simd_level level) {
 }
 
 const char *tir_simd_info(void) {
-    static const char *names[] = {"scalar", "sse2",  "sse4.1",
-                                  "avx2",   "neon",  "sve"};
     int l = g_level < 0 ? best_level() : g_level;
-    return names[l];
+    switch (l) {
+        case TIR_SIMD_SSE2: return "sse2";
+        case TIR_SIMD_SSE41: return "sse4.1";
+        case TIR_SIMD_AVX2: return "avx2";
+        case TIR_SIMD_NEON: return "neon";
+        case TIR_SIMD_SVE: return "sve";
+        default: return "scalar";
+    }
 }

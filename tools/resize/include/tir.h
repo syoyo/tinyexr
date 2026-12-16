@@ -20,6 +20,10 @@
 #ifndef TIR_H_
 #define TIR_H_
 
+#ifdef __SAFE_C__
+#pragma clang safe_c legacy
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 

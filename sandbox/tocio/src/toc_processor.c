@@ -13,61 +13,62 @@
 #include "toc_internal.h"
 #include "toc_safec.h"
 #include "toc_processor.h"
+#include "toc_processor_trust.h"
 
 /* ---- audited adapters over legacy (toc_internal.h) functions -------------
  * The legacy prototypes carry no ownership contract. None of these frees or
  * keeps its arguments; every pointer returned borrows from the first
  * argument (the YAML node tree / config arena, or the op list), and strings
  * from the node tree are NUL-terminated. */
-__unsafe static const toc_node *_Nullable pl_map_get(const toc_node *_Nullable n,
+static const toc_node *_Nullable pl_map_get(const toc_node *_Nullable n,
                                                      const char *__null_terminated key) {
-    return toc_node_map_get(n, key);
+        return toc_node_map_get(n, key);
 }
-__unsafe static const char *_Nullable __null_terminated
+static const char *_Nullable __null_terminated
 pl_scalar(const toc_node *_Nullable n) {
-    return toc_node_scalar(n);
+        return toc_node_scalar(n);
 }
-__unsafe static toc_op *_Nullable pl_push(toc_op_list *list, toc_op_kind kind) {
-    return toc_op_list_push(list, kind);
+static toc_op *_Nullable pl_push(toc_op_list *list, toc_op_kind kind) {
+        return toc_op_list_push(list, kind);
 }
-__unsafe static const char *_Nullable __null_terminated
+static const char *_Nullable __null_terminated
 pl_resolve_role(const toc_config *cfg, const char *_Nullable __null_terminated name) {
-    return toc_cfg_resolve_role(cfg, name);
+        return toc_cfg_resolve_role(cfg, name);
 }
-__unsafe static const toc_node *_Nullable
+static const toc_node *_Nullable
 pl_find_colorspace(const toc_config *cfg, const char *_Nullable __null_terminated name) {
-    return toc_cfg_find_colorspace(cfg, name);
+        return toc_cfg_find_colorspace(cfg, name);
 }
-__unsafe static int pl_is_data(const toc_node *cs) { return toc_cfg_is_data(cs); }
-__unsafe static int pl_in_display_section(const toc_config *cfg,
+static int pl_is_data(const toc_node *cs) { return toc_cfg_is_data(cs); }
+static int pl_in_display_section(const toc_config *cfg,
                                           const char *_Nullable __null_terminated name) {
-    return toc_cfg_cs_in_display_section(cfg, name);
+        return toc_cfg_cs_in_display_section(cfg, name);
 }
-__unsafe static const toc_node *_Nullable pl_cs_transform(const toc_node *cs, int want_to_ref,
+static const toc_node *_Nullable pl_cs_transform(const toc_node *cs, int want_to_ref,
                                                           int *out_invert) {
-    return toc_cfg_cs_transform(cs, want_to_ref, out_invert);
+        return toc_cfg_cs_transform(cs, want_to_ref, out_invert);
 }
-__unsafe static const toc_node *_Nullable
+static const toc_node *_Nullable
 pl_find_view_transform(const toc_config *cfg, const char *__null_terminated name) {
-    return toc_cfg_find_view_transform(cfg, name);
+        return toc_cfg_find_view_transform(cfg, name);
 }
-__unsafe static const toc_node *_Nullable pl_default_view_transform(const toc_config *cfg) {
-    return toc_cfg_default_view_transform(cfg);
+static const toc_node *_Nullable pl_default_view_transform(const toc_config *cfg) {
+        return toc_cfg_default_view_transform(cfg);
 }
-__unsafe static const toc_node *_Nullable
+static const toc_node *_Nullable
 pl_find_look(const toc_config *cfg, const char *_Nullable __null_terminated name) {
-    return toc_cfg_find_look(cfg, name);
+        return toc_cfg_find_look(cfg, name);
 }
-__unsafe static void pl_lut3d_apply_pixel(const toc_op *op, float px[4], int ch) {
-    toc_lut3d_apply_pixel(op, px, ch);
+static void pl_lut3d_apply_pixel(const toc_op *op, float px[4], int ch) {
+        toc_lut3d_apply_pixel(op, px, ch);
 }
-__unsafe static toc_result pl_builtin_expand(toc_op_list *list,
+static toc_result pl_builtin_expand(toc_op_list *list,
                                              const char *__null_terminated style, int invert) {
-    return toc_builtin_expand(list, style, invert);
+        return toc_builtin_expand(list, style, invert);
 }
-__unsafe static toc_result pl_lower_fixedfunc(toc_op_list *list, const toc_node *node,
+static toc_result pl_lower_fixedfunc(toc_op_list *list, const toc_node *node,
                                               int invert) {
-    return toc_lower_fixedfunc(list, node, invert);
+        return toc_lower_fixedfunc(list, node, invert);
 }
 
 /* ---- scalar / vector parameter reads ------------------------------------- */
@@ -417,22 +418,22 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
 
 /* ---- invert an already-lowered op in place ------------------------------- */
 /* Free a float array from toc_sc_alloc_f32 (NULL is a no-op). */
-__unsafe static void proc_free_f32(toc_op_list *list, float *_Nullable p) {
-    toc_free(&list->alloc, (void *)p);
+static void proc_free_f32(toc_op_list *list, float *_Nullable p) {
+    toc_sc_free_floats(&list->alloc, p);
 }
 /* Hand a toc_sc_alloc_f32 array to the list (freed with it). On failure the
  * array is freed here, so the caller owns nothing either way. */
-__unsafe static int proc_own_lut(toc_op_list *list, float *data) {
+static int proc_own_lut(toc_op_list *list, float *data) {
     if (toc_op_list_own(list, data)) return 1;
-    toc_free(&list->alloc, (void *)data);
+    toc_sc_free_floats(&list->alloc, data);
     return 0;
 }
 /* Point a LUT at samples the list owns (proc_own_lut). */
-__unsafe static void proc_set_lut1d_data(toc_lut1d *lut, const float *data) {
-    lut->data = data;
+static void proc_set_lut1d_data(toc_lut1d *lut, const float *data) {
+    toc_sc_lut1d_set_data(lut, data);
 }
-__unsafe static void proc_set_lut3d_data(toc_lut3d *lut, const float *data) {
-    lut->data = data;
+static void proc_set_lut3d_data(toc_lut3d *lut, const float *data) {
+    toc_sc_lut3d_set_data(lut, data);
 }
 
 /* Build the inverse of a monotonic (non-decreasing) LUT1D into newly-allocated
@@ -717,22 +718,11 @@ static toc_result emit_from_ref(const toc_config *, toc_op_list *,
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert);
 
-__unsafe static int proc_has_reader(const toc_config *cfg) { return cfg->reader != NULL; }
+static int proc_has_reader(const toc_config *cfg) { return toc_sc_cfg_has_reader(cfg); }
 
 /* Read a FileTransform's LUT through the config's file-reader hook and lower
  * it into `list`. The reader's buffer (allocated with cfg->alloc) is freed
  * here whatever the loader returns. */
-__unsafe static toc_result proc_load_file(const toc_config *cfg, toc_op_list *list,
-                                          const char *__null_terminated src,
-                                          int invert) {
-    char *__single data = NULL;
-    size_t len = 0;
-    toc_result rc = cfg->reader(cfg->reader_user, src, &cfg->alloc, &data, &len);
-    if (!TOC_OK(rc)) return rc;
-    rc = toc_load_lutfile(list, src, data, len, invert);
-    toc_free(&cfg->alloc, data);
-    return rc;
-}
 
 static toc_result walk(const toc_config *cfg, toc_op_list *list,
                        const toc_node *_Nullable node, int invert) {
@@ -898,36 +888,17 @@ static toc_result emit_display_cs(const toc_config *cfg, toc_op_list *list,
 
 /* ---- public builders ----------------------------------------------------- */
 /* A fresh, empty op list from `a` (NULL when out of memory). */
-__unsafe static toc_op_list *_Owned _Nullable new_list_raw(const toc_allocator *a) {
-    toc_op_list *l = (toc_op_list *)toc_malloc(a, sizeof(toc_op_list));
-    if (l) memset(l, 0, sizeof(*l));
-    return l;
-}
 static toc_op_list *_Owned _Nullable new_list(const toc_allocator *a) {
     toc_op_list *_Owned _Nullable l = new_list_raw(a);
     if (!l) return NULL;
     l->alloc = *a;
     return _Take(l);
 }
-__unsafe static void proc_list_free(toc_op_list *_Owned list) { toc_op_list_free(list); }
-__unsafe static const toc_allocator *_Static proc_default_allocator(void) {
+static const toc_allocator *_Static proc_default_allocator(void) {
     return toc_default_allocator();
 }
-__unsafe static const toc_node *_Nullable proc_cfg_root(const toc_config *cfg) {
-    return cfg->root;
-}
-/* The view's comma-separated looks (toc_cfg_view_looks splits the arena
- * string in place, NUL-terminating each name); up to 8 names. */
-typedef struct proc_looks {
-    const char *_Unchecked _Nullable name[8]; /* into the config arena */
-} proc_looks;
-__unsafe static int proc_view_looks(const toc_node *vnode, proc_looks *out) {
-    __unsafe { return toc_cfg_view_looks(vnode, (const char **)out->name, 8); }
-}
-/* Look name i (< the count proc_view_looks returned): NUL-terminated. */
-__unsafe static const char *_Nullable __null_terminated
-proc_look_name(const proc_looks *l, int i) {
-    __unsafe { return __unsafe_forge_null_terminated(const char *, l->name[i]); }
+static const toc_node *_Nullable proc_cfg_root(const toc_config *cfg) {
+    return toc_sc_cfg_root(cfg);
 }
 
 toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(

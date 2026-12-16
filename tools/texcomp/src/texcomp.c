@@ -8,6 +8,7 @@
 #include "safec.h"
 #include "texcomp.h"
 #include "texcomp_internal.h"
+#include "texcomp_contracts.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -16,13 +17,13 @@
 
 /* Option initialisers defined in other translation units are declared through
  * the legacy internal header, so their calls have no ownership contract. */
-__unsafe static void bc7_opts_init(tc_bc7_options *o) {
+static void bc7_opts_init(tc_bc7_options *o) {
     tc_bc7_options_init(o);
 }
-__unsafe static void bc6h_opts_init(tc_bc6h_options *o) {
+static void bc6h_opts_init(tc_bc6h_options *o) {
     tc_bc6h_options_init(o);
 }
-__unsafe static void etc2_opts_init(tc_etc2_options *o) {
+static void etc2_opts_init(tc_etc2_options *o) {
     tc_etc2_options_init(o);
 }
 
@@ -53,24 +54,11 @@ static void tc_cpuidex(int out[4], int leaf, int subleaf) {
 }
 static unsigned long long tc_xgetbv0(void) { return _xgetbv(0); }
 #else
-__unsafe static void tc_cpuidex(int out[4], int leaf, int subleaf) {
-    unsigned int a, b, c, d;
-    int ok = __get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b,
-                               &c, &d);
-    if (!ok) {
-        out[0] = out[1] = out[2] = out[3] = 0;
-        return;
-    }
-    out[0] = (int)a;
-    out[1] = (int)b;
-    out[2] = (int)c;
-    out[3] = (int)d;
+#include "texcomp_trust.h"
+static void tc_cpuidex(int out[4], int leaf, int subleaf) {
+    tc_cpuidex_trust(out, leaf, subleaf);
 }
-__unsafe static unsigned long long tc_xgetbv0(void) {
-    unsigned int eax, edx;
-    __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
-    return ((unsigned long long)edx << 32) | eax;
-}
+static unsigned long long tc_xgetbv0(void) { return tc_xgetbv0_trust(); }
 #endif
 
 static uint32_t tc_detect_cpu_caps(void) {
@@ -147,7 +135,7 @@ void tc_bc5_options_init(tc_bc5_options *opt) {
 
 /* Safe C 0.5.14 has no ownership rule for assigning this compound literal
  * outside __unsafe. */
-__unsafe static void tc_astc_options_zero(tc_astc_options *opt) { *opt = (tc_astc_options){0}; }
+static void tc_astc_options_zero(tc_astc_options *opt) { tc_astc_options_zero_trust(opt); }
 
 void tc_astc_options_init(tc_astc_options *opt) {
     if (!opt) return;

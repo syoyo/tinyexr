@@ -11,6 +11,7 @@
  */
 
 #include "toc_internal.h"
+#include "toc_safec.h"
 #include "../../../src/safec.h"
 
 #ifdef TOC_FREESTANDING
@@ -26,39 +27,81 @@
 #endif
 
 /* The return value preserves the address even for a zero-byte span. */
-__unsafe TOC_FS_WEAK void *memcpy(void *__sized_by(n) dst,
+TOC_FS_WEAK void *memcpy(void *__sized_by(n) dst,
                                   const void *__sized_by(n) src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
+    size_t nd = n;
+    uint8_t *__counted_by(nd) d;
+    size_t ns = n;
+    const uint8_t *__counted_by(ns) s;
+    {
+        size_t tmp = nd;
+        d = toc_sc_span_u8_v(dst, nd);
+        nd = tmp;
+    }
+    {
+        size_t tmp = ns;
+        s = toc_sc_span_u8_c(src, ns);
+        ns = tmp;
+    }
     for (size_t i = 0; i < n; ++i) d[i] = s[i];
-    __unsafe { return __unsafe_forge_single(void *, dst); }
+    return dst;
 }
 
-__unsafe TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
+TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
                                    const void *__sized_by(n) src, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    const unsigned char *s = (const unsigned char *)src;
-    if (d == s || n == 0) {
-        __unsafe { return __unsafe_forge_single(void *, dst); }
+    size_t nd = n;
+    uint8_t *__counted_by(nd) d;
+    size_t ns = n;
+    const uint8_t *__counted_by(ns) s;
+    {
+        size_t tmp = nd;
+        d = toc_sc_span_u8_v(dst, nd);
+        nd = tmp;
     }
-    if ((uintptr_t)d < (uintptr_t)s) {
+    {
+        size_t tmp = ns;
+        s = toc_sc_span_u8_c(src, ns);
+        ns = tmp;
+    }
+    if (d == s || n == 0) {
+        return dst;
+    }
+    if ((uintptr_t)dst < (uintptr_t)src) {
         for (size_t i = 0; i < n; ++i) d[i] = s[i];
     } else {
         for (size_t i = n; i != 0; --i) d[i - 1] = s[i - 1];
     }
-    __unsafe { return __unsafe_forge_single(void *, dst); }
+    return dst;
 }
 
-__unsafe TOC_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
-    unsigned char *d = (unsigned char *)dst;
-    for (size_t i = 0; i < n; ++i) d[i] = (unsigned char)c;
-    __unsafe { return __unsafe_forge_single(void *, dst); }
+TOC_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
+    size_t nd = n;
+    uint8_t *__counted_by(nd) d;
+    {
+        size_t tmp = nd;
+        d = toc_sc_span_u8_v(dst, nd);
+        nd = tmp;
+    }
+    for (size_t i = 0; i < n; ++i) d[i] = (uint8_t)c;
+    return dst;
 }
 
-__unsafe TOC_FS_WEAK int memcmp(const void *__sized_by(n) a,
+TOC_FS_WEAK int memcmp(const void *__sized_by(n) a,
                                 const void *__sized_by(n) b, size_t n) {
-    const unsigned char *x = (const unsigned char *)a;
-    const unsigned char *y = (const unsigned char *)b;
+    size_t na = n;
+    const uint8_t *__counted_by(na) x;
+    size_t nb = n;
+    const uint8_t *__counted_by(nb) y;
+    {
+        size_t tmp = na;
+        x = toc_sc_span_u8_c(a, na);
+        na = tmp;
+    }
+    {
+        size_t tmp = nb;
+        y = toc_sc_span_u8_c(b, nb);
+        nb = tmp;
+    }
     for (size_t i = 0; i < n; ++i) {
         if (x[i] != y[i]) return (int)x[i] - (int)y[i];
     }

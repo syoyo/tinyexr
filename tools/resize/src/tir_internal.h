@@ -9,6 +9,13 @@
 #ifndef TIR_INTERNAL_H_
 #define TIR_INTERNAL_H_
 
+#include "tir_kernels.h"
+#include "tir_checked.h"
+
+#ifdef __SAFE_C__
+#pragma clang safe_c legacy
+#endif
+
 #include <stdint.h>
 #include <string.h>
 
@@ -64,67 +71,19 @@ static inline float tir__inf32(void) {
  * kernel reads the weight table in <=4-wide blocks or predicated (SVE). */
 #define TIR_PAD 4
 
-/* ===========================================================================
- * Overflow-checked size arithmetic (all hostile-input math goes through it)
- * ========================================================================= */
-static inline int tir__mul_ok(size_t a, size_t b, size_t *out) {
-    if (b != 0 && a > (size_t)-1 / b) return 0;
-    *out = a * b;
-    return 1;
-}
-static inline int tir__add_ok(size_t a, size_t b, size_t *out) {
-    if (a > (size_t)-1 - b) return 0;
-    *out = a + b;
-    return 1;
-}
-static inline size_t tir__align_up(size_t v, size_t a) {
-    return (v + (a - 1)) & ~(a - 1);
-}
+/* Overflow-checked size arithmetic lives in tir_checked.h (checked). */
 
 const tir_allocator *tir__default_allocator(void);
+
+/* convert.c: bytes per stored pixel of a pixel type. */
+size_t tir__pixel_size(tir_pixel_type t);
 
 /* ===========================================================================
  * Kernel dispatch table
  * ========================================================================= */
 
-/* Horizontal coefficient-table dot product for a fixed channel count.
- * For each output x in [x0, x1): dst[x*ch+c] = sum_t w[x*padded+t] *
- * src[(start[x]+t)*ch+c]. Weight rows are zero-padded; kernels may read
- * (and multiply by zero) up to `padded` taps, so the source row carries
- * `padded` zeroed slack pixels at its end. */
-typedef void (*tir__h_dot_fn)(float *dst, const float *src,
-                              const int32_t *start, const int32_t *count,
-                              const float *w, int padded, int x0, int x1);
-
-typedef struct tir_kernels {
-    /* vertical pass over n contiguous floats */
-    void (*v_mul)(float *dst, const float *src, float w, size_t n);
-    void (*v_fma)(float *dst, const float *src, float w, size_t n);
-    void (*v_fma4)(float *dst, const float *const src[4], const float *w,
-                   size_t n);
-    /* horizontal pass, index = channels-1 */
-    tir__h_dot_fn h_dot[4];
-    /* anti-ringing */
-    void (*h_minmax)(float *mn, float *mx, const float *src,
-                     const int32_t *start, const int32_t *count, int x0,
-                     int x1, int ch);
-    void (*minmax_combine)(float *mn, float *mx, const float *rmn,
-                           const float *rmx, size_t n);
-    void (*antiring_apply)(float *dst, const float *mn, const float *mx,
-                           float s, size_t n);
-    void (*clamp_range)(float *dst, float lo, float hi, size_t n);
-    /* scanline type converters (n = samples) */
-    void (*u8_to_f32)(float *dst, const uint8_t *src, size_t n);
-    void (*u16_to_f32)(float *dst, const uint16_t *src, size_t n);
-    void (*f16_to_f32)(float *dst, const uint16_t *src, size_t n);
-    void (*f32_to_u8)(uint8_t *dst, const float *src, size_t n);
-    void (*f32_to_u16)(uint16_t *dst, const float *src, size_t n);
-    void (*f32_to_f16)(uint16_t *dst, const float *src, size_t n);
-    /* domain kernels */
-    void (*normalize3)(float *xyz, float *len_out_or_null, size_t npix);
-    void (*premult4)(float *rgba, size_t npix);
-    void (*unpremult4)(float *rgba, size_t npix);
-} tir_kernels;
+/* tir_kernels (with the bounds each kernel relies on) lives in
+ * tir_kernels.h, included above before the legacy pragma. */
 
 /* Active global table (installed by tir__kernels_init). */
 extern tir_kernels tir__k;
@@ -294,42 +253,7 @@ void tir__nonfinite_repair(float *dst, const float *prev, const float *cur,
 void tir__normal_decode_row(tir_sampler *s, float *row);
 void tir__normal_encode_row(tir_sampler *s, float *row);
 
-/* convert.c scalar reference converters */
-void tir__u8_to_f32_sc(float *dst, const uint8_t *src, size_t n);
-void tir__u16_to_f32_sc(float *dst, const uint16_t *src, size_t n);
-void tir__f16_to_f32_sc(float *dst, const uint16_t *src, size_t n);
-void tir__f32_to_u8_sc(uint8_t *dst, const float *src, size_t n);
-void tir__f32_to_u16_sc(uint16_t *dst, const float *src, size_t n);
-void tir__f32_to_f16_sc(uint16_t *dst, const float *src, size_t n);
-size_t tir__pixel_size(tir_pixel_type t);
-
-/* kernels_scalar.c */
-void tir__v_mul_sc(float *dst, const float *src, float w, size_t n);
-void tir__v_fma_sc(float *dst, const float *src, float w, size_t n);
-void tir__v_fma4_sc(float *dst, const float *const src[4], const float *w,
-                    size_t n);
-void tir__h_dot1_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1);
-void tir__h_dot2_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1);
-void tir__h_dot3_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1);
-void tir__h_dot4_sc(float *dst, const float *src, const int32_t *start,
-                    const int32_t *count, const float *w, int padded, int x0,
-                    int x1);
-void tir__h_minmax_sc(float *mn, float *mx, const float *src,
-                      const int32_t *start, const int32_t *count, int x0,
-                      int x1, int ch);
-void tir__minmax_combine_sc(float *mn, float *mx, const float *rmn,
-                            const float *rmx, size_t n);
-void tir__antiring_apply_sc(float *dst, const float *mn, const float *mx,
-                            float s, size_t n);
-void tir__clamp_range_sc(float *dst, float lo, float hi, size_t n);
-void tir__normalize3_sc(float *xyz, float *len_out_or_null, size_t npix);
-void tir__premult4_sc(float *rgba, size_t npix);
-void tir__unpremult4_sc(float *rgba, size_t npix);
+/* Kernel function declarations (with their bounds) live in tir_kernels.h,
+ * included above before the legacy pragma. */
 
 #endif /* TIR_INTERNAL_H_ */

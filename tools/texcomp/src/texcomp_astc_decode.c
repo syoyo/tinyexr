@@ -20,6 +20,7 @@
  * license), which in turn adapted portions from the bcdec project (public
  * domain, https://github.com/iOrange/bcdec).
  */
+#include "texcomp_contracts.h"
 #include "texcomp_internal.h"
 #include "texcomp.h"
 #include "texcomp_spans.h"
@@ -717,15 +718,15 @@ static uint16_t tacd_unorm16_to_sf16(uint32_t p) {
  * report whether RGB / alpha are HDR (LNS) lanes. Mirrors astcenc's
  * unpack_color_endpoints for ASTCENC_PRF_HDR: HDR endpoints are already 16-bit,
  * LDR ones are 8-bit and get bit-replicated (*257) on the way in. */
-__unsafe static int hdr_cem7_unpack(const uint8_t v[4], int out0[3],
+static int hdr_cem7_unpack(const uint8_t v[4], int out0[3],
                                     int out1[3]) {
     return tc_astc_cem7_unpack(v, out0, out1);
 }
-__unsafe static int hdr_cem11_unpack(const uint8_t v[6], int out0[3],
+static int hdr_cem11_unpack(const uint8_t v[6], int out0[3],
                                      int out1[3]) {
     return tc_astc_cem11_unpack(v, out0, out1);
 }
-__unsafe static int hdr_cem15_unpack(const uint8_t v[8], int out0[4],
+static int hdr_cem15_unpack(const uint8_t v[8], int out0[4],
                                      int out1[4]) {
     return tc_astc_cem15_unpack(v, out0, out1);
 }

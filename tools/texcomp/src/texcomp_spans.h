@@ -14,12 +14,18 @@
 /* EAC alpha block shared by the EAC and ETC2 encoders. */
 uint64_t tc_encode_eac_alpha(const uint8_t *__counted_by(16) alpha);
 
+static inline int tc_span_mul_ovf(size_t a, size_t b, size_t *out) {
+    if (a && b > SIZE_MAX / a) return 1;
+    *out = a * b;
+    return 0;
+}
+
 /* The final row only needs room for its pixels. A zero span is invalid. */
-__unsafe static inline size_t tc_image_span(uint32_t width, uint32_t height,
+static inline size_t tc_image_span(uint32_t width, uint32_t height,
                                             size_t stride, size_t pixel_bytes) {
     size_t row, preceding;
-    if (!width || !height || tc_mul_ovf_size(width, pixel_bytes, &row) || stride < row ||
-        tc_mul_ovf_size(height - 1u, stride, &preceding) || row > SIZE_MAX - preceding)
+    if (!width || !height || tc_span_mul_ovf(width, pixel_bytes, &row) || stride < row ||
+        tc_span_mul_ovf(height - 1u, stride, &preceding) || row > SIZE_MAX - preceding)
         return 0;
     return preceding + row;
 }

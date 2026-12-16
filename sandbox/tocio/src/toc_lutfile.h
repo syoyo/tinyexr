@@ -30,19 +30,19 @@ toc_result toc_csp_load(toc_op_list *list, const char *__counted_by(len) data, s
 
 /* Free a sample array from toc_sc_alloc_f32 that was not handed to
  * toc_op_list_own (NULL is ignored). */
-__unsafe static inline void toc_lutfile_free(const toc_allocator *a, float *_Nullable p) {
-    toc_free(a, p);
+static inline void toc_lutfile_free(const toc_allocator *a, float *_Nullable p) {
+    toc_sc_free_floats(a, p);
 }
 
 /* Hand a sample array to the list (toc_op_list_own); 0 on OOM, when the
  * caller still owns it. */
-__unsafe static inline int toc_lutfile_own(toc_op_list *list, float *p) {
+static inline int toc_lutfile_own(toc_op_list *list, float *p) {
     return toc_op_list_own(list, p);
 }
 
 /* Append an op (toc_op_list_push); NULL on OOM or a full list. The op
  * stays owned by the list. */
-__unsafe static inline toc_op *_Nullable toc_lutfile_push(toc_op_list *list, toc_op_kind kind) {
+static inline toc_op *_Nullable toc_lutfile_push(toc_op_list *list, toc_op_kind kind) {
     return toc_op_list_push(list, kind);
 }
 

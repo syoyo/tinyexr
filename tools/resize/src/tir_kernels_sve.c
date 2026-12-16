@@ -51,25 +51,26 @@ static void v_fma_sve(float *dst, const float *src, float w, size_t n) {
     }
 }
 
-static void v_fma4_sve(float *dst, const float *const src[4], const float *w,
-                       size_t n) {
+static void v_fma4_sve(float *dst, const float *r0, const float *r1,
+                       const float *r2, const float *r3, float wa, float wb,
+                       float wc, float wd, size_t n) {
     size_t vl = svcntw(), i = 0;
     svbool_t pg = svptrue_b32();
     for (; i + vl <= n; i += vl) {
         svfloat32_t acc = svld1_f32(pg, dst + i);
-        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, src[0] + i), w[0]);
-        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, src[1] + i), w[1]);
-        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, src[2] + i), w[2]);
-        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, src[3] + i), w[3]);
+        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, r0 + i), wa);
+        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, r1 + i), wb);
+        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, r2 + i), wc);
+        acc = svmla_n_f32_x(pg, acc, svld1_f32(pg, r3 + i), wd);
         svst1_f32(pg, dst + i, acc);
     }
     if (i < n) {
         svbool_t pt = svwhilelt_b32((uint64_t)i, (uint64_t)n);
         svfloat32_t acc = svld1_f32(pt, dst + i);
-        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, src[0] + i), w[0]);
-        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, src[1] + i), w[1]);
-        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, src[2] + i), w[2]);
-        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, src[3] + i), w[3]);
+        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, r0 + i), wa);
+        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, r1 + i), wb);
+        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, r2 + i), wc);
+        acc = svmla_n_f32_x(pt, acc, svld1_f32(pt, r3 + i), wd);
         svst1_f32(pt, dst + i, acc);
     }
 }

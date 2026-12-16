@@ -425,11 +425,16 @@ SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texco
     tools/texcomp/src/texcomp_bc6h.c tools/texcomp/src/texcomp_bc7.c \
     tools/texcomp/src/texcomp.c tools/texcomp/src/texcomp_astc_decode.c \
     tools/texcomp/src/texcomp_astc.c
+# tir: every library source except the plain-C forwarder that hands
+# tir_sampler back through a `tir_sampler **` (rejected by -fsafe-c).
+SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c,\
+    $(wildcard tools/resize/src/*.c))
 
 .PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-check-threads safe-c-report \
         safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
-        texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test
+        texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test \
+        tir-safe-c-clang-gate tir-safe-c-clang-lib tir-safe-c-check tir-safe-c-lib tir-safe-c-test
 
 # ---- Tier A: safe-c toolchain, plain C11 (no Safe C checking) --------------
 safe-c-clang-gate: | build
@@ -441,6 +446,9 @@ tocio-safe-c-clang-gate: | build
 texcomp-safe-c-clang-gate: | build
 	$(MAKE) texcomp-c11-gate CC=$(SAFECLANG)
 
+tir-safe-c-clang-gate: | build
+	$(MAKE) resize-c11-gate CC=$(SAFECLANG)
+
 safe-c-clang-lib:
 	$(MAKE) -B lib CC=$(SAFECLANG)
 
@@ -449,6 +457,9 @@ tocio-safe-c-clang-lib:
 
 texcomp-safe-c-clang-lib:
 	$(MAKE) -B texcomp CC=$(SAFECLANG)
+
+tir-safe-c-clang-lib:
+	$(MAKE) -B resize-lib CC=$(SAFECLANG)
 
 # ---- Tier B: strict Safe C (safecc -fsafe-c), check-only + full build ------
 safe-c-check: | build
@@ -484,6 +495,14 @@ texcomp-safe-c-check: | build
 	    -ferror-limit=0 -fsyntax-only $$f || exit 1; \
 	done
 	@echo "texcomp safe-c check: OK"
+
+tir-safe-c-check: | build
+	@for f in $(SAFE_C_FILES_TIR); do \
+	  echo "  SAFE-C $$f"; \
+	  $(SAFECC) $(V3_CSTD) $(V3_WARN) $(TIR_INC) $(SAFE_CFLAGS) \
+	    -ffp-contract=off -ferror-limit=0 -fsyntax-only $$f || exit 1; \
+	done
+	@echo "tir safe-c check: OK"
 
 # Non-gating report over ALL sources; seeds the SAFE_C_FILES_* ratchet lists.
 safe-c-report: | build
@@ -2663,6 +2682,10 @@ TIR_INC  = -Itools/resize/include -Itools/resize/src -Ideps/math
 TIR_SRC  = $(wildcard tools/resize/src/*.c)
 TIR_OBJ  = $(patsubst tools/resize/src/%.c,build/tir-%.o,$(TIR_SRC))
 TIR_HDRS = tools/resize/include/tir.h tools/resize/src/tir_internal.h
+TIR_SAFEC_HDRS = tools/resize/src/tir_checked.h tools/resize/src/tir_contracts.h \
+                 tools/resize/src/tir_safec.h tools/resize/src/tir_core_trust.h \
+                 tools/resize/src/tir_kernels.h tools/resize/src/tir_kernels_x86_targets.h \
+                 tools/resize/src/tir_x86_trust.h src/safec.h
 # Only tir_kernels_sve.c is built with +sve so the HWCAP runtime gate stays
 # sound (everything else remains baseline). Opt in with TIR_SVE=1 on aarch64.
 TIR_SVE_FLAGS =
@@ -2701,6 +2724,32 @@ resize-test: | build
 	$(CC) $(V3_CSTD) -Wall -Wextra $(TIR_INC) -O1 -g $(SAN) \
 	  tools/resize/tests/tir_test.c $(TIR_SRC) -lm -o build/tir_test -ffp-contract=off
 	ASAN_OPTIONS=detect_leaks=0 ./build/tir_test
+
+# ---- tir mixed Safe C archive ----------------------------------------------
+# The ratchet (SAFE_C_FILES_TIR) is compiled with strict safecc, the remaining
+# sources (the plain-C forwarder) with the Safe C toolchain's plain clang, so
+# the archive behaves exactly like build/libtir.a.
+TIR_SAFEC_SRC = $(filter $(SAFE_C_FILES_TIR),$(TIR_SRC))
+TIR_SAFEC_OBJ = $(patsubst tools/resize/src/%.c,build/tir-safec/%.o,$(TIR_SAFEC_SRC))
+TIR_PLAIN_OBJ = $(filter-out $(patsubst tools/resize/src/%.c,build/tir-%.o,$(TIR_SAFEC_SRC)),$(TIR_OBJ))
+
+build/tir-safec:
+	@mkdir -p $@
+
+build/tir-safec/tir_math.o: TIR_SAFEC_FP = -ffp-contract=off
+build/tir-safec/%.o: tools/resize/src/%.c $(TIR_HDRS) $(TIR_SAFEC_HDRS) FORCE | build/tir-safec
+	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(TIR_INC) $(SAFE_CFLAGS) $(TIR_SAFEC_FP) \
+	  -O2 -g -c $< -o $@
+
+tir-safe-c-lib: $(TIR_PLAIN_OBJ) $(TIR_SAFEC_OBJ) | build
+	rm -f build/libtir-safec.a.tmp
+	$(AR) rcs build/libtir-safec.a.tmp $^
+	mv build/libtir-safec.a.tmp build/libtir-safec.a
+
+tir-safe-c-test: tir-safe-c-lib
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TIR_INC) -O1 -g $(SAN) -ffp-contract=off \
+	  tools/resize/tests/tir_test.c build/libtir-safec.a -lm -o build/tir_test_safec
+	ASAN_OPTIONS=detect_leaks=0 ./build/tir_test_safec
 
 # Same unit tests, but with LeakSanitizer on (the library is single-alloc /
 # single-free, so the suite must be leak-clean) and threads enabled so the
@@ -2875,6 +2924,9 @@ help:
 	@echo "  make tocio-safe-c-test   run the tocio unit suite against libtocio-safec.a"
 	@echo "  make texcomp-safe-c-lib  build libtexcomp-safec.a using Safe C for the current ratchet"
 	@echo "  make texcomp-safe-c-test run the texcomp unit suite against the mixed archive"
+	@echo "  make tir-safe-c-check    strict Safe C check over the tools/resize ratchet"
+	@echo "  make tir-safe-c-lib      build libtir-safec.a using Safe C for the current ratchet"
+	@echo "  make tir-safe-c-test     run the tir unit suite against the mixed archive"
 	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"
 	@echo "  knob: SAFE_C_OWNERSHIP=0 -> -mllvm -safe-c-ownership=false"
 	@echo "make lean-check - build Lean 4 + mathlib formalization of the OpenEXR format (lean/)"

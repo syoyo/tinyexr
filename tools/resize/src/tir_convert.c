@@ -9,7 +9,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "../../../src/safec.h"
 #include "tir_internal.h"
+#include "tir_contracts.h"
 
 size_t tir__pixel_size(tir_pixel_type t) {
     switch (t) {
@@ -25,13 +27,13 @@ size_t tir__pixel_size(tir_pixel_type t) {
 
 /* ---- unorm ----------------------------------------------------------------- */
 
-void tir__u8_to_f32_sc(float *dst, const uint8_t *src, size_t n) {
+void tir__u8_to_f32_sc(float *__counted_by(n) dst, const uint8_t *__counted_by(n) src, size_t n) {
     size_t i;
     const float k = 1.0f / 255.0f;
     for (i = 0; i < n; ++i) dst[i] = (float)src[i] * k;
 }
 
-void tir__u16_to_f32_sc(float *dst, const uint16_t *src, size_t n) {
+void tir__u16_to_f32_sc(float *__counted_by(n) dst, const uint16_t *__counted_by(n) src, size_t n) {
     size_t i;
     const float k = 1.0f / 65535.0f;
     for (i = 0; i < n; ++i) dst[i] = (float)src[i] * k;
@@ -44,7 +46,7 @@ static float rne(float x) {
     return (x + magic) - magic;
 }
 
-void tir__f32_to_u8_sc(uint8_t *dst, const float *src, size_t n) {
+void tir__f32_to_u8_sc(uint8_t *__counted_by(n) dst, const float *__counted_by(n) src, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         float v = src[i];
@@ -54,7 +56,7 @@ void tir__f32_to_u8_sc(uint8_t *dst, const float *src, size_t n) {
     }
 }
 
-void tir__f32_to_u16_sc(uint16_t *dst, const float *src, size_t n) {
+void tir__f32_to_u16_sc(uint16_t *__counted_by(n) dst, const float *__counted_by(n) src, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         float v = src[i];
@@ -66,7 +68,7 @@ void tir__f32_to_u16_sc(uint16_t *dst, const float *src, size_t n) {
 
 /* ---- IEEE binary16 ---------------------------------------------------------- */
 
-void tir__f16_to_f32_sc(float *dst, const uint16_t *src, size_t n) {
+void tir__f16_to_f32_sc(float *__counted_by(n) dst, const uint16_t *__counted_by(n) src, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         uint32_t h = src[i];
@@ -95,7 +97,7 @@ void tir__f16_to_f32_sc(float *dst, const uint16_t *src, size_t n) {
     }
 }
 
-void tir__f32_to_f16_sc(uint16_t *dst, const float *src, size_t n) {
+void tir__f32_to_f16_sc(uint16_t *__counted_by(n) dst, const float *__counted_by(n) src, size_t n) {
     size_t i;
     for (i = 0; i < n; ++i) {
         uint32_t bits;

@@ -39,10 +39,10 @@ int main(void) {
         for (t = 0; t < (start + nblk + 2) * wc; ++t) src[t] = finite_f32();
         for (t = 0; t < 8; ++t) w[t] = (t < count) ? finite_f32() : 0.0f;
         memset(out, 0, sizeof(out));
-        if (wc == 1) tir__h_dot1_sc(out, src, &start, &count, w, 8, 0, 1);
-        if (wc == 2) tir__h_dot2_sc(out, src, &start, &count, w, 8, 0, 1);
-        if (wc == 3) tir__h_dot3_sc(out, src, &start, &count, w, 8, 0, 1);
-        if (wc == 4) tir__h_dot4_sc(out, src, &start, &count, w, 8, 0, 1);
+        if (wc == 1) tir__h_dot1_sc(out, src, &start, &count, w, 8, 0, 1, wc);
+        if (wc == 2) tir__h_dot2_sc(out, src, &start, &count, w, 8, 0, 1, wc);
+        if (wc == 3) tir__h_dot3_sc(out, src, &start, &count, w, 8, 0, 1, wc);
+        if (wc == 4) tir__h_dot4_sc(out, src, &start, &count, w, 8, 0, 1, wc);
         printf("hdot %d %d %d ", wc, start, count);
         for (t = 0; t < (start + nblk + 2) * wc; ++t) pf(src[t]);
         for (t = 0; t < 8; ++t) pf(w[t]);

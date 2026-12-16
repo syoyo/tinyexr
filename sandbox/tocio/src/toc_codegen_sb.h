@@ -22,14 +22,14 @@
 #pragma clang assume_nonnull begin
 #endif
 
-__unsafe static inline void cg_sb_init(toc_sb *sb, const toc_allocator *a) {
+static inline void cg_sb_init(toc_sb *sb, const toc_allocator *a) {
     toc_sb_init(sb, a);
 }
-__unsafe static inline void cg_sb_free(toc_sb *sb) { toc_sb_free(sb); }
+static inline void cg_sb_free(toc_sb *sb) { toc_sb_free(sb); }
 __unsafe static inline int cg_sb_puts(toc_sb *sb, const char *__null_terminated s _Noescape) {
     return toc_sb_puts(sb, s);
 }
-__unsafe static inline int cg_sb_putc(toc_sb *sb, char c) { return toc_sb_putc(sb, c); }
+static inline int cg_sb_putc(toc_sb *sb, char c) { return toc_sb_putc(sb, c); }
 __unsafe static inline int cg_sb_int(toc_sb *sb, long v) { return toc_sb_int(sb, v); }
 __unsafe static inline int cg_sb_hexfloat(toc_sb *sb, float v) {
     return toc_sb_hexfloat(sb, v);
@@ -91,7 +91,7 @@ __unsafe static inline void cg_shader_release(toc_shader *sh) {
 }
 
 /* The default allocator (static storage, never freed). */
-__unsafe static inline const toc_allocator *_Static cg_default_allocator(void) {
+static inline const toc_allocator *_Static cg_default_allocator(void) {
     return toc_default_allocator();
 }
 

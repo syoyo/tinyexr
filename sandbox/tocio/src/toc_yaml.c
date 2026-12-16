@@ -21,28 +21,10 @@
 #include "toc_internal.h"
 #include "toc_safec.h"
 #include "toc_config.h"
+#include "toc_yaml_trust.h"
 #include <limits.h>
 
-typedef struct {
-    size_t off; /* first byte in the text */
-    int len;
-    int indent;
-    int lineno;
-} yline;
-
-/* The text and line table are borrowed for one toc_yaml_parse_tree call;
- * they are read through the y_text / y_lines views. The arena is passed to
- * each builder function on its own (first, so the nodes they return borrow
- * from it, not from the parser state). */
-typedef struct {
-    const char *__unsafe_indexable _Unchecked text; /* tlen bytes */
-    size_t tlen;
-    yline *_Unchecked lines; /* cap entries, n in use */
-    int cap;
-    int n, i;
-    int err_line;
-    int depth; /* current block/flow nesting, bounded by TOC_YAML_MAX_DEPTH */
-} yparser;
+/* yline/yparser and the audited builders: toc_yaml_trust.h. */
 
 /* Hostile-input bounds. Real OCIO configs nest well under 20 levels and are a
  * few hundred KiB; these keep recursion and line arithmetic (int) safe. */
@@ -51,127 +33,9 @@ typedef struct {
 
 /* ---- parser views and arena helpers (audited) ----------------------------- */
 
-__unsafe static const char *__bidi_indexable y_text(const yparser *y) {
-    __unsafe { return __unsafe_forge_bidi_indexable(const char *, y->text, y->tlen); }
-}
-__unsafe static yline *__bidi_indexable y_lines(const yparser *y) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(yline *, y->lines,
-                                             (size_t)y->cap * sizeof(yline));
-    }
-}
-
-/* n bytes from the arena, or NULL. */
-__unsafe static char *_Nullable __counted_by(n) y_alloc(toc_arena *ar, size_t n) {
-    void *__single raw = toc_arena_alloc(ar, n);
-    __unsafe { return __unsafe_forge_bidi_indexable(char *, raw, raw ? n : 0); }
-}
-
-/* cap lines from the arena, or NULL. */
-__unsafe static yline *_Nullable __counted_by(cap) y_lines_alloc(toc_arena *ar, size_t cap) {
-    void *__single raw;
-    size_t bytes;
-    if (toc_mul_ovf(cap, sizeof(yline), &bytes)) return NULL;
-    raw = toc_arena_alloc(ar, bytes);
-    __unsafe { return __unsafe_forge_bidi_indexable(yline *, raw, raw ? bytes : 0); }
-}
-
-/* A zeroed node from the arena, or NULL. */
-__unsafe static toc_node *_Nullable node_new(toc_arena *ar, toc_node_kind k) {
-    void *__single raw = toc_arena_alloc(ar, sizeof(toc_node));
-    toc_node *n;
-    if (!raw) return NULL;
-    __unsafe {
-        n = (toc_node *)raw;
-        *n = (toc_node){0};
-    }
-    n->kind = k;
-    return n;
-}
-
-/* A NUL-terminated arena string as the node tree stores it. */
-__unsafe static const char *__null_terminated y_str(const char *__counted_by(n) s, size_t n) {
-    (void)n; /* bound only under Safe C; s[n - 1] is the terminator */
-    __unsafe { return __unsafe_forge_null_terminated(const char *, s); }
-}
-
 /* Copy s[0..n) into the arena, NUL-terminated (toc_arena_strndup). */
-static const char *_Nullable __null_terminated y_dup(toc_arena *ar,
-                                                     const char *__counted_by(n) s,
-                                                     size_t n) {
-    char *out;
-    if (n == SIZE_MAX) return NULL;
-    out = y_alloc(ar, n + 1);
-    if (!out) return NULL;
-    memcpy(out, s, n);
-    out[n] = 0;
-    return y_str(out, n + 1);
-}
 /* text[off .. off+n) into the arena. */
-static const char *_Nullable __null_terminated y_dup_text(toc_arena *ar, const yparser *y,
-                                                          size_t off, size_t n) {
-    return y_dup(ar, y_text(y) + off, n);
-}
-
-/* Node fields the parser sets (the tree is arena-owned; fields borrow). */
-__unsafe static void node_set_scalar(toc_node *n, const char *_Nullable __null_terminated s) {
-    n->scalar = s;
-}
-__unsafe static void node_set_tag(toc_node *n, const char *_Nullable __null_terminated t) {
-    n->tag = t;
-}
 static int node_has_scalar(const toc_node *n) { return toc_sc_node_scalar(n) != NULL; }
-
-/* Arrays live in the arena (never freed individually), so growth must be
- * geometric: capacity is implicitly the next power of two >= n, and a new
- * array is taken only when n is 0 or a power of two. Total arena use stays
- * linear in the item count instead of quadratic. */
-static int needs_grow(size_t n) { return n == 0 || (n & (n - 1)) == 0; }
-
-/* The pointer array of the arena that holds slot n: `old` (which has more
- * than n slots when n is not 0 or a power of two), or a new one of 2n (1)
- * slots holding a copy of the n in use. 0 when out of memory. Arrays travel
- * as uintptr_t here: the three slot types are unrelated pointer types and
- * Safe C has no rule for converting between them and void *. */
-__unsafe static uintptr_t grow_ptrs(toc_arena *ar, uintptr_t old, size_t n) {
-    void *__single raw;
-    size_t ncap = n ? n * 2 : 1, bytes;
-    if (!needs_grow(n)) return old;
-    if (toc_mul_ovf(ncap, sizeof(void *), &bytes)) return 0;
-    raw = toc_arena_alloc(ar, bytes);
-    if (!raw) return 0;
-    if (n) {
-        memcpy(__unsafe_forge_bidi_indexable(char *, raw, bytes),
-               __unsafe_forge_bidi_indexable(const char *, (void *)old, n * sizeof(void *)),
-               n * sizeof(void *));
-    }
-    return (uintptr_t)raw;
-}
-/* Store v in slot n of a pointer array that holds more than n slots. */
-__unsafe static void ptrs_set(uintptr_t arr, size_t n, uintptr_t v) {
-    void *__single *slots =
-        __unsafe_forge_bidi_indexable(void *__single *, (void *)arr, (n + 1) * sizeof(void *));
-    slots[n] = __unsafe_forge_single(void *, (void *)v);
-}
-__unsafe static uintptr_t seq_items_addr(const toc_node *seq) {
-    return (uintptr_t)seq->items;
-}
-__unsafe static uintptr_t map_keys_addr(const toc_node *map) {
-    return (uintptr_t)map->keys;
-}
-__unsafe static uintptr_t map_vals_addr(const toc_node *map) {
-    return (uintptr_t)map->vals;
-}
-
-__unsafe static void seq_set_items(toc_node *seq, uintptr_t items) {
-    seq->items = __unsafe_forge_single(toc_node **, (void *)items);
-}
-__unsafe static void map_set_keys(toc_node *map, uintptr_t keys) {
-    map->keys = __unsafe_forge_single(const char **, (void *)keys);
-}
-__unsafe static void map_set_vals(toc_node *map, uintptr_t vals) {
-    map->vals = __unsafe_forge_single(toc_node **, (void *)vals);
-}
 
 static int seq_push(toc_arena *ar, toc_node *seq, toc_node *item) {
     uintptr_t items = grow_ptrs(ar, seq_items_addr(seq), seq->n_items);
@@ -369,18 +233,11 @@ static int line_is_dash(const yparser *y, const yline *l) {
 static toc_node *_Nullable parse_block(toc_arena *ar, yparser *y, int indent);
 
 /* Copy a block scalar's text (built in `sb`) into the arena. */
-__unsafe static const char *_Nullable __null_terminated sb_to_arena(toc_arena *ar,
-                                                                    const toc_sb *sb) {
-    if (!sb->buf) return y_dup(ar, "", 0);
-    return y_dup(ar, toc_sc_span(sb->buf, sb->len), sb->len);
-}
 static int sb_oom(const toc_sb *sb) { return sb->oom; }
-__unsafe static void sb_line(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
-    toc_sb_putn(sb, s, n);
-    toc_sb_putc(sb, '\n');
+static void sb_line(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
+    toc_sc_sb_putn(sb, s, n);
+    toc_sc_sb_putc(sb, '\n');
 }
-__unsafe static void sb_begin(toc_sb *sb, toc_arena *ar) { toc_sb_init(sb, &ar->alloc); }
-__unsafe static void sb_end(toc_sb *sb) { toc_sb_free(sb); }
 
 /* parse a value that may be inline (after a tag/colon) or a deeper block;
  * the inline text is text[inl .. inl+inl_len) */
@@ -397,7 +254,7 @@ static toc_node *_Nullable parse_inline_or_block(toc_arena *ar, yparser *y, size
             /* block scalar: consume deeper lines, capture concatenated text */
             toc_node *sc = node_new(ar, TOC_NODE_SCALAR);
             toc_sb sb;
-            sb_begin(&sb, ar);
+            toc_sc_sb_init(&sb, &ar->alloc);
             while (y->i < y->n && y_lines(y)[y->i].indent >= child_indent) {
                 const yline *ln = &y_lines(y)[y->i];
                 sb_line(&sb, y_text(y) + ln->off, (size_t)ln->len);
@@ -408,7 +265,7 @@ static toc_node *_Nullable parse_inline_or_block(toc_arena *ar, yparser *y, size
                 node_set_tag(sc, tag);
             }
             if (sc && (!node_has_scalar(sc) || sb_oom(&sb))) sc = NULL; /* OOM: fail, not truncate */
-            sb_end(&sb);
+            toc_sc_sb_free(&sb);
             return sc;
         }
         if (c0 == '{' || c0 == '[') {

@@ -11,39 +11,29 @@
 
 #include "../../../src/safec.h"
 #include "toc_internal.h"
+#include "toc_safec.h"
 
-__unsafe void toc_sb_init(toc_sb *sb, const toc_allocator *a) {
-    sb->alloc = a ? *a : *toc_default_allocator();
-    sb->buf = NULL;
-    sb->len = sb->cap = 0;
-    sb->oom = 0;
+void toc_sb_init(toc_sb *sb, const toc_allocator *a) {
+    toc_sc_sb_init(sb, a);
 }
 
 /* The public builder stores a legacy pointer and its allocation capacity. */
-__unsafe static char *__bidi_indexable sb_buffer(toc_sb *sb) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(char *, sb->buf, sb->cap);
-    }
+static char *__bidi_indexable sb_buffer(toc_sb *sb) {
+    return toc_sc_sb_buffer(sb);
 }
 
-__unsafe static char *_Nullable __counted_by(cap) sb_alloc(toc_sb *sb, size_t cap) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(char *,
-            (char *)toc_malloc(&sb->alloc, cap), cap);
-    }
+static char *_Nullable __counted_by(cap) sb_alloc(toc_sb *sb, size_t cap) {
+    return toc_sc_sb_alloc(sb, cap);
 }
 
-__unsafe static char *_Nullable sb_buf_ptr(const toc_sb *sb) {
-    return sb->buf;
+static char *_Nullable sb_buf_ptr(const toc_sb *sb) {
+    return toc_sc_sb_buf_ptr(sb);
 }
-__unsafe static void sb_set_buf(toc_sb *sb, char *_Nullable buf, size_t cap) {
-    sb->buf = buf;
-    sb->cap = cap;
+static void sb_set_buf(toc_sb *sb, char *_Nullable buf, size_t cap) {
+    toc_sc_sb_set_buf(sb, buf, cap);
 }
-__unsafe static void sb_free_buf(toc_sb *sb) {
-    toc_free(&sb->alloc, sb->buf);
-    sb->buf = NULL;
-    sb->cap = 0;
+static void sb_free_buf(toc_sb *sb) {
+    toc_sc_sb_free_buf(sb);
 }
 
 static int sb_reserve(toc_sb *sb, size_t extra) {
@@ -208,17 +198,10 @@ int toc_sb_decfloat(toc_sb *sb, float fv) {
     return 1;
 }
 
-__unsafe char *toc_sb_take(toc_sb *sb, size_t *out_len) {
-    if (sb->oom) return NULL;
-    if (out_len) *out_len = sb->len;
-    char *__single b = sb->buf;
-    sb->buf = NULL;
-    sb->len = sb->cap = 0;
-    return b;
+char *_Nullable toc_sb_take(toc_sb *sb, size_t *out_len) {
+    return toc_sc_sb_take(sb, out_len);
 }
 
-__unsafe void toc_sb_free(toc_sb *sb) {
-    if (sb->buf) toc_free(&sb->alloc, sb->buf);
-    sb->buf = NULL;
-    sb->len = sb->cap = 0;
+void toc_sb_free(toc_sb *sb) {
+    toc_sc_sb_free(sb);
 }

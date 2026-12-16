@@ -20,27 +20,25 @@
 #include <limits.h>
 
 /* Legacy calls without an ownership contract (toc_core.c). */
-__unsafe static const toc_allocator *_Static sc_default_allocator(void) {
+static const toc_allocator *_Static sc_default_allocator(void) {
     return toc_default_allocator();
 }
-__unsafe static void cfg_arena_free(toc_config *cfg) { toc_arena_free(&cfg->ar); }
+static void cfg_arena_free(toc_config *cfg) { toc_arena_free(&cfg->ar); }
 /* The parsed tree's top-level mapping (NULL only while parsing). */
-__unsafe static const toc_node *_Nullable cfg_root(const toc_config *cfg) {
-    return cfg->root;
+static const toc_node *_Nullable cfg_root(const toc_config *cfg) {
+    return toc_sc_cfg_root(cfg);
 }
 
 /* Hang the tree (allocated from cfg->ar, which owns it) on the config. */
-__unsafe static void cfg_set_root(toc_config *cfg, toc_node *root) {
-    cfg->root = root;
+static void cfg_set_root(toc_config *cfg, toc_node *root) {
+    toc_sc_cfg_set_root(cfg, root);
 }
 
 /* A zeroed config from `a`, its allocator and empty arena set, or NULL. */
-__unsafe static toc_config *_Owned _Nullable cfg_alloc_raw(const toc_allocator *a) {
-    toc_config *cfg = (toc_config *)toc_malloc(a, sizeof(toc_config));
-    if (cfg) *cfg = (toc_config){0};
-    return cfg;
+static toc_config *_Owned _Nullable cfg_alloc_raw(const toc_allocator *a) {
+    return toc_sc_cfg_alloc_raw(a);
 }
-__unsafe static void cfg_arena_init(toc_config *cfg, const toc_allocator *a) {
+static void cfg_arena_init(toc_config *cfg, const toc_allocator *a) {
     toc_arena_init(&cfg->ar, a);
 }
 static toc_config *_Owned _Nullable cfg_alloc(const toc_allocator *a) {
@@ -51,8 +49,10 @@ static toc_config *_Owned _Nullable cfg_alloc(const toc_allocator *a) {
     return _Take(cfg);
 }
 /* Give a config's memory back to the allocator it came from. */
-__unsafe static void cfg_release(const toc_allocator *a, toc_config *_Owned cfg) {
-    toc_free(a, (void *)cfg);
+static void cfg_release(const toc_allocator *a, toc_config *_Owned _Nullable cfg) {
+    if (!cfg) return;
+    toc_sc_free_cfg(a, cfg);
+    (void)_Take(cfg);
 }
 
 toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) yaml,
@@ -81,10 +81,10 @@ toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) 
 
 /* toc_config_free: the legacy prototype hands over a plain pointer, so the
  * release is done unchecked (the caller gives up `cfg`). */
-__unsafe static void cfg_destroy(toc_config *cfg) {
-    toc_allocator a = cfg->alloc;
+static void cfg_destroy(toc_config *cfg) {
+    toc_allocator a = *toc_sc_cfg_alloc(cfg);
     toc_arena_free(&cfg->ar);
-    toc_free(&a, (void *)cfg);
+    toc_sc_free_cfg(&a, cfg);
 }
 void toc_config_free(toc_config *_Nullable cfg) {
     if (!cfg) return;
@@ -140,18 +140,10 @@ static const toc_node *_Nullable find_in_seq(const toc_node *_Nullable seq,
 /* Role name -> colorspace name. The result borrows from the config's arena
  * or is `name` itself, a lifetime Safe C cannot state for a second
  * parameter: the one audited spot. */
-__unsafe static const char *_Nullable __null_terminated
+static const char *_Nullable __null_terminated
 resolve_role(const toc_config *_Nullable cfg,
              const char *_Nullable __null_terminated name) {
-    const toc_node *roles, *r;
-    if (!cfg || !name) return name;
-    roles = toc_yaml_map_get(cfg_root(cfg), "roles");
-    r = roles ? toc_yaml_map_get(roles, name) : NULL;
-    if (r) {
-        const char *__null_terminated cs = toc_yaml_scalar(r);
-        if (cs) return cs;
-    }
-    return name;
+    return toc_sc_resolve_role(cfg, name);
 }
 /* items[index] of the SEQ `s` (NULL when `s` is not a SEQ or out of range). */
 static const toc_node *_Nullable seq_at(const toc_node *_Nullable s, int index) {
@@ -312,20 +304,12 @@ const toc_node *_Nullable toc_cfg_find_look(const toc_config *_Nullable cfg,
  * only ever moves past NULs toc_cfg_view_looks_next wrote itself (it stops
  * at the string's own terminator), so scalar + pos stays inside the
  * allocation. */
-__unsafe static char *__bidi_indexable looks_bytes(const toc_node *lk, size_t pos) {
-    __unsafe {
-        char *__unsafe_indexable raw = (char *__unsafe_indexable)lk->scalar;
-        size_t n = pos + toc_strlen(__unsafe_forge_null_terminated(const char *, raw + pos)) + 1;
-        (void)n; /* bound only under Safe C */
-        return __unsafe_forge_bidi_indexable(char *, raw, n);
-    }
-}
 
 int toc_cfg_view_looks_next(const toc_node *lk, size_t *pos, size_t *start) {
     char *s;
     size_t i = *pos;
     if (!toc_yaml_scalar(lk)) return 0;
-    s = looks_bytes(lk, i);
+    s = toc_sc_looks_bytes(lk, i);
     if (!s[i]) return 0;
     while (s[i] == ' ' || s[i] == ',') ++i;
     if (!s[i]) { *pos = i; return 0; }

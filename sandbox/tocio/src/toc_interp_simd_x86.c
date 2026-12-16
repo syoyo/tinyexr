@@ -32,16 +32,9 @@
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
-/* Audited: the cpuid.h helpers only write the four register outputs. */
-__unsafe static int tx_cpuid(unsigned leaf, unsigned *a, unsigned *b,
-                             unsigned *c, unsigned *d) {
-    return __get_cpuid(leaf, a, b, c, d);
-}
-__unsafe static int tx_cpuid_count(unsigned leaf, unsigned sub, unsigned *a,
-                                   unsigned *b, unsigned *c, unsigned *d) {
-    return __get_cpuid_count(leaf, sub, a, b, c, d);
-}
 #endif
+
+#include "toc_cpuid_trust.h"
 
 unsigned toc_cpu_has_avx2(void) {
 #if defined(__GNUC__) || defined(__clang__)

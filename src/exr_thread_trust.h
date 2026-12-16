@@ -19,7 +19,15 @@
 
 static void pool_forked(void);
 
-__unsafe static inline exr_thread_ret par_worker(void *arg) {
+/* exr_thread_ret is void * under pthreads (NULL is the OK return) and int
+ * under C11 threads, so only the pointer form takes _Nullable. */
+#if defined(EXR_THREADS_PTHREAD)
+#define EXR_TRUST_RET_NULLABLE _Nullable
+#else
+#define EXR_TRUST_RET_NULLABLE
+#endif
+
+__unsafe static inline exr_thread_ret EXR_TRUST_RET_NULLABLE par_worker(void *arg) {
     par_state *_Nullable st;
     __unsafe { st = __unsafe_forge_single(par_state *, arg); }
     if (!st) return EXR_THREAD_RET_OK;
@@ -27,7 +35,7 @@ __unsafe static inline exr_thread_ret par_worker(void *arg) {
     return EXR_THREAD_RET_OK;
 }
 
-__unsafe static inline exr_thread_ret pool_worker(void *arg) {
+__unsafe static inline exr_thread_ret EXR_TRUST_RET_NULLABLE pool_worker(void *arg) {
     par_pool *pool = (par_pool *)arg;
     unsigned long seen = 0;
     exr_mutex_lock(&pool->lock);

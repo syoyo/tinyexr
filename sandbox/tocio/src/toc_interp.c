@@ -12,6 +12,7 @@
 #include "toc_safec.h"
 #include "toc_lut.h"
 #include "toc_interp.h"
+#include "toc_interp_trust.h"
 
 /* The scalar matrix/range kernels here are the bit-exact reference the SIMD
  * tiers (SSE2/NEON) must reproduce. Disable FP contraction so the compiler
@@ -250,39 +251,6 @@ void toc_cdl_batch_scalar(const toc_op *op,
  * kernel's definition carries the bounds its callers pass (m 16 floats, the
  * 4-vectors 4, rgba npix*ch), and the only caller is batch_op below. They run
  * from toc_simd_init / toc_simd_force, before the table is shared. */
-__unsafe static void simd_set_scalar(void) {
-    toc_simd.matrix = toc_matrix_batch_scalar;
-    toc_simd.range = toc_range_batch_scalar;
-    toc_simd.exponent = toc_exponent_batch_scalar;
-    toc_simd.log_ = toc_log_batch_scalar;
-    toc_simd.log_camera = toc_logcam_batch_scalar;
-    toc_simd.exp_linear = toc_explin_batch_scalar;
-    toc_simd.cdl = toc_cdl_batch_scalar;
-}
-
-/* level 1: SSE2 / NEON; level 2: AVX2 range when the CPU has it. */
-__unsafe static void simd_set_level(int level) {
-#if defined(TOC_X86)
-    if (level >= 1) {
-        toc_simd.matrix = toc_matrix_batch_sse2;
-        toc_simd.range = toc_range_batch_sse2;
-    }
-    if (level >= 2 && toc_cpu_has_avx2()) toc_simd.range = toc_range_batch_avx2;
-#elif defined(TOC_NEON)
-    if (level >= 1) {
-        toc_simd.matrix = toc_matrix_batch_neon;
-        toc_simd.range = toc_range_batch_neon;
-        toc_simd.exponent = toc_exponent_batch_neon;
-        toc_simd.log_ = toc_log_batch_neon;
-        toc_simd.log_camera = toc_logcam_batch_neon;
-        toc_simd.exp_linear = toc_explin_batch_neon;
-        toc_simd.cdl = toc_cdl_batch_neon;
-    }
-#else
-    (void)level;
-#endif
-}
-
 void toc_simd_force(int level) {
     simd_set_scalar();
     simd_set_level(level);
@@ -301,7 +269,7 @@ void toc_simd_init(void) {
 
 /* toc_aces2_apply_pixel (toc_aces2.c) has only its legacy prototype. Audited:
  * it reads/writes px[0..2] (callers pass ch 3 or 4) and frees nothing. */
-__unsafe static void aces2_pixel(const toc_op *op, float *__counted_by(ch) px,
+static void aces2_pixel(const toc_op *op, float *__counted_by(ch) px,
                                  int ch) {
     toc_aces2_apply_pixel(op, px, ch);
 }
@@ -325,36 +293,6 @@ void toc_apply_op_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
         case TOC_OP_NOOP:
         default: break;
     }
-}
-
-/* Calls through the dispatch table. Audited: each passes the bounds the
- * kernels' definitions declare (the op's 16/4-float arrays, rgba npix*ch). */
-__unsafe static void simd_matrix(const toc_op *op,
-                                 float *__counted_by(npix * (size_t)ch) rgba,
-                                 size_t npix, int ch) {
-    toc_simd.matrix(op->u.matrix.m, op->u.matrix.off, rgba, npix, ch);
-}
-__unsafe static void simd_range(const toc_op *op,
-                                float *__counted_by(npix * (size_t)ch) rgba,
-                                size_t npix, int ch) {
-    toc_simd.range(op->u.range.scale, op->u.range.offset, op->u.range.min,
-                   op->u.range.max, op->u.range.clamp_lo, op->u.range.clamp_hi,
-                   rgba, npix, ch);
-}
-/* exponent / log / log_camera / exp_linear / cdl entry for op->kind. */
-__unsafe static void simd_op(const toc_op *op,
-                             float *__counted_by(npix * (size_t)ch) rgba,
-                             size_t npix, int ch) {
-    toc_op_batch_fn fn;
-    switch (op->kind) {
-        case TOC_OP_EXPONENT: fn = toc_simd.exponent; break;
-        case TOC_OP_LOG: fn = toc_simd.log_; break;
-        case TOC_OP_LOG_CAMERA: fn = toc_simd.log_camera; break;
-        case TOC_OP_EXP_LINEAR: fn = toc_simd.exp_linear; break;
-        case TOC_OP_CDL: fn = toc_simd.cdl; break;
-        default: return;
-    }
-    fn(op, rgba, npix, ch);
 }
 
 /* Apply one op to the whole buffer (op-major; enables SIMD batch kernels). */

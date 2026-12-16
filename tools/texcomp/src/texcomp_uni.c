@@ -15,6 +15,7 @@
 #include "texcomp_internal.h"
 #include "texcomp_spans.h"
 #include "texcomp_contracts.h"
+#include "texcomp_uni_trust.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,35 +32,6 @@ uni_blocks(const uint8_t *uni, size_t size) {
 
 /* Legacy entry points without ownership contracts; each wrapper is the
  * audited call site (bounds are checked by the callers below). */
-__unsafe static tc_result uni_astc_compress(const uint8_t *rgba, uint32_t width,
-                                            uint32_t height, size_t stride,
-                                            const tc_astc_options *ao, uint8_t *out,
-                                            size_t out_size) {
-    return tc_astc_compress_rgba8(rgba, width, height, stride, ao, out, out_size);
-}
-__unsafe static tc_result uni_bc7_compress(const uint8_t *rgba, uint32_t width,
-                                           uint32_t height, size_t stride,
-                                           const tc_bc7_options *bo, uint8_t *out,
-                                           size_t out_size) {
-    return tc_bc7_compress_rgba8(rgba, width, height, stride, bo, out, out_size);
-}
-__unsafe static tc_result uni_bc1_compress(const uint8_t *rgba, uint32_t width,
-                                           uint32_t height, size_t stride,
-                                           const tc_bc1_options *b1o, uint8_t *out,
-                                           size_t out_size) {
-    return tc_bc1_compress_rgba8(rgba, width, height, stride, b1o, out, out_size);
-}
-__unsafe static tc_result uni_etc2_compress(const uint8_t *rgba, uint32_t width,
-                                            uint32_t height, size_t stride,
-                                            const tc_etc2_options *eo, uint8_t *out,
-                                            size_t out_size) {
-    return tc_etc2_compress_rgba8(rgba, width, height, stride, eo, out, out_size);
-}
-__unsafe static int uni_decode_block(const uint8_t *__counted_by(n) blocks, size_t n,
-                                     size_t off, uint8_t *tmp) {
-    (void)n; /* bound only under Safe C; off + 16 <= n by the loop */
-    return tc_astc_decode_block_rgba8(blocks + off, 4, 4, tmp);
-}
 
 size_t tc_uni_compressed_size(uint32_t width, uint32_t height) {
     size_t bx = ((size_t)width + 3u) >> 2, by = ((size_t)height + 3u) >> 2;
