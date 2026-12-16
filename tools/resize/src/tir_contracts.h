@@ -20,6 +20,72 @@
 #pragma clang assume_nonnull begin
 #endif
 
+/* ---- struct field annotations (types redeclarations) ---------------------
+ * Redeclarations of the legacy tir__axis/tir_sampler with _Nullable on
+ * the buffer fields, believed under the types pragma above. The axis
+ * arrays are sized by caller-side counts (d is not a field), and the
+ * sampler buffers are views into one arena allocation, so spans stay
+ * with the tir_safec.h accessors; these annotations make the field
+ * reads themselves checked. Layout unchanged. Guarded by __SAFE_C__. */
+#ifdef __SAFE_C__
+struct tir__axis {
+    int32_t *_Nullable start;
+    int32_t *_Nullable count;
+    float *_Nullable w;
+    int taps;
+    int padded;
+    int fast_lo, fast_hi;
+    int32_t *_Nullable exc_idx;
+    float *_Nullable exc_w;
+    int n_exc;
+    int32_t *_Nullable ar_start;
+    int32_t *_Nullable ar_count;
+    int ar_taps;
+    int is_down;
+};
+struct tir_sampler {
+    tir_allocator alloc;
+    size_t arena_size;
+    tir_options opt;
+    int sw, sh, dw, dh;
+    int ch;
+    int wc;
+    tir_pixel_type st, dt;
+    tir__axis fx, fy;
+    tir_kernels k;
+    int v_first;
+    int ring_cap;
+    size_t ring_stride;
+    float *_Nullable ring;
+    float *_Nullable ring_mn;
+    float *_Nullable ring_mx;
+    int32_t *_Nullable ring_srcy;
+    float *_Nullable decode_row;
+    float *_Nullable staging;
+    float *_Nullable stage_mn;
+    float *_Nullable stage_mx;
+    float *_Nullable vstaging;
+    float *_Nullable vs_mn;
+    float *_Nullable vs_mx;
+    float *_Nullable stage_tmp;
+    float *_Nullable repwin;
+    int rows_pushed;
+    int push_base;
+    int cur_dst;
+    int last_pending;
+    tir_result err_sticky;
+    float n_dec_a, n_dec_b;
+    float n_enc_a, n_enc_b;
+    int premult;
+    int already_premult;
+    int hicomp_ch;
+    float ar_strength;
+    float clamp_lo, clamp_hi;
+    int do_clamp;
+    float *_Nullable nlen_out;
+};
+#endif /* __SAFE_C__ */
+
 /* Sampler creation: the strict core hands its pointer back through this
  * struct (a plain-C forwarder, tir_core_api.c, fills the public
  * tir_sampler **out). */
