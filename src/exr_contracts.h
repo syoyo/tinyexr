@@ -93,7 +93,7 @@ struct exr_attr {
     uint32_t size;
 };
 struct exr_attr_list {
-    exr_attr *_Nullable __counted_by_or_null(count) items;
+    exr_attr *_Nullable __counted_by_or_null(capacity) items;
     uint32_t count;
     uint32_t capacity;
 };
@@ -517,6 +517,8 @@ exr_result exr_luminance_weights(const float chroma[_Nullable 8], int present,
     float yw[_Nullable 3]);
 void *_Owned _Nullable exr_malloc(const exr_allocator *a, size_t size);
 void *_Owned _Nullable exr_calloc(const exr_allocator *a, size_t count, size_t size);
+char *_Owned _Nullable exr_strdup(const exr_allocator *a, const char *__null_terminated s);
+void exr_free(const exr_allocator *a, void *_Owned _Nullable ptr);
 static inline int exr_mul_ovf(size_t a, size_t b, size_t *out);
 static inline int exr_add_ovf(size_t a, size_t b, size_t *out);
 int exr_allocator_valid(const exr_allocator *a);

@@ -92,7 +92,8 @@ static void attr_items_copy(exr_attr *__counted_by(ncap) dst, uint32_t ncap,
 static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
     exr_sc_attr_items_free(a, list);
 }
-static void attr_list_set_items(exr_attr_list *list, exr_attr *_Owned _Nullable items,
+static void attr_list_set_items(exr_attr_list *list,
+                                exr_attr *_Owned _Nullable __counted_by_or_null(capacity) items,
                                 uint32_t capacity) {
     exr_sc_attr_list_set_items(list, _Take(items), capacity);
 }
@@ -264,7 +265,6 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
             attr_items_free(a, list);
         }
         attr_list_set_items(list, _Take(ni), ncap);
-        list->capacity = ncap;
     }
     slot = &rd_items(list, list->capacity)[list->count];
     nm = exr_safec_malloc_u8(a, name_len + 1);
@@ -343,11 +343,14 @@ static exr_result parse_one_header(exr_reader *r,
                                             size_t size, size_t *pos,
                                             exr_int_part *part) {
     const exr_allocator *a = &r->alloc;
-    exr_attr_list *list;
+    exr_attr_list *_Owned _Nullable list;
+    exr_attr_list *cur;
 
-    list = exr_safec_calloc_attr_list(a);
+    list = exr_sc_alloc_attr_list(a);
     if (!list) return EXR_ERROR_OUT_OF_MEMORY;
-    exr_sc_part_set_attrs(part, list);
+    exr_sc_part_set_attrs(part, _Take(list));
+    cur = exr_sc_header_attrs_ptr(&part->header);
+    if (!cur) return EXR_ERROR_CORRUPT;
 
     for (;;) {
         size_t name_at, type_at, name_len, type_len;
@@ -376,7 +379,7 @@ static exr_result parse_one_header(exr_reader *r,
             if (next < (uint64_t)*pos || (lim && next > lim))
                 return EXR_ERROR_LIMIT_EXCEEDED;
         }
-        rc = exr_attr_list_append(a, list, (const char *)(buf + name_at), name_len,
+        rc = exr_attr_list_append(a, cur, (const char *)(buf + name_at), name_len,
                                   (const char *)(buf + type_at), type_len,
                                   buf + *pos, (uint32_t)sz);
         if (rc != EXR_SUCCESS) return rc;
@@ -388,7 +391,7 @@ static exr_result parse_one_header(exr_reader *r,
                 return EXR_ERROR_LIMIT_EXCEEDED;
         }
     }
-    return attr_list_sort_unique(a, list);
+    return attr_list_sort_unique(a, cur);
 }
 
 static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_terminated type) {

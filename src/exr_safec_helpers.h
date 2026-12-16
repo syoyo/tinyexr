@@ -55,20 +55,8 @@ exr_safec_malloc_u8(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, (uint8_t *)exr_malloc(a, n), n); }
 }
 
-/* Zeroed allocation of an attribute list (void* cast audited). */
-__unsafe static inline exr_attr_list *_Nullable
-exr_safec_calloc_attr_list(const exr_allocator *a) {
-    __unsafe { return (exr_attr_list *)exr_calloc(a, 1, sizeof(exr_attr_list)); }
-}
-
-/* Zeroed allocation of n attribute slots (void* cast audited). */
-static inline exr_attr *_Owned _Nullable
-exr_safec_calloc_attrs(const exr_allocator *a, size_t n) {
-    __unsafe { return (exr_attr *)exr_calloc(a, n, sizeof(exr_attr)); }
-}
-
-/* Free an owned pointer (exr_free has no Safe C ownership contract). */
-__unsafe static inline void exr_safec_free(const exr_allocator *a, void *_Owned _Nullable p) {
+/* Free an owned pointer (exr_free contract consumes the owner). */
+static inline void exr_safec_free(const exr_allocator *a, void *_Owned _Nullable p) {
     exr_free(a, p);
 }
 

@@ -225,8 +225,8 @@ void exr_attr_list_free(const exr_allocator *a, exr_attr_list *_Owned _Nullable 
     n = exr_sc_attr_list_count_v(list);
     items = core_items(list, n);
     for (i = 0; i < n; ++i) {
-        exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_name_ptr(&items[i])));
-        exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_type_ptr_mut(&items[i])));
+        exr_sc_free_nt(a, exr_sc_attr_name_ptr(&items[i]));
+        exr_sc_free_nt(a, exr_sc_attr_type_ptr_mut(&items[i]));
         exr_sc_free_void(a, exr_sc_attr_data_ptr_mut(&items[i]));
     }
     exr_sc_attr_items_free(a, list);
@@ -250,7 +250,6 @@ static exr_attr_list *_Owned _Nullable attr_list_copy(const exr_allocator *a,
         return NULL;
     }
     exr_sc_attr_list_set_items(dst, _Take(items), n ? n : 1);
-    exr_sc_attr_list_set_capacity(dst, n);
     sitems = core_items(src, n);
     {
         exr_attr *ditems = core_items(dst, n);
@@ -302,13 +301,13 @@ exr_result exr_header_copy(const exr_allocator *a, exr_header *dst,
         memcpy(exr_sc_chan_bytes(chans, nch), exr_sc_chan_bytes_c(sch, nch), cb);
     }
     exr_sc_header_shallow_copy(dst, src);
-    exr_sc_header_set_channels(dst, _Take(chans));
+    exr_sc_header_move_channels(dst, _Take(chans), (int32_t)nch);
     exr_sc_header_set_attrs(dst, NULL);
     if (exr_sc_header_attrs_ptr(src)) {
         exr_attr_list *_Owned _Nullable copy = attr_list_copy(a, exr_sc_header_attrs_ptr(src));
         if (!copy) {
             exr_sc_free_channels_ptr(a, exr_sc_header_channels_ptr(dst));
-            exr_sc_header_set_channels(dst, NULL);
+            exr_sc_header_move_channels(dst, NULL, dst->num_channels);
             return EXR_ERROR_OUT_OF_MEMORY;
         }
         exr_sc_header_set_attrs(dst, _Take(copy));
@@ -320,7 +319,7 @@ void exr_header_free(const exr_allocator *a, exr_header *hdr) {
     exr_attr_list *attrs;
     if (!hdr) return;
     exr_sc_free_channels_ptr(a, exr_sc_header_channels_ptr(hdr));
-    exr_sc_header_set_channels(hdr, NULL);
+    exr_sc_header_move_channels(hdr, NULL, hdr->num_channels);
     attrs = exr_sc_header_attrs_ptr(hdr);
     if (attrs) {
         exr_sc_free_attr_list_full(a, exr_sc_header_take_attrs(hdr));
@@ -550,7 +549,7 @@ exr_result exr_header_set_attribute(const exr_allocator *_Nullable alloc, exr_he
             }
             memcpy(core_bytes(nt, tn + 1), core_str_bytes(type_name, tn + 1), tn + 1);
             if (size) memcpy(nd, core_cbytes(data, size), size);
-            exr_sc_free_void(a, __null_terminated_to_indexable(exr_sc_attr_type_ptr_mut(&items[i])));
+            exr_sc_free_nt(a, exr_sc_attr_type_ptr_mut(&items[i]));
             exr_sc_free_void(a, exr_sc_attr_data_ptr_mut(&items[i]));
             exr_sc_attr_set_type_data(&items[i], _Take(nt), _Take(nd), size);
             return EXR_SUCCESS;

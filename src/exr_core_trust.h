@@ -87,7 +87,7 @@ __unsafe void *_Owned _Nullable exr_calloc(const exr_allocator *a, size_t count,
     return p;
 }
 
-__unsafe void exr_free(const exr_allocator *a, void *ptr) {
+__unsafe void exr_free(const exr_allocator *a, void *_Owned _Nullable ptr) {
     if (a && a->free && ptr) a->free(a->user, ptr);
 }
 
