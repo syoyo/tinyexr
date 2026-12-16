@@ -84,12 +84,12 @@ static inline size_t toc_sc_lut3d_count(const toc_lut3d *L) {
     return n;
 }
 /* Pass n = toc_sc_lut1d_count(L) / toc_sc_lut3d_count(L). */
-__unsafe static inline const float *_Nullable __counted_by(n)
+static inline const float *_Nullable __counted_by(n)
 toc_sc_lut1d_data(const toc_lut1d *L, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const float *, L->data, L->data ? n * sizeof(float) : 0); }
 }
-__unsafe static inline const float *_Nullable __counted_by(n)
+static inline const float *_Nullable __counted_by(n)
 toc_sc_lut3d_data(const toc_lut3d *L, size_t n) {
     (void)n; /* bound only under Safe C */
     __unsafe { return __unsafe_forge_bidi_indexable(const float *, L->data, L->data ? n * sizeof(float) : 0); }
@@ -170,11 +170,11 @@ __unsafe static inline char *_Nullable __counted_by(cap) toc_sc_sb_alloc(toc_sb 
     (void)cap; /* bound only under Safe C */
     return __unsafe_forge_bidi_indexable(char *, toc_malloc(&sb->alloc, cap), cap);
 }
-__unsafe static inline char *_Nullable toc_sc_sb_buf_ptr(const toc_sb *sb) {
+static inline char *_Nullable toc_sc_sb_buf_ptr(const toc_sb *sb) {
     return sb->buf;
 }
 __unsafe static inline void toc_sc_sb_set_buf(toc_sb *sb, char *_Nullable buf, size_t cap) {
-    sb->buf = buf;
+    sb->buf = buf ? __unsafe_forge_bidi_indexable(char *, buf, cap) : NULL;
     sb->cap = cap;
 }
 __unsafe static inline void toc_sc_sb_free_buf(toc_sb *sb) {
@@ -237,7 +237,7 @@ toc_sc_span_u8_c(const void *_Nullable base, size_t n) {
 __unsafe static inline void toc_sc_free_floats(const toc_allocator *a, float *_Nullable p) {
     toc_free(a, p);
 }
-__unsafe static inline toc_arena_block *toc_sc_arena_head(const toc_arena *ar) {
+static inline toc_arena_block *_Nullable toc_sc_arena_head(const toc_arena *ar) {
     return ar->head;
 }
 static inline const toc_allocator *toc_sc_arena_alloc(const toc_arena *ar) {
@@ -249,7 +249,7 @@ __unsafe static inline void toc_sc_arena_set_head(toc_arena *ar, toc_arena_block
 __unsafe static inline toc_arena_block *toc_sc_block_from_raw(void *_Nullable raw) {
     return __unsafe_forge_single(toc_arena_block *, raw);
 }
-__unsafe static inline toc_arena_block *toc_sc_block_next(const toc_arena_block *b) {
+static inline toc_arena_block *_Nullable toc_sc_block_next(const toc_arena_block *b) {
     return b->next;
 }
 __unsafe static inline void toc_sc_block_set_next(toc_arena_block *b, toc_arena_block *_Nullable n) {
@@ -267,7 +267,7 @@ static inline size_t toc_sc_block_cap(const toc_arena_block *b) {
 static inline void toc_sc_block_set_cap(toc_arena_block *b, size_t n) {
     b->cap = n;
 }
-__unsafe static inline toc_op *toc_sc_op_list_ops_ptr(toc_op_list *list) {
+static inline toc_op *_Nullable toc_sc_op_list_ops_ptr(toc_op_list *list) {
     return list->ops;
 }
 __unsafe static inline void toc_sc_op_list_set_ops(toc_op_list *list, toc_op *ops) {
@@ -340,7 +340,7 @@ __unsafe static inline void toc_sc_op_list_zero(toc_op_list *list) {
 __unsafe static inline void toc_sc_free_block(const toc_allocator *a, toc_arena_block *b) {
     toc_free(a, b);
 }
-__unsafe static inline void toc_sc_free_ops_array(const toc_allocator *a, toc_op *ops) {
+__unsafe static inline void toc_sc_free_ops_array(const toc_allocator *a, toc_op *_Nullable ops) {
     toc_free(a, ops);
 }
 __unsafe static inline void toc_sc_free_owned_array(const toc_allocator *a, void *owned) {
@@ -371,7 +371,7 @@ __unsafe static inline toc_op *_Owned toc_sc_op_list_at(toc_op_list *list, size_
     return &ops[i];
 }
 
-__unsafe static inline const toc_node *_Nullable toc_sc_cfg_root(const toc_config *cfg) {
+static inline const toc_node *_Nullable toc_sc_cfg_root(const toc_config *cfg) {
     return cfg->root;
 }
 __unsafe static inline void toc_sc_cfg_set_root(toc_config *cfg, toc_node *root) {
@@ -415,7 +415,7 @@ __unsafe static inline void toc_sc_lut3d_set_data(toc_lut3d *lut, const float *d
     lut->data = data;
 }
 
-__unsafe static inline int toc_sc_cfg_has_reader(const toc_config *cfg) {
+static inline int toc_sc_cfg_has_reader(const toc_config *cfg) {
     return cfg->reader != NULL;
 }
 

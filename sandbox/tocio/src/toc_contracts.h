@@ -16,6 +16,109 @@
 #pragma clang safe_c types
 #endif
 
+/* ---- struct field annotations (types redeclarations) ---------------------
+ * Redeclarations of the legacy structs with their documented invariants
+ * (see toc_safec.h), believed under the types pragma above. Layout is
+ * unchanged. Guarded by __SAFE_C__: other compilers keep the legacy
+ * definitions from toc_internal.h/tocio.h. Field order/types must match
+ * the originals exactly. */
+#ifdef __SAFE_C__
+struct toc_arena_block {
+    struct toc_arena_block *_Nullable next;
+    size_t used, cap;
+};
+struct toc_arena {
+    toc_allocator alloc;
+    toc_arena_block *_Nullable head;
+};
+struct toc_sb {
+    toc_allocator alloc;
+    char *_Nullable __counted_by_or_null(cap) buf;
+    size_t len, cap;
+    int oom;
+};
+struct toc_node {
+    toc_node_kind kind;
+    const char *_Nullable __null_terminated tag;
+    const char *_Nullable __null_terminated scalar;
+    struct toc_node **items;
+    size_t n_items;
+    const char **keys;
+    struct toc_node **vals;
+    size_t n_pairs;
+};
+struct toc_config {
+    toc_arena ar;
+    toc_node *_Nullable root;
+    toc_file_reader reader;
+    void *_Nullable reader_user;
+    toc_allocator alloc;
+};
+struct toc_lut1d {
+    int length;
+    int channels;
+    float domain_min, domain_max;
+    const float *_Nullable data;
+    int interp;
+};
+struct toc_lut3d {
+    int size;
+    float domain_min[3], domain_max[3];
+    const float *_Nullable data;
+    int interp;
+};
+struct toc_op {
+    toc_op_kind kind;
+    union {
+        struct { float m[16]; float off[4]; } matrix;
+        struct {
+            float scale[4], offset[4], min[4], max[4];
+            int clamp_lo, clamp_hi;
+        } range;
+        struct { float e[4]; int mirror; } exponent;
+        struct {
+            float scale[4], offset[4], gamma[4], breakpoint[4], slope[4];
+            int inverse;
+            int mirror;
+        } exp_linear;
+        struct {
+            float log_slope[3], log_offset[3];
+            float lin_slope[3], lin_offset[3];
+            float base;
+            int inverse;
+        } log;
+        struct {
+            float log_slope[3], log_offset[3];
+            float lin_slope[3], lin_offset[3];
+            float lin_break[3];
+            float linear_slope[3];
+            float linear_offset[3];
+            float base;
+            int inverse;
+        } logcam;
+        struct {
+            float slope[3], offset[3], power[3];
+            float saturation;
+            float luma[3];
+            int clamp;
+            int inverse;
+        } cdl;
+        struct { int style; float params[8]; int nparams; } fixedfunc;
+    } u;
+    toc_lut1d lut1d;
+    toc_lut3d lut3d;
+    struct { const void *_Nullable t; int inverse; } aces;
+};
+struct toc_op_list {
+    toc_op *_Nullable ops;
+    size_t count, cap;
+    float **owned;
+    size_t owned_count, owned_cap;
+    toc_allocator alloc;
+    int build_depth, build_files;
+};
+#endif /* __SAFE_C__ */
+
 /* The three push builders are declared with array parameters in the legacy
  * toc_internal.h; these counted-pointer forms are their Safe C contracts.
  * Under other compilers __counted_by expands away and GCC's

@@ -162,20 +162,20 @@ static toc_result load_cube(toc_op_list *list, lf_cur *c) {
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->lut1d.length = size;
         op->lut1d.channels = 3;
+        toc_lutfile_set_lut1d(op, arr);
         op->lut1d.domain_min = dmin[0];
         op->lut1d.domain_max = dmax[0];
-        toc_lutfile_set_lut1d(op, arr);
         op->lut1d.interp = TOC_INTERP_LINEAR;
     } else {
         int i;
         op = toc_lutfile_push(list, TOC_OP_LUT3D);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->lut3d.size = size;
+        toc_lutfile_set_lut3d(op, arr);
         for (i = 0; i < 3; ++i) {
             op->lut3d.domain_min[i] = dmin[i];
             op->lut3d.domain_max[i] = dmax[i];
         }
-        toc_lutfile_set_lut3d(op, arr);
         op->lut3d.interp = TOC_INTERP_TRILINEAR; /* OCIO default */
     }
     return TOC_SUCCESS;
@@ -233,9 +233,9 @@ static toc_result load_spi1d(toc_op_list *list, lf_cur *c) {
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->lut1d.length = (int)length;
     op->lut1d.channels = (int)comps;
+    toc_lutfile_set_lut1d(op, arr);
     op->lut1d.domain_min = from0;
     op->lut1d.domain_max = from1;
-    toc_lutfile_set_lut1d(op, arr);
     op->lut1d.interp = TOC_INTERP_LINEAR;
     return TOC_SUCCESS;
 }
@@ -284,11 +284,11 @@ static toc_result load_spi3d(toc_op_list *list, lf_cur *c) {
     op = toc_lutfile_push(list, TOC_OP_LUT3D);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->lut3d.size = (int)N;
+    toc_lutfile_set_lut3d(op, arr);
     op->lut3d.domain_min[0] = op->lut3d.domain_min[1] =
         op->lut3d.domain_min[2] = 0.0f;
     op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
         op->lut3d.domain_max[2] = 1.0f;
-    toc_lutfile_set_lut3d(op, arr);
     op->lut3d.interp = TOC_INTERP_TRILINEAR; /* OCIO default */
     return TOC_SUCCESS;
 }

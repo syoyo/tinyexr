@@ -664,9 +664,9 @@ static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->lut1d.length = length;
         op->lut1d.channels = 3;
+        toc_lutfile_set_lut1d(op, data);
         op->lut1d.domain_min = 0.0f;
         op->lut1d.domain_max = 1.0f;
-        toc_lutfile_set_lut1d(op, data);
         op->lut1d.interp = TOC_INTERP_LINEAR;
     }
     return TOC_SUCCESS;
@@ -725,11 +725,11 @@ static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
         toc_op *_Nullable op = toc_lutfile_push(list, TOC_OP_LUT3D);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         op->lut3d.size = size;
+        toc_lutfile_set_lut3d(op, data);
         op->lut3d.domain_min[0] = op->lut3d.domain_min[1] =
             op->lut3d.domain_min[2] = 0.0f;
         op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
             op->lut3d.domain_max[2] = 1.0f;
-        toc_lutfile_set_lut3d(op, data);
         op->lut3d.interp = interp;
     }
     return TOC_SUCCESS;

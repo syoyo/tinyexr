@@ -624,8 +624,9 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
     proc_free_f32(list, cand_out);
     proc_free_f32(list, cand_in);
     if (!proc_own_lut(list, inv)) return TOC_ERROR_OUT_OF_MEMORY;
-    proc_set_lut3d_data(L, inv);
     L->size = M;
+    L->data = NULL;
+    proc_set_lut3d_data(L, inv);
     for (k = 0; k < 3; ++k) { L->domain_min[k] = omin[k]; L->domain_max[k] = omax[k]; }
     return TOC_SUCCESS;
 }

@@ -121,13 +121,13 @@ __unsafe static inline void ptrs_set(uintptr_t arr, size_t n, uintptr_t v) {
         __unsafe_forge_bidi_indexable(void *__single *, (void *)arr, (n + 1) * sizeof(void *));
     slots[n] = __unsafe_forge_single(void *, (void *)v);
 }
-__unsafe static inline uintptr_t seq_items_addr(const toc_node *seq) {
+static inline uintptr_t seq_items_addr(const toc_node *seq) {
     return (uintptr_t)seq->items;
 }
-__unsafe static inline uintptr_t map_keys_addr(const toc_node *map) {
+static inline uintptr_t map_keys_addr(const toc_node *map) {
     return (uintptr_t)map->keys;
 }
-__unsafe static inline uintptr_t map_vals_addr(const toc_node *map) {
+static inline uintptr_t map_vals_addr(const toc_node *map) {
     return (uintptr_t)map->vals;
 }
 

@@ -307,9 +307,9 @@ toc_result toc_csp_load(toc_op_list *list, const char *__counted_by(len) data, s
         if (!op) { pre = NULL; rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
         op->lut1d.length = CSP_PRELUT_SAMPLES;
         op->lut1d.channels = 3;
+        toc_lutfile_set_lut1d(op, pre);
         op->lut1d.domain_min = 0.0f;
         op->lut1d.domain_max = 1.0f;
-        toc_lutfile_set_lut1d(op, pre);
         op->lut1d.interp = TOC_INTERP_LINEAR;
         pre = NULL; /* owned by the list */
     }
@@ -322,18 +322,18 @@ toc_result toc_csp_load(toc_op_list *list, const char *__counted_by(len) data, s
         if (!op) { rc = TOC_ERROR_OUT_OF_MEMORY; goto fail; }
         if (is3d) {
             op->lut3d.size = (int)n1;
+            toc_lutfile_set_lut3d(op, owned);
             op->lut3d.domain_min[0] = op->lut3d.domain_min[1] =
                 op->lut3d.domain_min[2] = 0.0f;
             op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
                 op->lut3d.domain_max[2] = 1.0f;
-            toc_lutfile_set_lut3d(op, owned);
             op->lut3d.interp = TOC_INTERP_TRILINEAR; /* OCIO default */
         } else {
             op->lut1d.length = (int)n1;
             op->lut1d.channels = 3;
+            toc_lutfile_set_lut1d(op, owned);
             op->lut1d.domain_min = 0.0f;
             op->lut1d.domain_max = 1.0f;
-            toc_lutfile_set_lut1d(op, owned);
             op->lut1d.interp = TOC_INTERP_LINEAR;
         }
     }
