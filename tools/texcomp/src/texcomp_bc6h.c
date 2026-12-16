@@ -13,6 +13,9 @@
 #include "texcomp_contracts.h"
 #include "texcomp_internal.h"
 #include "texcomp_spans.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include "texcomp_neon_trust.h"
+#endif
 
 #include <limits.h>
 #include <stdlib.h>
@@ -292,21 +295,21 @@ static uint64_t tc_bc6h_choose_selectors_uf16_neon(const uint32_t target[16][3],
             tga[k] = (int32_t)target[i + k][1];
             tba[k] = (int32_t)target[i + k][2];
         }
-        tr = vld1q_s32(tra);
-        tg = vld1q_s32(tga);
-        tb = vld1q_s32(tba);
+        tr = tc_sc_ld_s32x4(tra);
+        tg = tc_sc_ld_s32x4(tga);
+        tb = tc_sc_ld_s32x4(tba);
         for (s = 0; s < 16u; ++s) {
             int32x4_t dr = vsubq_s32(tr, vdupq_n_s32(pr[s]));
             int32x4_t dg = vsubq_s32(tg, vdupq_n_s32(pg[s]));
             int32x4_t db = vsubq_s32(tb, vdupq_n_s32(pb[s]));
-            uint32x4_t e = vreinterpretq_u32_s32(vaddq_s32(
+            uint32x4_t e = tc_sc_reinterp_u32_s32(vaddq_s32(
                 vaddq_s32(vmulq_s32(dr, dr), vmulq_s32(dg, dg)), vmulq_s32(db, db)));
             uint32x4_t lt = vcltq_u32(e, best);
             bsel = vbslq_u32(lt, vdupq_n_u32(s), bsel);
             best = vminq_u32(best, e);
         }
-        vst1q_u32(eb, best);
-        vst1q_u32(sb, bsel);
+        tc_sc_st_u32x4(eb, best);
+        tc_sc_st_u32x4(sb, bsel);
         for (k = 0; k < 4u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];
@@ -514,16 +517,16 @@ static uint64_t tc_bc6h_choose_selectors_sf16_neon(const int32_t target[16][3],
             tga[k] = target[i + k][1];
             tba[k] = target[i + k][2];
         }
-        tr = vld1q_s32(tra);
-        tg = vld1q_s32(tga);
-        tb = vld1q_s32(tba);
+        tr = tc_sc_ld_s32x4(tra);
+        tg = tc_sc_ld_s32x4(tga);
+        tb = tc_sc_ld_s32x4(tba);
         for (s = 0; s < 16u; ++s) {
             int32x4_t dr = vsubq_s32(tr, vdupq_n_s32(pr[s]));
             int32x4_t dg = vsubq_s32(tg, vdupq_n_s32(pg[s]));
             int32x4_t db = vsubq_s32(tb, vdupq_n_s32(pb[s]));
-            uint32x4_t er = vreinterpretq_u32_s32(vmulq_s32(dr, dr));
-            uint32x4_t eg = vreinterpretq_u32_s32(vmulq_s32(dg, dg));
-            uint32x4_t eb2 = vreinterpretq_u32_s32(vmulq_s32(db, db));
+            uint32x4_t er = tc_sc_reinterp_u32_s32(vmulq_s32(dr, dr));
+            uint32x4_t eg = tc_sc_reinterp_u32_s32(vmulq_s32(dg, dg));
+            uint32x4_t eb2 = tc_sc_reinterp_u32_s32(vmulq_s32(db, db));
             uint32x4_t s1 = vaddq_u32(er, eg), e, lt;
             s1 = vbslq_u32(vcltq_u32(s1, er), ones, s1); /* saturate on overflow */
             e = vaddq_u32(s1, eb2);
@@ -532,8 +535,8 @@ static uint64_t tc_bc6h_choose_selectors_sf16_neon(const int32_t target[16][3],
             bsel = vbslq_u32(lt, vdupq_n_u32(s), bsel);
             best = vminq_u32(best, e);
         }
-        vst1q_u32(eb, best);
-        vst1q_u32(sb, bsel);
+        tc_sc_st_u32x4(eb, best);
+        tc_sc_st_u32x4(sb, bsel);
         for (k = 0; k < 4u; ++k) {
             sel[i + k] = (uint8_t)sb[k];
             err += eb[k];

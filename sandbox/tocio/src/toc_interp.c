@@ -188,8 +188,8 @@ void toc_matrix_batch_scalar(const float *__counted_by(16) m,
     size_t i;
     toc_interp_op_init(&tmp);
     tmp.kind = TOC_OP_MATRIX;
-    memcpy(tmp.u.matrix.m, m, 16 * sizeof(float));
-    memcpy(tmp.u.matrix.off, off, 4 * sizeof(float));
+    __builtin_memcpy(tmp.u.matrix.m, m, 16 * sizeof(float));
+    __builtin_memcpy(tmp.u.matrix.off, off, 4 * sizeof(float));
     for (i = 0; i < npix; ++i) k_matrix(&tmp, rgba + i * (size_t)ch, ch);
 }
 void toc_range_batch_scalar(const float *__counted_by(4) scale,
@@ -203,10 +203,10 @@ void toc_range_batch_scalar(const float *__counted_by(4) scale,
     size_t i;
     toc_interp_op_init(&tmp);
     tmp.kind = TOC_OP_RANGE;
-    memcpy(tmp.u.range.scale, scale, 4 * sizeof(float));
-    memcpy(tmp.u.range.offset, offset, 4 * sizeof(float));
-    memcpy(tmp.u.range.min, vmin, 4 * sizeof(float));
-    memcpy(tmp.u.range.max, vmax, 4 * sizeof(float));
+    __builtin_memcpy(tmp.u.range.scale, scale, 4 * sizeof(float));
+    __builtin_memcpy(tmp.u.range.offset, offset, 4 * sizeof(float));
+    __builtin_memcpy(tmp.u.range.min, vmin, 4 * sizeof(float));
+    __builtin_memcpy(tmp.u.range.max, vmax, 4 * sizeof(float));
     tmp.u.range.clamp_lo = clamp_lo;
     tmp.u.range.clamp_hi = clamp_hi;
     for (i = 0; i < npix; ++i) k_range(&tmp, rgba + i * (size_t)ch, ch);

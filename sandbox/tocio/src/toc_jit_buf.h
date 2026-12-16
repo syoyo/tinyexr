@@ -37,7 +37,7 @@ static inline int cb_reserve(toc_jit_code *c, size_t extra) {
         while (ncap < c->len + extra) ncap *= 2;
         n = jit_alloc(&c->alloc, ncap);
         if (!n) { c->oom = 1; return 0; }
-        if (c->buf) { memcpy(n, c->buf, c->len); jit_free(&c->alloc, _Take(c->buf)); }
+        if (c->buf) { __builtin_memcpy(n, c->buf, c->len); jit_free(&c->alloc, _Take(c->buf)); }
         c->buf = n;
         c->cap = ncap;
     }
@@ -63,7 +63,7 @@ static inline void patch_u32(toc_jit_code *c, size_t site, uint32_t v) {
 }
 static inline uint32_t toc_f32_bits(float v) {
     uint32_t u;
-    memcpy(&u, &v, 4);
+    __builtin_memcpy(&u, &v, 4);
     return u;
 }
 /* An op's address, baked into the code as an immediate. */

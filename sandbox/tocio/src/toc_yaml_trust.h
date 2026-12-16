@@ -149,7 +149,7 @@ static inline const char *_Nullable __null_terminated y_dup(toc_arena *ar,
     if (n == SIZE_MAX) return NULL;
     out = y_alloc(ar, n + 1);
     if (!out) return NULL;
-    memcpy(out, s, n);
+    __builtin_memcpy(out, s, n);
     out[n] = 0;
     return y_str(out, n + 1);
 }

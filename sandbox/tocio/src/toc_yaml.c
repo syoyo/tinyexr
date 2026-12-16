@@ -512,7 +512,7 @@ toc_node *_Nullable toc_yaml_parse_tree(toc_arena *ar,
             ncap = cap * 2;
             nl = y_lines_alloc(ar, (size_t)ncap);
             if (!nl) { *rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
-            memcpy(nl, lines, (size_t)count * sizeof(yline));
+            __builtin_memcpy(nl, lines, (size_t)count * sizeof(yline));
             lines = nl;
             cap = ncap;
         }

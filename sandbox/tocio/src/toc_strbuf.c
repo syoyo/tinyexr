@@ -53,7 +53,7 @@ static int sb_reserve(toc_sb *sb, size_t extra) {
         n = sb_alloc(sb, ncap);
         if (!n) { sb->oom = 1; return 0; }
         if (sb_buf_ptr(sb)) {
-            memcpy(n, sb_buffer(sb), sb->len);
+            __builtin_memcpy(n, sb_buffer(sb), sb->len);
             sb_free_buf(sb);
         }
         sb_set_buf(sb, n, ncap);
@@ -71,7 +71,7 @@ int toc_sb_putc(toc_sb *sb, char c) {
 int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
     if (!sb_reserve(sb, n)) return 0;
     char *buf = sb_buffer(sb);
-    memcpy(buf + sb->len, s, n);
+    __builtin_memcpy(buf + sb->len, s, n);
     sb->len += n;
     buf[sb->len] = 0;
     return 1;

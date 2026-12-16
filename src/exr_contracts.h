@@ -154,6 +154,8 @@ void exr_half_to_float(const uint16_t *__counted_by(count) src,
     float *__counted_by(count) dst, size_t count);
 void exr_float_to_half(const float *__counted_by(count) src,
     uint16_t *__counted_by(count) dst, size_t count);
+void jph_pack_i32_to_half_neon(uint8_t *__counted_by(2 * n) dst,
+                                const int32_t *__counted_by(n) src, size_t n);
 void jph_pack_i32_to_half_avx2(uint8_t *__counted_by(2 * n) dst,
     const int32_t *__counted_by(n) src, size_t n);
 void jph_pack_i32_to_half_sse41(uint8_t *__counted_by(2 * n) dst,

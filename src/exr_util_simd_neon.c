@@ -13,25 +13,29 @@
 #if defined(EXR_NEON)
 
 #include <arm_neon.h>
+#include "exr_neon_trust.h"
 
-void exr_u8_to_f32_neon(float *dst, const uint8_t *src, size_t n, float scale) {
+void exr_u8_to_f32_neon(float *__counted_by(n) dst,
+                        const uint8_t *__counted_by(n) src, size_t n,
+                        float scale) {
     size_t i = 0;
     for (; i + 8 <= n; i += 8) {
-        uint16x8_t w16 = vmovl_u8(vld1_u8(src + i));
+        uint16x8_t w16 = vmovl_u8(exr_sc_ld_u8x8(src + i));
         uint32x4_t lo = vmovl_u16(vget_low_u16(w16));
         uint32x4_t hi = vmovl_u16(vget_high_u16(w16));
-        vst1q_f32(dst + i, vmulq_n_f32(vcvtq_f32_u32(lo), scale));
-        vst1q_f32(dst + i + 4, vmulq_n_f32(vcvtq_f32_u32(hi), scale));
+        exr_sc_st_f32x4(dst + i, vmulq_n_f32(vcvtq_f32_u32(lo), scale));
+        exr_sc_st_f32x4(dst + i + 4, vmulq_n_f32(vcvtq_f32_u32(hi), scale));
     }
     for (; i < n; ++i) dst[i] = (float)src[i] * scale;
 }
 
-void exr_u16_to_f32_neon(float *dst, const uint16_t *src, size_t n,
+void exr_u16_to_f32_neon(float *__counted_by(n) dst,
+                         const uint16_t *__counted_by(n) src, size_t n,
                          float scale) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        uint32x4_t w = vmovl_u16(vld1_u16(src + i));
-        vst1q_f32(dst + i, vmulq_n_f32(vcvtq_f32_u32(w), scale));
+        uint32x4_t w = vmovl_u16(exr_sc_ld_u16x4(src + i));
+        exr_sc_st_f32x4(dst + i, vmulq_n_f32(vcvtq_f32_u32(w), scale));
     }
     for (; i < n; ++i) dst[i] = (float)src[i] * scale;
 }
@@ -43,18 +47,22 @@ static float32x4_t neon_prep(float32x4_t v, float32x4_t maxv) {
     return vminq_f32(v, maxv);
 }
 
-void exr_f32_to_u8_neon(uint8_t *dst, const float *src, size_t n, float scale) {
+void exr_f32_to_u8_neon(uint8_t *__counted_by(n) dst,
+                        const float *__counted_by(n) src, size_t n,
+                        float scale) {
     float32x4_t maxv = vdupq_n_f32(255.0f);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        float32x4_t v = vmulq_n_f32(vld1q_f32(src + i), scale);
+        float32x4_t v = vmulq_n_f32(exr_sc_ld_f32x4(src + i), scale);
         uint32x4_t u = vcvtnq_u32_f32(neon_prep(v, maxv));
-        uint16x4_t u16 = vqmovn_u32(u);
-        uint8x8_t u8 = vqmovn_u16(vcombine_u16(u16, u16));
-        dst[i + 0] = vget_lane_u8(u8, 0);
-        dst[i + 1] = vget_lane_u8(u8, 1);
-        dst[i + 2] = vget_lane_u8(u8, 2);
-        dst[i + 3] = vget_lane_u8(u8, 3);
+        /* lanes are already in [0,255] after prep+round: saturating
+         * narrows (ClangIR-unsupported builtins) are exact truncations */
+        uint32_t uv[4];
+        __builtin_memcpy(uv, &u, sizeof(uv));
+        dst[i + 0] = (uint8_t)uv[0];
+        dst[i + 1] = (uint8_t)uv[1];
+        dst[i + 2] = (uint8_t)uv[2];
+        dst[i + 3] = (uint8_t)uv[3];
     }
     for (; i < n; ++i) {
         float v = src[i] * scale;
@@ -65,13 +73,20 @@ void exr_f32_to_u8_neon(uint8_t *dst, const float *src, size_t n, float scale) {
     }
 }
 
-void exr_f32_to_u16_neon(uint16_t *dst, const float *src, size_t n, float scale) {
+void exr_f32_to_u16_neon(uint16_t *__counted_by(n) dst,
+                         const float *__counted_by(n) src, size_t n,
+                         float scale) {
     float32x4_t maxv = vdupq_n_f32(65535.0f);
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        float32x4_t v = vmulq_n_f32(vld1q_f32(src + i), scale);
+        float32x4_t v = vmulq_n_f32(exr_sc_ld_f32x4(src + i), scale);
         uint32x4_t u = vcvtnq_u32_f32(neon_prep(v, maxv));
-        vst1_u16(dst + i, vqmovn_u32(u));
+        uint32_t uv[4];
+        __builtin_memcpy(uv, &u, sizeof(uv));
+        dst[i + 0] = (uint16_t)uv[0];
+        dst[i + 1] = (uint16_t)uv[1];
+        dst[i + 2] = (uint16_t)uv[2];
+        dst[i + 3] = (uint16_t)uv[3];
     }
     for (; i < n; ++i) {
         float v = src[i] * scale;
@@ -82,21 +97,23 @@ void exr_f32_to_u16_neon(uint16_t *dst, const float *src, size_t n, float scale)
     }
 }
 
-void exr_axpy_neon(float *acc, const float *x, float w, size_t n) {
+void exr_axpy_neon(float *__counted_by(n) acc,
+                   const float *__counted_by(n) x, float w, size_t n) {
     size_t i = 0;
     for (; i + 4 <= n; i += 4) {
-        float32x4_t a = vld1q_f32(acc + i);
-        float32x4_t p = vmulq_n_f32(vld1q_f32(x + i), w);
-        vst1q_f32(acc + i, vaddq_f32(a, p));
+        float32x4_t a = exr_sc_ld_f32x4(acc + i);
+        float32x4_t p = vmulq_n_f32(exr_sc_ld_f32x4(x + i), w);
+        exr_sc_st_f32x4(acc + i, vaddq_f32(a, p));
     }
     for (; i < n; ++i) acc[i] += x[i] * w;
 }
 
-void exr_mat3_neon(float *dst, const float *src, size_t px, int ch,
-                   const float *m) {
+void exr_mat3_neon(float *__counted_by(px * (size_t)ch) dst,
+                   const float *__counted_by(px * (size_t)ch) src, size_t px,
+                   int ch, const float *__counted_by(9) m) {
     size_t i;
-    if (ch < 3) {
-        exr_mat3_scalar(dst, src, px, ch, m);
+    if (ch < 3) { /* nothing cross-channel to do: same as exr_mat3_scalar */
+        if (dst != src) memmove(dst, src, px * (size_t)ch * sizeof(float));
         return;
     }
     for (i = 0; i < px; ++i) {

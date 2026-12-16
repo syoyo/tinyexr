@@ -30,8 +30,16 @@ __unsafe static inline void wq_trust_free(const exr_allocator *a, exr_wait_queue
     if (!q) return;
     pthread_cond_destroy(&q->changed); pthread_mutex_destroy(&q->mutex); exr_free(a, q);
 }
+/* macOS stdio/pthread headers model mutex lock/unlock ownership in
+ * Safe C 0.4.6, so no __unsafe block is needed there; on Linux glibc
+ * they are unmodelled in 0.5.x and the audited blocks are required. */
+#if defined(__APPLE__)
+static inline void wq_trust_lock(exr_wait_queue *q) { if (q) (void)pthread_mutex_lock(&q->mutex); }
+static inline void wq_trust_unlock(exr_wait_queue *q) { if (q) (void)pthread_mutex_unlock(&q->mutex); }
+#else
 static inline void wq_trust_lock(exr_wait_queue *q) { if (q) { __unsafe { (void)pthread_mutex_lock(&q->mutex); } } }
 static inline void wq_trust_unlock(exr_wait_queue *q) { if (q) { __unsafe { (void)pthread_mutex_unlock(&q->mutex); } } }
+#endif
 __unsafe static inline void wq_trust_wait(exr_wait_queue *q) { if (q) (void)pthread_cond_wait(&q->changed, &q->mutex); }
 __unsafe static inline void wq_trust_notify(exr_wait_queue *q) { if (q) (void)pthread_cond_broadcast(&q->changed); }
 #else

@@ -21,7 +21,7 @@
 
 static float bits_to_f(uint32_t u) {
     float f;
-    memcpy(&f, &u, sizeof(f));
+    __builtin_memcpy(&f, &u, sizeof(f));
     return f;
 }
 #define TOC_INF_POS bits_to_f(0x7f800000u)

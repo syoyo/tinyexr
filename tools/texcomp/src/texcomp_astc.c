@@ -9,6 +9,9 @@
 #include "texcomp.h"
 #include "texcomp_internal.h"
 #include "texcomp_spans.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include "texcomp_neon_trust.h"
+#endif
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -1037,11 +1040,11 @@ static uint32_t tc_astc_bitmap_mismatch_popcnt(const uint64_t bbits[3],
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 static uint32_t tc_neon_popcount_u64x2(uint64x2_t v) {
-    uint8x16_t c8 = vcntq_u8(vreinterpretq_u8_u64(v));
+    uint8x16_t c8 = tc_sc_vcntq_u8(tc_sc_reinterp_u8_u64(v));
     uint16x8_t c16 = vpaddlq_u8(c8);
     uint32x4_t c32 = vpaddlq_u16(c16);
     uint64x2_t c64 = vpaddlq_u32(c32);
-    return (uint32_t)(vgetq_lane_u64(c64, 0) + vgetq_lane_u64(c64, 1));
+    return (uint32_t)(tc_sc_vgetq_lane_u64(c64, 0) + tc_sc_vgetq_lane_u64(c64, 1));
 }
 
 static uint32_t tc_astc_bitmap_mismatch_neon(const uint64_t bbits[3],
@@ -1051,9 +1054,9 @@ static uint32_t tc_astc_bitmap_mismatch_neon(const uint64_t bbits[3],
     uint32_t direct = 0, inverse = 0, w = 0;
     const uint64x2_t all_ones = vdupq_n_u64(UINT64_MAX);
     for (; w + 2u <= words; w += 2u) {
-        uint64x2_t b = vld1q_u64(bbits + w);
-        uint64x2_t s = vld1q_u64(seed_bits + w);
-        uint64x2_t m = vld1q_u64(mask + w);
+        uint64x2_t b = tc_sc_ld_u64x2(bbits + w);
+        uint64x2_t s = tc_sc_ld_u64x2(seed_bits + w);
+        uint64x2_t m = tc_sc_ld_u64x2(mask + w);
         uint64x2_t sd = vandq_u64(veorq_u64(b, s), m);
         uint64x2_t si = vandq_u64(veorq_u64(b, veorq_u64(s, all_ones)), m);
         direct += tc_neon_popcount_u64x2(sd);
@@ -1894,6 +1897,15 @@ static void tc_astc_accum_weights_avx2(uint32_t weight_accum[64],
 #endif /* TC_X86 */
 
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
+/* Load 8 bytes spanning two 4-byte rows (the row span tracks as 4
+ * bytes in Safe C, so one 8-byte load from &rows[i][0] would trap). */
+static inline uint8x8_t tc_sc_ld_u8x8_rows(const uint8_t (*__counted_by(144) rows)[4], size_t i) {
+    uint8_t tmp[8];
+    __builtin_memcpy(tmp, rows[i], 4);
+    __builtin_memcpy(tmp + 4, rows[i + 1], 4);
+    return tc_sc_ld_u8x8(tmp);
+}
+
 static void tc_astc_project_ideal_neon(const uint8_t block[144][4],
                                        uint32_t count, const uint32_t lo[4],
                                        const uint32_t hi[4], uint32_t recip,
@@ -1905,13 +1917,13 @@ static void tc_astc_project_ideal_neon(const uint8_t block[144][4],
         lob[c] = lob[c + 4u] = (uint8_t)lo[c];
         hib[c] = hib[c + 4u] = (uint8_t)hi[c];
     }
-    lo16 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(lob)));
-    dir16 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(hib))), lo16);
+    lo16 = tc_sc_reinterp_s16_u16(vmovl_u8(tc_sc_ld_u8x8(lob)));
+    dir16 = vsubq_s16(tc_sc_reinterp_s16_u16(vmovl_u8(tc_sc_ld_u8x8(hib))), lo16);
     for (; i + 2u <= count; i += 2u) {
-        int16x8_t p16 = vreinterpretq_s16_u16(vmovl_u8(vld1_u8(block[i])));
+        int16x8_t p16 = tc_sc_reinterp_s16_u16(vmovl_u8(tc_sc_ld_u8x8_rows(block, i)));
         int16x8_t d = vsubq_s16(p16, lo16);
-        int32x4_t m = vmull_s16(vget_low_s16(d), vget_low_s16(dir16));
-        int32x4_t n = vmull_s16(vget_high_s16(d), vget_high_s16(dir16));
+        int32x4_t m = vmull_s16(tc_sc_vget_low_s16(d), tc_sc_vget_low_s16(dir16));
+        int32x4_t n = vmull_s16(tc_sc_vget_high_s16(d), tc_sc_vget_high_s16(dir16));
         int32_t d0 = vaddvq_s32(m);
         int32_t d1 = vaddvq_s32(n);
         ideal[i] = (uint8_t)(d0 <= 0 ? 0u
@@ -1940,25 +1952,24 @@ static uint64_t tc_astc_recon_sse_neon(const uint8_t block[144][4],
         e0b[c] = e0b[c + 4u] = (uint8_t)e0[c];
         e1b[c] = e1b[c + 4u] = (uint8_t)e1[c];
     }
-    e0_16 = vmovl_u8(vld1_u8(e0b));
-    e1_16 = vmovl_u8(vld1_u8(e1b));
+    e0_16 = vmovl_u8(tc_sc_ld_u8x8(e0b));
+    e1_16 = vmovl_u8(tc_sc_ld_u8x8(e1b));
     for (; i + 2u <= count; i += 2u) {
-        uint16x8_t p16 = vmovl_u8(vld1_u8(block[i]));
+        uint16x8_t p16 = vmovl_u8(tc_sc_ld_u8x8_rows(block, i));
         uint16x8_t w = vcombine_u16(vdup_n_u16(wt[i]), vdup_n_u16(wt[i + 1u]));
-        uint16x8_t r = vshrq_n_u16(
+        uint16x8_t r = tc_sc_vshrq_n_u16_6(
             vaddq_u16(vaddq_u16(vmulq_u16(e0_16,
                                           vsubq_u16(vdupq_n_u16(64), w)),
                                 vmulq_u16(e1_16, w)),
-                      vdupq_n_u16(32)),
-            6);
-        int16x8_t d = vsubq_s16(vreinterpretq_s16_u16(p16),
-                                vreinterpretq_s16_u16(r));
+                      vdupq_n_u16(32)));
+        int16x8_t d = vsubq_s16(tc_sc_reinterp_s16_u16(p16),
+                                tc_sc_reinterp_s16_u16(r));
         acc = vaddq_u32(
-            acc, vreinterpretq_u32_s32(vmull_s16(vget_low_s16(d),
-                                                 vget_low_s16(d))));
+            acc, tc_sc_reinterp_u32_s32(vmull_s16(tc_sc_vget_low_s16(d),
+                                                 tc_sc_vget_low_s16(d))));
         acc = vaddq_u32(
-            acc, vreinterpretq_u32_s32(vmull_s16(vget_high_s16(d),
-                                                 vget_high_s16(d))));
+            acc, tc_sc_reinterp_u32_s32(vmull_s16(tc_sc_vget_high_s16(d),
+                                                 tc_sc_vget_high_s16(d))));
     }
     err = (uint64_t)vaddvq_u32(acc);
     if (i < count)
@@ -1975,23 +1986,21 @@ static uint64_t tc_astc_recon_sse_pt_neon(const uint8_t block[144][4],
     uint32_t i = 0;
     uint64_t err;
     for (; i + 2u <= count; i += 2u) {
-        uint16x8_t p16 = vmovl_u8(vld1_u8(block[i]));
-        uint16x8_t q0 = vmovl_u8(vld1_u8(e0t[i]));
-        uint16x8_t q1 = vmovl_u8(vld1_u8(e1t[i]));
+        uint16x8_t p16 = vmovl_u8(tc_sc_ld_u8x8_rows(block, i));
+        uint16x8_t q0 = vmovl_u8(tc_sc_ld_u8x8_rows(e0t, i));
+        uint16x8_t q1 = vmovl_u8(tc_sc_ld_u8x8_rows(e1t, i));
         uint16x8_t w = vcombine_u16(vdup_n_u16(wt[i]), vdup_n_u16(wt[i + 1u]));
-        uint16x8_t r = vshrq_n_u16(
-            vaddq_u16(vaddq_u16(vmulq_u16(q0, vsubq_u16(vdupq_n_u16(64), w)),
+        uint16x8_t r = tc_sc_vshrq_n_u16_6(vaddq_u16(vaddq_u16(vmulq_u16(q0, vsubq_u16(vdupq_n_u16(64), w)),
                                 vmulq_u16(q1, w)),
-                      vdupq_n_u16(32)),
-            6);
-        int16x8_t d = vsubq_s16(vreinterpretq_s16_u16(p16),
-                                vreinterpretq_s16_u16(r));
+                      vdupq_n_u16(32)));
+        int16x8_t d = vsubq_s16(tc_sc_reinterp_s16_u16(p16),
+                                tc_sc_reinterp_s16_u16(r));
         acc = vaddq_u32(
-            acc, vreinterpretq_u32_s32(vmull_s16(vget_low_s16(d),
-                                                 vget_low_s16(d))));
+            acc, tc_sc_reinterp_u32_s32(vmull_s16(tc_sc_vget_low_s16(d),
+                                                 tc_sc_vget_low_s16(d))));
         acc = vaddq_u32(
-            acc, vreinterpretq_u32_s32(vmull_s16(vget_high_s16(d),
-                                                 vget_high_s16(d))));
+            acc, tc_sc_reinterp_u32_s32(vmull_s16(tc_sc_vget_high_s16(d),
+                                                 tc_sc_vget_high_s16(d))));
     }
     err = (uint64_t)vaddvq_u32(acc);
     if (i < count)
@@ -2797,33 +2806,33 @@ static void tc_astc_lsq_sums_neon(const uint8_t block[144][4], uint32_t count,
     uint32x4_t acc_bp = vdupq_n_u32(0);
     uint32_t i = 0, c;
     for (; i + 8u <= count; i += 8u) {
-        uint16x8_t b16 = vmovl_u8(vld1_u8(wt + i));
+        uint16x8_t b16 = vmovl_u8(tc_sc_ld_u8x8(wt + i));
         uint16x8_t a16 = vsubq_u16(v64, b16);
         uint32_t t;
         acc_aa = vaddq_u32(acc_aa,
-                            vmull_u16(vget_low_u16(a16), vget_low_u16(a16)));
+                            vmull_u16(tc_sc_vget_low_u16(a16), tc_sc_vget_low_u16(a16)));
         acc_aa = vaddq_u32(acc_aa,
-                            vmull_u16(vget_high_u16(a16), vget_high_u16(a16)));
+                            vmull_u16(tc_sc_vget_high_u16(a16), tc_sc_vget_high_u16(a16)));
         acc_ab = vaddq_u32(acc_ab,
-                            vmull_u16(vget_low_u16(a16), vget_low_u16(b16)));
+                            vmull_u16(tc_sc_vget_low_u16(a16), tc_sc_vget_low_u16(b16)));
         acc_ab = vaddq_u32(acc_ab,
-                            vmull_u16(vget_high_u16(a16), vget_high_u16(b16)));
+                            vmull_u16(tc_sc_vget_high_u16(a16), tc_sc_vget_high_u16(b16)));
         acc_bb = vaddq_u32(acc_bb,
-                            vmull_u16(vget_low_u16(b16), vget_low_u16(b16)));
+                            vmull_u16(tc_sc_vget_low_u16(b16), tc_sc_vget_low_u16(b16)));
         acc_bb = vaddq_u32(acc_bb,
-                            vmull_u16(vget_high_u16(b16), vget_high_u16(b16)));
+                            vmull_u16(tc_sc_vget_high_u16(b16), tc_sc_vget_high_u16(b16)));
         for (t = 0; t < 8u; t += 2u) {
             uint16_t a0 = (uint16_t)(64u - wt[i + t]);
             uint16_t a1 = (uint16_t)(64u - wt[i + t + 1u]);
             uint16_t b0 = wt[i + t];
             uint16_t b1 = wt[i + t + 1u];
-            uint16x8_t px = vmovl_u8(vld1_u8((const uint8_t *)block[i + t]));
+            uint16x8_t px = vmovl_u8(tc_sc_ld_u8x8_rows(block, i + t));
             uint16x8_t av = vcombine_u16(vdup_n_u16(a0), vdup_n_u16(a1));
             uint16x8_t bv = vcombine_u16(vdup_n_u16(b0), vdup_n_u16(b1));
-            uint32x4_t ap0 = vmull_u16(vget_low_u16(px), vget_low_u16(av));
-            uint32x4_t ap1 = vmull_u16(vget_high_u16(px), vget_high_u16(av));
-            uint32x4_t bp0 = vmull_u16(vget_low_u16(px), vget_low_u16(bv));
-            uint32x4_t bp1 = vmull_u16(vget_high_u16(px), vget_high_u16(bv));
+            uint32x4_t ap0 = vmull_u16(tc_sc_vget_low_u16(px), tc_sc_vget_low_u16(av));
+            uint32x4_t ap1 = vmull_u16(tc_sc_vget_high_u16(px), tc_sc_vget_high_u16(av));
+            uint32x4_t bp0 = vmull_u16(tc_sc_vget_low_u16(px), tc_sc_vget_low_u16(bv));
+            uint32x4_t bp1 = vmull_u16(tc_sc_vget_high_u16(px), tc_sc_vget_high_u16(bv));
             acc_ap = vaddq_u32(acc_ap, vaddq_u32(ap0, ap1));
             acc_bp = vaddq_u32(acc_bp, vaddq_u32(bp0, bp1));
         }
@@ -2833,8 +2842,8 @@ static void tc_astc_lsq_sums_neon(const uint8_t block[144][4], uint32_t count,
     *out_sbb = (int64_t)vaddvq_u32(acc_bb);
     {
         uint32_t ap_lanes[4], bp_lanes[4];
-        vst1q_u32(ap_lanes, acc_ap);
-        vst1q_u32(bp_lanes, acc_bp);
+        tc_sc_st_u32x4(ap_lanes, acc_ap);
+        tc_sc_st_u32x4(bp_lanes, acc_bp);
         for (c = 0; c < 4u; ++c) {
             sap[c] = (int64_t)ap_lanes[c];
             sbp[c] = (int64_t)bp_lanes[c];
@@ -6560,13 +6569,15 @@ static uint32_t tc_neon_sum_u8(uint8x16_t v) {
     uint16x8_t s16 = vpaddlq_u8(v);
     uint32x4_t s32 = vpaddlq_u16(s16);
     uint64x2_t s64 = vpaddlq_u32(s32);
-    return (uint32_t)(vgetq_lane_u64(s64, 0) + vgetq_lane_u64(s64, 1));
+    return (uint32_t)(tc_sc_vgetq_lane_u64(s64, 0) + tc_sc_vgetq_lane_u64(s64, 1));
 }
 
 static void tc_encode_astc_const_block_neon(const uint8_t block[16][4],
                                             uint8_t out[16]) {
     uint32_t sum[4];
-    uint8x16x4_t px = vld4q_u8((const uint8_t *)block);
+    uint8_t flat[64];
+    memcpy(flat, block, 64);
+    uint8x16x4_t px = tc_sc_ld4_u8(flat);
     sum[0] = tc_neon_sum_u8(px.val[0]);
     sum[1] = tc_neon_sum_u8(px.val[1]);
     sum[2] = tc_neon_sum_u8(px.val[2]);

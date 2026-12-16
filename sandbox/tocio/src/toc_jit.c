@@ -109,7 +109,7 @@ toc_jit *_Owned _Nullable toc_jit_new(const toc_op_list *ops, int channels,
         *out_rc = TOC_ERROR_UNSUPPORTED;
         return NULL;
     }
-    memcpy(mem, c.buf, c.len);
+    __builtin_memcpy(mem, c.buf, c.len);
     jit_free(a, _Take(c.buf));
     if (!jit_seal(mem, mapsz, c.len)) {
         jit_unmap(_Take(mem), mapsz);

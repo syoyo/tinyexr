@@ -422,8 +422,7 @@ static exr_result interpret_header(exr_reader *r, exr_int_part *part) {
         exr_channel_list list = {0};
         exr_result rc = exr_parse_chlist(a, rd_attr_data(at, at->size), at->size, &list);
         if (rc != EXR_SUCCESS) { (void)_Take(list.channels); return rc; }
-        h->channels = _Take(list.channels);
-        h->num_channels = list.count;
+        exr_sc_header_move_channels(h, _Take(list.channels), list.count);
     }
 
     at = exr_sc_find_attr(h, "compression");
@@ -819,8 +818,7 @@ offset_resume:
                 uint32_t nchunks = 0;
                 exr_int_part *ip = &rd_parts(r, (size_t)r->num_parts)[i];
                 rc = part_chunk_count(r, &rd_parts(r, (size_t)r->num_parts)[i], &nchunks);
-                ip->offsets = _Take(ip->offsets);
-                ip->num_chunks = nchunks;
+                exr_sc_int_part_set_num_chunks(ip, nchunks);
             }
             if (rc != EXR_SUCCESS) goto fail;
             if (exr_mul_ovf(rd_parts(r, (size_t)r->num_parts)[i].num_chunks, 8u, &bytes) ||
@@ -879,8 +877,7 @@ offset_resume:
             for (k = 0; k < n; ++k)
                 ov[k] = exr_rd_u64(mv + pos + (size_t)k * 8);
         }
-        p->offsets = _Take(p->offsets);
-        p->num_chunks = n;
+        exr_sc_int_part_set_num_chunks(p, (uint32_t)n);
         pos += need;
     }
 

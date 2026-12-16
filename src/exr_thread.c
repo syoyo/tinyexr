@@ -47,14 +47,14 @@ static void pool_release(void) {} /* GCD owns its threads */
 
 typedef struct {
     exr_par_fn fn;
-    void *ctx;
+    void *_Unchecked ctx; /* borrowed until every worker has drained */
     int njobs;
     int next; /* next unclaimed job index, guarded by lock */
     os_unfair_lock lock;
 } par_state;
 
-static void par_worker(void *arg) {
-    par_state *st = (par_state *)arg;
+__unsafe static void par_worker(void *arg) {
+    par_state *st = __unsafe_forge_single(par_state *, arg);
     for (;;) {
         int job;
         os_unfair_lock_lock(&st->lock);
@@ -65,11 +65,22 @@ static void par_worker(void *arg) {
     }
 }
 
+static void par_release_group(dispatch_group_t _Owned g) { __unsafe { dispatch_release(g); } }
+__unsafe static dispatch_queue_t _Static par_global_queue(void) {
+    return dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+}
+__unsafe static dispatch_group_t _Owned par_group_create(void) { return dispatch_group_create(); }
+__unsafe static void par_group_wait(dispatch_group_t g) { dispatch_group_wait(g, DISPATCH_TIME_FOREVER); }
+__unsafe static void par_group_async(dispatch_group_t g, dispatch_queue_t q, par_state *st) {
+    dispatch_group_async_f(g, q, st, par_worker);
+}
+__unsafe static void par_worker_direct(par_state *st) { par_worker((void *)st); }
+
 static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
                                exr_caller_fn caller) {
     par_state st;
     dispatch_queue_t q;
-    dispatch_group_t grp;
+    dispatch_group_t _Owned grp;
     int i;
 
     if (njobs <= 0) return;
@@ -88,22 +99,22 @@ static void parallel_for_impl(int nthreads, int njobs, exr_par_fn fn, void *ctx,
 
     /* st lives on this stack frame; dispatch_group_wait below keeps it alive
      * for the whole worker lifetime, so capturing &st is safe. */
-    q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    grp = dispatch_group_create();
+    q = par_global_queue();
+    grp = par_group_create();
     if (!grp || !q) {
-        if (grp) dispatch_release(grp);
+        if (grp) par_release_group(grp);
         if (caller) caller(ctx);
         else for (i = 0; i < njobs; ++i) fn(ctx, i);
         return;
     }
     for (i = 0; i < nthreads - 1; ++i)
-        dispatch_group_async_f(grp, q, &st, par_worker);
+        par_group_async(grp, q, &st);
 
     if (caller) caller(ctx);
-    else par_worker(&st); /* calling thread participates */
+    else par_worker_direct(&st); /* calling thread participates */
 
-    dispatch_group_wait(grp, DISPATCH_TIME_FOREVER);
-    dispatch_release(grp);
+    par_group_wait(grp);
+    par_release_group(grp);
 }
 
 #elif defined(EXR_USE_THREADS)

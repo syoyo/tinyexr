@@ -238,7 +238,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
         {
             toc_op *m = pl_push(list, TOC_OP_MATRIX);
             if (!m) return TOC_ERROR_OUT_OF_MEMORY;
-            memset(m->u.matrix.m, 0, sizeof(m->u.matrix.m));
+            __builtin_memset(m->u.matrix.m, 0, sizeof(m->u.matrix.m));
             for (i = 0; i < 3; ++i) {
                 int j;
                 for (j = 0; j < 3; ++j)
@@ -246,7 +246,7 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
                         (i == j ? ny : 0.0f) + (1.0f - ny) * luma[j];
             }
             m->u.matrix.m[15] = 1.0f;
-            memset(m->u.matrix.off, 0, sizeof(m->u.matrix.off));
+            __builtin_memset(m->u.matrix.off, 0, sizeof(m->u.matrix.off));
         }
         /* 2. Inverse power: pow(c, 1/power) */
         {
@@ -296,15 +296,15 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float rm[16], off[4] = {0, 0, 0, 0};
         int i;
         float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        if (read_vec(node, "matrix", rm, 16) != 16) memcpy(rm, ident, sizeof(rm));
+        if (read_vec(node, "matrix", rm, 16) != 16) __builtin_memcpy(rm, ident, sizeof(rm));
         read_vec(node, "offset", off, 4);
         if (invert) {
             float inv[16], noff[4], tmp[4];
             if (!toc_inv4x4(rm, inv)) return TOC_ERROR_NONINVERTIBLE;
             matvec4(inv, off, tmp);
             for (i = 0; i < 4; ++i) noff[i] = -tmp[i];
-            memcpy(rm, inv, sizeof(rm));
-            memcpy(off, noff, sizeof(off));
+            __builtin_memcpy(rm, inv, sizeof(rm));
+            __builtin_memcpy(off, noff, sizeof(off));
         }
         op = pl_push(list, TOC_OP_MATRIX);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
@@ -600,7 +600,7 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
                             J[1 * 3 + k] = (fp[1] - fx[1]) / eps[k];
                             J[2 * 3 + k] = (fp[2] - fx[2]) / eps[k];
                         }
-                        memset(Mm, 0, sizeof(Mm));
+                        __builtin_memset(Mm, 0, sizeof(Mm));
                         Mm[0] = J[0]; Mm[1] = J[1]; Mm[2] = J[2];
                         Mm[4] = J[3]; Mm[5] = J[4]; Mm[6] = J[5];
                         Mm[8] = J[6]; Mm[9] = J[7]; Mm[10] = J[8];

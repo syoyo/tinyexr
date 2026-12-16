@@ -159,6 +159,11 @@ THREADS ?= 0
 THREAD_LIBS =
 ifeq ($(THREADS),1)
   V3_DEFS    += -DEXR_USE_THREADS
+  # macOS libc has no C11 threads; the pthread backend (GCD workers on
+  # Apple) is the only option there.
+  ifeq ($(shell uname -s),Darwin)
+    V3_DEFS += -DEXR_THREADS_PTHREAD
+  endif
   THREAD_LIBS = -pthread          # C11 threads need pthreads on glibc < 2.34
 endif
 
@@ -473,8 +478,16 @@ safe-c-check: | build
 # <threads.h>, pthreads). Compiles rather than -fsyntax-only: some Safe C
 # checks run only during code generation, and code under EXR_USE_THREADS is
 # invisible to safe-c-check.
+# macOS libc has no C11 threads (__STDC_NO_THREADS__=1); only the
+# pthread backend exists there (the GCD path is compiled instead).
+ifeq ($(shell uname -s),Darwin)
+SAFE_C_THREAD_DEFS = -DEXR_THREADS_PTHREAD
+else
+SAFE_C_THREAD_DEFS = -DEXR_THREADS_C11 -DEXR_THREADS_PTHREAD
+endif
+
 safe-c-check-threads: | build
-	@for d in -DEXR_THREADS_C11 -DEXR_THREADS_PTHREAD; do 	  for f in $(SAFE_C_FILES_V3); do 	    echo "  SAFE-C (threads $$d) $$f"; 	    $(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) -DEXR_USE_THREADS $$d $(V3_INC) 	      $(SAFE_C_INC) $(SAFE_CFLAGS) -ferror-limit=0 -O1 -c $$f -o /dev/null || exit 1; \
+	@for d in $(SAFE_C_THREAD_DEFS); do 	  for f in $(SAFE_C_FILES_V3); do 	    echo "  SAFE-C (threads $$d) $$f"; 	    $(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) -DEXR_USE_THREADS $$d $(V3_INC) 	      $(SAFE_C_INC) $(SAFE_CFLAGS) -ferror-limit=0 -O1 -c $$f -o /dev/null || exit 1; \
 	  done; \
 	done
 	@echo "safe-c check (threads): OK"

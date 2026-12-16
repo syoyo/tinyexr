@@ -17,10 +17,20 @@
 #pragma clang assume_nonnull begin
 #endif
 
+/* macOS stdio headers model fopen's ownership contract, so there the
+ * wrapper is plain checked; on Linux glibc it is not modelled in Safe C
+ * 0.5.x and the audited whole-__unsafe wrapper is required. */
+#if defined(__APPLE__)
+static inline FILE *_Owned _Nullable stdio_trust_fopen(const char *path,
+                                                     const char *mode) {
+    return fopen(path, mode);
+}
+#else
 __unsafe static inline FILE *_Owned _Nullable stdio_trust_fopen(const char *path,
                                                                  const char *mode) {
     return fopen(path, mode);
 }
+#endif
 static inline int stdio_trust_fclose(FILE *_Owned _Nullable fp) {
     __unsafe { return fclose(fp); }
 }

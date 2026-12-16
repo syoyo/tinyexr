@@ -38,18 +38,18 @@ static float ff_atan2f(float y, float x) {
 
 static inline float ff_copysignf(float x, float y) {
     uint32_t ux, uy;
-    memcpy(&ux, &x, sizeof(ux));
-    memcpy(&uy, &y, sizeof(uy));
+    __builtin_memcpy(&ux, &x, sizeof(ux));
+    __builtin_memcpy(&uy, &y, sizeof(uy));
     ux = (ux & 0x7fffffffu) | (uy & 0x80000000u);
-    memcpy(&x, &ux, sizeof(x));
+    __builtin_memcpy(&x, &ux, sizeof(x));
     return x;
 }
 
 static inline float ff_fabsf(float x) {
     uint32_t u;
-    memcpy(&u, &x, sizeof(u));
+    __builtin_memcpy(&u, &x, sizeof(u));
     u &= 0x7fffffffu;
-    memcpy(&x, &u, sizeof(x));
+    __builtin_memcpy(&x, &u, sizeof(x));
     return x;
 }
 
@@ -295,7 +295,13 @@ static const struct { const char *_Static name; toc_cspace cs; } TOC_CSPACES[] =
 /* s[0..n) equals the NUL-terminated string z. */
 static int span_eq_z(const char *__counted_by(n) s, size_t n, const char *z) {
     size_t zl = toc_strlen(z);
-    return zl == n && memcmp(__null_terminated_to_indexable(z), s, n) == 0;
+    const char *__bidi_indexable zb;
+    size_t i;
+    if (zl != n) return 0;
+    zb = __null_terminated_to_indexable(z);
+    for (i = 0; i < n; ++i)
+        if (zb[i] != s[i]) return 0;
+    return 1;
 }
 
 static const toc_cspace *_Nullable cspace_lookup(const char *__counted_by(len) name,
@@ -440,8 +446,13 @@ static toc_op *_Nullable push_ff_style(toc_op_list *list, int style) {
 /* True if s[0..ls) ends with `suf`. */
 static int ends_with(const char *__counted_by(ls) s, size_t ls, const char *suf) {
     size_t lf = toc_strlen(suf);
-    return ls >= lf &&
-           memcmp(s + (ls - lf), __null_terminated_to_indexable(suf), lf) == 0;
+    const char *__bidi_indexable zb;
+    size_t i;
+    if (ls < lf) return 0;
+    zb = __null_terminated_to_indexable(suf);
+    for (i = 0; i < lf; ++i)
+        if (zb[i] != s[ls - lf + i]) return 0;
+    return 1;
 }
 
 static toc_op *_Nullable push_scale3(toc_op_list *list, float s); /* defined below */
@@ -482,7 +493,10 @@ static int push_display_xform(toc_op_list *list, const char *style,
     int mir = 0; /* "- MIRROR NEGS": odd-extend the encode for negatives */
     /* strip optional "DISPLAY - " prefix and " - MIRROR NEGS" suffix (the
      * suffix only for names that fit the historical 128-byte buffer) */
-    if (slen >= 10 && memcmp(sp, "DISPLAY - ", 10) == 0) off = 10;
+    if (slen >= 10 && sp[0] == 'D' && sp[1] == 'I' && sp[2] == 'S' && sp[3] == 'P' &&
+        sp[4] == 'L' && sp[5] == 'A' && sp[6] == 'Y' && sp[7] == ' ' && sp[8] == '-' &&
+        sp[9] == ' ')
+        off = 10;
     n = slen - off;
     if (n < 128 && ends_with(sp + off, n, " - MIRROR NEGS")) { n -= 14; mir = 1; }
     for (i = 0; i < sizeof(d) / sizeof(d[0]); ++i) {

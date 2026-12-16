@@ -1232,6 +1232,15 @@ exr_sc_alloc_channels(const exr_allocator *a, size_t n) {
 static inline exr_channel *_Nullable exr_sc_header_channels_ptr(const exr_header *h) {
     return h->channels;
 }
+__unsafe static inline void exr_sc_header_move_channels(exr_header *h, exr_channel *_Owned _Nullable c, int32_t nch) {
+    h->channels = c ? __unsafe_forge_bidi_indexable(
+        exr_channel *, c, (size_t)nch * sizeof(exr_channel)) : NULL;
+    h->num_channels = nch;
+}
+__unsafe static inline void exr_sc_int_part_set_num_chunks(exr_int_part *p, uint32_t n) {
+    p->offsets = __unsafe_forge_bidi_indexable(uint64_t *, p->offsets, (size_t)n * sizeof(uint64_t));
+    p->num_chunks = n;
+}
 __unsafe static inline void exr_sc_header_set_channels(exr_header *h, exr_channel *_Owned _Nullable c) {
     __unsafe {
         h->channels = c ? __unsafe_forge_bidi_indexable(

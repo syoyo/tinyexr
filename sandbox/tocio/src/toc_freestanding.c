@@ -86,6 +86,17 @@ TOC_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
     return dst;
 }
 
+/* Apple clang lowers __builtin_memset to a bzero call */
+TOC_FS_WEAK void bzero(void *__sized_by(n) dst, size_t n) {
+    size_t nd = n;
+    uint8_t *__counted_by(nd) d;
+    {
+        size_t tmp = nd;
+        d = toc_sc_span_u8_v(dst, nd);
+        nd = tmp;
+    }
+    for (size_t i = 0; i < n; ++i) d[i] = 0;
+}
 TOC_FS_WEAK int memcmp(const void *__sized_by(n) a,
                                 const void *__sized_by(n) b, size_t n) {
     size_t na = n;
