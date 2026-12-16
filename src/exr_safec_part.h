@@ -159,8 +159,19 @@ static inline int exr_sc_add_ovf(size_t a, size_t b, size_t *out) {
 #endif
 
 /* Spectral image accessors (legacy struct fields). */
-__unsafe static inline void exr_sc_spec_clear(exr_spectral_image *img) {
-    *img = (exr_spectral_image){0};
+static inline void exr_sc_spec_clear(exr_spectral_image *img) {
+    int s;
+    img->width = 0;
+    img->height = 0;
+    img->type = (exr_spectrum_type)0;
+    img->num_wavelengths = 0;
+    img->wavelengths = NULL;
+    for (s = 0; s < 4; ++s) img->stokes[s] = NULL;
+    memset(img->units, 0, sizeof(img->units));
+    memset(img->handedness, 0, sizeof(img->handedness));
+    img->alloc.user = NULL;
+    img->alloc.alloc = NULL;
+    img->alloc.free = NULL;
 }
 static inline float *__counted_by(n)
 exr_sc_spec_stokes(const exr_spectral_image *img, int32_t s, size_t n) {
@@ -1101,11 +1112,26 @@ exr_sc_span_f32_c(const float *base, size_t n) {
         exr_free(a, p->lh);                                                      \
         *p = (T){0};                                                             \
     }
-__unsafe static inline void exr_sc_mip_zero(exr_mip_pyramid *p) {
-    memset(p, 0, sizeof(*p));
+static inline void exr_sc_mip_zero(exr_mip_pyramid *p) {
+    p->num_levels = 0;
+    p->lw = NULL;
+    p->lh = NULL;
+    p->img = NULL;
+    p->num_channels = 0;
+    p->alloc.user = NULL;
+    p->alloc.alloc = NULL;
+    p->alloc.free = NULL;
 }
-__unsafe static inline void exr_sc_rip_zero(exr_ripmap_pyramid *p) {
-    memset(p, 0, sizeof(*p));
+static inline void exr_sc_rip_zero(exr_ripmap_pyramid *p) {
+    p->num_x_levels = 0;
+    p->num_y_levels = 0;
+    p->lw = NULL;
+    p->lh = NULL;
+    p->img = NULL;
+    p->num_channels = 0;
+    p->alloc.user = NULL;
+    p->alloc.alloc = NULL;
+    p->alloc.free = NULL;
 }
 
 __unsafe static inline exr_zstd_layout
