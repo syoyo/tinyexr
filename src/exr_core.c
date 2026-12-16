@@ -249,7 +249,7 @@ static exr_attr_list *_Owned _Nullable attr_list_copy(const exr_allocator *a,
         exr_sc_free_attr_list_owned(a, _Take(dst));
         return NULL;
     }
-    exr_sc_attr_list_set_items(dst, _Take(items));
+    exr_sc_attr_list_set_items(dst, _Take(items), n ? n : 1);
     exr_sc_attr_list_set_capacity(dst, n);
     sitems = core_items(src, n);
     {
@@ -269,8 +269,12 @@ static exr_attr_list *_Owned _Nullable attr_list_copy(const exr_allocator *a,
                 break;
             }
             exr_sc_attr_store_slot(d, _Take(nm), _Take(tn), _Take(dd), sz);
-            if (sz)
-                memcpy(core_bytes(exr_sc_attr_data_ptr_mut(d), sz), core_cbytes(exr_sc_attr_data_c(s), sz), sz);
+            if (sz) {
+                uint8_t *ddp = exr_sc_attr_data_ptr_mut(d);
+                const uint8_t *sdp = exr_sc_attr_data_c(s);
+                if (!ddp || !sdp) { failed = 1; break; }
+                memcpy(core_bytes(ddp, sz), core_cbytes(sdp, sz), sz);
+            }
         }
     }
     if (failed) {
@@ -498,7 +502,10 @@ exr_result exr_header_get_string_attribute(const exr_header *hdr,
     if (out_len) *out_len = sz;
     if (buf && buf_size > 0) {
         size_t n = (sz < buf_size - 1) ? sz : buf_size - 1;
-        if (n) memcpy(buf, core_cbytes(exr_sc_attr_data_c(a), sz), n);
+        if (n) {
+            const uint8_t *sp = exr_sc_attr_data_c(a);
+            if (sp) memcpy(buf, core_cbytes(sp, sz), n);
+        }
         buf[n] = '\0';
     }
     return EXR_SUCCESS;
@@ -743,10 +750,16 @@ exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
             exr_part_free(aa, out);
             return EXR_ERROR_OUT_OF_MEMORY;
         }
-        exr_sc_part_set_images_block(out, _Take(block));
         {
             size_t planes_tmp = planes;
-            blk = core_bytes(exr_sc_part_images_block_ptr(out), planes);
+            void *__single bp;
+            exr_sc_part_set_images_block(out, _Take(block));
+            bp = out->images_block;
+            if (!bp) {
+                exr_part_free(aa, out);
+                return EXR_ERROR_OUT_OF_MEMORY;
+            }
+            blk = core_bytes(bp, planes);
             planes = planes_tmp;
         }
     }
@@ -788,7 +801,7 @@ void exr_part_free(const exr_allocator *a, exr_part *p) {
     if (!aa) return;
     nch = p->header.num_channels;
     if (exr_sc_part_images_cptr(p)) {
-        uint8_t *blk = exr_sc_part_images_block_ptr(p);
+        const void *_Nullable __single blk = exr_sc_part_images_block_ptr(p);
         if (blk) {
             exr_sc_free_void(aa, blk);
         } else {
@@ -840,10 +853,10 @@ static uint64_t core_max_image_bytes(const exr_reader *r) {
 
 /* out->parts: n zeroed parts, owned by the image. */
 static int core_parts_alloc(exr_image *out, const exr_allocator *a,
-                                     size_t n) {
+                                     size_t n, int32_t num_parts) {
     exr_part *_Owned _Nullable parts = exr_sc_alloc_parts(a, n);
     if (!parts) return 0;
-    exr_sc_image_set_parts(out, _Take(parts));
+    exr_sc_image_set_parts(out, _Take(parts), n, num_parts);
     return 1;
 }
 
@@ -884,9 +897,8 @@ exr_result exr_load_reader_core(exr_reader *r, const exr_allocator *a,
         if (limit && (uint64_t)materialized > limit)
             return EXR_ERROR_LIMIT_EXCEEDED;
     }
-    out->num_parts = np;
     out->alloc = *a;
-    if (!core_parts_alloc(out, a, np ? (size_t)np : 1))
+    if (!core_parts_alloc(out, a, np ? (size_t)np : 1, np))
         return EXR_ERROR_OUT_OF_MEMORY;
     exr_part *parts = core_parts(out, np ? (size_t)np : 1);
 

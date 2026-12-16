@@ -598,7 +598,7 @@ static int wr_pt_deep_planes_present(const exr_part *pt, size_t nch,
             return 0;
     return 1;
 }
-static const int32_t *wr_pt_counts(const exr_part *pt) {
+static const int32_t *_Nullable wr_pt_counts(const exr_part *pt) {
     return exr_sc_part_deep_counts_ptr(pt);
 }
 static int wr_pt_has_deep(const exr_part *pt) {
@@ -1697,7 +1697,11 @@ static exr_result serialize(exr_context *context, const exr_allocator *a,
             if (!wr_pt_has_deep(pt) ||
                 exr_sc_mul_ovf((size_t)vw, (size_t)vh, &npix))
                 return EXR_ERROR_INVALID_ARGUMENT;
-            counts = wr_ccounts(wr_pt_counts(pt), npix);
+            {
+                const int32_t *_Nullable raw = wr_pt_counts(pt);
+                if (!raw) return EXR_ERROR_INVALID_ARGUMENT;
+                counts = wr_ccounts(raw, npix);
+            }
             for (i = 0; i < npix; ++i) {
                 int32_t count = counts[i];
                 if (count < 0 || exr_sc_add_ovf(total, (size_t)count, &total))
@@ -1755,11 +1759,14 @@ static exr_result serialize(exr_context *context, const exr_allocator *a,
         exr_compression comp = w_comp(
             comp_override >= 0 ? (exr_compression)comp_override : pt->header.compression);
         int32_t max_samples = 0;
-        if (pt->is_deep && wr_pt_counts(pt)) {
+        {
+            const int32_t *_Nullable raw = wr_pt_counts(pt);
+            if (pt->is_deep && raw) {
             size_t npix = (size_t)pt->width * pt->height, i;
-            const int32_t *counts = wr_ccounts(wr_pt_counts(pt), npix);
+            const int32_t *counts = wr_ccounts(raw, npix);
             for (i = 0; i < npix; ++i)
                 if (counts[i] > max_samples) max_samples = counts[i];
+            }
         }
         write_header(&b, &pt->header,
                      wr_st_order(wr_state_at(&st, (size_t)num_parts, (size_t)p), exr_sc_num_channels(&pt->header)), comp,
@@ -2033,6 +2040,7 @@ exr_result exr_writer_add_part(exr_writer *w, const exr_header *hdr,
     if (!EXR_OK(rc)) return rc;
     pt->width = width;
     pt->height = height;
+    pt->deep_sample_counts = NULL;
     if (!wr_alloc_part_images(pt, &w->alloc, exr_sc_num_channels(hdr))) {
         exr_header_free(&w->alloc, &pt->header);
         return EXR_ERROR_OUT_OF_MEMORY;

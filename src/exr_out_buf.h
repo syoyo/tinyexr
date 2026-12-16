@@ -20,7 +20,7 @@
 typedef struct { uint8_t *_Owned _Nullable data; size_t size; exr_result status; } exr_out_buf;
 
 typedef struct {
-    exr_channel *_Owned _Nullable channels;
+    exr_channel *_Owned _Nullable __counted_by_or_null(count) channels;
     int32_t count;
 } exr_channel_list;
 

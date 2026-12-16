@@ -45,6 +45,7 @@ exr_result exr_parse_chlist(const exr_allocator *a,
     char last[EXR_MAX_NAME];
     int have_last = 0;
 
+    out->channels = _Take(out->channels);
     out->count = 0;
     {
         int32_t init_cap = 4;

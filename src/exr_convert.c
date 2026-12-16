@@ -603,8 +603,10 @@ exr_result exr_rgba_float_to_part(const exr_allocator *_Nullable alloc,
     cv_part_clear(out);
     out->width = width;
     out->height = height;
+    out->deep_sample_counts = NULL;
     out->header.part_type = EXR_PART_SCANLINE;
     out->header.compression = EXR_COMPRESSION_ZIP;
+    out->header.channels = NULL;
     out->header.num_channels = channels;
     out->header.data_window.min_x = 0;
     out->header.data_window.min_y = 0;

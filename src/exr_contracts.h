@@ -23,6 +23,85 @@
 #pragma clang assume_nonnull begin
 #endif
 
+/* ---- struct field annotations (types redeclarations) ---------------------
+ * The legacy definitions (include/exr.h, src/exr_internal.h) carry no
+ * bounds; these redeclarations, believed under the types pragma above,
+ * attach the documented invariants so strict code may read the fields
+ * directly. Layout is unchanged (annotations only). Guarded by
+ * __SAFE_C__: other compilers keep the legacy definitions. Field order
+ * and types must match the originals exactly. */
+#ifdef __SAFE_C__
+struct exr_header {
+    exr_part_type part_type;
+    exr_compression compression;
+    exr_line_order line_order;
+    exr_box2i data_window;
+    exr_box2i display_window;
+    float pixel_aspect_ratio;
+    float screen_window_center_x;
+    float screen_window_center_y;
+    float screen_window_width;
+    uint8_t has_chromaticities;
+    float chromaticities[8];
+    int32_t num_channels;
+    exr_channel *_Nullable __counted_by_or_null(num_channels) channels;
+    uint8_t tiled;
+    uint32_t tile_x_size;
+    uint32_t tile_y_size;
+    exr_tile_level_mode level_mode;
+    exr_tile_rounding_mode rounding_mode;
+    char name[EXR_MAX_NAME];
+    exr_attr_list *_Nullable attrs;
+};
+struct exr_part {
+    exr_header header;
+    int32_t width;
+    int32_t height;
+    void *_Nullable *images;
+    void *_Nullable images_block;
+    uint8_t is_deep;
+    int32_t *_Nullable __counted_by_or_null((size_t)width * (size_t)height)
+        deep_sample_counts;
+    void *_Nullable *deep_images;
+    uint64_t deep_total_samples;
+};
+struct exr_image {
+    int32_t num_parts;
+    exr_part *_Nullable __counted_by_or_null(num_parts) parts;
+    exr_allocator alloc;
+};
+struct exr_attribute {
+    const char *__null_terminated name;
+    const char *__null_terminated type_name;
+    const void *__sized_by(size) data;
+    uint32_t size;
+};
+struct exr_attr {
+    char *name;
+    char *type_name;
+    uint8_t *_Nullable data;
+    uint32_t size;
+};
+struct exr_attr_list {
+    exr_attr *_Nullable __counted_by_or_null(count) items;
+    uint32_t count;
+    uint32_t capacity;
+};
+struct exr_int_part {
+    exr_header header;
+    uint64_t *_Nullable __counted_by_or_null(num_chunks) offsets;
+    uint32_t num_chunks;
+    int32_t width;
+    int32_t height;
+    int32_t num_x_levels;
+    int32_t num_y_levels;
+    int32_t *_Nullable level_width;
+    int32_t *_Nullable level_height;
+    int32_t *_Nullable level_x_tiles;
+    int32_t *_Nullable level_y_tiles;
+};
+#endif /* __SAFE_C__ */
+
 /* ---- checked arithmetic and allocators (exr_internal.h, exr_core.c) ----- */
 exr_result exr_flat_plane_bytes(const exr_header *h, int32_t c, int32_t x0,
     int32_t y0, int32_t width, int32_t height, size_t *out);

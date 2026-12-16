@@ -283,11 +283,15 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
     if (rc != EXR_SUCCESS) return rc;
     rc = exr_header_crop(&r->alloc, &opb->output.header, crop);
     if (rc != EXR_SUCCESS) return rc;
-    opb->output.width = opb->width; opb->output.height = opb->height;
-    opb->output.is_deep = (uint8_t)deep;
-    if (exr_sc_mul_ovf((size_t)opb->width, (size_t)opb->height, &npix) ||
-        exr_sc_mul_ovf((size_t)h->num_channels, sizeof(void *), &ptrbytes))
-        return EXR_ERROR_LIMIT_EXCEEDED;
+    {
+        size_t h_nch = (size_t)h->num_channels;
+        opb->output.width = opb->width; opb->output.height = opb->height;
+        opb->output.deep_sample_counts = NULL;
+        opb->output.is_deep = (uint8_t)deep;
+        if (exr_sc_mul_ovf((size_t)opb->width, (size_t)opb->height, &npix) ||
+            exr_sc_mul_ovf(h_nch, sizeof(void *), &ptrbytes))
+            return EXR_ERROR_LIMIT_EXCEEDED;
+    }
     rc = source_owned(opb, ptrbytes);
     if (rc != EXR_SUCCESS) return rc;
     if (deep) {

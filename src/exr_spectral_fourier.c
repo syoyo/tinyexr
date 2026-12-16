@@ -98,7 +98,7 @@ static exr_result sf_image_alloc(const exr_allocator *a, exr_image *img,
                                           int32_t nch) {
     return exr_sc_spec_image_alloc(a, img, nch);
 }
-static exr_part *sf_image_part0(exr_image *img) { return exr_sc_spec_part0(img); }
+static exr_part *_Nullable sf_image_part0(exr_image *img) { return exr_sc_spec_part0(img); }
 static void sf_image_free(exr_image *img) { exr_sc_image_free(img); }
 static uint8_t *_Nullable __counted_by(bytes)
 sf_alloc_plane(exr_part *part, const exr_allocator *a, int32_t c, size_t bytes) {
@@ -488,7 +488,7 @@ exr_result exr_spectral_fourier_setup(const exr_allocator *_Nullable alloc0,
     const exr_allocator *_Nullable a = alloc0 ? alloc0 : exr_sc_default_allocator();
     exr_spectral_fourier_params p;
     exr_image img = {0};
-    exr_part *part;
+    exr_part *_Nullable part;
     exr_header *h;
     int nstokes, s, sub;
     size_t n, nn, npix, cube, j;
@@ -523,6 +523,7 @@ exr_result exr_spectral_fourier_setup(const exr_allocator *_Nullable alloc0,
     rc = sf_image_alloc(a, &img, nch);
     if (!EXR_OK(rc)) goto fail;
     part = sf_image_part0(&img);
+    if (!part) goto fail;
     h = &part->header;
     h->part_type = EXR_PART_SCANLINE;
     h->compression = EXR_COMPRESSION_HTJ2K256; /* overridden by save's comp arg */
@@ -536,6 +537,7 @@ exr_result exr_spectral_fourier_setup(const exr_allocator *_Nullable alloc0,
     h->screen_window_width = 1.0f;
     part->width = src->width;
     part->height = src->height;
+    part->deep_sample_counts = NULL;
 
     {
         exr_channel *chans = exr_sc_channels_mut(h, (size_t)nch);

@@ -92,8 +92,9 @@ static void attr_items_copy(exr_attr *dst, uint32_t ncap,
 static void attr_items_free(const exr_allocator *a, exr_attr_list *list) {
     exr_sc_attr_items_free(a, list);
 }
-static void attr_list_set_items(exr_attr_list *list, exr_attr *_Owned _Nullable items) {
-    exr_sc_attr_list_set_items(list, _Take(items));
+static void attr_list_set_items(exr_attr_list *list, exr_attr *_Owned _Nullable items,
+                                uint32_t capacity) {
+    exr_sc_attr_list_set_items(list, _Take(items), capacity);
 }
 static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
                                       uint8_t *_Owned _Nullable tn,
@@ -102,7 +103,7 @@ static void attr_store_slot(exr_attr *slot, uint8_t *_Owned _Nullable nm,
 }
 
 /* Attribute name/type strings are NUL-terminated by construction. */
-static int rd_streq(const char *a, const char *b) {
+static int rd_streq(const char *_Noescape a, const char *_Noescape b) {
     return exr_sc_streq(a, b);
 }
 static int rd_strcmp(const char *a, const char *b) {
@@ -262,7 +263,7 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
             attr_items_copy(ni, ncap, rd_items(list, list->count), list->count);
             attr_items_free(a, list);
         }
-        attr_list_set_items(list, _Take(ni));
+        attr_list_set_items(list, _Take(ni), ncap);
         list->capacity = ncap;
     }
     slot = &rd_items(list, list->capacity)[list->count];
@@ -285,7 +286,7 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
         if (size) memcpy(rd_bytes(dt, size), data, size);
     }
     attr_store_slot(slot, nm, tn, dt, size);
-    list->count++;
+    exr_sc_attr_list_inc_count(list);
     return EXR_SUCCESS;
 }
 
@@ -394,7 +395,10 @@ static exr_result parse_one_header(exr_reader *r,
 
 static int rd_attr_type_is(const exr_attr *_Nullable at, const char *__null_terminated type) {
     if (!at) return 0;
-    return rd_streq(exr_sc_attr_type_ptr(at), type) ? 1 : 0;
+    {
+        char *_Nullable tn = exr_sc_attr_type_ptr(at);
+        return tn && exr_sc_streq_void(tn, type) ? 1 : 0;
+    }
 }
 static int attr_schema(const exr_attr *_Nullable a, const char *__null_terminated type,
                        uint32_t size) {
@@ -811,7 +815,13 @@ offset_resume:
     if (r->parse_stage == 1) {
         for (i = 0; i < r->num_parts; ++i) {
             size_t bytes;
-            rc = part_chunk_count(r, &rd_parts(r, (size_t)r->num_parts)[i], &rd_parts(r, (size_t)r->num_parts)[i].num_chunks);
+            {
+                uint32_t nchunks = 0;
+                exr_int_part *ip = &rd_parts(r, (size_t)r->num_parts)[i];
+                rc = part_chunk_count(r, &rd_parts(r, (size_t)r->num_parts)[i], &nchunks);
+                ip->offsets = _Take(ip->offsets);
+                ip->num_chunks = nchunks;
+            }
             if (rc != EXR_SUCCESS) goto fail;
             if (exr_mul_ovf(rd_parts(r, (size_t)r->num_parts)[i].num_chunks, 8u, &bytes) ||
                 exr_add_ovf(r->metadata_end, bytes, &r->metadata_end)) {
@@ -869,6 +879,7 @@ offset_resume:
             for (k = 0; k < n; ++k)
                 ov[k] = exr_rd_u64(mv + pos + (size_t)k * 8);
         }
+        p->offsets = _Take(p->offsets);
         p->num_chunks = n;
         pos += need;
     }
@@ -1379,6 +1390,7 @@ exr_result exr_reader_read_part_core(exr_reader *r, int32_t part,
     if (rc != EXR_SUCCESS) return rc;
     out->width = p->width;
     out->height = p->height;
+    out->deep_sample_counts = NULL;
 
     switch (p->header.part_type) {
     case EXR_PART_SCANLINE:
@@ -1440,6 +1452,7 @@ exr_result exr_reader_read_scanlines(exr_reader *r, int32_t part,
     if (rc != EXR_SUCCESS) return rc;
     out->width = p->width;
     out->height = y_count;
+    out->deep_sample_counts = NULL;
     out->header.data_window.min_y = y_start;
     out->header.data_window.max_y = y_end;
 
@@ -1665,6 +1678,7 @@ exr_result exr_reader_read_tile(exr_reader *r, int32_t part, int32_t tile_x,
     if (rc != EXR_SUCCESS) return rc;
     out->width = tw;
     out->height = th;
+    out->deep_sample_counts = NULL;
     out->header.data_window.min_x = abs_x0;
     out->header.data_window.min_y = abs_y0;
     out->header.data_window.max_x = abs_x0 + (tw - 1);

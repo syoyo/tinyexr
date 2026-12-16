@@ -88,7 +88,7 @@ static exr_result spec_image_alloc(const exr_allocator *a, exr_image *img,
                                              int32_t nch) {
     return exr_sc_spec_image_alloc(a, img, nch);
 }
-static exr_part *spec_image_part0(exr_image *img) {
+static exr_part *_Nullable spec_image_part0(exr_image *img) {
     return exr_sc_spec_part0(img);
 }
 static float *_Nullable __counted_by(n)
@@ -697,7 +697,7 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
                                  exr_image *_Nullable out_img) {
     const exr_allocator *_Nullable a = a0 ? a0 : exr_sc_default_allocator();
     exr_image img = {0};
-    exr_part *part;
+    exr_part *_Nullable part;
     exr_header *h;
     int32_t c;
     size_t npix, total;
@@ -722,6 +722,10 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
     }
 
     part = spec_image_part0(&img);
+    if (!part) {
+        spec_image_free(&img);
+        return EXR_ERROR_OUT_OF_MEMORY;
+    }
     h = &part->header;
     h->part_type = EXR_PART_SCANLINE;
     h->compression = EXR_COMPRESSION_ZIP; /* overridden by save's comp arg */
@@ -735,6 +739,7 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
     h->screen_window_width = 1.0f;
     part->width = width;
     part->height = height;
+    part->deep_sample_counts = NULL;
 
     exr_channel *chans = exr_sc_channels_mut(h, (size_t)num_wavelengths);
     for (c = 0; c < num_wavelengths; ++c) {

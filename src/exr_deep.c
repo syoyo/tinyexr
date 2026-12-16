@@ -1252,6 +1252,7 @@ exr_result exr_deep_build_level(const exr_allocator *a, const exr_part *src,
     dp_share_header(out, src); /* shallow: channels shared, not owned */
     out->width = lw;
     out->height = lh;
+    out->deep_sample_counts = NULL;
     out->is_deep = 1;
     rc = dp_alloc_arrays(a, out, npix, nch);
     if (rc != EXR_SUCCESS) goto fail;
