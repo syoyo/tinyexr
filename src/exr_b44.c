@@ -215,13 +215,13 @@ b44_alloc_channels(const exr_allocator *a, size_t n) {
 static exr_result b44_layout(const exr_codec_ctx *ctx,
     b44_channel *__counted_by(nc) layout, size_t nc, int decode,
     size_t canonical_size, size_t *scratch_size, size_t *packed_size) {
-    __unsafe {
     int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
     int64_t ymax = (int64_t)ctx->y + ctx->num_lines - 1;
     size_t total = 0, packed = 0, canonical = 0;
     int need_tables = 0;
+    if (nc) {
     const exr_channel *channels = ctx->channels;
-    if (!channels && nc) return EXR_ERROR_CORRUPT;
+    if (!channels) return EXR_ERROR_CORRUPT;
     for (size_t c = 0; c < nc; ++c) {
         const exr_channel *src = channels + c;
         b44_channel *ch = layout + c;
@@ -258,12 +258,12 @@ static exr_result b44_layout(const exr_codec_ctx *ctx,
             return EXR_ERROR_CORRUPT;
         if (ch->half && ch->linear) need_tables = 1;
     }
+    }
     if (canonical != canonical_size) return EXR_ERROR_CORRUPT;
     if (need_tables) b44_init_tables();
     *scratch_size = total;
     *packed_size = packed;
     return EXR_SUCCESS;
-    }
 }
 
 /* Move scanline rows between the canonical block and the channel planes.

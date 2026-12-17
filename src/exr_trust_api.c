@@ -228,6 +228,10 @@ sp_create_context(const exr_allocator *a, exr_result *rc) {
 
 /* ---- writer trust helpers ---------------------------------------------- */
 
+const exr_allocator *_Nullable obuf_allocator(const obuf *b) {
+    return b->a;
+}
+
 deep_block_out *_Unchecked __counted_by(n)
 wr_trust_block_span(deep_block_out *_Unchecked _Nullable b, size_t n) {
     __unsafe {

@@ -32,6 +32,9 @@ typedef struct {
     int count_only;
 } obuf;
 
+/* The allocator an obuf was made with (NULL until it is set). */
+const exr_allocator *_Nullable obuf_allocator(const obuf *b);
+
 typedef struct {
     void *_Unchecked _Nullable v; /* void *[channel_count]; owned with the array */
 } wr_deep_arr;

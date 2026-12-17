@@ -122,12 +122,11 @@ static const void *_Nullable obuf_data(const obuf *b) {
     __unsafe { return b->data; }
 }
 static void obuf_free_data(obuf *b) {
-    __unsafe {
-    exr_sc_free_void(b->a, b->data);
+    const exr_allocator *a = obuf_allocator(b);
+    if (a) exr_sc_free_void(a, obuf_data(b));
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
-    }
 }
 
 static void ob_reserve(obuf *b, size_t extra) {
