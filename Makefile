@@ -600,11 +600,11 @@ safe-c-lib: build/libtinyexr3-safec.a
 safe-c-lib-test: build/libtinyexr3-safec.a test/unit/test_exr_v3.c \
                  test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c | build
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g \
-	  test/unit/test_exr_v3.c build/libtinyexr3-safec.a $(THREAD_LIBS) -lm \
+	  -ffp-contract=off test/unit/test_exr_v3.c build/libtinyexr3-safec.a $(THREAD_LIBS) -lm \
 	  -o build/test_exr_v3_safec
 	./build/test_exr_v3_safec
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g \
-	  -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c \
+	  -ffp-contract=off -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c \
 	  build/libtinyexr3-safec.a $(THREAD_LIBS) -lm -o build/test_exr_streaming_safec
 	./build/test_exr_streaming_safec
 
@@ -1591,10 +1591,10 @@ $(ZSTD_TEST_OBJ): $(ZSTD_SRC) $(ZSTD_DEPS) deps/zstd/tinyexr_zstd.h build/.v3-te
 test-c: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_v3.c | build
 	python3 test/fuzzer/gen_bad_corpus.py build/fuzz-corpus-v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
-	  test/unit/test_exr_v3.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_v3
+	  -ffp-contract=off test/unit/test_exr_v3.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_v3
 	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_v3
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
-	  -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_streaming
+	  -ffp-contract=off -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_streaming
 	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_streaming
 
 # ---- tools/texcomp: pure-C11 BC/ETC/ASTC texture compression --------------
@@ -2010,11 +2010,11 @@ test-c-threads:
 # The threaded build also runs cleanly under ASan+UBSan via `make test-c-threads`.
 test-c-tsan: | build
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) -DEXR_USE_THREADS $(V3_INC) -O1 -g \
-	  -DEXR_THREADS_PTHREAD -fsanitize=thread test/unit/test_exr_v3.c $(V3_SRC) $(ZSTD_SRC) \
+	  -ffp-contract=off -DEXR_THREADS_PTHREAD -fsanitize=thread test/unit/test_exr_v3.c $(V3_SRC) $(ZSTD_SRC) \
 	  $(LD_SRC) -pthread -lm -o build/test_exr_v3_tsan
 	./build/test_exr_v3_tsan
 	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) -DEXR_USE_THREADS $(V3_INC) -O1 -g \
-	  -DEXR_THREADS_PTHREAD -fsanitize=thread -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_SRC) $(ZSTD_SRC) \
+	  -ffp-contract=off -DEXR_THREADS_PTHREAD -fsanitize=thread -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_SRC) $(ZSTD_SRC) \
 	  $(LD_SRC) -pthread -lm -o build/test_exr_streaming_tsan
 	./build/test_exr_streaming_tsan
 
