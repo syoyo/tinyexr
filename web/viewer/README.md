@@ -15,6 +15,11 @@ with WebGL2, with live HDR tone-mapping.
   expand). Click any image to fetch it over HTTP (from `raw.githubusercontent.com`,
   with download progress) and decode it — a quick way to exercise every codec,
   tiling mode, multipart, and multiview file.
+- **Spectral images** — EXRs in the spectral band layout (JCGT 2021) and in
+  the Fourier-coefficient layout (HTJ2K / JPEG XL compressed) open in a
+  wavelength scrubber with a CIE→sRGB composite toggle and a per-pixel
+  spectrum plot. The *ColorChecker…* button lists the bundled ColorChecker
+  samples (the JCGT sample-image download is no longer used).
 - **Load progress** driven by the v3 *streaming block API*
   (`exr_reader_num_blocks` / `exr_reader_block_info` / `exr_reader_decode_block`):
   the file is decoded one scanline-block / tile at a time and the progress bar
@@ -52,7 +57,7 @@ with WebGL2, with live HDR tone-mapping.
   immediately so the previous image never lingers during the new decode.
 
 All v3 decode codecs are supported (ZIP/ZIPS, RLE, PIZ, PXR24, B44/B44A, ZSTD,
-HTJ2K). Deep parts are detected and reported as unsupported by this viewer.
+HTJ2K, JPEG XL). Deep parts open in the 3D point-cloud view.
 
 > Note: custom/standard EXR attributes (`exr_header.attrs`) are opaque in the
 > public v3 API with no iteration entry point, so the info panel shows the
@@ -116,6 +121,23 @@ To use the repo's full-size test image instead:
 
 ```sh
 cp ../../data/asakusa.exr sample.exr
+```
+
+## ColorChecker spectral samples
+
+The *ColorChecker…* browser loads `spectral/<name>` from the site. The Pages
+workflow copies three files from `data/colorchecker_spectral/` into that folder:
+the 401-band ZIP chart and its Fourier-coefficient HTJ2K and JPEG XL variants.
+The viewer build enables JPEG XL decode (`EXR_ENABLE_JXL_DECODE` + nanojpxl).
+
+For local development, stage them next to `index.html` (the folder is
+gitignored):
+
+```sh
+mkdir -p spectral
+cp ../../data/colorchecker_spectral/colorchecker_320x224.exr \
+   ../../data/colorchecker_spectral/colorchecker_320x224_htj2k.exr \
+   ../../data/colorchecker_spectral/colorchecker_320x224_jxl.exr spectral/
 ```
 
 ## Files

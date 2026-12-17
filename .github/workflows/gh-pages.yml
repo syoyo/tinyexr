@@ -4,9 +4,11 @@ name: Deploy WASM viewer to GitHub Pages
 #   /          web/viewer   — the pure-C11 v3 WASM EXR viewer
 #   /tocio/    web/tocio    — the tocio OCIO (ACES 2.0) + WebGL2 demo
 #   /texcomp/  web/texcomp  — live texture compression (tir + texcomp + texpipe)
-# All generated *.mjs / *.wasm and the bundled sample images are committed to
-# the repo, so no Emscripten build runs here — we just stage the two directories
-# into one tree and upload it as the Pages artifact.
+# The viewer's ColorChecker spectral samples are copied from
+# data/colorchecker_spectral/ into /spectral/. All generated *.mjs / *.wasm and
+# the bundled sample images are committed to the repo, so no Emscripten build
+# runs here — we just stage the directories into one tree and upload it as the
+# Pages artifact.
 
 on:
   # Deploy on every push to the release branch that touches either demo.
@@ -16,6 +18,7 @@ on:
       - "web/viewer/**"
       - "web/tocio/**"
       - "web/texcomp/**"
+      - "data/colorchecker_spectral/**"
       - ".github/workflows/gh-pages.yml"
   # Allow manual deploys from the Actions tab.
   workflow_dispatch:
@@ -53,6 +56,12 @@ jobs:
           cp -r web/tocio/. _site/tocio/
           mkdir -p _site/texcomp
           cp -r web/texcomp/. _site/texcomp/
+          # ColorChecker spectral samples for the viewer's spectral browser.
+          mkdir -p _site/spectral
+          cp data/colorchecker_spectral/colorchecker_320x224.exr \
+             data/colorchecker_spectral/colorchecker_320x224_htj2k.exr \
+             data/colorchecker_spectral/colorchecker_320x224_jxl.exr \
+             _site/spectral/
 
       - name: Write build info (commit hash shown on the viewer and tocio pages)
         env:

@@ -28,7 +28,7 @@ Made with `build/spectral_compress -bits 10 -last 3` (`make examples-c`):
 | File | Size | RMSE vs ZIP original | Max abs error |
 |---|---:|---:|---:|
 | `colorchecker_320x224.exr` (ZIP, 401 float bands) | 5.51 MB | — | — |
-| `colorchecker_320x224_htj2k.exr` (10→3 bits) | 2.81 MB | 2.1e-4 | 2.2e-3 |
+| `colorchecker_320x224_htj2k.exr` (10→3 bits) | 2.80 MB | 2.1e-4 | 2.2e-3 |
 | 8→2 bits | 2.08 MB | 6.4e-4 | 5.8e-3 |
 | 8→2 bits, 2×2 AC subsampling | 0.94 MB | 1.3e-2 | 0.44 (patch edges) |
 

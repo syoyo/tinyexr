@@ -35,15 +35,29 @@ list(FILTER V3_SOURCES EXCLUDE REGEX "/exr_freestanding\\.c$")
 
 set(ZSTD_SOURCE "${TINYEXR_ROOT}/deps/zstd/tinyexr_zstd.c")
 
+# JPEG XL decode (deps/nanojpxl): needed for EXR_COMPRESSION_JXL inputs such as
+# the ColorChecker JXL variant. Same source list as the Makefile's
+# NANOJPXL_PARTS.
+set(NANOJPXL_PARTS bits entropy modular decode encode lossy vardct dct filter)
+set(NANOJPXL_SOURCES "")
+foreach(part ${NANOJPXL_PARTS})
+  list(APPEND NANOJPXL_SOURCES
+    "${TINYEXR_ROOT}/deps/nanojpxl/src/nanojpxl_${part}.c")
+endforeach()
+
 add_executable(exr_viewer
   exr_viewer_wasm.c
   ${V3_SOURCES}
-  ${ZSTD_SOURCE})
+  ${ZSTD_SOURCE}
+  ${NANOJPXL_SOURCES})
 
 target_include_directories(exr_viewer PRIVATE
   "${TINYEXR_ROOT}/include"
   "${TINYEXR_ROOT}/src"
-  "${TINYEXR_ROOT}/deps/zstd")
+  "${TINYEXR_ROOT}/deps/zstd"
+  "${TINYEXR_ROOT}/deps/math"
+  "${TINYEXR_ROOT}/deps/nanojpxl")
+target_compile_definitions(exr_viewer PRIVATE EXR_ENABLE_JXL_DECODE)
 
 # Size-first optimization. -Oz on both compile and link; warnings off (the core
 # is exercised by its own test suite, not this example build).

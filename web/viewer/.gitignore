@@ -11,5 +11,9 @@ build/
 # Local generator binary
 gen_sample
 
+# ColorChecker spectral samples staged for local testing (the Pages workflow
+# copies them from data/colorchecker_spectral/ into the deployed site)
+spectral/
+
 # Written by the Pages workflow at deploy time (commit hash for the page)
 build-info.json

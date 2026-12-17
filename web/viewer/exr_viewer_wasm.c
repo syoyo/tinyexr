@@ -74,6 +74,14 @@ static exrv_session *session_from_handle(int h) {
     return g_sessions[h - 1];
 }
 
+/* Drop the spectral cube + per-pixel scratch (leaving spectral mode). */
+static void session_reset_spectral(exrv_session *s) {
+    if (s->spec_loaded) exr_spectral_image_free(&s->spec);
+    s->spec_loaded = 0;
+    free(s->spec_pixel);
+    s->spec_pixel = NULL;
+}
+
 static void session_reset_selection(exrv_session *s) {
     free(s->blocks);
     s->blocks = NULL;
@@ -188,6 +196,8 @@ static const char *comp_name(exr_compression c) {
     case EXR_COMPRESSION_ZSTD_LEGACY:
     case EXR_COMPRESSION_ZSTD:
         return "zstd";
+    case EXR_COMPRESSION_JXL:
+        return "jxl";
     }
     return "unknown";
 }
@@ -240,6 +250,12 @@ static const char *levelmode_name(exr_tile_level_mode m) {
         return "ripmap";
     }
     return "unknown";
+}
+
+/* A spectral part: either the band layout (spectralLayoutVersion) or the
+ * Fourier-coefficient layout (spectralFourierVersion). */
+static int part_is_spectral(const exr_header *hd) {
+    return hd && (exr_is_spectral(hd) || exr_is_spectral_fourier(hd));
 }
 
 static const char *spectrum_type_name(exr_spectrum_type t) {
@@ -449,15 +465,38 @@ EXRV_EXPORT char *exrv_header_json(int h) {
         }
         sb_puts(&b, "]");
 
-        /* Spectral metadata (JCGT layout) so the UI can offer spectral mode. */
+        /* Spectral metadata (band or Fourier layout) so the UI can offer
+         * spectral mode. */
         sb_puts(&b, ",");
-        sb_kv_int(&b, "spectral", exr_is_spectral(hd) ? 1 : 0);
-        if (exr_is_spectral(hd)) {
-            sb_puts(&b, ",\"spectrumType\":");
-            sb_json_str(&b, spectrum_type_name(exr_spectrum_type_of(hd)));
+        sb_kv_int(&b, "spectral", part_is_spectral(hd) ? 1 : 0);
+        if (part_is_spectral(hd)) {
+            int fourier = exr_is_spectral_fourier(hd);
+            long nwl;
             sb_puts(&b, ",");
-            sb_kv_int(&b, "numWavelengths",
-                      exr_spectral_wavelengths(hd, NULL, 0));
+            sb_kv_int(&b, "spectralFourier", fourier);
+            sb_puts(&b, ",\"spectrumType\":");
+            if (fourier) {
+                int32_t type = EXR_SPECTRUM_NONE;
+                if (exr_header_get_int_attribute(hd, "spectralFourierType",
+                                                 &type) != EXR_SUCCESS)
+                    type = EXR_SPECTRUM_NONE;
+                sb_json_str(&b, spectrum_type_name((exr_spectrum_type)type));
+            } else {
+                sb_json_str(&b, spectrum_type_name(exr_spectrum_type_of(hd)));
+            }
+            nwl = exr_spectral_wavelengths(hd, NULL, 0);
+            if (fourier) {
+                /* Fourier parts have no spectral channel names: the stored
+                 * wavelength list is a floatvector attribute. */
+                exr_attribute at;
+                if (exr_header_find_attribute(hd, "spectralFourierWavelengths",
+                                              &at) == EXR_SUCCESS)
+                    nwl = (long)(at.size / sizeof(float));
+                else
+                    nwl = 0;
+            }
+            sb_puts(&b, ",");
+            sb_kv_int(&b, "numWavelengths", nwl);
         }
 
         sb_puts(&b, "}");
@@ -581,6 +620,7 @@ EXRV_EXPORT int exrv_select(int h, int part, int level_x, int level_y) {
         return -1; /* deep not supported by this viewer */
 
     session_reset_selection(s);
+    session_reset_spectral(s);
     for (k = 0; k < 4; ++k) s->rmap[k] = find_channel(hd, names[k]);
 
     /* Fallbacks for parts without conventional R/G/B so they render instead of
@@ -626,6 +666,7 @@ EXRV_EXPORT int exrv_select_channels(int h, int part, int level_x, int level_y,
         return -1;
 
     session_reset_selection(s);
+    session_reset_spectral(s);
     s->rmap[0] = c0; s->rmap[1] = c1; s->rmap[2] = c2; s->rmap[3] = c3;
     return finish_selection(s, part, level_x, level_y);
 }
@@ -647,6 +688,7 @@ EXRV_EXPORT int exrv_select_ycc(int h, int part, int level_x, int level_y) {
         return -1;
 
     session_reset_selection(s);
+    session_reset_spectral(s);
     yc = select_luminance_chroma(s, part, level_x, level_y);
     if (yc >= 0) return yc;
     session_reset_selection(s);
@@ -799,6 +841,7 @@ EXRV_EXPORT int exrv_deep_load(int h, int part) {
     free(s->deep_pts);
     s->deep_pts = NULL;
     s->deep_n = 0;
+    session_reset_spectral(s);
 
     memset(&img, 0, sizeof img);
     if (!EXR_OK(exr_load_from_memory(s->data, s->size, NULL, &img))) return -1;
@@ -861,7 +904,7 @@ EXRV_EXPORT int exrv_is_spectral(int h, int part) {
     if (!s) return 0;
     if (part < 0 || part >= s->num_parts) return 0;
     hd = exr_reader_part_header(s->r, part);
-    return (hd && exr_is_spectral(hd)) ? 1 : 0;
+    return part_is_spectral(hd) ? 1 : 0;
 }
 
 /* Load all wavelength planes of the (single) spectral part into a float cube,
@@ -875,12 +918,7 @@ EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
     if (!s) return -1;
 
     session_reset_selection(s); /* frees any 2D rgba buffer + selection */
-    if (s->spec_loaded) {
-        exr_spectral_image_free(&s->spec);
-        s->spec_loaded = 0;
-    }
-    free(s->spec_pixel);
-    s->spec_pixel = NULL;
+    session_reset_spectral(s);
 
     if (!EXR_OK(exr_spectral_load_part_from_memory(s->data, s->size, part, NULL, &s->spec)))
         return -1;

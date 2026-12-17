@@ -12,7 +12,6 @@
  */
 
 import createModule from "./exr_viewer.mjs";
-import { unzipSync } from "./fflate.module.js";
 
 /* --------------------------------------------------------------- build info */
 // build-info.json is written by .github/workflows/gh-pages.yml at deploy time.
@@ -1354,12 +1353,15 @@ async function enterDeepMode(part) {
 
 /* ========================================================== spectral view */
 function spectrumLabel(ph) {
-  switch (ph.spectrumType) {
-    case "reflective": return "Reflective";
-    case "emissive": return "Emissive";
-    case "polarised": return "Polarised (S0)";
-    default: return "Spectral";
-  }
+  const base = (() => {
+    switch (ph.spectrumType) {
+      case "reflective": return "Reflective";
+      case "emissive": return "Emissive";
+      case "polarised": return "Polarised (S0)";
+      default: return "Spectral";
+    }
+  })();
+  return ph.spectralFourier ? base + " · Fourier coefficients" : base;
 }
 
 // Decode all wavelength planes of a spectral part and switch to spectral mode:
@@ -1552,21 +1554,23 @@ function drawSpecPlot(spec) {
   ctx.fillText("0", padL - 3, padT + plotH);
 }
 
-/* ------------------------------------- JCGT spectral sample-image browser -- */
-const JCGT_ZIP = "https://jcgt.org/published/0010/03/01/sample-images.zip";
-// jcgt.org likely sends no CORS headers, so try direct first then public
-// proxies. Proxies can be slow or rate-limited; this is best-effort.
-const CORS_PROXIES = [
-  (u) => u,
-  (u) => "https://corsproxy.io/?url=" + encodeURIComponent(u),
-  (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u),
+/* ---------------------------------------- ColorChecker spectral browser -- */
+// Staged next to index.html at deploy time (gh-pages.yml copies these from
+// data/colorchecker_spectral/). For local development see web/viewer/README.md.
+const SPECTRAL_BASE = "spectral/";
+const SPECTRAL_SAMPLES = [
+  { name: "colorchecker_320x224.exr",
+    desc: "ColorChecker chart · ZIP · 401 bands (380–780 nm)" },
+  { name: "colorchecker_320x224_htj2k.exr",
+    desc: "ColorChecker · Fourier coefficients · HTJ2K" },
+  { name: "colorchecker_320x224_jxl.exr",
+    desc: "ColorChecker · Fourier coefficients · JPEG XL" },
 ];
 
 function setupSpecBrowser() {
   const modal = document.getElementById("specBrowser");
   const treeEl = document.getElementById("specBrowserTree");
   const filterEl = document.getElementById("specBrowserFilter");
-  let entries = null; // { name -> Uint8Array } of .exr files, cached
 
   const msg = (text, err) => {
     const d = document.createElement("div");
@@ -1577,62 +1581,40 @@ function setupSpecBrowser() {
   const close = () => modal.classList.add("hidden");
   const open = () => {
     modal.classList.remove("hidden");
-    if (entries === null) load();
+    rerender();
     filterEl.focus();
   };
 
-  async function fetchZip() {
-    let lastErr;
-    for (const mk of CORS_PROXIES) {
-      try {
-        return await fetchUrlWithProgress(mk(JCGT_ZIP), "sample-images.zip");
-      } catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error("fetch failed");
-  }
-
-  async function load() {
-    msg("Fetching + unzipping sample-images.zip…");
-    try {
-      const zip = await fetchZip();
-      setProgress(100);
-      const files = unzipSync(zip);
-      entries = {};
-      for (const name of Object.keys(files))
-        if (/\.exr$/i.test(name) && files[name].length) entries[name] = files[name];
-      if (!Object.keys(entries).length) { msg("No .exr files in the archive.", true); return; }
-      rerender();
-    } catch (err) {
-      entries = null;
-      setProgress(-1);
-      msg("Could not fetch/unzip the archive (" + err.message +
-          "). jcgt.org may block cross-origin requests and the proxies may be " +
-          "rate-limited; try again later or download the zip and drag a file in.",
-          true);
-    }
-  }
-
   function rerender() {
     const q = filterEl.value.trim().toLowerCase();
-    const names = Object.keys(entries)
-      .filter((n) => !q || n.toLowerCase().includes(q))
-      .sort((a, b) => a.localeCompare(b));
-    if (!names.length) { msg("No matching .exr files."); return; }
+    const entries = SPECTRAL_SAMPLES.filter(
+      (e) => !q || e.name.toLowerCase().includes(q) ||
+              e.desc.toLowerCase().includes(q));
+    if (!entries.length) { msg("No matching spectral samples."); return; }
     const frag = document.createDocumentFragment();
-    for (const name of names) {
+    for (const entry of entries) {
       const btn = document.createElement("button");
       btn.className = "tree-file";
-      btn.title = "Load " + name;
+      btn.title = "Load " + entry.name;
       const nm = document.createElement("span");
       nm.className = "nm";
-      nm.textContent = name;
+      nm.textContent = entry.name;
       const sz = document.createElement("span");
       sz.className = "sz";
-      sz.textContent = humanSize(entries[name].length);
+      sz.textContent = entry.desc;
       btn.append(nm, sz);
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         close();
-        loadBytes(entries[name].slice(), name.split("/").pop());
+        try {
+          const bytes = await fetchUrlWithProgress(SPECTRAL_BASE + entry.name,
+                                                   entry.name);
+          loadBytes(bytes, entry.name);
+        } catch (err) {
+          setProgress(-1);
+          showError("Could not fetch " + entry.name + " (" + err.message +
+            "). The ColorChecker files are staged on the deployed site; " +
+            "for a local server see web/viewer/README.md.");
+        }
       });
       frag.appendChild(btn);
     }
@@ -1645,7 +1627,7 @@ function setupSpecBrowser() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !modal.classList.contains("hidden")) close();
   });
-  filterEl.addEventListener("input", () => { if (entries) rerender(); });
+  filterEl.addEventListener("input", rerender);
 }
 
 /* ------------------------------------------- fullscreen + panel collapse -- */

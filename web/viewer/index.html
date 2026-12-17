@@ -77,7 +77,7 @@
       </div>
       <div class="row">
         <button id="btnSpectralSample" title="Load the bundled spectral_sample.exr (16-band emissive)">Spectral sample</button>
-        <button id="btnSpectral" title="Fetch + unzip the JCGT spectral sample images and pick one">Spectral samples…</button>
+        <button id="btnSpectral" title="Open the bundled ColorChecker spectral images">ColorChecker…</button>
       </div>
     </header>
 
@@ -181,8 +181,9 @@
     </section>
 
     <footer>
-      Built on the v3 streaming block API. Spectral EXRs (JCGT layout) open in a
-      grayscale wavelength scrubber with a per-pixel spectrum plot.
+      Built on the v3 streaming block API. Spectral EXRs (band or Fourier
+      layout) open in a grayscale wavelength scrubber with a per-pixel spectrum
+      plot.
       <div class="ghrow">
         <a id="ghLink" href="https://github.com/syoyo/tinyexr" target="_blank"
            rel="noopener noreferrer" title="TinyEXR on GitHub">
@@ -222,20 +223,18 @@
     </div>
   </div>
 
-  <!-- JCGT spectral sample-image browser ------------------------------- -->
+  <!-- ColorChecker spectral browser ------------------------------------ -->
   <div id="specBrowser" class="hidden">
     <div class="browser-box">
       <header class="browser-head">
-        <h2>Spectral sample images</h2>
+        <h2>ColorChecker spectral images</h2>
         <button id="specBrowserClose" title="Close (Esc)">✕</button>
       </header>
       <div class="browser-sub">
-        From the JCGT 2021 paper
-        <a href="https://jcgt.org/published/0010/03/01/" target="_blank"
-           rel="noopener noreferrer">“An OpenEXR Layout for Spectral Images”</a>
-        (<code>sample-images.zip</code>), fetched + unzipped in the browser. The
-        archive is on jcgt.org which may block cross-origin requests; a CORS
-        proxy is used as a fallback. Click a file to load it.
+        Reflectance chart (380–780 nm, 401 bands) in the
+        <a href="https://github.com/afichet/spectral-exr" target="_blank"
+           rel="noopener noreferrer">spectral EXR layout</a>, plus Fourier-coefficient
+        versions compressed with HTJ2K and JPEG XL. Click a file to load it.
         <input id="specBrowserFilter" type="search" placeholder="filter…" />
       </div>
       <div id="specBrowserTree" class="browser-tree"></div>
