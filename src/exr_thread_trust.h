@@ -35,12 +35,16 @@ __unsafe static inline exr_thread_ret EXR_TRUST_RET_NULLABLE par_worker(void *ar
     return EXR_THREAD_RET_OK;
 }
 
-__unsafe static inline exr_thread_ret EXR_TRUST_RET_NULLABLE pool_worker(void *arg) {
-    par_pool *pool = (par_pool *)arg;
+/* The thread entry point receives the pool through void *: the one audited
+ * cast, kept in a whole-__unsafe function of its own. */
+__unsafe static inline par_pool *pool_from_arg(void *arg) { return (par_pool *)arg; }
+
+static inline exr_thread_ret EXR_TRUST_RET_NULLABLE pool_worker(void *arg) {
+    par_pool *pool = pool_from_arg(arg);
     unsigned long seen = 0;
     exr_mutex_lock(&pool->lock);
     for (;;) {
-        par_state *st;
+        par_state *_Unchecked _Nullable st;
         while (!pool->quit && (pool->wanted == 0 || pool->call == seen))
             exr_cond_wait(&pool->work, &pool->lock);
         if (pool->quit) break;
@@ -49,7 +53,7 @@ __unsafe static inline exr_thread_ret EXR_TRUST_RET_NULLABLE pool_worker(void *a
         pool->wanted--;
         pool->active++;
         exr_mutex_unlock(&pool->lock);
-        par_work(st);
+        if (st) { __unsafe { par_work(st); } }
         exr_mutex_lock(&pool->lock);
         if (--pool->active == 0) exr_cond_signal(&pool->done);
     }
