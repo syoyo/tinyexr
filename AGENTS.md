@@ -34,32 +34,249 @@ Validation method: cross-check against OpenEXR CLI tools
 (missing libboost). For lossy codecs the bar is "OpenEXR reads my output and my
 own decode matches"; for lossless it is byte-identical.
 
-## Secret-scanning audit (run before/after committing)
+## Git Push Policy (mandatory pre-push checklist)
 
-Audit new commits for accidentally-committed credentials with **both**
-gitleaks and trufflehog. Tools default to `~/go/bin/` (trufflehog lives there;
-gitleaks may also be on `PATH`). Both must exit 0 (no findings) before pushing.
+Pushing rewrites shared state. Before **any** `git push` (regular, force, or
+`--force-with-lease`), an agent must complete every step below. Skipping a step
+is a defect — pre-push hygiene is one of the few places where "ask first" beats
+"act first" by default, because once a 100 MB binary or a leaked credential
+lands on `origin` it is forever in the public Git history.
+
+### 1. Audit the commits about to leave the machine
+
+Always inspect the exact range you are pushing — `git log --oneline @{upstream}..HEAD`
+for a regular push, or `git log --oneline <remote-tip>..HEAD` for a force/lease
+push — and run the four checks below against **every** commit in that range, not
+just `HEAD`. Any single offending commit blocks the push; resolve via
+`git rebase -i` (drop / edit) or `git filter-repo` (path removal) before
+continuing.
+
+#### Check 1 — Credentials & sensitive data
+
+Never push a commit that contains, or has ever contained at any point in its
+history within the push range:
+
+- API keys, bearer tokens, OAuth client secrets, AWS / GCP / Azure access keys,
+  SSH private keys, PGP private keys, `.netrc`, `.env`, `.npmrc` with
+  `_authToken`.
+- Email/password pairs, JWTs, Slack / Discord / GitHub webhook URLs.
+- Internal hostnames, VPN configs, customer asset paths that aren't already
+  public.
+- Personal user paths (`/home/<someone>/…`, `/Users/<someone>/…`,
+  `C:\Users\<someone>\…`) baked into source comments — embarrassing rather
+  than dangerous, but still gets stripped.
+
+How to check (run from the repo root, against the exact push range):
 
 ```sh
-# Scan only the new commits: RANGE = <last-known-clean>..HEAD (e.g. a tag or the
-# upstream commit you branched from). Use --all / drop --log-opts for a full sweep.
-RANGE=origin/release..HEAD
-
-# gitleaks: history scan, redact matches, fail (non-zero) on any leak.
-gitleaks detect --source . --log-opts="$RANGE" --no-banner --redact
-
-# trufflehog: scan the same range; --fail makes it exit non-zero on a finding.
-~/go/bin/trufflehog git "file://$(pwd)" --since-commit "${RANGE%%..*}" \
-    --results=verified,unknown --no-update --fail
+RANGE="$(git rev-parse --abbrev-ref --symbolic-full-name @{upstream})..HEAD"
+git diff "$RANGE" -- ':!**/*.md' ':!**/*.txt' \
+  | grep -nIiE 'AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|(api[_-]?key|secret|token|password|passwd|bearer|private[_-]?key)\s*[:=]' \
+  || echo "No credential-shaped strings found in $RANGE"
 ```
 
-Both should report "no leaks found" / `verified_secrets: 0` and exit 0. If either
+This is a heuristic, not a guarantee. If a commit touches anything that *talks*
+to an external service (CI, package upload, asset server), eyeball the diff
+manually too.
+
+##### Automated secret scanners (run when available — preferred over the grep heuristic)
+
+When `gitleaks` and/or `trufflehog` are installed, run them over the **same push
+range** as a stronger, entropy- and rule-aware complement to the grep above.
+They do not replace the manual eyeball — they catch what the regex misses.
+**Any finding blocks the push** (resolve with `git rebase -i` / `git filter-repo`,
+treat the secret as compromised, and rotate before doing anything else). If a
+tool is missing, note that it was skipped and fall back to the grep heuristic.
+
+```sh
+# Same range as Check 1 (BASE..HEAD).
+RANGE="${RANGE:-$(git rev-parse --abbrev-ref --symbolic-full-name @{upstream})..HEAD}"
+BASE="$(git rev-parse "${RANGE%%..*}")"
+REPO="$(git rev-parse --show-toplevel)"
+BRANCH="$(git branch --show-current)"
+# trufflehog's go-git backend can't read a *worktree* `.git` file, so point it at
+# the main worktree directory (its `.git` is a real directory) and pick the
+# branch explicitly. For a normal checkout this resolves to the repo root.
+MAIN_WT="$(git worktree list --porcelain | awk '/^worktree /{print $2; exit}')"
+
+# gitleaks — handles worktrees natively; scans exactly the commits in the range
+# via `git log` options. Exit 0 = clean, non-zero = leaks (or error). --redact
+# keeps any secret out of logs/stdout.
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks detect --source "$REPO" --redact --log-opts="$RANGE" \
+    && echo "gitleaks: clean over $RANGE" \
+    || { echo "ABORT: gitleaks flagged secrets in $RANGE"; exit 1; }
+else
+  echo "gitleaks not installed; skipping (https://github.com/gitleaks/gitleaks). Rely on the grep heuristic above."
+fi
+
+# trufflehog — default binary at ~/go/bin/trufflehog, else PATH. Scans BASE..tip
+# of $BRANCH; --fail exits non-zero when findings are present.
+TRUFFLEHOG="${TRUFFLEHOG:-$HOME/go/bin/trufflehog}"
+[ -x "$TRUFFLEHOG" ] || TRUFFLEHOG="$(command -v trufflehog || true)"
+if [ -n "$TRUFFLEHOG" ] && [ -x "$TRUFFLEHOG" ]; then
+  "$TRUFFLEHOG" git "file://$MAIN_WT" --since-commit="$BASE" --branch="$BRANCH" \
+    --results=verified,unknown --no-update --fail \
+    && echo "trufflehog: clean over $RANGE" \
+    || { echo "ABORT: trufflehog flagged secrets in $RANGE"; exit 1; }
+else
+  echo "trufflehog not installed; skipping (default path: ~/go/bin/trufflehog). Rely on the grep heuristic above."
+fi
+```
+
+Both must exit 0 (no findings) before asking for permission to push. If either
 flags something, do not push — rewrite history to drop the secret and rotate it.
 
 `.gitleaks.toml` (auto-loaded from the repo root) allowlists the vendored
 `deps/zstd/` amalgamation, whose xxHash key-mixing intrinsics (`key_lo`/`key_hi`)
 trip the generic-api-key heuristic — those are upstream constants, not secrets.
 Keep first-party code out of the allowlist.
+
+##### Private asset names & personal paths — scan commit *messages*, not just the diff
+
+The credential grep and scanners above look at the code diff. Private asset
+filenames and personal paths leak just as easily through **commit messages** and
+**source comments**. Public history should describe *what* changed in generic
+terms, never the private asset or user path that exercised it. Run both scans
+over the push range:
+
+```sh
+RANGE="$(git rev-parse --abbrev-ref --symbolic-full-name @{upstream})..HEAD"
+
+# (a) Personal paths in BOTH messages and source — must be empty.
+{ git log "$RANGE" --format='%B'; git diff "$RANGE" -- 'src/*' 'include/*' 'test/*' 'sandbox/*' 'tools/*'; } \
+  | grep -inE '/home/[a-z]|/Users/[A-Za-z]|C:\\Users\\' \
+  && { echo "ABORT: personal path in messages or source"; } \
+  || echo "clean: no personal paths"
+
+# (b) Asset-filename tokens in messages + added source lines — EYEBALL each and
+#     strip any that names a private/proprietary/customer asset. Generic names
+#     and public regression fixtures are fine.
+{ git log "$RANGE" --format='%B'; git diff "$RANGE" -- 'src/*' 'include/*' 'test/*' 'sandbox/*' 'tools/*' | grep '^+'; } \
+  | grep -oiE '[A-Za-z0-9_-]{3,}\.(exr|png|jpg|jpeg|tif|tiff|hdr|zip|usd[acz]?|gltf|glb|fbx|obj|blend)' \
+  | sort -u
+```
+
+Any private asset name → rewrite before pushing. Messages:
+`git filter-branch --msg-filter '…'` (or `git filter-repo --replace-message`;
+`git rebase -i` if your harness allows it — some sandboxes block `-i`). Source
+comments: edit + `git commit --amend` / rebase. **Re-run every Check 1 scan
+(including the scanners) after the rewrite — the commit hashes change.**
+
+#### Check 2 — No build artifacts
+
+Build outputs do not belong in Git. They explode the pack size, cause merge
+conflicts on every rebuild, and routinely contain absolute paths from the
+developer's machine. If you find any of these in the push range, drop the file
+(and ignore the path going forward).
+
+The common culprits in this repo:
+
+- `build/`, dependency build directories under `deps/*/build/`, and freestanding/
+  Safe C variant artifact directories.
+- `*.a`, `*.o`, `*.obj`, `*.so`, `*.dylib`, `*.dll`, `*.lib`, `*.pdb` — compiled
+  object files / libraries.
+- `*.gcda`, `*.gcno`, `*.profraw`, `cachegrind.out.*`, `perf.data*`, core dumps.
+- Generated fuzzer corpora, regression outputs, Lean build artifacts (`lean/.lake/`),
+  editor/IDE state, and local scratch/housekeeping files (notes, temporary text
+  files, untracked generated test images).
+- `__pycache__/`, `*.pyc`, `node_modules/`, `dist/`, `*.egg-info/`.
+
+Run from the repo root:
+
+```sh
+git diff --name-only "$RANGE" \
+  | grep -E '^(build|deps/[^/]+/build|lean/\.lake)/|/build/|\.(a|o|obj|so|dylib|dll|lib|pdb|gcda|gcno|profraw|pyc)$|(^|/)cachegrind\.out\.|(^|/)core(\.[0-9]+)?$' \
+  && { echo "ABORT: build artifacts staged for push"; exit 1; } \
+  || echo "No obvious build artifacts in $RANGE"
+```
+
+If a file shows up here it usually means it was either `git add`-ed with `-f`,
+or a previous mistake was rebased forward. Drop it; do not push it. Never stage
+unrelated untracked housekeeping files that happen to be present in the worktree.
+
+#### Check 3 — No unintended binary / asset data
+
+Curated, deliberately small test fixtures under `test/unit/regression/`,
+`test/v3/`, `data/`, etc. are part of the repository; ad-hoc captures, large
+images, and other binary art belong in external storage (or not in Git at all).
+Specifically reject:
+
+- Arbitrary `*.exr`, `*.png`, `*.jpg`, `*.jpeg`, `*.hdr`, `*.tif`, `*.tiff`,
+  `*.zip`, `*.blend`, `*.fbx`, `*.glb`, `*.gltf`, `*.usd*` files outside curated
+  fixture directories, especially large captures or generated outputs such as
+  `data/colorchecker_spectral/colorchecker_640x*`.
+- Unintroduced fixture files under `issues/` or other scratch/reproduction
+  folders; those are local investigation material unless explicitly approved.
+- Captured `.pdf` docs, `.DS_Store`, editor/scratch folders, and anything you
+  can't trivially regenerate from source.
+- Any single added file over ~256 KB unless it is an intentional, justified
+  fixture.
+
+Run from the repo root:
+
+```sh
+git diff --stat "$RANGE" \
+  | awk '$3 ~ /^[0-9]+$/ && $3+0 > 256 { print }' \
+  | head
+# Inspect anything large; binaries show as "Bin <n> -> <m> bytes".
+
+git diff --name-only "$RANGE" \
+  | grep -iE '\.(blend|fbx|glb|gltf|exr|hdr|tif|tiff|png|jpe?g|zip|pdf)$|^issues/|\.DS_Store$' \
+  | grep -vE '^(test/unit/regression|test/v3|data|testdata|examples)/' \
+  && { echo "ABORT: unexpected binary/asset paths in $RANGE"; exit 1; } \
+  || echo "No flagged binary/asset paths in $RANGE"
+```
+
+If a binary really must ship with the repo, the answer is git-lfs or an external
+asset bucket — never a plain `git add`. When in doubt, ask the user.
+
+#### Check 4 — User permission (always, no exceptions)
+
+After the three audits above pass, **stop and ask the user before pushing** —
+even if the user previously said "push when done", "go ahead and push", or has
+approved many pushes today. Authorization is single-shot and scoped to the
+immediate request. The default mode is "audit, summarize, ask, then push", in
+that exact order.
+
+When asking, summarize what is about to be pushed:
+
+- the branch name and remote (`origin/release`, etc.),
+- whether it is a fast-forward or a force-push (force-pushes also need to spell
+  out which previously-public commit hashes are being orphaned),
+- the count of commits and a one-line per-commit summary,
+- the audit results from checks 1–3 (e.g. "No credential-shaped strings, no
+  build artifacts, no flagged binaries"),
+- any pre-push test results worth surfacing (last unit / codec test run).
+
+Do **not** assume "auto mode" or any prior `--yes`-style flag covers a push.
+Force-pushes especially need explicit, fresh confirmation; prefer
+`--force-with-lease` over `--force` when the user agrees to a force push, because
+lease refuses if the remote moved since the last fetch.
+
+### 2. After the push
+
+- If the push was a force-push, immediately note the previous remote tip in the
+  conversation so a teammate can recover their work
+  (`git reflog show origin/<branch>` on their side, or
+  `git fetch origin <old-sha>:refs/heads/recovered-<branch>`).
+- Open / update the PR if one exists; the project's default PR base is `release`.
+- Do not delete branches the user did not explicitly ask to delete.
+
+### 3. If a check fails
+
+- For a credential leak — **stop**, surface the leak to the user, and treat the
+  credential as compromised even if the commit is still local. Rotate first,
+  scrub history second; never push to "clean it up later."
+- For a stray binary / artifact — drop it from history with
+  `git filter-repo --invert-paths --path <p>` (or `git rebase -i` if it's a
+  single recent commit), update `.gitignore`, then re-run the full checklist.
+- For unintended assets — confirm with the user whether the asset belongs in Git
+  LFS, an external bucket, or should simply be removed.
+
+The pre-push checklist is non-negotiable. A single 100 MB binary in `origin`
+permanently bloats every future clone of this repo; a single leaked key in
+`origin` is a security incident regardless of how fast it gets rotated.
 
 ## Conventions
 
