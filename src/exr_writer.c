@@ -642,7 +642,7 @@ static uint8_t *_Unchecked _Nullable wr_unown(uint8_t *_Owned _Nullable p) {
     return exr_sc_unown_u8(p);
 }
 
-static void wr_take(wr_blob *dst, exr_out_buf *_Empties src) {
+void wr_take(wr_blob *dst, exr_out_buf *_Empties src) {
     dst->size = src->size;
     dst->data = wr_unown(_Take(src->data));
     src->size = 0;
@@ -1236,8 +1236,8 @@ static void wr_free_channels_ptr(const exr_allocator *a, exr_channel *_Owned _Nu
 }
 
 /* A part's chunk offset table (st->chunks entries). */
-static uint64_t *__bidi_indexable wr_st_off(const wr_part_state *st) {
-    return wr_trust_st_off(st);
+static uint64_t *__counted_by(n) wr_st_off(const wr_part_state *st, size_t n) {
+    return wr_trust_st_off(st, n);
 }
 /* The state array behind an accessor: Safe C cannot prove part/state spans
  * (allocated through the same allocator) disjoint at the init call, so the
@@ -1458,7 +1458,7 @@ static exr_result wr_emit_deep_part(obuf *b, const exr_allocator *a,
     } else {
         rc = emit_deep_scanlines(b, a, comp, pt, prefix, h->data_window.min_y,
                                  h->data_window.max_y, exr_lines_per_block(comp),
-                                 st->chunks, wr_st_off(st), p, multipart);
+                                 st->chunks, wr_st_off(st, st->chunks), p, multipart);
     }
     exr_safec_free(a, prefix);
     return rc;
@@ -1485,7 +1485,7 @@ static exr_result wr_emit_mip_part(exr_context *context, obuf *b,
     int tx = (int)h->tile_x_size, ty = (int)h->tile_y_size;
     int L, txi, tyi;
     uint32_t ci = 0;
-    uint64_t *off = wr_st_off(st);
+    uint64_t *off = wr_st_off(st, st->chunks);
     exr_mip_pyramid pyr;
     exr_result rc = exr_mip_generate(a, pt, h->rounding_mode == EXR_TILE_ROUND_UP,
                                      &pyr);
@@ -1537,7 +1537,7 @@ static exr_result wr_emit_rip_part(obuf *b, const exr_allocator *a,
     int tx = (int)h->tile_x_size, ty = (int)h->tile_y_size;
     int lx, ly, txi, tyi;
     uint32_t ci = 0;
-    uint64_t *off = wr_st_off(st);
+    uint64_t *off = wr_st_off(st, st->chunks);
     exr_ripmap_pyramid pyr;
     exr_result rc = exr_ripmap_generate(
         a, pt, h->rounding_mode == EXR_TILE_ROUND_UP, &pyr);
@@ -1583,7 +1583,7 @@ static exr_result wr_emit_flat_part(exr_context *context, obuf *b,
     int ymax = h->data_window.max_y;
     wr_planes images;
     wr_part_planes(pt, &images);
-    uint64_t *off = wr_st_off(st);
+    uint64_t *off = wr_st_off(st, st->chunks);
     int threaded = 0;
     exr_result rc = EXR_SUCCESS;
     if (h->tiled) {
@@ -1838,10 +1838,11 @@ static exr_result serialize(exr_context *context, const exr_allocator *a,
     {
         uint8_t *data = wr_bytes(obuf_data_mut(&b), b.len);
         for (p = 0; p < num_parts; ++p) {
-            const uint64_t *off = wr_st_off(wr_state_at(&st, (size_t)num_parts, (size_t)p));
+            const wr_part_state *pst = wr_state_at(&st, (size_t)num_parts, (size_t)p);
+            const uint64_t *off = wr_st_off(pst, pst->chunks);
             uint32_t k;
-            for (k = 0; k < wr_state_at(&st, (size_t)num_parts, (size_t)p)->chunks; ++k) {
-                size_t pos = (size_t)wr_state_at(&st, (size_t)num_parts, (size_t)p)->off_pos + (size_t)k * 8;
+            for (k = 0; k < pst->chunks; ++k) {
+                size_t pos = (size_t)pst->off_pos + (size_t)k * 8;
                 exr_wr_u64(&data[pos], off[k]);
             }
         }
@@ -1886,8 +1887,8 @@ exr_result exr_save_to_memory_ob(exr_context *context,
 
 
 /* Views of the writer's arrays (sizes tracked in the struct). */
-static exr_part *_Nullable __bidi_indexable wr_parts(const exr_writer *w) {
-    return wr_trust_writer_parts(w);
+static exr_part *_Nullable __counted_by_or_null(n) wr_parts(const exr_writer *w, size_t n) {
+    return wr_trust_writer_parts(w, n);
 }
 /* begin_stream pieces over the writer's _Unchecked fields. */
 static writer_name *_Unchecked _Nullable
@@ -1958,11 +1959,11 @@ static void wr_part_copy(const exr_part *pt, exr_part *out) {
 static wr_part_state *wr_st(const exr_writer *w, int p) {
     return wr_trust_writer_st(w, p);
 }
-static uint64_t *__bidi_indexable wr_soff(const exr_writer *w, int p) {
-    return wr_trust_st_off(wr_st(w, p));
+static uint64_t *__counted_by(n) wr_soff(const exr_writer *w, int p, size_t n) {
+    return wr_trust_st_off(wr_st(w, p), n);
 }
-static uint8_t *__bidi_indexable wr_swritten(const exr_writer *w, int p) {
-    return wr_trust_st_written(wr_st(w, p));
+static uint8_t *__counted_by(n) wr_swritten(const exr_writer *w, int p, size_t n) {
+    return wr_trust_st_written(wr_st(w, p), n);
 }
 
 void exr_writer_set_gpu_jph_encoder(exr_writer *w,
@@ -2009,7 +2010,7 @@ void exr_writer_destroy(exr_writer *w) {
     exr_part *parts;
     if (!w) return;
     if (w->streaming || w->st) (void)stream_free_state(w);
-    parts = wr_parts(w);
+    parts = wr_parts(w, (size_t)w->cap);
     for (p = 0; p < w->num_parts; ++p) {
         exr_sc_free_void(&w->alloc, exr_sc_part_images_cptr(&parts[p])); /* pixels are caller-owned */
         exr_header_free(&w->alloc, &parts[p].header);
@@ -2520,7 +2521,7 @@ static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci,
     size_t hl = 0;
     exr_result rc;
     if (pl->size > (size_t)INT32_MAX) return EXR_ERROR_LIMIT_EXCEEDED;
-    wr_soff(w, part)[ci] = w->pos;
+    wr_soff(w, part, (size_t)wr_st(w, part)->chunks)[ci] = w->pos;
     if (w->smultipart) { exr_wr_i32(hdr + hl, part); hl += 4; }
     if (tiled) {
         exr_wr_i32(hdr + hl, tx); hl += 4;
@@ -2566,7 +2567,7 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
         return EXR_ERROR_INVALID_ARGUMENT;
     ci = (uint32_t)((y0 - ymin) / lpb);
     if (ci >= wr_st(w, part)->chunks) return EXR_ERROR_INVALID_ARGUMENT;
-    if (wr_swritten(w, part)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
+    if (wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
@@ -2592,7 +2593,7 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     exr_safec_free(a, block);
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 0, 0, 0, 0, 0, y0, &pl);
-    if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
+    if (rc == EXR_SUCCESS) wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci] = 1;
     wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
@@ -2628,7 +2629,7 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
         return EXR_ERROR_INVALID_ARGUMENT;
     ci = (uint32_t)((y0 - ymin) / lpb);
     if (ci >= wr_st(w, part)->chunks) return EXR_ERROR_INVALID_ARGUMENT;
-    if (wr_swritten(w, part)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
+    if (wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
@@ -2655,7 +2656,7 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
         rc = wr_compress(&cx, wr_cbytes_nn(block, blk_size), blk_size, &pl);
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 0, 0, 0, 0, 0, y0, &pl);
-    if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
+    if (rc == EXR_SUCCESS) wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci] = 1;
     wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
@@ -2696,7 +2697,7 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
                       &ci);
     if (!EXR_OK(rc)) return rc;
     if (ci >= wr_st(w, part)->chunks) return EXR_ERROR_INVALID_ARGUMENT;
-    if (wr_swritten(w, part)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
+    if (wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
     rc = w_level_dims(h, pt->width, pt->height, level_x, level_y,
                       &lw, &lh, &nxt, &nyt);
     if (!EXR_OK(rc)) return rc;
@@ -2734,7 +2735,7 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
     if (!EXR_OK(rc)) return rc;
     rc = stream_emit_flat(w, part, ci, 1, tile_x, tile_y, level_x, level_y, 0,
                           &pl);
-    if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
+    if (rc == EXR_SUCCESS) wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci] = 1;
     wr_blob_free(&w->alloc, &pl); /* w changed under stream_emit_flat */
     return rc;
 }
@@ -2757,7 +2758,7 @@ static exr_result stream_emit_deep(exr_writer *w, int part, uint32_t ci,
     uint8_t hdr[44];
     size_t hl = 0;
     exr_result rc;
-    wr_soff(w, part)[ci] = w->pos;
+    wr_soff(w, part, (size_t)wr_st(w, part)->chunks)[ci] = w->pos;
     if (w->smultipart) { exr_wr_i32(hdr + hl, part); hl += 4; }
     if (tiled) {
         exr_wr_i32(hdr + hl, tx); hl += 4;
@@ -2814,7 +2815,7 @@ exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t part,
         return EXR_ERROR_INVALID_ARGUMENT;
     ci = (uint32_t)((y0 - ymin) / lpb);
     if (ci >= wr_st(w, part)->chunks) return EXR_ERROR_INVALID_ARGUMENT;
-    if (wr_swritten(w, part)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
+    if (wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
     nlines = lpb;
     if (nlines > ymax - y0 + 1) nlines = ymax - y0 + 1;
 
@@ -2868,7 +2869,7 @@ exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t part,
     stream_track_max(w, part, cv, (size_t)pt->width * nlines);
     rc = stream_emit_deep(w, part, ci, 0, 0, 0, 0, 0, y0, &poff, &psamp,
                           usamp);
-    if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
+    if (rc == EXR_SUCCESS) wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci] = 1;
     a = &w->alloc; /* stream_* took w: re-derive the borrow */
     wr_blob_free(a, &poff);
     wr_blob_free(a, &psamp);
@@ -2909,7 +2910,7 @@ exr_result exr_writer_write_deep_tile(exr_writer *w, int32_t part, int32_t tile_
                       &ci);
     if (!EXR_OK(rc)) return rc;
     if (ci >= wr_st(w, part)->chunks) return EXR_ERROR_INVALID_ARGUMENT;
-    if (wr_swritten(w, part)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
+    if (wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci]) return EXR_ERROR_INVALID_ARGUMENT;
     rc = w_level_dims(h, pt->width, pt->height, level_x, level_y,
                       &lw, &lh, &nxt, &nyt);
     if (!EXR_OK(rc)) return rc;
@@ -2969,7 +2970,7 @@ exr_result exr_writer_write_deep_tile(exr_writer *w, int32_t part, int32_t tile_
     stream_track_max(w, part, cv, (size_t)tw * th);
     rc = stream_emit_deep(w, part, ci, 1, tile_x, tile_y, level_x, level_y, 0,
                           &poff, &psamp, usamp);
-    if (rc == EXR_SUCCESS) wr_swritten(w, part)[ci] = 1;
+    if (rc == EXR_SUCCESS) wr_swritten(w, part, (size_t)wr_st(w, part)->chunks)[ci] = 1;
     a = &w->alloc; /* stream_* took w: re-derive the borrow */
     wr_blob_free(a, &poff);
     wr_blob_free(a, &psamp);
@@ -2985,7 +2986,7 @@ exr_result exr_writer_end_stream(exr_writer *w) {
     for (p = 0; p < w->num_parts && rc == EXR_SUCCESS; ++p) {
         uint32_t k;
         for (k = 0; k < wr_st(w, p)->chunks; ++k)
-            if (!wr_swritten(w, p)[k]) { rc = EXR_ERROR_INVALID_ARGUMENT; break; }
+            if (!wr_swritten(w, p, (size_t)wr_st(w, p)->chunks)[k]) { rc = EXR_ERROR_INVALID_ARGUMENT; break; }
     }
 
     /* backpatch offset tables */
@@ -2996,7 +2997,7 @@ exr_result exr_writer_end_stream(exr_writer *w) {
         buf = exr_safec_malloc_u8(&w->alloc, need);
         if (!buf) { rc = EXR_ERROR_OUT_OF_MEMORY; break; }
         for (k = 0; k < wr_st(w, p)->chunks; ++k)
-            exr_wr_u64(buf + k * 8, wr_soff(w, p)[k]);
+            exr_wr_u64(buf + k * 8, wr_soff(w, p, (size_t)wr_st(w, p)->chunks)[k]);
         rc = wr_sink_seek(w, wr_st(w, p)->off_pos);
         if (rc == EXR_SUCCESS) rc = wr_sink_write_raw(w, buf, need);
         if (rc == EXR_WOULD_BLOCK) rc = EXR_ERROR_IO;

@@ -53,9 +53,8 @@ const exr_allocator *_Static _Nullable exr_default_allocator(void) { return NULL
 #endif
 
 
-/* Safe C trust base: these primitives implement ownership over the void *
- * allocator interface and the legacy (pointer-array) image structs, so they
- * are marked __unsafe and audited by hand; callers see their contracts. */
+/* Safe C trust views: the audited pointer-forging helpers are checked
+ * functions with small __unsafe forge blocks; callers see their contracts. */
 /* Audited views: each forge's length is the allocation size the caller
  * established (attribute size, checked plane size, part/channel count). */
 static uint8_t *__counted_by(n) core_bytes(void *p, size_t n) {

@@ -19,9 +19,8 @@
  * per-level channel-pointer slots that the writer reads directly. These
  * helpers attach their allocated counts: img has nimg slots, each slot nch
  * plane pointers (at least one entry), each plane `bytes` bytes. */
-MIP_PYRAMID_HELPERS(exr_mip_pyramid, mip)
-MIP_PYRAMID_HELPERS(exr_ripmap_pyramid, rip)
-#undef MIP_PYRAMID_HELPERS
+/* mip/rip table and slot helpers are declared in exr_safec_part.h and
+ * defined in the plain-C trust module (exr_trust_api.c). */
 
 static int level_dim_step(int s, int up) {
     int n = up ? (s + 1) / 2 : s / 2;

@@ -50,9 +50,9 @@ static inline void exr_safec_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
 }
 
 /* Typed owning allocation with a `__counted_by(n)` span (void* cast audited). */
-__unsafe static inline uint8_t *_Owned _Nullable __counted_by(n)
+static inline uint8_t *_Owned _Nullable __counted_by(n)
 exr_safec_malloc_u8(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, (uint8_t *)exr_malloc(a, n), n); }
+    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, exr_malloc(a, n), n); }
 }
 
 /* Free an owned pointer (exr_free contract consumes the owner). */

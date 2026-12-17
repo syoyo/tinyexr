@@ -125,12 +125,6 @@ static exr_result sf_get_string(const exr_header *h, const char *name,
                                          char *__counted_by(n) buf, size_t n) {
         return exr_header_get_string_attribute(h, name, buf, n, NULL);
 }
-/* Raw payload of a named attribute, viewed as `size` bytes. */
-static const uint8_t *_Nullable __bidi_indexable
-sf_find_attr(const exr_header *h, const char *_Noescape name, const char *type, size_t *size) {
-    return exr_sc_attr_data(h, name, type, size);
-}
-
 /* Little-endian float i of a byte span of n bytes. */
 static void sf_put_f32(uint8_t *__counted_by(n) buf, size_t n, size_t i, float v) {
     (void)n;
@@ -730,7 +724,7 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
     const exr_header *h = &part->header;
     int32_t type = 0;
     int nstokes, s;
-    size_t n, nn, npix, cube, total, sz, j, k = 0, px;
+    size_t n, nn, npix, cube, total, j, k = 0, px;
     exr_result rc;
     char name[64];
 
@@ -740,12 +734,11 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
         (type != EXR_SPECTRUM_REFLECTIVE && type != EXR_SPECTRUM_EMISSIVE &&
          type != EXR_SPECTRUM_POLARISED))
         return EXR_ERROR_INVALID_FILE;
-    size_t bsz = 0;
-    const uint8_t *_Nullable braw = sf_find_attr(h, "spectralFourierACBits", "floatvector", &bsz);
-    const uint8_t *_Nullable wraw = sf_find_attr(h, "spectralFourierWavelengths",
-                                                 "floatvector", &sz);
-    if (!wraw || sz % 4 != 0) return EXR_ERROR_INVALID_FILE;
-    n = sz / 4;
+    exr_sc_byte_view braw = exr_sc_attr_data(h, "spectralFourierACBits", "floatvector");
+    exr_sc_byte_view wraw = exr_sc_attr_data(h, "spectralFourierWavelengths",
+                                              "floatvector");
+    if (!wraw.data || wraw.size % 4 != 0) return EXR_ERROR_INVALID_FILE;
+    n = wraw.size / 4;
     if (n < 2 || n > SF_MAX_BANDS) return EXR_ERROR_INVALID_FILE;
     nstokes = type == EXR_SPECTRUM_POLARISED ? 4 : 1;
     if (part->width <= 0 || part->height <= 0 ||
@@ -763,7 +756,7 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
     out->num_wavelengths = (int32_t)n;
     {
         float *wl = sf_out_wavelengths(out, n);
-        for (j = 0; j < n; ++j) wl[j] = sf_get_f32(wraw, sz, j);
+        for (j = 0; j < n; ++j) wl[j] = sf_get_f32(wraw.data, wraw.size, j);
         if (!sf_wavelengths_ok(wl, n)) return EXR_ERROR_INVALID_FILE;
     }
 
@@ -781,11 +774,10 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
 
     for (s = 0; s < nstokes && EXR_OK(rc); ++s) {
         int root = type == EXR_SPECTRUM_REFLECTIVE ? 0 : 1 + s;
-        size_t rsz;
         float *_Nullable dst = sf_out_stokes(out, s, cube);
         sf_range_name(name, sizeof(name), root);
-        const uint8_t *_Nullable rraw = sf_find_attr(h, name, "floatvector", &rsz);
-        if (!dst || !rraw || rsz != 2 * (n - 1) * 4) {
+        exr_sc_byte_view rraw = exr_sc_attr_data(h, name, "floatvector");
+        if (!dst || !rraw.data || rraw.size != 2 * (n - 1) * 4) {
             rc = EXR_ERROR_INVALID_FILE;
             break;
         }
@@ -801,16 +793,17 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
             if (j == 0) {
                 rc = sf_expand(part, ci, 0, dc, npix, tmp);
             } else {
-                float lo = sf_get_f32(rraw, rsz, j - 1);
-                float hi = sf_get_f32(rraw, rsz, n - 1 + j - 1);
+                float lo = sf_get_f32(rraw.data, rraw.size, j - 1);
+                float hi = sf_get_f32(rraw.data, rraw.size, n - 1 + j - 1);
                 float *plane = ac + j * npix;
                 if (!(lo <= hi) || !(hi - lo < 1e30f)) {
                     rc = EXR_ERROR_INVALID_FILE;
                     break;
                 }
                 int bits = 0;
-                if (braw) {
-                    float fb = bsz == (n - 1) * 4 ? sf_get_f32(braw, bsz, j - 1) : 0.0f;
+                if (braw.data) {
+                    float fb = braw.size == (n - 1) * 4 ?
+                               sf_get_f32(braw.data, braw.size, j - 1) : 0.0f;
                     bits = (fb >= 1.0f && fb <= 14.0f) ? (int)fb : -1;
                 }
                 rc = sf_expand(part, ci, bits, plane,
