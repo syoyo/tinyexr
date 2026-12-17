@@ -434,10 +434,12 @@ SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texco
 SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c,\
     $(wildcard tools/resize/src/*.c))
 
-.PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-check-threads safe-c-report \
+.PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-neon-check safe-c-check-threads safe-c-report \
         safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
+        tocio-neon-safe-c-check \
         texcomp-safe-c-clang-gate texcomp-safe-c-clang-lib texcomp-safe-c-check texcomp-safe-c-lib texcomp-safe-c-test \
+        texcomp-neon-safe-c-check \
         tir-safe-c-clang-gate tir-safe-c-clang-lib tir-safe-c-check tir-safe-c-lib tir-safe-c-test tir-neon-safe-c-check
 
 # ---- Tier A: safe-c toolchain, plain C11 (no Safe C checking) --------------
@@ -474,6 +476,18 @@ safe-c-check: | build
 	done
 	@echo "safe-c check: OK"
 
+# exr_simd_neon.c / exr_util_simd_neon.c / exr_jph_simd_neon.c are empty on
+# x86 (NEON undefined), so safe-c-check never checks them there; cross-check
+# with safecc --target like tir-neon-safe-c-check.
+safe-c-neon-check: | build
+	@for f in src/exr_simd_neon.c src/exr_util_simd_neon.c src/exr_jph_simd_neon.c; do \
+	  for m in "-fsyntax-only" "-O1 -c -o /dev/null"; do \
+	    $(SAFECC) --target=aarch64-linux-gnu $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) \
+	      $(SAFE_C_INC) $(SAFE_CFLAGS) -ferror-limit=0 $$m $$f || exit 1; \
+	  done; \
+	done
+	@echo "v3 NEON safe-c cross-check: OK"
+
 # The ratchet as a THREADS=1 build sees it, with each thread back end (C11
 # <threads.h>, pthreads). Compiles rather than -fsyntax-only: some Safe C
 # checks run only during code generation, and code under EXR_USE_THREADS is
@@ -499,6 +513,27 @@ tocio-safe-c-check: | build
 	    -ffp-contract=off -ferror-limit=0 -fsyntax-only $$f || exit 1; \
 	done
 	@echo "tocio safe-c check: OK"
+
+# toc_interp_simd_neon.c and toc_jit_arm64.c are empty on x86 (NEON/arm64
+# undefined), so the ratchet above never checks their bodies; cross-check them
+# with safecc --target like tir-neon-safe-c-check.
+tocio-neon-safe-c-check: | build
+	@for f in sandbox/tocio/src/toc_interp_simd_neon.c sandbox/tocio/src/toc_jit_arm64.c; do \
+	  for m in "-fsyntax-only" "-O1 -c -o /dev/null"; do \
+	    $(SAFECC) --target=aarch64-linux-gnu $(V3_CSTD) $(V3_WARN) $(TOC_INC) \
+	      $(SAFE_CFLAGS) -ffp-contract=off -ferror-limit=0 $$m $$f || exit 1; \
+	  done; \
+	done
+	@echo "tocio NEON safe-c cross-check: OK"
+
+# The NEON sections of the texcomp ratchet are inactive on x86; cross-check the
+# same files with safecc --target so they stay strict-clean.
+texcomp-neon-safe-c-check: | build
+	@for f in $(SAFE_C_FILES_TEXCOMP); do \
+	  $(SAFECC) --target=aarch64-linux-gnu $(V3_CSTD) $(V3_WARN) $(TEXCOMP_INC) \
+	    $(SAFE_CFLAGS) -ffp-contract=off -ferror-limit=0 -fsyntax-only $$f || exit 1; \
+	done
+	@echo "texcomp NEON safe-c cross-check: OK"
 
 texcomp-safe-c-check: | build
 	@for f in $(SAFE_C_FILES_TEXCOMP); do \
@@ -2952,6 +2987,9 @@ help:
 	@echo "  make tir-safe-c-lib      build libtir-safec.a using Safe C for the current ratchet"
 	@echo "  make tir-safe-c-test     run the tir unit suite against the mixed archive"
 	@echo "  make tir-neon-safe-c-check cross-check the NEON kernels with safecc --target=aarch64"
+	@echo "  make safe-c-neon-check  cross-check the v3 NEON files with safecc --target=aarch64"
+	@echo "  make tocio-neon-safe-c-check cross-check the tocio NEON/arm64 files with safecc --target=aarch64"
+	@echo "  make texcomp-neon-safe-c-check cross-check the texcomp NEON sections with safecc --target=aarch64"
 	@echo "  make safe-c              safe-c-clang-gate + safe-c-clang-lib + safe-c-check"
 	@echo "make lean-check - build Lean 4 + mathlib formalization of the OpenEXR format (lean/)"
 	@echo "make lean-diff - differential structural check: Lean model vs tinyexr v3 + corpus"
