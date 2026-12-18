@@ -63,7 +63,8 @@ typedef struct exrv_session {
     /* spectral image (loaded lazily for the spectral viewer mode) */
     exr_spectral_image spec;
     int spec_loaded;
-    float *spec_pixel; /* num_wavelengths scratch for the per-pixel spectrum */
+    float *spec_pixel;   /* num_wavelengths scratch for the per-pixel spectrum */
+    float *spec_preview; /* w*h*4 stored R/G/B preview, or NULL */
 } exrv_session;
 
 #define EXRV_MAX_SESSIONS 16
@@ -80,6 +81,8 @@ static void session_reset_spectral(exrv_session *s) {
     s->spec_loaded = 0;
     free(s->spec_pixel);
     s->spec_pixel = NULL;
+    free(s->spec_preview);
+    s->spec_preview = NULL;
 }
 
 static void session_reset_selection(exrv_session *s) {
@@ -318,9 +321,8 @@ EXRV_EXPORT void exrv_close(int h) {
     exrv_session *s = session_from_handle(h);
     if (!s) return;
     session_reset_selection(s);
+    session_reset_spectral(s);
     free(s->deep_pts);
-    free(s->spec_pixel);
-    if (s->spec_loaded) exr_spectral_image_free(&s->spec);
     if (s->r) exr_reader_close(s->r);
     free(s->data);
     free(s);
@@ -907,6 +909,255 @@ EXRV_EXPORT int exrv_is_spectral(int h, int part) {
     return part_is_spectral(hd) ? 1 : 0;
 }
 
+/* ------------------------------------------------- spectral band loading */
+
+static void *viewer_alloc(void *user, size_t size) {
+    (void)user;
+    return malloc(size);
+}
+static void viewer_free(void *user, void *p) {
+    (void)user;
+    free(p);
+}
+static exr_allocator viewer_allocator(void) {
+    exr_allocator a;
+    a.user = NULL;
+    a.alloc = viewer_alloc;
+    a.free = viewer_free;
+    return a;
+}
+
+/* OpenEXR numSamples(xmin,xmax,sampling): floor division + 1. */
+static int sampled_count(int min, int max, int sampling) {
+    int d, q;
+    if (sampling <= 0) sampling = 1;
+    if (max < min) return 0;
+    d = max - min;
+    q = d / sampling;
+    if (d < 0 && d % sampling) --q; /* round toward -inf */
+    return q + 1;
+}
+
+static size_t viewer_pixel_bytes(exr_pixel_type pt) {
+    return pt == EXR_PIXEL_HALF ? 2u : 4u;
+}
+
+static float viewer_sample_to_float(const uint8_t *p, exr_pixel_type pt) {
+    if (pt == EXR_PIXEL_HALF) {
+        uint16_t u;
+        float f;
+        memcpy(&u, p, 2);
+        exr_half_to_float(&u, &f, 1);
+        return f;
+    }
+    if (pt == EXR_PIXEL_UINT) {
+        uint32_t u;
+        memcpy(&u, p, 4);
+        return (float)u;
+    }
+    {
+        float f;
+        memcpy(&f, p, 4);
+        return f;
+    }
+}
+
+/* Scatter every spectral channel of one decoded block into the cube (and the
+ * stored R/G/B preview when present). */
+static int spectral_scatter_block(exrv_session *s, const exr_header *hd,
+                                  const exr_block_info *bi, const uint8_t *block,
+                                  size_t block_size, const float *wls, int nwl,
+                                  int nstokes, int minx, int miny, int w, int hgt,
+                                  size_t npix, uint8_t **extract,
+                                  size_t *extract_cap) {
+    int c;
+    for (c = 0; c < hd->num_channels; ++c) {
+        const exr_channel *chn = &hd->channels[c];
+        int xs = chn->x_sampling > 0 ? chn->x_sampling : 1;
+        int ys = chn->y_sampling > 0 ? chn->y_sampling : 1;
+        exr_pixel_type pt = chn->pixel_type;
+        size_t pb = viewer_pixel_bytes(pt);
+        int cw = sampled_count(bi->x0, bi->x0 + bi->width - 1, xs);
+        int chh = sampled_count(bi->y0, bi->y0 + bi->height - 1, ys);
+        size_t bytes, so;
+        int pv = -1, st, k, yy, xx;
+        float wl;
+
+        if (cw <= 0 || chh <= 0) continue;
+        if ((size_t)cw > SIZE_MAX / (size_t)chh ||
+            (size_t)cw * (size_t)chh > SIZE_MAX / pb)
+            continue;
+        bytes = (size_t)cw * (size_t)chh * pb;
+        if (bytes > *extract_cap) {
+            uint8_t *nbuf = (uint8_t *)realloc(*extract, bytes ? bytes : 1);
+            if (!nbuf) return -1;
+            *extract = nbuf;
+            *extract_cap = bytes ? bytes : 1;
+        }
+        if (!EXR_OK(exr_block_extract_channel(hd, bi, block, block_size, c,
+                                             *extract, bytes)))
+            continue;
+
+        if (!strcmp(chn->name, "R")) pv = 0;
+        else if (!strcmp(chn->name, "G")) pv = 1;
+        else if (!strcmp(chn->name, "B")) pv = 2;
+        if (pv >= 0) {
+            if (!s->spec_preview) continue;
+            for (yy = 0; yy < bi->height; ++yy) {
+                int y = bi->y0 + yy - miny;
+                int gy;
+                if (y < 0 || y >= hgt) continue;
+                gy = sampled_count(bi->y0, bi->y0 + yy, ys) - 1;
+                if (gy < 0) gy = 0;
+                if (gy >= chh) gy = chh - 1;
+                for (xx = 0; xx < bi->width; ++xx) {
+                    int x = bi->x0 + xx - minx, gx;
+                    if (x < 0 || x >= w) continue;
+                    gx = sampled_count(bi->x0, bi->x0 + xx, xs) - 1;
+                    if (gx < 0) gx = 0;
+                    if (gx >= cw) gx = cw - 1;
+                    so = ((size_t)gy * (size_t)cw + (size_t)gx) * pb;
+                    s->spec_preview[((size_t)y * (size_t)w + (size_t)x) * 4 + pv] =
+                        viewer_sample_to_float(*extract + so, pt);
+                }
+            }
+            continue;
+        }
+
+        wl = exr_spectral_channel_wavelength(chn->name);
+        if (wl < 0.0f) continue;
+        st = exr_spectral_channel_stokes(chn->name);
+        if (st < 0) st = 0;
+        if (st >= nstokes) continue;
+        for (k = 0; k < nwl; ++k) {
+            float d = wls[k] - wl;
+            if (d < 0.0f) d = -d;
+            if (d < 0.01f) break;
+        }
+        if (k == nwl) continue;
+        {
+            float *cube = s->spec.stokes[st] + (size_t)k * npix;
+            for (yy = 0; yy < bi->height; ++yy) {
+                int y = bi->y0 + yy - miny;
+                int gy;
+                if (y < 0 || y >= hgt) continue;
+                gy = sampled_count(bi->y0, bi->y0 + yy, ys) - 1;
+                if (gy < 0) gy = 0;
+                if (gy >= chh) gy = chh - 1;
+                for (xx = 0; xx < bi->width; ++xx) {
+                    int x = bi->x0 + xx - minx, gx;
+                    if (x < 0 || x >= w) continue;
+                    gx = sampled_count(bi->x0, bi->x0 + xx, xs) - 1;
+                    if (gx < 0) gx = 0;
+                    if (gx >= cw) gx = cw - 1;
+                    so = ((size_t)gy * (size_t)cw + (size_t)gx) * pb;
+                    cube[(size_t)y * (size_t)w + (size_t)x] =
+                        viewer_sample_to_float(*extract + so, pt);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* Decode a band-layout spectral part block by block straight into the
+ * wavelength cube. Peak allocation is the cube (plus one block), not the cube
+ * plus a fully decoded part. Returns num wavelengths or -1. */
+static int spectral_load_streaming(exrv_session *s, int part) {
+    const exr_header *hd = exr_reader_part_header(s->r, part);
+    exr_allocator alloc = viewer_allocator();
+    exr_spectrum_type type;
+    float *wls = NULL;
+    uint8_t *block = NULL, *extract = NULL;
+    size_t block_cap = 0, extract_cap = 0, npix, cube_count;
+    uint32_t nb = 0, idx;
+    int nwl, nstokes, w, hgt, minx, miny, st, rc = -1;
+
+    if (!hd || !exr_is_spectral(hd) || exr_is_spectral_fourier(hd)) return -1;
+    type = exr_spectrum_type_of(hd);
+    if (type == EXR_SPECTRUM_NONE) return -1;
+    nstokes = (type == EXR_SPECTRUM_POLARISED) ? 4 : 1;
+    nwl = exr_spectral_wavelengths(hd, NULL, 0);
+    if (nwl <= 0) return -1;
+    wls = (float *)malloc((size_t)nwl * sizeof(float));
+    if (!wls) return -1;
+    if (exr_spectral_wavelengths(hd, wls, nwl) != nwl) goto done;
+
+    minx = hd->data_window.min_x;
+    miny = hd->data_window.min_y;
+    w = hd->data_window.max_x - minx + 1;
+    hgt = hd->data_window.max_y - miny + 1;
+    if (w <= 0 || hgt <= 0) goto done;
+    npix = (size_t)w * (size_t)hgt;
+    if (npix / (size_t)w != (size_t)hgt) goto done;
+    cube_count = npix * (size_t)nwl;
+    if (cube_count / (size_t)nwl != npix) goto done;
+
+    s->spec.alloc = alloc;
+    s->spec.width = w;
+    s->spec.height = hgt;
+    s->spec.type = type;
+    s->spec.num_wavelengths = nwl;
+    s->spec.wavelengths =
+        (float *)alloc.alloc(alloc.user, (size_t)nwl * sizeof(float));
+    if (!s->spec.wavelengths) goto done;
+    memcpy(s->spec.wavelengths, wls, (size_t)nwl * sizeof(float));
+    for (st = 0; st < nstokes; ++st) {
+        s->spec.stokes[st] =
+            (float *)alloc.alloc(alloc.user, cube_count * sizeof(float));
+        if (!s->spec.stokes[st]) goto done;
+        memset(s->spec.stokes[st], 0, cube_count * sizeof(float));
+    }
+    if (find_channel(hd, "R") >= 0 && find_channel(hd, "G") >= 0 &&
+        find_channel(hd, "B") >= 0) {
+        size_t i;
+        s->spec_preview = (float *)malloc(npix * 4 * sizeof(float));
+        if (!s->spec_preview) goto done;
+        for (i = 0; i < npix; ++i) {
+            s->spec_preview[i * 4 + 0] = 0.0f;
+            s->spec_preview[i * 4 + 1] = 0.0f;
+            s->spec_preview[i * 4 + 2] = 0.0f;
+            s->spec_preview[i * 4 + 3] = 1.0f;
+        }
+    }
+
+    if (!EXR_OK(exr_reader_num_blocks(s->r, part, &nb))) goto done;
+    for (idx = 0; idx < nb; ++idx) {
+        exr_block_info bi;
+        if (!EXR_OK(exr_reader_block_info(s->r, part, idx, &bi))) continue;
+        if (bi.level_x != 0 || bi.level_y != 0 || bi.is_deep) continue;
+        if (bi.uncompressed_size == 0) continue;
+        if (bi.uncompressed_size > block_cap) {
+            uint8_t *nbuf = (uint8_t *)realloc(
+                block, bi.uncompressed_size ? bi.uncompressed_size : 1);
+            if (!nbuf) goto done;
+            block = nbuf;
+            block_cap = bi.uncompressed_size ? bi.uncompressed_size : 1;
+        }
+        if (!EXR_OK(exr_reader_decode_block(s->r, part, idx, block,
+                                           bi.uncompressed_size)))
+            continue;
+        if (spectral_scatter_block(s, hd, &bi, block, bi.uncompressed_size, wls, nwl,
+                                   nstokes, minx, miny, w, hgt, npix, &extract,
+                                   &extract_cap) != 0)
+            goto done;
+    }
+    s->spec_loaded = 1;
+    s->lw = w;
+    s->lh = hgt;
+    rc = nwl;
+done:
+    if (rc < 0 && s->spec.alloc.free) {
+        exr_spectral_image_free(&s->spec);
+        free(s->spec_preview);
+        s->spec_preview = NULL;
+    }
+    free(wls);
+    free(block);
+    free(extract);
+    return rc;
+}
+
 /* Load all wavelength planes of the (single) spectral part into a float cube,
  * (re)allocate the shared RGBA buffer sized to the image, and a per-pixel
  * spectrum scratch. Returns the number of wavelengths (> 0) or -1. The cube
@@ -914,19 +1165,39 @@ EXRV_EXPORT int exrv_is_spectral(int h, int part) {
  * spectra are allocation-free afterwards. */
 EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
     exrv_session *s = session_from_handle(h);
+    const exr_header *hd;
     size_t npix;
+    int nwl;
     if (!s) return -1;
 
     session_reset_selection(s); /* frees any 2D rgba buffer + selection */
     session_reset_spectral(s);
 
-    if (!EXR_OK(exr_spectral_load_part_from_memory(s->data, s->size, part, NULL, &s->spec)))
-        return -1;
-    s->spec_loaded = 1;
-    s->lw = s->spec.width;
-    s->lh = s->spec.height;
-    s->dw_min_x = 0;
-    s->dw_min_y = 0;
+    if (part < 0) {
+        int i;
+        for (i = 0; i < s->num_parts; ++i)
+            if (part_is_spectral(exr_reader_part_header(s->r, i))) {
+                part = i;
+                break;
+            }
+    }
+    if (part < 0 || part >= s->num_parts) return -1;
+    hd = exr_reader_part_header(s->r, part);
+    if (!hd) return -1;
+
+    nwl = spectral_load_streaming(s, part);
+    if (nwl <= 0) {
+        /* Fourier coefficients (or a streaming fallback): the library expands
+         * them to bands. */
+        if (!EXR_OK(exr_spectral_load_part_from_memory(s->data, s->size, part,
+                                                       NULL, &s->spec)))
+            return -1;
+        s->spec_loaded = 1;
+        s->lw = s->spec.width;
+        s->lh = s->spec.height;
+    }
+    s->dw_min_x = hd->data_window.min_x;
+    s->dw_min_y = hd->data_window.min_y;
 
     npix = (size_t)s->lw * (size_t)s->lh;
     s->rgba = (float *)malloc((npix ? npix : 1) * 4 * sizeof(float));
@@ -973,6 +1244,24 @@ EXRV_EXPORT int exrv_spectral_show(int h, int wi) {
         s->rgba[p * 4 + 2] = v;
         s->rgba[p * 4 + 3] = 1.0f;
     }
+    return 1;
+}
+
+/* The band-layout streaming loader also captures stored R/G/B preview channels
+ * when the file has them (the ColorChecker does). */
+EXRV_EXPORT int exrv_spectral_has_preview(int h) {
+    exrv_session *s = session_from_handle(h);
+    return (s && s->spec_loaded && s->spec_preview) ? 1 : 0;
+}
+
+/* Fill the shared RGBA buffer from the stored R/G/B preview. Returns 1 on
+ * success, -1 otherwise. */
+EXRV_EXPORT int exrv_spectral_show_preview(int h) {
+    exrv_session *s = session_from_handle(h);
+    size_t npix;
+    if (!s || !s->spec_loaded || !s->spec_preview || !s->rgba) return -1;
+    npix = (size_t)s->spec.width * (size_t)s->spec.height;
+    memcpy(s->rgba, s->spec_preview, npix * 4 * sizeof(float));
     return 1;
 }
 

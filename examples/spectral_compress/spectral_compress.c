@@ -31,12 +31,33 @@ static long file_size(const char *path) {
 
 static int usage(void) {
     fprintf(stderr,
-            "usage: spectral_compress [-dc half|float] [-bits N] [-last N] [-sub 1|2] [-zip|-jxl] in.exr out.exr\n"
-            "       spectral_compress -d in.exr out.exr\n");
+            "usage: spectral_compress [-dc half|float] [-bits N] [-last N] [-sub 1|2] [-c CODEC] in.exr out.exr\n"
+            "       spectral_compress -d [-c CODEC] in.exr out.exr\n"
+            "  CODEC: none rle zips zip piz pxr24 b44 b44a htj2k256 htj2k32 zstd jxl\n"
+            "  (-zip and -jxl are kept as aliases; default htj2k256 for compression,\n"
+            "   zip for -d)\n");
     return 2;
 }
 
-static int save_bands(const exr_spectral_image *s, const char *path) {
+static int parse_codec(const char *name, exr_compression *out) {
+    if (!strcmp(name, "none")) *out = EXR_COMPRESSION_NONE;
+    else if (!strcmp(name, "rle")) *out = EXR_COMPRESSION_RLE;
+    else if (!strcmp(name, "zips")) *out = EXR_COMPRESSION_ZIPS;
+    else if (!strcmp(name, "zip")) *out = EXR_COMPRESSION_ZIP;
+    else if (!strcmp(name, "piz")) *out = EXR_COMPRESSION_PIZ;
+    else if (!strcmp(name, "pxr24")) *out = EXR_COMPRESSION_PXR24;
+    else if (!strcmp(name, "b44")) *out = EXR_COMPRESSION_B44;
+    else if (!strcmp(name, "b44a")) *out = EXR_COMPRESSION_B44A;
+    else if (!strcmp(name, "htj2k256")) *out = EXR_COMPRESSION_HTJ2K256;
+    else if (!strcmp(name, "htj2k32")) *out = EXR_COMPRESSION_HTJ2K32;
+    else if (!strcmp(name, "zstd")) *out = EXR_COMPRESSION_ZSTD;
+    else if (!strcmp(name, "jxl")) *out = EXR_COMPRESSION_JXL;
+    else return 0;
+    return 1;
+}
+
+static int save_bands(const exr_spectral_image *s, const char *path,
+                      exr_compression comp) {
     exr_image img;
     exr_result rc;
     if (s->type == EXR_SPECTRUM_POLARISED) {
@@ -48,7 +69,7 @@ static int save_bands(const exr_spectral_image *s, const char *path) {
                                              s->wavelengths, s->stokes[0], NULL, &img)
              : exr_spectral_setup_emissive(NULL, s->width, s->height, s->num_wavelengths,
                                            s->wavelengths, s->stokes[0], s->units, &img);
-    if (rc == EXR_SUCCESS) rc = exr_save_to_file(path, &img, EXR_COMPRESSION_ZIP);
+    if (rc == EXR_SUCCESS) rc = exr_save_to_file(path, &img, comp);
     if (rc == EXR_SUCCESS) exr_image_free(&img);
     return rc == EXR_SUCCESS ? 0 : 1;
 }
@@ -57,15 +78,19 @@ int main(int argc, char **argv) {
     exr_spectral_fourier_params p;
     exr_spectral_image in, back;
     exr_compression comp = EXR_COMPRESSION_HTJ2K256;
-    int decompress = 0, i, s, nstokes;
+    int decompress = 0, codec_given = 0, i, s, nstokes;
     const char *src = NULL, *dst = NULL;
     exr_result rc;
 
     exr_spectral_fourier_default_params(&p);
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "-d")) decompress = 1;
-        else if (!strcmp(argv[i], "-zip")) comp = EXR_COMPRESSION_ZIP;
-        else if (!strcmp(argv[i], "-jxl")) comp = EXR_COMPRESSION_JXL;
+        else if (!strcmp(argv[i], "-zip")) { comp = EXR_COMPRESSION_ZIP; codec_given = 1; }
+        else if (!strcmp(argv[i], "-jxl")) { comp = EXR_COMPRESSION_JXL; codec_given = 1; }
+        else if (!strcmp(argv[i], "-c") && i + 1 < argc) {
+            if (!parse_codec(argv[++i], &comp)) return usage();
+            codec_given = 1;
+        }
         else if (!strcmp(argv[i], "-dc") && i + 1 < argc)
             p.dc_pixel_type = !strcmp(argv[++i], "half") ? EXR_PIXEL_HALF : EXR_PIXEL_FLOAT;
         else if (!strcmp(argv[i], "-bits") && i + 1 < argc) p.ac_bits = p.ac_bits_last = atoi(argv[++i]);
@@ -83,7 +108,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (decompress) {
-        int r = save_bands(&in, dst);
+        int r;
+        if (!codec_given) comp = EXR_COMPRESSION_ZIP;
+        r = save_bands(&in, dst, comp);
         printf("%s (%ld bytes) -> %s (%ld bytes), %d bands\n", src, file_size(src), dst,
                file_size(dst), in.num_wavelengths);
         exr_spectral_image_free(&in);

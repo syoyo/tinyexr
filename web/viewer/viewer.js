@@ -54,6 +54,7 @@ let specWl = null;        // Float32Array of wavelengths (nm), ascending
 let specNwl = 0;          // number of wavelength bands
 let specWi = 0;           // current wavelength index
 let specColor = false;    // CIE→sRGB composite vs single-wavelength grayscale
+let specPreview = false;  // stored R/G/B preview channels (when present)
 let specDims = { w: 0, h: 0 };
 let lastSpecPixel = null; // { x, y, spec: Float32Array } last hovered pixel
 // deep 3D state
@@ -525,7 +526,7 @@ function updatePixel(sx, sy) {
   const f = (x) => (Math.abs(x) >= 1e4 || (Math.abs(x) < 1e-4 && x !== 0))
     ? x.toExponential(3) : x.toFixed(4);
   if (mode === "spectral") {
-    el.textContent = specColor
+    el.textContent = (specColor || specPreview)
       ? `x ${ax}  y ${ay}\nsRGB ${f(r)} ${f(g)} ${f(b)}`
       : `x ${ax}  y ${ay}\n${specWl[specWi].toFixed(1)} nm  ${f(r)}`;
     updateSpecPixel(ix, iy);
@@ -969,11 +970,25 @@ function setupInput() {
   document.getElementById("wavelength").addEventListener("input", (e) => {
     showWavelength(parseInt(e.target.value, 10), false);
   });
-  // CIE color composite toggle (spectral mode)
-  document.getElementById("spectralColor").addEventListener("change", (e) => {
+  // Spectral display mode toggles: wavelength plane, CIE composite or the
+  // stored RGB preview. The color and preview toggles are mutually exclusive.
+  const colorBox = document.getElementById("spectralColor");
+  const previewBox = document.getElementById("spectralPreview");
+  const syncSpectralToggles = () => {
+    const off = specColor || specPreview;
+    document.getElementById("wavelength").disabled = off;
+    document.getElementById("wavelengthCtrl").classList.toggle("dim", off);
+  };
+  colorBox.addEventListener("change", (e) => {
     specColor = e.target.checked;
-    document.getElementById("wavelength").disabled = specColor;
-    document.getElementById("wavelengthCtrl").classList.toggle("dim", specColor);
+    if (specColor) { specPreview = false; previewBox.checked = false; }
+    syncSpectralToggles();
+    applySpectralView(false);
+  });
+  previewBox.addEventListener("change", (e) => {
+    specPreview = e.target.checked;
+    if (specPreview) { specColor = false; colorBox.checked = false; }
+    syncSpectralToggles();
     applySpectralView(false);
   });
   document.getElementById("levelSel").addEventListener("change", (e) => {
@@ -1388,7 +1403,7 @@ async function enterSpectralMode(part) {
   sel = { part, lx: 0, ly: 0, view: 0 };
   roi = null;
   const ph = header.parts[part];
-  dwMin = { x: 0, y: 0 };
+  dwMin = { x: ph.dataWindow.minX, y: ph.dataWindow.minY };
   dispWin = ph.displayWindow;
 
   document.getElementById("dropzone").classList.add("hidden");
@@ -1412,7 +1427,11 @@ async function enterSpectralMode(part) {
 
   // Reset to single-wavelength grayscale on each new spectral image.
   specColor = false;
+  specPreview = false;
   document.getElementById("spectralColor").checked = false;
+  const previewBox = document.getElementById("spectralPreview");
+  previewBox.checked = false;
+  previewBox.disabled = M._exrv_spectral_has_preview(handle) < 1;
   document.getElementById("wavelength").disabled = false;
   document.getElementById("wavelengthCtrl").classList.remove("dim");
 
@@ -1423,10 +1442,30 @@ async function enterSpectralMode(part) {
   renderInfo();
 }
 
-// Show either the CIE-composite color image or the current wavelength plane.
+// Show the stored RGB preview, the CIE-composite color image, or the current
+// wavelength plane.
 function applySpectralView(doFit) {
-  if (specColor) showComposite(doFit);
+  if (specPreview) showPreview(doFit);
+  else if (specColor) showComposite(doFit);
   else showWavelength(specWi, doFit);
+}
+
+// Upload the file's stored linear R/G/B preview channels (ColorChecker has
+// them; Fourier-compressed files do not).
+function showPreview(doFit) {
+  if (mode !== "spectral") return;
+  if (M._exrv_spectral_show_preview(handle) < 0) {
+    showError("Stored RGB preview unavailable.");
+    return;
+  }
+  setChannel(0);
+  const ptr = M._exrv_rgba(handle);
+  const w = specDims.w, h = specDims.h;
+  img = { w, h, data: M.HEAPF32.slice(ptr >> 2, (ptr >> 2) + w * h * 4) };
+  uploadTexture();
+  document.getElementById("wlVal").textContent = "RGB";
+  if (doFit) fitView(); else render();
+  redrawSpecPlot();
 }
 
 // Composite the whole spectral cube to an sRGB color preview (CIE 1931 → sRGB,
@@ -1565,6 +1604,14 @@ const SPECTRAL_SAMPLES = [
     desc: "ColorChecker · Fourier coefficients · HTJ2K" },
   { name: "colorchecker_320x224_jxl.exr",
     desc: "ColorChecker · Fourier coefficients · JPEG XL" },
+  { name: "colorchecker_320x224_zips.exr",
+    desc: "ColorChecker · ZIPS · 401 bands" },
+  { name: "colorchecker_320x224_piz.exr",
+    desc: "ColorChecker · PIZ · 401 bands" },
+  { name: "colorchecker_320x224_pxr24.exr",
+    desc: "ColorChecker · PXR24 (lossy) · 401 bands" },
+  { name: "colorchecker_320x224_zstd.exr",
+    desc: "ColorChecker · Zstandard · 401 bands" },
 ];
 
 function setupSpecBrowser() {

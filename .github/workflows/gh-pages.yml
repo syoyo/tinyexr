@@ -61,6 +61,10 @@ jobs:
           cp data/colorchecker_spectral/colorchecker_320x224.exr \
              data/colorchecker_spectral/colorchecker_320x224_htj2k.exr \
              data/colorchecker_spectral/colorchecker_320x224_jxl.exr \
+             data/colorchecker_spectral/colorchecker_320x224_zips.exr \
+             data/colorchecker_spectral/colorchecker_320x224_piz.exr \
+             data/colorchecker_spectral/colorchecker_320x224_pxr24.exr \
+             data/colorchecker_spectral/colorchecker_320x224_zstd.exr \
              _site/spectral/
 
       - name: Write build info (commit hash shown on the viewer and tocio pages)

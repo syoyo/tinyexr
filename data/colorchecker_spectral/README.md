@@ -46,6 +46,14 @@ It uses `EXR_COMPRESSION_JXL`, a TinyEXR extension: **OpenEXR cannot read it**. 
 build with `EXR_ENABLE_JXL_DECODE=1`. Made with an `EXR_ENABLE_JXL_ENCODE=1` build (deps/nanojpxl):
 `build/spectral_compress -bits 10 -last 3 -jxl`.
 
+## Codec variants for the WASM viewer
+
+`colorchecker_320x224_{zips,piz,pxr24,zstd}.exr` hold the same 401 bands
+re-saved with other OpenEXR codecs (PXR24 is lossy for float data) so the
+[browser viewer](https://syoyo.github.io/tinyexr/) can exercise each decoder.
+Generate them from the ZIP original with:
+`spectral_compress -d -c <codec> colorchecker_320x224.exr <out>.exr`.
+
 ## Spectral curves
 
 ![Spectral reflectance of the 24 patches and the 0.SD reference white](colorchecker_spectral_curves.png)

@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>spectral wasm smoke test</title>
+<pre id="out">running</pre>
+<script type="module">
+// End-to-end check of the WASM spectral path, driven by test_spectral_smoke.sh
+// (which copies this file, exr_viewer.mjs/.wasm and the ColorChecker samples
+// into one served directory).
+import createModule from "./exr_viewer.mjs";
+
+const out = (s) => { document.getElementById("out").textContent += "\n" + s; };
+const FILES = [
+  "colorchecker_320x224.exr",
+  "colorchecker_320x224_htj2k.exr",
+  "colorchecker_320x224_jxl.exr",
+  "colorchecker_320x224_zips.exr",
+  "colorchecker_320x224_piz.exr",
+  "colorchecker_320x224_pxr24.exr",
+  "colorchecker_320x224_zstd.exr",
+];
+
+try {
+  const M = await createModule();
+  out("module ready");
+  for (const name of FILES) {
+    try {
+      const bytes = new Uint8Array(await (await fetch(name)).arrayBuffer());
+      const p = M._malloc(bytes.length);
+      M.HEAPU8.set(bytes, p);
+      const h = M._exrv_open(p, bytes.length);
+      M._free(p);
+      if (!h) throw new Error("exrv_open failed");
+      const jp = M._exrv_header_json(h);
+      const part = JSON.parse(M.UTF8ToString(jp)).parts[0];
+      M._exrv_free(jp);
+      const nwl = M._exrv_spectral_open_part(h, 0);
+      const w = M._exrv_spectral_width(h), hh = M._exrv_spectral_height(h);
+      const show = nwl > 0 ? M._exrv_spectral_show(h, 0) : -1;
+      const comp = nwl > 0 ? M._exrv_spectral_composite(h) : -1;
+      const prev = M._exrv_spectral_has_preview(h);
+      const showPrev = prev > 0 ? M._exrv_spectral_show_preview(h) : 0;
+      const px = nwl > 0 ? M._exrv_spectral_pixel(h, 5, 5) : 0;
+      M._exrv_close(h);
+      const ok = part.spectral === 1 && nwl > 0 && show === 1 && comp === 1 &&
+                 px !== 0 && (prev === 0 || showPrev === 1);
+      out(`${ok ? "PASS" : "FAIL"} ${name}: codec=${part.compression} ` +
+          `fourier=${part.spectralFourier} nwl=${nwl} ${w}x${hh} ` +
+          `show=${show} comp=${comp} preview=${prev}/${showPrev} pixel=${px ? 1 : 0}`);
+    } catch (e) {
+      out(`FAIL ${name}: ${e}`);
+    }
+  }
+} catch (e) {
+  out("FAIL module: " + e);
+}
+out("DONE");
+</script>

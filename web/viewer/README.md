@@ -126,19 +126,22 @@ cp ../../data/asakusa.exr sample.exr
 ## ColorChecker spectral samples
 
 The *ColorChecker…* browser loads `spectral/<name>` from the site. The Pages
-workflow copies three files from `data/colorchecker_spectral/` into that folder:
-the 401-band ZIP chart and its Fourier-coefficient HTJ2K and JPEG XL variants.
-The viewer build enables JPEG XL decode (`EXR_ENABLE_JXL_DECODE` + nanojpxl).
+workflow copies the samples from `data/colorchecker_spectral/` into that
+folder: the 401-band ZIP chart, its Fourier-coefficient HTJ2K and JPEG XL
+variants, and ZIPS / PIZ / PXR24 / Zstandard re-saves. The viewer build enables
+JPEG XL decode (`EXR_ENABLE_JXL_DECODE` + nanojpxl).
 
 For local development, stage them next to `index.html` (the folder is
 gitignored):
 
 ```sh
-mkdir -p spectral
-cp ../../data/colorchecker_spectral/colorchecker_320x224.exr \
-   ../../data/colorchecker_spectral/colorchecker_320x224_htj2k.exr \
-   ../../data/colorchecker_spectral/colorchecker_320x224_jxl.exr spectral/
+./stage_spectral.sh
 ```
+
+The data and its provenance are documented in
+[`data/colorchecker_spectral/README.md`](../../data/colorchecker_spectral/README.md).
+`./test_spectral_smoke.sh` runs the samples through the WASM module in headless
+Chrome and checks that each one opens and decodes.
 
 ## Files
 
