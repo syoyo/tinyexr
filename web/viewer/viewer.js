@@ -55,6 +55,7 @@ let specNwl = 0;          // number of wavelength bands
 let specWi = 0;           // current wavelength index
 let specColor = false;    // CIE→sRGB composite vs single-wavelength grayscale
 let specPreview = false;  // stored R/G/B preview channels (when present)
+let specComp = 0;         // spectral component: 0..3 = Stokes, 4 = DoP
 let specDims = { w: 0, h: 0 };
 let lastSpecPixel = null; // { x, y, spec: Float32Array } last hovered pixel
 // deep 3D state
@@ -415,7 +416,36 @@ async function fetchUrlWithProgress(url, what) {
   return off === total ? buf : buf.subarray(0, off);
 }
 
-async function loadBytes(bytes, name) {
+// The viewer build leaves JPEG XL out to keep the main wasm small. This module
+// is fetched and instantiated only when a JXL-compressed EXR is opened; it
+// decodes the file and re-encodes it losslessly as ZIP.
+let jxlTranscoder = null;
+async function transcodeJxl(bytes) {
+  if (!jxlTranscoder) {
+    setProgress(0, "Loading JPEG XL decoder…");
+    const mod = await import("./exr_transcode.mjs");
+    jxlTranscoder = await mod.default();
+  }
+  const T = jxlTranscoder;
+  const p = T._malloc(bytes.length);
+  const sizePtr = T._malloc(4);
+  if (!p || !sizePtr) {
+    if (p) T._free(p);
+    if (sizePtr) T._free(sizePtr);
+    throw new Error("out of memory");
+  }
+  T.HEAPU8.set(bytes, p);
+  const outPtr = T._exrv_transcode(p, bytes.length, sizePtr);
+  T._free(p);
+  const outSize = T.HEAP32[sizePtr >> 2];
+  T._free(sizePtr);
+  if (!outPtr) throw new Error("JPEG XL decode failed");
+  const out = T.HEAPU8.slice(outPtr, outPtr + outSize);
+  T._exrv_transcode_free(outPtr);
+  return out;
+}
+
+async function loadBytes(bytes, name, transcoded) {
   hideError();
   fileName = name || null;
   if (handle) { M._exrv_close(handle); handle = 0; img = null; }
@@ -429,6 +459,21 @@ async function loadBytes(bytes, name) {
   const jp = M._exrv_header_json(handle);
   header = JSON.parse(M.UTF8ToString(jp));
   M._exrv_free(jp);
+
+  // A JPEG XL part needs the lazily loaded transcoder first.
+  if (!transcoded && header.parts.some((p) => p.compression === "jxl")) {
+    try {
+      const plain = await transcodeJxl(bytes);
+      M._exrv_close(handle);
+      handle = 0;
+      return loadBytes(plain, name, true);
+    } catch (err) {
+      if (handle) { M._exrv_close(handle); handle = 0; }
+      setProgress(-1);
+      showError("Could not decode JPEG XL EXR (" + err.message + ").");
+      return;
+    }
+  }
 
   document.getElementById("dropzone").classList.add("hidden");
   document.getElementById("ctrls").classList.remove("hidden");
@@ -526,9 +571,11 @@ function updatePixel(sx, sy) {
   const f = (x) => (Math.abs(x) >= 1e4 || (Math.abs(x) < 1e-4 && x !== 0))
     ? x.toExponential(3) : x.toFixed(4);
   if (mode === "spectral") {
+    const cl = componentLabel();
     el.textContent = (specColor || specPreview)
       ? `x ${ax}  y ${ay}\nsRGB ${f(r)} ${f(g)} ${f(b)}`
-      : `x ${ax}  y ${ay}\n${specWl[specWi].toFixed(1)} nm  ${f(r)}`;
+      : `x ${ax}  y ${ay}\n${specWl[specWi].toFixed(1)} nm` +
+        `${cl ? " · " + cl : ""}  ${f(r)}`;
     updateSpecPixel(ix, iy);
   } else {
     el.textContent =
@@ -969,6 +1016,13 @@ function setupInput() {
   // wavelength scrubber (spectral mode)
   document.getElementById("wavelength").addEventListener("input", (e) => {
     showWavelength(parseInt(e.target.value, 10), false);
+  });
+  // Stokes / degree-of-polarisation component (polarised images)
+  document.getElementById("spectralComponent").addEventListener("change", (e) => {
+    specComp = parseInt(e.target.value, 10) || 0;
+    lastSpecPixel = null;
+    clearSpecPlot();
+    applySpectralView(false);
   });
   // Spectral display mode toggles: wavelength plane, CIE composite or the
   // stored RGB preview. The color and preview toggles are mutually exclusive.
@@ -1421,6 +1475,11 @@ async function enterSpectralMode(part) {
   slider.step = "1";
   slider.value = "0";
 
+  specComp = 0;
+  document.getElementById("spectralComponent").value = "0";
+  document.getElementById("componentCtrl").style.display =
+    M._exrv_spectral_num_stokes(handle) > 1 ? "" : "none";
+
   document.getElementById("spectralInfo").textContent =
     `${spectrumLabel(ph)} · ${w}×${h} · ${nwl} bands · ` +
     `${specWl[0].toFixed(1)}–${specWl[nwl - 1].toFixed(1)} nm`;
@@ -1488,11 +1547,16 @@ function showComposite(doFit) {
 }
 
 // Upload the grayscale plane for wavelength index `wi` and refresh the view.
+function componentLabel() {
+  if (specComp === 4) return "DoP";
+  return specComp > 0 ? "S" + specComp : "";
+}
+
 function showWavelength(wi, doFit) {
   if (mode !== "spectral") return;
   wi = clamp(wi | 0, 0, specNwl - 1);
   specWi = wi;
-  if (M._exrv_spectral_show(handle, wi) < 0) {
+  if (M._exrv_spectral_show_component(handle, wi, specComp) < 0) {
     showError("Wavelength decode failed.");
     return;
   }
@@ -1501,7 +1565,9 @@ function showWavelength(wi, doFit) {
   const data = M.HEAPF32.slice(ptr >> 2, (ptr >> 2) + w * h * 4);
   img = { w, h, data };
   uploadTexture();
-  document.getElementById("wlVal").textContent = specWl[wi].toFixed(1) + " nm";
+  const cl = componentLabel();
+  document.getElementById("wlVal").textContent =
+    specWl[wi].toFixed(1) + " nm" + (cl ? " · " + cl : "");
   document.getElementById("wavelength").value = String(wi);
   if (doFit) fitView(); else render();
   redrawSpecPlot();
@@ -1509,7 +1575,7 @@ function showWavelength(wi, doFit) {
 
 // Read a pixel's full spectrum from WASM and draw it.
 function updateSpecPixel(ix, iy) {
-  const ptr = M._exrv_spectral_pixel(handle, ix, iy);
+  const ptr = M._exrv_spectral_pixel_component(handle, ix, iy, specComp);
   if (!ptr) return;
   const spec = M.HEAPF32.slice(ptr >> 2, (ptr >> 2) + specNwl);
   lastSpecPixel = { x: ix, y: iy, spec };

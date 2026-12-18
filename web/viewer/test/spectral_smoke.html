@@ -4,8 +4,9 @@
 <pre id="out">running</pre>
 <script type="module">
 // End-to-end check of the WASM spectral path, driven by test_spectral_smoke.sh
-// (which copies this file, exr_viewer.mjs/.wasm and the ColorChecker samples
-// into one served directory).
+// (which copies this file, the two viewer modules and the ColorChecker samples
+// into one served directory). JPEG XL files go through the lazy transcoder,
+// exactly like the viewer.
 import createModule from "./exr_viewer.mjs";
 
 const out = (s) => { document.getElementById("out").textContent += "\n" + s; };
@@ -19,20 +20,51 @@ const FILES = [
   "colorchecker_320x224_zstd.exr",
 ];
 
+let jxl = null;
+async function transcode(bytes) {
+  if (!jxl) {
+    const mod = await import("./exr_transcode.mjs");
+    jxl = await mod.default();
+  }
+  const p = jxl._malloc(bytes.length);
+  const sp = jxl._malloc(4);
+  if (!p || !sp) throw new Error("out of memory");
+  jxl.HEAPU8.set(bytes, p);
+  const op = jxl._exrv_transcode(p, bytes.length, sp);
+  jxl._free(p);
+  const n = jxl.HEAP32[sp >> 2];
+  jxl._free(sp);
+  if (!op) throw new Error("transcode failed");
+  const res = jxl.HEAPU8.slice(op, op + n);
+  jxl._exrv_transcode_free(op);
+  return res;
+}
+
+function openBytes(M, bytes) {
+  const p = M._malloc(bytes.length);
+  M.HEAPU8.set(bytes, p);
+  const h = M._exrv_open(p, bytes.length);
+  M._free(p);
+  if (!h) throw new Error("exrv_open failed");
+  const jp = M._exrv_header_json(h);
+  const part = JSON.parse(M.UTF8ToString(jp)).parts[0];
+  M._exrv_free(jp);
+  return { h, part };
+}
+
 try {
   const M = await createModule();
   out("module ready");
   for (const name of FILES) {
     try {
-      const bytes = new Uint8Array(await (await fetch(name)).arrayBuffer());
-      const p = M._malloc(bytes.length);
-      M.HEAPU8.set(bytes, p);
-      const h = M._exrv_open(p, bytes.length);
-      M._free(p);
-      if (!h) throw new Error("exrv_open failed");
-      const jp = M._exrv_header_json(h);
-      const part = JSON.parse(M.UTF8ToString(jp)).parts[0];
-      M._exrv_free(jp);
+      let bytes = new Uint8Array(await (await fetch(name)).arrayBuffer());
+      let { h, part } = openBytes(M, bytes);
+      const originalCodec = part.compression;
+      if (part.compression === "jxl") {
+        M._exrv_close(h);
+        bytes = await transcode(bytes);
+        ({ h, part } = openBytes(M, bytes));
+      }
       const nwl = M._exrv_spectral_open_part(h, 0);
       const w = M._exrv_spectral_width(h), hh = M._exrv_spectral_height(h);
       const show = nwl > 0 ? M._exrv_spectral_show(h, 0) : -1;
@@ -43,7 +75,8 @@ try {
       M._exrv_close(h);
       const ok = part.spectral === 1 && nwl > 0 && show === 1 && comp === 1 &&
                  px !== 0 && (prev === 0 || showPrev === 1);
-      out(`${ok ? "PASS" : "FAIL"} ${name}: codec=${part.compression} ` +
+      out(`${ok ? "PASS" : "FAIL"} ${name}: codec=${originalCodec}` +
+          `${originalCodec !== part.compression ? "->" + part.compression : ""} ` +
           `fourier=${part.spectralFourier} nwl=${nwl} ${w}x${hh} ` +
           `show=${show} comp=${comp} preview=${prev}/${showPrev} pixel=${px ? 1 : 0}`);
     } catch (e) {

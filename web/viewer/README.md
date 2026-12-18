@@ -18,8 +18,11 @@ with WebGL2, with live HDR tone-mapping.
 - **Spectral images** — EXRs in the spectral band layout (JCGT 2021) and in
   the Fourier-coefficient layout (HTJ2K / JPEG XL compressed) open in a
   wavelength scrubber with a CIE→sRGB composite toggle and a per-pixel
-  spectrum plot. The *ColorChecker…* button lists the bundled ColorChecker
-  samples (the JCGT sample-image download is no longer used).
+  spectrum plot. Polarised files add a component selector (S0–S3 and degree of
+  polarisation). Band data is cached as HALF and expanded on demand, keeping
+  memory to about half of a float cube. The *ColorChecker…* button lists the
+  bundled ColorChecker samples (the JCGT sample-image download is no longer
+  used).
 - **Load progress** driven by the v3 *streaming block API*
   (`exr_reader_num_blocks` / `exr_reader_block_info` / `exr_reader_decode_block`):
   the file is decoded one scanline-block / tile at a time and the progress bar
@@ -70,8 +73,8 @@ This viewer is deployed to GitHub Pages from the `release` branch by
 
 ➡️ <https://syoyo.github.io/tinyexr/>
 
-The deploy is a plain static-file upload — the generated `exr_viewer.mjs`,
-`exr_viewer.wasm`, and a small `sample.exr` are committed to the repo, so no
+The deploy is a plain static-file upload — the generated `exr_viewer.*`,
+`exr_transcode.*`, and a small `sample.exr` are committed to the repo, so no
 Emscripten build runs in CI. After changing the C binding or UI, rebuild
 locally (below) and commit the regenerated `.mjs` / `.wasm`.
 
@@ -85,13 +88,15 @@ Requires the [Emscripten SDK](https://emscripten.org/) on `PATH`
 ```
 
 This runs an Emscripten CMake build (`MinSizeRel` + `-Oz`) and copies
-`exr_viewer.mjs` + `exr_viewer.wasm` next to `index.html`. Equivalent manual
-steps:
+`exr_viewer.*` and `exr_transcode.*` next to `index.html`. The main viewer omits
+JPEG XL; `exr_transcode` is loaded only when a JXL-compressed EXR is opened, so
+the common download stays small. Equivalent manual steps:
 
 ```sh
 emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build build
 cp build/exr_viewer.mjs build/exr_viewer.wasm .
+cp build/exr_transcode.mjs build/exr_transcode.wasm .
 ```
 
 ## Run
@@ -128,8 +133,9 @@ cp ../../data/asakusa.exr sample.exr
 The *ColorChecker…* browser loads `spectral/<name>` from the site. The Pages
 workflow copies the samples from `data/colorchecker_spectral/` into that
 folder: the 401-band ZIP chart, its Fourier-coefficient HTJ2K and JPEG XL
-variants, and ZIPS / PIZ / PXR24 / Zstandard re-saves. The viewer build enables
-JPEG XL decode (`EXR_ENABLE_JXL_DECODE` + nanojpxl).
+variants, and ZIPS / PIZ / PXR24 / Zstandard re-saves. JPEG XL is decoded by
+the lazily loaded `exr_transcode` module (`EXR_ENABLE_JXL_DECODE` + nanojpxl),
+which re-encodes the file as ZIP for the main viewer.
 
 For local development, stage them next to `index.html` (the folder is
 gitignored):
@@ -151,5 +157,8 @@ Chrome and checks that each one opens and decodes.
 | `CMakeLists.txt` | Emscripten build (MinSizeRel + `-Oz`), exports + ES6 module. |
 | `build.sh` | Convenience wrapper around `emcmake cmake` + copy. |
 | `index.html`, `style.css`, `viewer.js` | The WebGL2 viewer UI. |
+| `exr_viewer_transcode.c` | Lazy JPEG XL side module: decodes a JXL EXR and re-encodes it as ZIP. |
 | `exr_viewer.mjs`, `exr_viewer.wasm` | Committed build outputs served by GitHub Pages. |
+| `exr_transcode.mjs`, `exr_transcode.wasm` | Committed lazily loaded JPEG XL transcoder. |
+| `stage_spectral.sh`, `test_spectral_smoke.sh` | Local sample staging and the headless WASM smoke test. |
 | `gen_sample.c`, `sample.exr` | One-off HDR test-pattern generator and its output. |

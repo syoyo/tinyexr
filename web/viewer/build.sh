@@ -12,10 +12,12 @@ BUILD_DIR="${BUILD_DIR:-build}"
 emcmake cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build "$BUILD_DIR"
 
-# Place the module + wasm next to index.html so it can be served directly.
+# Place the modules + wasm next to index.html so they can be served directly.
 cp "$BUILD_DIR/exr_viewer.mjs" "$BUILD_DIR/exr_viewer.wasm" .
+cp "$BUILD_DIR/exr_transcode.mjs" "$BUILD_DIR/exr_transcode.wasm" .
 
 echo
-echo "Built exr_viewer.mjs + exr_viewer.wasm"
-ls -lh exr_viewer.wasm
+echo "Built exr_viewer.mjs + exr_viewer.wasm (viewer) and"
+echo "      exr_transcode.mjs + exr_transcode.wasm (lazy JPEG XL transcoder)"
+ls -lh exr_viewer.wasm exr_transcode.wasm
 echo "Serve with:  python3 -m http.server   (then open http://localhost:8000/)"

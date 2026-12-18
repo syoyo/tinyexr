@@ -25,7 +25,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-cp exr_viewer.mjs exr_viewer.wasm test/spectral_smoke.html "$TMP/"
+cp exr_viewer.mjs exr_viewer.wasm exr_transcode.mjs exr_transcode.wasm \
+   test/spectral_smoke.html "$TMP/"
 for f in colorchecker_320x224.exr \
          colorchecker_320x224_htj2k.exr \
          colorchecker_320x224_jxl.exr \

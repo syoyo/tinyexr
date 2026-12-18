@@ -25,7 +25,7 @@
       <div class="dz-inner">
         <div class="dz-title">Drop an <strong>.exr</strong> file here</div>
         <div class="dz-sub">or use “Open .exr” in the panel — multipart, tiled,
-          mip, and all v3 codecs (ZIP / PIZ / PXR24 / B44 / ZSTD / HTJ2K)</div>
+          mip, and all v3 codecs (ZIP / PIZ / PXR24 / B44 / ZSTD / HTJ2K / JPEG XL)</div>
       </div>
     </div>
 
@@ -166,6 +166,18 @@
       <div class="ctrl" id="wavelengthCtrl" style="margin-top:12px">
         <div class="ctrl-head"><span>Wavelength</span><span id="wlVal">—</span></div>
         <input id="wavelength" type="range" min="0" max="0" step="1" value="0" />
+      </div>
+      <div class="ctrl" id="componentCtrl" style="display:none">
+        <div class="sel">
+          <label for="spectralComponent">Component</label>
+          <select id="spectralComponent">
+            <option value="0">S0 — intensity</option>
+            <option value="1">S1</option>
+            <option value="2">S2</option>
+            <option value="3">S3</option>
+            <option value="4">Degree of polarisation</option>
+          </select>
+        </div>
       </div>
       <div class="ctrl">
         <div class="ctrl-head"><span>Pixel spectrum</span><span id="specPixelPos">—</span></div>

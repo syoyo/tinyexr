@@ -63,6 +63,10 @@ typedef struct exrv_session {
     /* spectral image (loaded lazily for the spectral viewer mode) */
     exr_spectral_image spec;
     int spec_loaded;
+    /* Compact band cache for the band layout: nwl*npix HALF samples per
+     * Stokes component, expanded on demand. Fourier parts keep float planes
+     * in spec.stokes instead. */
+    uint16_t *spec_half[4];
     float *spec_pixel;   /* num_wavelengths scratch for the per-pixel spectrum */
     float *spec_preview; /* w*h*4 stored R/G/B preview, or NULL */
 } exrv_session;
@@ -77,8 +81,13 @@ static exrv_session *session_from_handle(int h) {
 
 /* Drop the spectral cube + per-pixel scratch (leaving spectral mode). */
 static void session_reset_spectral(exrv_session *s) {
+    int st;
     if (s->spec_loaded) exr_spectral_image_free(&s->spec);
     s->spec_loaded = 0;
+    for (st = 0; st < 4; ++st) {
+        free(s->spec_half[st]);
+        s->spec_half[st] = NULL;
+    }
     free(s->spec_pixel);
     s->spec_pixel = NULL;
     free(s->spec_preview);
@@ -94,6 +103,41 @@ static void session_reset_selection(exrv_session *s) {
     s->lw = s->lh = 0;
     s->ycc_filled = 0;
     s->sel_part = -1;
+}
+
+/* -------------------------------------------------------- spectral access */
+
+/* Number of Stokes components present (1, or 4 for polarised data). */
+static int spec_num_stokes(const exrv_session *s) {
+    int st, n = 0;
+    for (st = 0; st < 4; ++st)
+        if (s->spec_half[st] || s->spec.stokes[st]) n = st + 1;
+    return n;
+}
+static int spec_has_stokes(const exrv_session *s, int st) {
+    return st >= 0 && st < 4 && (s->spec_half[st] || s->spec.stokes[st]);
+}
+/* One sample, expanded from the HALF band cache or read from the float planes. */
+static float spec_value(const exrv_session *s, int st, int wi, size_t p,
+                        size_t npix) {
+    if (!spec_has_stokes(s, st)) return 0.0f;
+    if (s->spec_half[st]) {
+        float f;
+        exr_half_to_float(&s->spec_half[st][(size_t)wi * npix + p], &f, 1);
+        return f;
+    }
+    return s->spec.stokes[st][(size_t)wi * npix + p];
+}
+/* Degree of polarisation at one pixel/wavelength, clamped to [0,1]. */
+static float spec_dop(const exrv_session *s, int wi, size_t p, size_t npix) {
+    float s0 = spec_value(s, 0, wi, p, npix);
+    float s1 = spec_value(s, 1, wi, p, npix);
+    float s2 = spec_value(s, 2, wi, p, npix);
+    float s3 = spec_value(s, 3, wi, p, npix);
+    float dop;
+    if (!(s0 > 0.0f)) return 0.0f;
+    dop = sqrtf(s1 * s1 + s2 * s2 + s3 * s3) / s0;
+    return dop > 1.0f ? 1.0f : dop;
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -1036,7 +1080,7 @@ static int spectral_scatter_block(exrv_session *s, const exr_header *hd,
         }
         if (k == nwl) continue;
         {
-            float *cube = s->spec.stokes[st] + (size_t)k * npix;
+            uint16_t *cube = s->spec_half[st] + (size_t)k * npix;
             for (yy = 0; yy < bi->height; ++yy) {
                 int y = bi->y0 + yy - miny;
                 int gy;
@@ -1051,8 +1095,11 @@ static int spectral_scatter_block(exrv_session *s, const exr_header *hd,
                     if (gx < 0) gx = 0;
                     if (gx >= cw) gx = cw - 1;
                     so = ((size_t)gy * (size_t)cw + (size_t)gx) * pb;
-                    cube[(size_t)y * (size_t)w + (size_t)x] =
-                        viewer_sample_to_float(*extract + so, pt);
+                    {
+                        float v = viewer_sample_to_float(*extract + so, pt);
+                        exr_float_to_half(&v,
+                                         &cube[(size_t)y * (size_t)w + (size_t)x], 1);
+                    }
                 }
             }
         }
@@ -1102,11 +1149,12 @@ static int spectral_load_streaming(exrv_session *s, int part) {
         (float *)alloc.alloc(alloc.user, (size_t)nwl * sizeof(float));
     if (!s->spec.wavelengths) goto done;
     memcpy(s->spec.wavelengths, wls, (size_t)nwl * sizeof(float));
+    if (cube_count > SIZE_MAX / sizeof(uint16_t)) goto done;
     for (st = 0; st < nstokes; ++st) {
-        s->spec.stokes[st] =
-            (float *)alloc.alloc(alloc.user, cube_count * sizeof(float));
-        if (!s->spec.stokes[st]) goto done;
-        memset(s->spec.stokes[st], 0, cube_count * sizeof(float));
+        s->spec_half[st] =
+            (uint16_t *)malloc(cube_count * sizeof(uint16_t));
+        if (!s->spec_half[st]) goto done;
+        memset(s->spec_half[st], 0, cube_count * sizeof(uint16_t));
     }
     if (find_channel(hd, "R") >= 0 && find_channel(hd, "G") >= 0 &&
         find_channel(hd, "B") >= 0) {
@@ -1147,8 +1195,12 @@ static int spectral_load_streaming(exrv_session *s, int part) {
     s->lh = hgt;
     rc = nwl;
 done:
-    if (rc < 0 && s->spec.alloc.free) {
-        exr_spectral_image_free(&s->spec);
+    if (rc < 0) {
+        for (st = 0; st < 4; ++st) {
+            free(s->spec_half[st]);
+            s->spec_half[st] = NULL;
+        }
+        if (s->spec.alloc.free) exr_spectral_image_free(&s->spec);
         free(s->spec_preview);
         s->spec_preview = NULL;
     }
@@ -1226,25 +1278,65 @@ EXRV_EXPORT float *exrv_spectral_wavelengths(int h) {
     return (s && s->spec_loaded) ? s->spec.wavelengths : NULL;
 }
 
-/* Fill the shared RGBA buffer with the grayscale plane for wavelength `wi`
- * (R=G=B=value, A=1), reusing the existing 2D upload + tone-map path. Returns
- * 1 on success, -1 otherwise. */
-EXRV_EXPORT int exrv_spectral_show(int h, int wi) {
+EXRV_EXPORT int exrv_spectral_num_stokes(int h) {
+    exrv_session *s = session_from_handle(h);
+    return (s && s->spec_loaded) ? spec_num_stokes(s) : 0;
+}
+
+/* Fill RGBA with one spectral component at wavelength `wi`:
+ *   0..3 = Stokes S0..S3 (S1..S3 shown signed, normalised to mid-gray; S0 is
+ *          the linear intensity as before),
+ *   4    = degree of polarisation (0..1).
+ * Returns 1 on success, -1 otherwise. */
+EXRV_EXPORT int exrv_spectral_show_component(int h, int wi, int comp) {
     exrv_session *s = session_from_handle(h);
     size_t npix, p;
-    const float *plane;
     if (!s || !s->spec_loaded || !s->rgba) return -1;
-    if (wi < 0 || wi >= s->spec.num_wavelengths || !s->spec.stokes[0]) return -1;
+    if (wi < 0 || wi >= s->spec.num_wavelengths) return -1;
     npix = (size_t)s->spec.width * (size_t)s->spec.height;
-    plane = s->spec.stokes[0] + (size_t)wi * npix;
-    for (p = 0; p < npix; ++p) {
-        float v = plane[p];
-        s->rgba[p * 4 + 0] = v;
-        s->rgba[p * 4 + 1] = v;
-        s->rgba[p * 4 + 2] = v;
-        s->rgba[p * 4 + 3] = 1.0f;
+
+    if (comp >= 0 && comp <= 3) {
+        float scale = 1.0f;
+        if (!spec_has_stokes(s, comp)) return -1;
+        if (comp > 0) {
+            float maxabs = 0.0f;
+            for (p = 0; p < npix; ++p) {
+                float a = fabsf(spec_value(s, comp, wi, p, npix));
+                if (a > maxabs) maxabs = a;
+            }
+            if (maxabs > 0.0f) scale = 0.5f / maxabs;
+        }
+        for (p = 0; p < npix; ++p) {
+            float v = spec_value(s, comp, wi, p, npix);
+            if (comp > 0) {
+                v = 0.5f + v * scale;
+                if (v < 0.0f) v = 0.0f;
+                if (v > 1.0f) v = 1.0f;
+            }
+            s->rgba[p * 4 + 0] = v;
+            s->rgba[p * 4 + 1] = v;
+            s->rgba[p * 4 + 2] = v;
+            s->rgba[p * 4 + 3] = 1.0f;
+        }
+        return 1;
     }
-    return 1;
+    if (comp == 4) {
+        if (!spec_has_stokes(s, 1)) return -1;
+        for (p = 0; p < npix; ++p) {
+            float v = spec_dop(s, wi, p, npix);
+            s->rgba[p * 4 + 0] = v;
+            s->rgba[p * 4 + 1] = v;
+            s->rgba[p * 4 + 2] = v;
+            s->rgba[p * 4 + 3] = 1.0f;
+        }
+        return 1;
+    }
+    return -1;
+}
+
+/* Default view: Stokes S0 (intensity) at one wavelength. */
+EXRV_EXPORT int exrv_spectral_show(int h, int wi) {
+    return exrv_spectral_show_component(h, wi, 0);
 }
 
 /* The band-layout streaming loader also captures stored R/G/B preview channels
@@ -1301,7 +1393,7 @@ EXRV_EXPORT int exrv_spectral_composite(int h) {
         -0.9689307f, 1.8757561f, 0.0415175f,
         0.0557101f, -0.2040211f, 1.0569959f};
 
-    if (!s || !s->spec_loaded || !s->rgba || !s->spec.stokes[0]) return -1;
+    if (!s || !s->spec_loaded || !s->rgba || !spec_has_stokes(s, 0)) return -1;
     nwl = s->spec.num_wavelengths;
     wl = s->spec.wavelengths;
     if (nwl <= 0) return -1;
@@ -1341,9 +1433,8 @@ EXRV_EXPORT int exrv_spectral_composite(int h) {
 
     for (p = 0; p < npix; ++p) {
         float X = 0.0f, Y = 0.0f, Z = 0.0f, r, g, b;
-        const float *plane = s->spec.stokes[0] + p;
         for (k = 0; k < nwl; ++k) {
-            float v = plane[(size_t)k * npix];
+            float v = spec_value(s, 0, k, p, npix);
             X += v * Xw[k];
             Y += v * Yw[k];
             Z += v * Zw[k];
@@ -1360,16 +1451,31 @@ EXRV_EXPORT int exrv_spectral_composite(int h) {
     return 1;
 }
 
-/* Fill the per-pixel spectrum scratch (num_wavelengths floats) for (x,y) of the
- * primary Stokes plane and return it (zeros on out-of-range). */
-EXRV_EXPORT float *exrv_spectral_pixel(int h, int x, int y) {
+/* Fill the per-pixel spectrum scratch (num_wavelengths floats) for (x,y) of
+ * component `comp` (0..3 Stokes, 4 = degree of polarisation). Returns NULL for
+ * an out-of-range pixel or component. */
+EXRV_EXPORT float *exrv_spectral_pixel_component(int h, int x, int y, int comp) {
     exrv_session *s = session_from_handle(h);
+    size_t npix, base;
+    int k, nwl;
     if (!s || !s->spec_loaded || !s->spec_pixel) return NULL;
-    if (exr_spectral_pixel(&s->spec, 0, x, y, s->spec_pixel) <= 0) {
-        int i;
-        for (i = 0; i < s->spec.num_wavelengths; ++i) s->spec_pixel[i] = 0.0f;
+    if (x < 0 || y < 0 || x >= s->spec.width || y >= s->spec.height) return NULL;
+    npix = (size_t)s->spec.width * (size_t)s->spec.height;
+    base = (size_t)y * (size_t)s->spec.width + (size_t)x;
+    nwl = s->spec.num_wavelengths;
+    if (comp >= 0 && comp <= 3) {
+        for (k = 0; k < nwl; ++k)
+            s->spec_pixel[k] = spec_value(s, comp, k, base, npix);
+    } else if (comp == 4) {
+        for (k = 0; k < nwl; ++k) s->spec_pixel[k] = spec_dop(s, k, base, npix);
+    } else {
+        return NULL;
     }
     return s->spec_pixel;
+}
+
+EXRV_EXPORT float *exrv_spectral_pixel(int h, int x, int y) {
+    return exrv_spectral_pixel_component(h, x, y, 0);
 }
 
 EXRV_EXPORT void exrv_free(void *p) { free(p); }
