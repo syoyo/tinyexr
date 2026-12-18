@@ -67,6 +67,11 @@ typedef struct exrv_session {
      * Stokes component, expanded on demand. Fourier parts keep float planes
      * in spec.stokes instead. */
     uint16_t *spec_half[4];
+    int spec_band;               /* 1 if loaded by the band streaming path */
+    int spec_full;               /* 1 = float band cache, 0 = HALF */
+    int spec_part;               /* part index of the loaded spectral image */
+    float spec_scale[4];         /* cached 0.5/max|S_n| for signed views */
+    int spec_scale_valid[4];
     float *spec_pixel;   /* num_wavelengths scratch for the per-pixel spectrum */
     float *spec_preview; /* w*h*4 stored R/G/B preview, or NULL */
 } exrv_session;
@@ -87,7 +92,10 @@ static void session_reset_spectral(exrv_session *s) {
     for (st = 0; st < 4; ++st) {
         free(s->spec_half[st]);
         s->spec_half[st] = NULL;
+        s->spec_scale_valid[st] = 0;
+        s->spec_scale[st] = 0.0f;
     }
+    s->spec_band = 0;
     free(s->spec_pixel);
     s->spec_pixel = NULL;
     free(s->spec_preview);
@@ -1080,7 +1088,9 @@ static int spectral_scatter_block(exrv_session *s, const exr_header *hd,
         }
         if (k == nwl) continue;
         {
-            uint16_t *cube = s->spec_half[st] + (size_t)k * npix;
+            size_t off = (size_t)k * npix;
+            uint16_t *cube_h = s->spec_half[st] ? s->spec_half[st] + off : NULL;
+            float *cube_f = s->spec.stokes[st] ? s->spec.stokes[st] + off : NULL;
             for (yy = 0; yy < bi->height; ++yy) {
                 int y = bi->y0 + yy - miny;
                 int gy;
@@ -1096,9 +1106,15 @@ static int spectral_scatter_block(exrv_session *s, const exr_header *hd,
                     if (gx >= cw) gx = cw - 1;
                     so = ((size_t)gy * (size_t)cw + (size_t)gx) * pb;
                     {
+                        size_t idx = (size_t)y * (size_t)w + (size_t)x;
                         float v = viewer_sample_to_float(*extract + so, pt);
-                        exr_float_to_half(&v,
-                                         &cube[(size_t)y * (size_t)w + (size_t)x], 1);
+                        if (cube_f) {
+                            cube_f[idx] = v;
+                        } else if (cube_h) {
+                            uint16_t hv;
+                            exr_float_to_half(&v, &hv, 1);
+                            cube_h[idx] = hv;
+                        }
                     }
                 }
             }
@@ -1149,12 +1165,22 @@ static int spectral_load_streaming(exrv_session *s, int part) {
         (float *)alloc.alloc(alloc.user, (size_t)nwl * sizeof(float));
     if (!s->spec.wavelengths) goto done;
     memcpy(s->spec.wavelengths, wls, (size_t)nwl * sizeof(float));
-    if (cube_count > SIZE_MAX / sizeof(uint16_t)) goto done;
-    for (st = 0; st < nstokes; ++st) {
-        s->spec_half[st] =
-            (uint16_t *)malloc(cube_count * sizeof(uint16_t));
-        if (!s->spec_half[st]) goto done;
-        memset(s->spec_half[st], 0, cube_count * sizeof(uint16_t));
+    if (s->spec_full) {
+        if (cube_count > SIZE_MAX / sizeof(float)) goto done;
+        for (st = 0; st < nstokes; ++st) {
+            s->spec.stokes[st] =
+                (float *)alloc.alloc(alloc.user, cube_count * sizeof(float));
+            if (!s->spec.stokes[st]) goto done;
+            memset(s->spec.stokes[st], 0, cube_count * sizeof(float));
+        }
+    } else {
+        if (cube_count > SIZE_MAX / sizeof(uint16_t)) goto done;
+        for (st = 0; st < nstokes; ++st) {
+            s->spec_half[st] =
+                (uint16_t *)malloc(cube_count * sizeof(uint16_t));
+            if (!s->spec_half[st]) goto done;
+            memset(s->spec_half[st], 0, cube_count * sizeof(uint16_t));
+        }
     }
     if (find_channel(hd, "R") >= 0 && find_channel(hd, "G") >= 0 &&
         find_channel(hd, "B") >= 0) {
@@ -1191,6 +1217,7 @@ static int spectral_load_streaming(exrv_session *s, int part) {
             goto done;
     }
     s->spec_loaded = 1;
+    s->spec_band = 1;
     s->lw = w;
     s->lh = hgt;
     rc = nwl;
@@ -1248,6 +1275,7 @@ EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
         s->lw = s->spec.width;
         s->lh = s->spec.height;
     }
+    s->spec_part = part;
     s->dw_min_x = hd->data_window.min_x;
     s->dw_min_y = hd->data_window.min_y;
 
@@ -1278,6 +1306,27 @@ EXRV_EXPORT float *exrv_spectral_wavelengths(int h) {
     return (s && s->spec_loaded) ? s->spec.wavelengths : NULL;
 }
 
+/* Band-layout parts can switch between the HALF cache (default) and full
+ * float precision; Fourier parts are always float. */
+EXRV_EXPORT int exrv_spectral_can_full(int h) {
+    exrv_session *s = session_from_handle(h);
+    return (s && s->spec_loaded && s->spec_band) ? 1 : 0;
+}
+EXRV_EXPORT int exrv_spectral_is_full(int h) {
+    exrv_session *s = session_from_handle(h);
+    return (s && s->spec_loaded && s->spec_full) ? 1 : 0;
+}
+/* Re-decode the loaded spectral part with the requested cache precision.
+ * Returns the wavelength count (> 0) or -1. The caller must re-apply its view. */
+EXRV_EXPORT int exrv_spectral_set_full(int h, int full) {
+    exrv_session *s = session_from_handle(h);
+    int want = full ? 1 : 0;
+    if (!s || !s->spec_loaded || !s->spec_band) return -1;
+    if (s->spec_full == want) return s->spec.num_wavelengths;
+    s->spec_full = want;
+    return exrv_spectral_open_part(h, s->spec_part);
+}
+
 EXRV_EXPORT int exrv_spectral_num_stokes(int h) {
     exrv_session *s = session_from_handle(h);
     return (s && s->spec_loaded) ? spec_num_stokes(s) : 0;
@@ -1299,23 +1348,42 @@ EXRV_EXPORT int exrv_spectral_show_component(int h, int wi, int comp) {
         float scale = 1.0f;
         if (!spec_has_stokes(s, comp)) return -1;
         if (comp > 0) {
-            float maxabs = 0.0f;
-            for (p = 0; p < npix; ++p) {
-                float a = fabsf(spec_value(s, comp, wi, p, npix));
-                if (a > maxabs) maxabs = a;
+            /* One scale over the whole cube so scrubbing stays comparable. */
+            if (!s->spec_scale_valid[comp]) {
+                float maxabs = 0.0f;
+                int k;
+                for (k = 0; k < s->spec.num_wavelengths; ++k)
+                    for (p = 0; p < npix; ++p) {
+                        float a = fabsf(spec_value(s, comp, k, p, npix));
+                        if (a > maxabs) maxabs = a;
+                    }
+                s->spec_scale[comp] = maxabs > 0.0f ? 1.0f / maxabs : 0.0f;
+                s->spec_scale_valid[comp] = 1;
             }
-            if (maxabs > 0.0f) scale = 0.5f / maxabs;
+            scale = s->spec_scale[comp];
         }
         for (p = 0; p < npix; ++p) {
             float v = spec_value(s, comp, wi, p, npix);
             if (comp > 0) {
-                v = 0.5f + v * scale;
-                if (v < 0.0f) v = 0.0f;
-                if (v > 1.0f) v = 1.0f;
+                /* Diverging blue (negative) - gray (0) - red (positive) map. */
+                float t = v * scale;
+                if (t > 1.0f) t = 1.0f;
+                if (t < -1.0f) t = -1.0f;
+                if (t >= 0.0f) {
+                    s->rgba[p * 4 + 0] = 0.5f + 0.5f * t;
+                    s->rgba[p * 4 + 1] = 0.5f - 0.25f * t;
+                    s->rgba[p * 4 + 2] = 0.5f - 0.5f * t;
+                } else {
+                    float a = -t;
+                    s->rgba[p * 4 + 0] = 0.5f - 0.5f * a;
+                    s->rgba[p * 4 + 1] = 0.5f - 0.25f * a;
+                    s->rgba[p * 4 + 2] = 0.5f + 0.5f * a;
+                }
+            } else {
+                s->rgba[p * 4 + 0] = v;
+                s->rgba[p * 4 + 1] = v;
+                s->rgba[p * 4 + 2] = v;
             }
-            s->rgba[p * 4 + 0] = v;
-            s->rgba[p * 4 + 1] = v;
-            s->rgba[p * 4 + 2] = v;
             s->rgba[p * 4 + 3] = 1.0f;
         }
         return 1;

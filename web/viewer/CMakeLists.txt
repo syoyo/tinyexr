@@ -68,7 +68,7 @@ set_target_properties(exr_viewer PROPERTIES SUFFIX ".mjs")
 target_link_options(exr_viewer PRIVATE
   -Oz
   ${EM_MODULE_OPTS}
-  "-sEXPORTED_FUNCTIONS=['_exrv_open','_exrv_close','_exrv_num_parts','_exrv_header_json','_exrv_select','_exrv_select_channels','_exrv_select_ycc','_exrv_level_width','_exrv_level_height','_exrv_decode_block','_exrv_rgba','_exrv_deep_load','_exrv_deep_points','_exrv_deep_count','_exrv_is_spectral','_exrv_spectral_open','_exrv_spectral_open_part','_exrv_spectral_width','_exrv_spectral_height','_exrv_spectral_wavelengths','_exrv_spectral_show','_exrv_spectral_show_component','_exrv_spectral_num_stokes','_exrv_spectral_composite','_exrv_spectral_pixel','_exrv_spectral_pixel_component','_exrv_spectral_has_preview','_exrv_spectral_show_preview','_exrv_free','_malloc','_free']"
+  "-sEXPORTED_FUNCTIONS=['_exrv_open','_exrv_close','_exrv_num_parts','_exrv_header_json','_exrv_select','_exrv_select_channels','_exrv_select_ycc','_exrv_level_width','_exrv_level_height','_exrv_decode_block','_exrv_rgba','_exrv_deep_load','_exrv_deep_points','_exrv_deep_count','_exrv_is_spectral','_exrv_spectral_open','_exrv_spectral_open_part','_exrv_spectral_width','_exrv_spectral_height','_exrv_spectral_wavelengths','_exrv_spectral_show','_exrv_spectral_show_component','_exrv_spectral_num_stokes','_exrv_spectral_can_full','_exrv_spectral_is_full','_exrv_spectral_set_full','_exrv_spectral_composite','_exrv_spectral_pixel','_exrv_spectral_pixel_component','_exrv_spectral_has_preview','_exrv_spectral_show_preview','_exrv_free','_malloc','_free']"
   "-sEXPORTED_RUNTIME_METHODS=['HEAPU8','HEAPF32','HEAP32','HEAPU32','UTF8ToString']")
 
 # ------------------------------------------------- JPEG XL transcoder ---

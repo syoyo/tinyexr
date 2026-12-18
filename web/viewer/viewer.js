@@ -1020,6 +1020,35 @@ function setupInput() {
   // Stokes / degree-of-polarisation component (polarised images)
   document.getElementById("spectralComponent").addEventListener("change", (e) => {
     specComp = parseInt(e.target.value, 10) || 0;
+    // The component view only applies to the wavelength display.
+    if (specColor || specPreview) {
+      specColor = false;
+      specPreview = false;
+      document.getElementById("spectralColor").checked = false;
+      document.getElementById("spectralPreview").checked = false;
+      document.getElementById("wavelength").disabled = false;
+      document.getElementById("wavelengthCtrl").classList.remove("dim");
+    }
+    lastSpecPixel = null;
+    clearSpecPlot();
+    applySpectralView(false);
+  });
+  // Full-float band cache (reloads the spectral part)
+  document.getElementById("spectralFull").addEventListener("change", async (e) => {
+    const want = e.target.checked ? 1 : 0;
+    setProgress(0, "Re-decoding spectral planes…");
+    await raf();
+    const n = M._exrv_spectral_set_full(handle, want);
+    if (n <= 0) {
+      e.target.checked = !want;
+      setProgress(-1);
+      showError("Could not change the spectral cache precision.");
+      return;
+    }
+    specNwl = n;
+    const wp = M._exrv_spectral_wavelengths(handle);
+    specWl = M.HEAPF32.slice(wp >> 2, (wp >> 2) + n);
+    setProgress(100);
     lastSpecPixel = null;
     clearSpecPlot();
     applySpectralView(false);
@@ -1437,6 +1466,18 @@ function spectrumLabel(ph) {
 // a grayscale view of one wavelength at a time (scrubbed with the slider) plus
 // a per-pixel spectrum plot. Uses the flat 2D render path (exposure/gamma apply).
 async function enterSpectralMode(part) {
+  const ph = header.parts[part];
+  // The cube dominates memory (HALF for band data, float for Fourier). Ask
+  // before opening something that would need a very large allocation.
+  const estMb = Math.round(
+    ((ph.width || 0) * (ph.height || 0) * (ph.numWavelengths || 0) *
+     (ph.spectralFourier ? 4 : 2)) / (1024 * 1024));
+  if (estMb > 128 &&
+      !window.confirm(`This spectral image needs about ${estMb} MB to decode. ` +
+                      `Continue?`)) {
+    setProgress(-1);
+    return;
+  }
   setProgress(0, "Decoding spectral planes…");
   await raf();
   const nwl = M._exrv_spectral_open_part(handle, part);
@@ -1456,7 +1497,6 @@ async function enterSpectralMode(part) {
   mode = "spectral";
   sel = { part, lx: 0, ly: 0, view: 0 };
   roi = null;
-  const ph = header.parts[part];
   dwMin = { x: ph.dataWindow.minX, y: ph.dataWindow.minY };
   dispWin = ph.displayWindow;
 
@@ -1479,6 +1519,9 @@ async function enterSpectralMode(part) {
   document.getElementById("spectralComponent").value = "0";
   document.getElementById("componentCtrl").style.display =
     M._exrv_spectral_num_stokes(handle) > 1 ? "" : "none";
+  const fullBox = document.getElementById("spectralFull");
+  fullBox.disabled = M._exrv_spectral_can_full(handle) < 1;
+  fullBox.checked = M._exrv_spectral_is_full(handle) > 0;
 
   document.getElementById("spectralInfo").textContent =
     `${spectrumLabel(ph)} · ${w}×${h} · ${nwl} bands · ` +

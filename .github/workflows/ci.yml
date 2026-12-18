@@ -257,6 +257,19 @@ jobs:
         shell: msys2 {0}
         run: make texcomp-basis-gate
 
+  viewer-smoke:
+    name: linux-x64-viewer-wasm-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run the WASM spectral smoke test
+        run: make viewer-smoke
+
   lsan-fuzz-corpus:
     name: linux-x64-lsan-fuzz-corpus
     runs-on: ubuntu-latest

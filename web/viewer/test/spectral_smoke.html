@@ -67,6 +67,12 @@ try {
       }
       const nwl = M._exrv_spectral_open_part(h, 0);
       const w = M._exrv_spectral_width(h), hh = M._exrv_spectral_height(h);
+      const canFull = M._exrv_spectral_can_full(h);
+      let fullOk = 1;
+      if (canFull > 0)
+        fullOk = M._exrv_spectral_set_full(h, 1) > 0 &&
+                 M._exrv_spectral_show(h, 0) === 1 &&
+                 M._exrv_spectral_set_full(h, 0) > 0;
       const show = nwl > 0 ? M._exrv_spectral_show(h, 0) : -1;
       const comp = nwl > 0 ? M._exrv_spectral_composite(h) : -1;
       const prev = M._exrv_spectral_has_preview(h);
@@ -74,11 +80,12 @@ try {
       const px = nwl > 0 ? M._exrv_spectral_pixel(h, 5, 5) : 0;
       M._exrv_close(h);
       const ok = part.spectral === 1 && nwl > 0 && show === 1 && comp === 1 &&
-                 px !== 0 && (prev === 0 || showPrev === 1);
+                 px !== 0 && (prev === 0 || showPrev === 1) && fullOk;
       out(`${ok ? "PASS" : "FAIL"} ${name}: codec=${originalCodec}` +
           `${originalCodec !== part.compression ? "->" + part.compression : ""} ` +
           `fourier=${part.spectralFourier} nwl=${nwl} ${w}x${hh} ` +
-          `show=${show} comp=${comp} preview=${prev}/${showPrev} pixel=${px ? 1 : 0}`);
+          `show=${show} comp=${comp} preview=${prev}/${showPrev} ` +
+          `full=${canFull}/${fullOk} pixel=${px ? 1 : 0}`);
     } catch (e) {
       out(`FAIL ${name}: ${e}`);
     }

@@ -19,10 +19,12 @@ with WebGL2, with live HDR tone-mapping.
   the Fourier-coefficient layout (HTJ2K / JPEG XL compressed) open in a
   wavelength scrubber with a CIE→sRGB composite toggle and a per-pixel
   spectrum plot. Polarised files add a component selector (S0–S3 and degree of
-  polarisation). Band data is cached as HALF and expanded on demand, keeping
-  memory to about half of a float cube. The *ColorChecker…* button lists the
-  bundled ColorChecker samples (the JCGT sample-image download is no longer
-  used).
+  polarisation); S1–S3 use one shared scale and a diverging blue–gray–red map.
+  Band data is cached as HALF and expanded on demand (a *Full precision*
+  toggle re-decodes it as float), keeping memory to about half of a float cube
+  by default. Very large spectral images ask for confirmation before decoding.
+  The *ColorChecker…* button lists the bundled ColorChecker samples (the JCGT
+  sample-image download is no longer used).
 - **Load progress** driven by the v3 *streaming block API*
   (`exr_reader_num_blocks` / `exr_reader_block_info` / `exr_reader_decode_block`):
   the file is decoded one scanline-block / tile at a time and the progress bar
@@ -146,8 +148,9 @@ gitignored):
 
 The data and its provenance are documented in
 [`data/colorchecker_spectral/README.md`](../../data/colorchecker_spectral/README.md).
-`./test_spectral_smoke.sh` runs the samples through the WASM module in headless
-Chrome and checks that each one opens and decodes.
+`./test_spectral_smoke.sh` (or `make viewer-smoke` from the repo root) runs the
+samples through the WASM module in headless Chrome and checks that each one
+opens and decodes; the CI workflow runs the same target.
 
 ## Files
 
