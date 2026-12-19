@@ -54,6 +54,130 @@ lean_exe tirstreamcheck where
 lean_exe spectralcheck where
   root := `SpectralCheck
 
+/-- OpenEXR ZSTD chunk-layout differential checker (C vs Lean). -/
+lean_exe zstdcheck where
+  root := `ZstdCheck
+
+/-- ZSTD payload-internal frame/block framing differential checker. -/
+lean_exe zstdpayloadcheck where
+  root := `ZstdPayloadCheck
+
+lean_exe zstdseqcheck where
+  root := `ZstdSeqCheck
+
+/-- ZSTD Huffman direct-weight tree-description differential checker. -/
+lean_exe zstdhuffcheck where
+  root := `ZstdHuffCheck
+
+/-- ZSTD FSE normalized-count / decoding-table differential checker. -/
+lean_exe zstdfsecheck where
+  root := `ZstdFseCheck
+
+/-- ZSTD Huffman single-stream literal decoder differential checker. -/
+lean_exe zstdhufstreamcheck where
+  root := `ZstdHuffStreamCheck
+
+/-- Spectral-Fourier validation/resource-guard differential checker. -/
+lean_exe spectralfouriercheck where
+  root := `SpectralFourierCheck
+
+/-- Lossless JPEG XL EXR framing/rounding differential checker. -/
+lean_exe jxlcheck where
+  root := `JxlCheck
+
+/-- JPEG XL container codestream extraction differential checker. -/
+lean_exe jxlcontainercheck where
+  root := `JxlCodestreamCheck
+
+/-- JPEG XL bit reader/U32/U64/size-header differential checker. -/
+lean_exe jxlbitscheck where
+  root := `JxlBitsCheck
+
+lean_exe jxlentropycheck where
+  root := `JxlEntropyCheck
+
+lean_exe jxlmodularcheck where
+  root := `JxlModularCheck
+
+lean_exe jxlstreamcheck where
+  root := `JxlStreamCheck
+
+lean_exe jxlimagecheck where
+  root := `JxlImageHeaderCheck
+
+lean_exe jxltoccheck where
+  root := `JxlTocCheck
+
+lean_exe jxldecodecheck where
+  root := `JxlDecodeCheck
+
+lean_exe jxlmatreecheck where
+  root := `JxlMaTreeCheck
+
+lean_exe jxlpredictcheck where
+  root := `JxlPredictorCheck
+
+lean_exe jxlpalettecheck where
+  root := `JxlPaletteCheck
+
+lean_exe jxlweightcheck where
+  root := `JxlWeightedCheck
+
+lean_exe jxlpropscheck where
+  root := `JxlPropsCheck
+
+lean_exe jxlchannelcheck where
+  root := `JxlChannelCheck
+
+lean_exe jxltransformscheck where
+  root := `JxlTransformsCheck
+
+lean_exe jxlrlecheck where
+  root := `JxlRleCheck
+
+lean_exe jxlwpfastcheck where
+  root := `JxlWpFastCheck
+
+lean_exe jxlchannelfullcheck where
+  root := `JxlDecodeChannelsCheck
+
+lean_exe jxlplaincheck where
+  root := `JxlPlainCheck
+
+lean_exe jxlstreamsetupcheck where
+  root := `JxlStreamSetupCheck
+
+lean_exe spectralroundcheck where
+  root := `SpectralRoundCheck
+
+/-- Spectral Fourier numerical transform differential checker. -/
+lean_exe spectralfouriertransformcheck where
+  root := `SpectralFourierTransformCheck
+
+/-- Lossy JPEG XL v3 colour framing differential checker. -/
+lean_exe jxllossycheck where
+  root := `JxlLossyCheck
+
+/-- JPEG XL VarDCT header/descriptor differential checker. -/
+lean_exe jxlvardctcheck where
+  root := `JxlVarDctCheck
+
+/-- Extended ZSTD layout (origin/sampling/deep/table) differential checker. -/
+lean_exe zstdlayoutcheck where
+  root := `ZstdLayoutCheck
+
+/-- PIZ 14-bit fast Huffman table differential checker. -/
+lean_exe pizfastcheck where
+  root := `PizFastCheck
+
+/-- DEFLATE fast-table/fast-loop differential checker. -/
+lean_exe deflatefastcheck where
+  root := `DeflateFastCheck
+
+/-- Spectral Fourier transcendental polynomial differential checker. -/
+lean_exe spectraltranscendcheck where
+  root := `SpectralTranscendCheck
+
 /-- Tile-geometry ceil-div differential checker (C vs Lean). -/
 lean_exe tilegeomcheck where
   root := `TileGeomCheck

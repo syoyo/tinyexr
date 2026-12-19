@@ -16,7 +16,7 @@ NODE ?= node
 
 CFLAGS   ?= -O2
 
-.PHONY: all test clean help lib test-c test-c-threads test-c-tsan math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff spectral-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm viewer-smoke freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
+.PHONY: all test clean help lib test-c test-c-threads test-c-tsan math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff spectral-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm viewer-build viewer-smoke freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
 
 all: lib
 
@@ -770,6 +770,432 @@ spectral-diff: lib
 	./lean/.lake/build/bin/spectralcheck build/lean-gen/spectral_vectors.txt
 	@echo "spectral-diff: OK"
 
+.PHONY: zstd-diff
+zstd-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate \
+	  test/v3/zstd_vectors.c build/libtinyexr3.a -lm -pthread -o build/zstd_vectors
+	./build/zstd_vectors > build/lean-gen/zstd_vectors.txt
+	cd lean && $(LAKE) build zstdcheck
+	./lean/.lake/build/bin/zstdcheck build/lean-gen/zstd_vectors.txt
+	@echo "zstd-diff: OK"
+
+.PHONY: zstd-layout-diff
+zstd-layout-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate \
+	  test/v3/zstd_layout_vectors.c build/libtinyexr3.a -lm -pthread -o build/zstd_layout_vectors
+	./build/zstd_layout_vectors > build/lean-gen/zstd_layout_vectors.txt
+	cd lean && $(LAKE) build zstdlayoutcheck
+	./lean/.lake/build/bin/zstdlayoutcheck build/lean-gen/zstd_layout_vectors.txt
+	@echo "zstd-layout-diff: OK"
+
+# ZSTD payload-internal frame-header/raw-RLE block framing differential gate.
+# Needs system libzstd; skipped cleanly when pkg-config cannot find it.
+.PHONY: zstd-payload-diff
+zstd-payload-diff: | build
+	mkdir -p build/lean-gen
+	@if ! pkg-config --exists libzstd; then echo "zstd-payload-diff: skip (libzstd not installed)"; exit 0; fi
+	$(CC) $(V3_CSTD) $(V3_WARN) -O2 -ffp-contract=off -DZSTD_STATIC_LINKING_ONLY \
+	  $$(pkg-config --cflags libzstd) test/v3/zstd_payload_vectors.c \
+	  $$(pkg-config --libs libzstd) -o build/zstd_payload_vectors
+	./build/zstd_payload_vectors > build/lean-gen/zstd_payload_vectors.txt
+	cd lean && $(LAKE) build zstdpayloadcheck
+	./lean/.lake/build/bin/zstdpayloadcheck build/lean-gen/zstd_payload_vectors.txt
+	@echo "zstd-payload-diff: OK"
+
+# ZSTD Huffman direct-weight tree description + canonical table builder.
+.PHONY: zstd-huff-diff
+zstd-huff-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -O2 -Ideps/nanozstd -Ideps/nanozstd/src \
+	  test/v3/zstd_huff_vectors.c -lm -o build/zstd_huff_vectors
+	./build/zstd_huff_vectors > build/lean-gen/zstd_huff_vectors.txt
+	cd lean && $(LAKE) build zstdhuffcheck
+	./lean/.lake/build/bin/zstdhuffcheck build/lean-gen/zstd_huff_vectors.txt
+	@echo "zstd-huff-diff: OK"
+
+# ZSTD FSE normalized counts + decoding table construction.
+.PHONY: zstd-fse-diff
+zstd-fse-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -O2 -Ideps/nanozstd -Ideps/nanozstd/src \
+	  test/v3/zstd_fse_vectors.c -lm -o build/zstd_fse_vectors
+	./build/zstd_fse_vectors > build/lean-gen/zstd_fse_vectors.txt
+	cd lean && $(LAKE) build zstdfsecheck
+	./lean/.lake/build/bin/zstdfsecheck build/lean-gen/zstd_fse_vectors.txt
+	@echo "zstd-fse-diff: OK"
+
+# ZSTD Huffman single-stream literal decoding (reverse bitstream + table).
+.PHONY: zstd-huf-stream-diff
+zstd-huf-stream-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -O2 -Ideps/nanozstd -Ideps/nanozstd/src \
+	  test/v3/zstd_huf_stream_vectors.c -lm -o build/zstd_huf_stream_vectors
+	./build/zstd_huf_stream_vectors > build/lean-gen/zstd_huf_stream_vectors.txt
+	cd lean && $(LAKE) build zstdhufstreamcheck
+	./lean/.lake/build/bin/zstdhufstreamcheck build/lean-gen/zstd_huf_stream_vectors.txt
+	@echo "zstd-huf-stream-diff: OK"
+
+# ZSTD compressed blocks with single-/four-stream Huffman literals + zero seq.
+.PHONY: zstd-huf-frame-diff
+zstd-huf-frame-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -O2 -Ideps/nanozstd -Ideps/nanozstd/src \
+	  test/v3/zstd_huf_frame_vectors.c -lm -o build/zstd_huf_frame_vectors
+	./build/zstd_huf_frame_vectors > build/lean-gen/zstd_huf_frame_vectors.txt
+	cd lean && $(LAKE) build zstdpayloadcheck
+	./lean/.lake/build/bin/zstdpayloadcheck build/lean-gen/zstd_huf_frame_vectors.txt
+	@echo "zstd-huf-frame-diff: OK"
+
+# ZSTD compressed blocks with nonzero sequences and full frame execution.
+.PHONY: zstd-seq-diff
+zstd-seq-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -Wall -Wextra -Werror -O2 -Ideps/nanozstd -Ideps/nanozstd/src \
+	  test/v3/zstd_seq_vectors.c -lm -o build/zstd_seq_vectors
+	./build/zstd_seq_vectors > build/lean-gen/zstd_seq_vectors.txt
+	cd lean && $(LAKE) build zstdseqcheck
+	./lean/.lake/build/bin/zstdseqcheck build/lean-gen/zstd_seq_vectors.txt
+	@echo "zstd-seq-diff: OK"
+
+# PIZ 14-bit fast Huffman table vs canonical-tree model. Compiles exr_piz.c
+# with the test-only table oracle macro.
+.PHONY: piz-fast-diff
+piz-fast-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate \
+	  -DEXR_TEST_PIZ_FAST -c src/exr_piz.c -o build/exr_piz_test.o
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude test/v3/piz_fast_vectors.c \
+	  build/exr_piz_test.o build/libtinyexr3.a -lm -pthread -o build/piz_fast_vectors
+	./build/piz_fast_vectors > build/lean-gen/piz_fast_vectors.txt
+	cd lean && $(LAKE) build pizfastcheck
+	./lean/.lake/build/bin/pizfastcheck build/lean-gen/piz_fast_vectors.txt
+	@echo "piz-fast-diff: OK"
+
+.PHONY: spectral-fourier-diff
+spectral-fourier-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/spectral_fourier_vectors.c \
+	  build/libtinyexr3.a -lm -pthread -o build/spectral_fourier_vectors
+	./build/spectral_fourier_vectors > build/lean-gen/spectral_fourier_vectors.txt
+	cd lean && $(LAKE) build spectralfouriercheck
+	./lean/.lake/build/bin/spectralfouriercheck build/lean-gen/spectral_fourier_vectors.txt
+	@echo "spectral-fourier-diff: OK"
+
+# Lossless JPEG XL EXR framing + mantissa-rounding vectors. Builds a temporary
+# JXL-enabled oracle executable directly from the sources (default builds omit
+# JPEG XL).
+.PHONY: jxl-diff
+jxl-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -w -DEXR_ENABLE_JXL_ENCODE -DEXR_ENABLE_JXL_DECODE \
+	  -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate -Ideps/nanojpxl \
+	  test/v3/jxl_vectors.c $(V3_SRC) $(ZSTD_SRC) $(NANOJPXL_SRC) \
+	  -lm -pthread -o build/jxl_vectors
+	./build/jxl_vectors > build/lean-gen/jxl_vectors.txt
+	cd lean && $(LAKE) build jxlcheck
+	./lean/.lake/build/bin/jxlcheck build/lean-gen/jxl_vectors.txt
+	@echo "jxl-diff: OK"
+
+# JPEG XL container (jxlc/jxlp box) codestream extraction: nanojpxl C vs Lean.
+.PHONY: jxl-codestream-diff
+jxl-codestream-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_container_vectors.c $(NANOJPXL_SRC) -lm \
+	  -o build/jxl_container_vectors
+	./build/jxl_container_vectors > build/lean-gen/jxl_container_vectors.txt
+	cd lean && $(LAKE) build jxlcontainercheck
+	./lean/.lake/build/bin/jxlcontainercheck build/lean-gen/jxl_container_vectors.txt
+	@echo "jxl-codestream-diff: OK"
+
+# JPEG XL codestream bit reader / U32 / U64 / size header: nanojpxl C vs Lean.
+.PHONY: jxl-bits-diff
+jxl-bits-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_bits_vectors.c $(NANOJPXL_SRC) -lm \
+	  -o build/jxl_bits_vectors
+	./build/jxl_bits_vectors > build/lean-gen/jxl_bits_vectors.txt
+	cd lean && $(LAKE) build jxlbitscheck
+	./lean/.lake/build/bin/jxlbitscheck build/lean-gen/jxl_bits_vectors.txt
+	@echo "jxl-bits-diff: OK"
+
+.PHONY: jxl-entropy-diff
+jxl-entropy-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_entropy_vectors.c deps/nanojpxl/src/nanojpxl_bits.c -lm \
+	  -o build/jxl_entropy_vectors
+	./build/jxl_entropy_vectors > build/lean-gen/jxl_entropy_vectors.txt
+	cd lean && $(LAKE) build jxlentropycheck
+	./lean/.lake/build/bin/jxlentropycheck build/lean-gen/jxl_entropy_vectors.txt
+	@echo "jxl-entropy-diff: OK"
+
+.PHONY: jxl-modular-diff
+jxl-modular-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_modular_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c -lm -o build/jxl_modular_vectors
+	./build/jxl_modular_vectors > build/lean-gen/jxl_modular_vectors.txt
+	cd lean && $(LAKE) build jxlmodularcheck
+	./lean/.lake/build/bin/jxlmodularcheck build/lean-gen/jxl_modular_vectors.txt
+	@echo "jxl-modular-diff: OK"
+
+.PHONY: jxl-stream-diff
+jxl-stream-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_stream_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c -lm -o build/jxl_stream_vectors
+	./build/jxl_stream_vectors > build/lean-gen/jxl_stream_vectors.txt
+	cd lean && $(LAKE) build jxlstreamcheck
+	./lean/.lake/build/bin/jxlstreamcheck build/lean-gen/jxl_stream_vectors.txt
+	@echo "jxl-stream-diff: OK"
+
+.PHONY: jxl-image-diff
+jxl-image-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_image_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_modular.c \
+	  deps/nanojpxl/src/nanojpxl_encode.c deps/nanojpxl/src/nanojpxl_lossy.c \
+	  deps/nanojpxl/src/nanojpxl_vardct.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_image_vectors
+	./build/jxl_image_vectors > build/lean-gen/jxl_image_vectors.txt
+	cd lean && $(LAKE) build jxlimagecheck
+	./lean/.lake/build/bin/jxlimagecheck build/lean-gen/jxl_image_vectors.txt
+	@echo "jxl-image-diff: OK"
+
+.PHONY: jxl-toc-diff
+jxl-toc-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_toc_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_modular.c \
+	  deps/nanojpxl/src/nanojpxl_encode.c deps/nanojpxl/src/nanojpxl_lossy.c \
+	  deps/nanojpxl/src/nanojpxl_vardct.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_toc_vectors
+	./build/jxl_toc_vectors > build/lean-gen/jxl_toc_vectors.txt
+	cd lean && $(LAKE) build jxltoccheck
+	./lean/.lake/build/bin/jxltoccheck build/lean-gen/jxl_toc_vectors.txt
+	@echo "jxl-toc-diff: OK"
+
+.PHONY: jxl-decode-diff
+jxl-decode-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_decode_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c -lm -o build/jxl_decode_vectors
+	./build/jxl_decode_vectors > build/lean-gen/jxl_decode_vectors.txt
+	cd lean && $(LAKE) build jxldecodecheck
+	./lean/.lake/build/bin/jxldecodecheck build/lean-gen/jxl_decode_vectors.txt
+	@echo "jxl-decode-diff: OK"
+
+.PHONY: jxl-ma-diff
+jxl-ma-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_ma_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm \
+	  -o build/jxl_ma_vectors
+	./build/jxl_ma_vectors > build/lean-gen/jxl_ma_vectors.txt
+	cd lean && $(LAKE) build jxlmatreecheck
+	./lean/.lake/build/bin/jxlmatreecheck build/lean-gen/jxl_ma_vectors.txt
+	@echo "jxl-ma-diff: OK"
+
+.PHONY: jxl-predict-diff
+jxl-predict-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_predict_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_predict_vectors
+	./build/jxl_predict_vectors > build/lean-gen/jxl_predict_vectors.txt
+	cd lean && $(LAKE) build jxlpredictcheck
+	./lean/.lake/build/bin/jxlpredictcheck build/lean-gen/jxl_predict_vectors.txt
+	@echo "jxl-predict-diff: OK"
+
+.PHONY: jxl-palette-diff
+jxl-palette-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_palette_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_palette_vectors
+	./build/jxl_palette_vectors > build/lean-gen/jxl_palette_vectors.txt
+	cd lean && $(LAKE) build jxlpalettecheck
+	./lean/.lake/build/bin/jxlpalettecheck build/lean-gen/jxl_palette_vectors.txt
+	@echo "jxl-palette-diff: OK"
+
+.PHONY: jxl-weight-diff
+jxl-weight-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_weight_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_weight_vectors
+	./build/jxl_weight_vectors > build/lean-gen/jxl_weight_vectors.txt
+	cd lean && $(LAKE) build jxlweightcheck
+	./lean/.lake/build/bin/jxlweightcheck build/lean-gen/jxl_weight_vectors.txt
+	@echo "jxl-weight-diff: OK"
+
+.PHONY: jxl-props-diff
+jxl-props-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_props_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_props_vectors
+	./build/jxl_props_vectors > build/lean-gen/jxl_props_vectors.txt
+	cd lean && $(LAKE) build jxlpropscheck
+	./lean/.lake/build/bin/jxlpropscheck build/lean-gen/jxl_props_vectors.txt
+	@echo "jxl-props-diff: OK"
+
+.PHONY: jxl-channel-diff
+jxl-channel-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_channel_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_channel_vectors
+	./build/jxl_channel_vectors > build/lean-gen/jxl_channel_vectors.txt
+	cd lean && $(LAKE) build jxlchannelcheck
+	./lean/.lake/build/bin/jxlchannelcheck build/lean-gen/jxl_channel_vectors.txt
+	@echo "jxl-channel-diff: OK"
+
+.PHONY: jxl-transforms-diff
+jxl-transforms-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_transforms_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_transforms_vectors
+	./build/jxl_transforms_vectors > build/lean-gen/jxl_transforms_vectors.txt
+	cd lean && $(LAKE) build jxltransformscheck
+	./lean/.lake/build/bin/jxltransformscheck build/lean-gen/jxl_transforms_vectors.txt
+	@echo "jxl-transforms-diff: OK"
+
+.PHONY: jxl-rle-diff
+jxl-rle-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_rle_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_rle_vectors
+	./build/jxl_rle_vectors > build/lean-gen/jxl_rle_vectors.txt
+	cd lean && $(LAKE) build jxlrlecheck
+	./lean/.lake/build/bin/jxlrlecheck build/lean-gen/jxl_rle_vectors.txt
+	@echo "jxl-rle-diff: OK"
+
+.PHONY: jxl-wpfast-diff
+jxl-wpfast-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_wpfast_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_wpfast_vectors
+	./build/jxl_wpfast_vectors > build/lean-gen/jxl_wpfast_vectors.txt
+	cd lean && $(LAKE) build jxlwpfastcheck
+	./lean/.lake/build/bin/jxlwpfastcheck build/lean-gen/jxl_wpfast_vectors.txt
+	@echo "jxl-wpfast-diff: OK"
+
+.PHONY: jxl-channels-full-diff
+jxl-channels-full-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_channels_full_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_channels_full_vectors
+	./build/jxl_channels_full_vectors > build/lean-gen/jxl_channels_full_vectors.txt
+	cd lean && $(LAKE) build jxlchannelfullcheck
+	./lean/.lake/build/bin/jxlchannelfullcheck build/lean-gen/jxl_channels_full_vectors.txt
+	@echo "jxl-channels-full-diff: OK"
+
+.PHONY: jxl-plain-diff
+jxl-plain-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_plain_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_plain_vectors
+	./build/jxl_plain_vectors > build/lean-gen/jxl_plain_vectors.txt
+	cd lean && $(LAKE) build jxlplaincheck
+	./lean/.lake/build/bin/jxlplaincheck build/lean-gen/jxl_plain_vectors.txt
+	@echo "jxl-plain-diff: OK"
+
+.PHONY: jxl-stream-setup-diff
+jxl-stream-setup-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_stream_setup_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_dct.c \
+	  deps/nanojpxl/src/nanojpxl_filter.c -lm -o build/jxl_stream_setup_vectors
+	./build/jxl_stream_setup_vectors > build/lean-gen/jxl_stream_setup_vectors.txt
+	cd lean && $(LAKE) build jxlstreamsetupcheck
+	./lean/.lake/build/bin/jxlstreamsetupcheck build/lean-gen/jxl_stream_setup_vectors.txt
+	@echo "jxl-stream-setup-diff: OK"
+
+.PHONY: spectral-round-diff
+spectral-round-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w test/v3/spectral_round_vectors.c -o build/spectral_round_vectors
+	./build/spectral_round_vectors > build/lean-gen/spectral_round_vectors.txt
+	cd lean && $(LAKE) build spectralroundcheck
+	./lean/.lake/build/bin/spectralroundcheck build/lean-gen/spectral_round_vectors.txt
+	@echo "spectral-round-diff: OK"
+
+.PHONY: spectral-fourier-transform-diff
+spectral-fourier-transform-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/spectral_fourier_transform_vectors.c \
+	  build/libtinyexr3.a -lm -pthread -o build/spectral_fourier_transform_vectors
+	./build/spectral_fourier_transform_vectors > build/lean-gen/spectral_fourier_transform_vectors.txt
+	cd lean && $(LAKE) build spectralfouriertransformcheck
+	./lean/.lake/build/bin/spectralfouriertransformcheck build/lean-gen/spectral_fourier_transform_vectors.txt
+	@echo "spectral-fourier-transform-diff: OK"
+
+.PHONY: spectral-transcend-diff
+spectral-transcend-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -O2 -ffp-contract=off -Ideps/math \
+	  test/v3/spectral_transcend_vectors.c -o build/spectral_transcend_vectors
+	./build/spectral_transcend_vectors > build/lean-gen/spectral_transcend_vectors.txt
+	cd lean && $(LAKE) build spectraltranscendcheck
+	./lean/.lake/build/bin/spectraltranscendcheck build/lean-gen/spectral_transcend_vectors.txt
+	@echo "spectral-transcend-diff: OK"
+
+# Lossy JPEG XL v3 framing/selection vectors. Needs libjxl for the encoder;
+# skipped cleanly when the system library is unavailable.
+.PHONY: jxl-lossy-diff
+jxl-lossy-diff: | build
+	mkdir -p build/lean-gen
+	@if ! pkg-config --exists libjxl; then echo "jxl-lossy-diff: skip (libjxl not installed)"; exit 0; fi
+	$(CC) $(V3_CSTD) -w -DEXR_ENABLE_JXL_ENCODE -DEXR_ENABLE_JXL_DECODE -DEXR_JXL_ENCODE_LIBJXL \
+	  -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate -Ideps/nanojpxl \
+	  test/v3/jxl_lossy_vectors.c $(V3_SRC) $(ZSTD_SRC) $(NANOJPXL_SRC) \
+	  $$(pkg-config --libs libjxl) -lm -pthread -o build/jxl_lossy_vectors
+	./build/jxl_lossy_vectors > build/lean-gen/jxl_lossy_vectors.txt
+	cd lean && $(LAKE) build jxllossycheck
+	./lean/.lake/build/bin/jxllossycheck build/lean-gen/jxl_lossy_vectors.txt
+	@echo "jxl-lossy-diff: OK"
+
+.PHONY: jxl-vardct-diff
+jxl-vardct-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) -O2 -w -Ideps/nanojpxl -Ideps/nanojpxl/src \
+	  test/v3/jxl_vardct_vectors.c deps/nanojpxl/src/nanojpxl_bits.c \
+	  deps/nanojpxl/src/nanojpxl_entropy.c deps/nanojpxl/src/nanojpxl_modular.c \
+	  deps/nanojpxl/src/nanojpxl_decode.c \
+	  -lm -o build/jxl_vardct_vectors
+	./build/jxl_vardct_vectors > build/lean-gen/jxl_vardct_vectors.txt
+	cd lean && $(LAKE) build jxlvardctcheck
+	./lean/.lake/build/bin/jxlvardctcheck build/lean-gen/jxl_vardct_vectors.txt
+	@echo "jxl-vardct-diff: OK"
+
 # JPEG XL lossless measurement (sandbox; needs system libjxl).
 .PHONY: jxl-bench
 build/jxl_bench: sandbox/jxl/jxl_bench.c lib | build
@@ -829,6 +1255,21 @@ deflate-diff: lib
 	cd lean && $(LAKE) build deflatecheck
 	./lean/.lake/build/bin/deflatecheck build/lean-gen/deflate_vectors.txt
 	@echo "deflate-diff: OK"
+
+# DEFLATE 14/11/8-bit fast decode tables, fast-loop and physical bit-buffer
+# model. Compiles exr_deflate.c with the test-only oracle macros; streams
+# exceed the fast-loop input/output margins.
+.PHONY: deflate-fast-diff
+deflate-fast-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate \
+	  -DEXR_TEST_DEFLATE_FAST -c src/exr_deflate.c -o build/exr_deflate_test.o
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/deflate_fast_vectors.c \
+	  build/exr_deflate_test.o build/libtinyexr3.a -lm -pthread -o build/deflate_fast_vectors
+	./build/deflate_fast_vectors > build/lean-gen/deflate_fast_vectors.txt
+	cd lean && $(LAKE) build deflatefastcheck
+	./lean/.lake/build/bin/deflatefastcheck build/lean-gen/deflate_fast_vectors.txt
+	@echo "deflate-fast-diff: OK"
 
 .PHONY: deflate-enc-diff
 deflate-enc-diff: lib
@@ -2331,8 +2772,14 @@ wasm: | build
 	  -o build/exr_v3.mjs
 	@echo "built build/exr_v3.mjs + build/exr_v3.wasm"
 
-# Headless-browser smoke test of the committed WASM viewer (web/viewer/).
-# Needs Chrome/Chromium; the script skips cleanly when neither is installed.
+# Rebuild the browser viewer WASM modules from the current sources.
+# Needs Emscripten (emcmake/emcc) on PATH.
+viewer-build:
+	cd web/viewer && ./build.sh
+
+# Headless-browser smoke test of the WASM viewer (web/viewer/).
+# Needs Chrome/Chromium; the script skips cleanly when neither is installed
+# unless VIEWER_REQUIRE_BROWSER=1 (CI sets it).
 viewer-smoke:
 	cd web/viewer && ./test_spectral_smoke.sh
 
