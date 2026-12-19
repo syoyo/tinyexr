@@ -1165,18 +1165,40 @@ def checkGA (args : List String) : Bool :=
 
 def checkPX (args : List String) : Bool :=
   match args with
-  | hex :: stS :: rest =>
-      match parseBytes hex, stS.toNat?, parseNumList rest with
-      | some sb, some st, some outs =>
-          match Exr.JxlFrame.decodeFrame sb 8 8 1 8 with
+  | hex :: stS :: wS :: hS :: chS :: tail =>
+      match parseBytes hex, stS.toNat?, wS.toNat?, hS.toNat?, chS.toNat? with
+      | some sb, some st, some w, some h, some ch =>
+          match Exr.JxlFrame.decodeFrame sb w h ch (ch * w) with
           | none => st != 0
           | some pixels =>
               if st != 0 then false
-              else outs.length == 64 &&
-                (pixels.toList.zip outs).all (fun pr =>
-                  (Float32.toBits pr.1).toNat == pr.2)
-      | _, _, _ => false
+              else
+                match tail with
+                | [hsS, s0, s1, s2, s3, s4, s5] =>
+                    let hs := pixels.foldl (fun acc (v : Float32) =>
+                      (acc * 16777619 + (Float32.toBits v).toNat) % 4294967296)
+                      2166136261
+                    let expSamples := (List.range 6).map fun k =>
+                      (Float32.toBits (pixels.getD ((k * (w * h * ch)) / 6) 0)).toNat
+                    hs == hsS.toNat?.getD 0 &&
+                      expSamples == [s0, s1, s2, s3, s4, s5].map (fun v => v.toNat?.getD 0)
+                | _ => false
+      | _, _, _, _, _ => false
   | _ => false
+
+def check64 (args : List String) (lfOnly : Bool) : Bool :=
+  match parseNumList args with
+  | some vals =>
+      let ins := vals.take 4096
+      let outs := vals.drop 4096
+      let data : Array Float32 :=
+        (ins.map fun u => Float32.ofBits (UInt32.ofNat u)).toArray
+      let expected :=
+        if lfOnly then Exr.JxlDct.idct2dLfOnly data 64 64 64
+        else Exr.JxlDct.dct2dInv data 64 64 64
+      vals.length == 8192 &&
+        (expected.toList.zip outs).all (fun pr => (Float32.toBits pr.1).toNat == pr.2)
+  | none => false
 
 def checkLine (line : String) : Bool :=
   match fields line with
@@ -1229,6 +1251,8 @@ def checkLine (line : String) : Bool :=
   | "E6" :: args => checkE6 args
   | "F32" :: args => check32 args false
   | "I32" :: args => check32 args true
+  | "F64" :: args => check64 args false
+  | "I64" :: args => check64 args true
   | _ => false
 
 def main (args : List String) : IO Unit := do
