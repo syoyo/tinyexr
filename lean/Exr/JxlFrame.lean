@@ -96,7 +96,6 @@ def secPos (toc : List TocEntry) (brSize i cur : Nat) : Option Nat :=
   | .okRange off _ => some (off * 8)
   | .corrupt => none
 
-/-- The full `decode_frame` assembly for the single-section case. -/
 def decodeFrame (b : Bytes) (width height channels stride : Nat) :
     Option (Array Float32) := do
   let (info, p1) ←
@@ -260,7 +259,8 @@ def decodeFrame (b : Bytes) (width height channels stride : Nat) :
         applyEpf coeffP 0 width height ps st.sigma bw epfF true fh.epf.iters
       else some coeffP
     let coeff := coeffP.p
-    writeOutput coeff width height ps stride channels
+    let outv := writeOutput coeff width height ps stride channels
       (Float32.ofBits (UInt32.ofNat info.intensityTargetBits)) (bitsArr info.opsinInvBits)
       (bitsArr info.opsinBiasBits)
+    outv
 end Exr.JxlFrame

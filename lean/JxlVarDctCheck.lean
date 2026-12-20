@@ -781,6 +781,31 @@ def checkE5 (args : List String) : Bool :=
       | _, _, _, _, _, _ => false
   | _ => false
 
+/-- `E7`: `cflHf` over groups wider than 64 columns and taller than 64 rows,
+with a correlation-map stride above the tile count and a padded plane stride. -/
+def checkE7 (args : List String) : Bool :=
+  match args with
+  | gwS :: ghS :: stS :: csS :: cfS :: bxS :: bbS :: skipS :: nmS :: rest =>
+      match gwS.toNat?, ghS.toNat?, stS.toNat?, csS.toNat?, cfS.toNat?, bxS.toNat?,
+            bbS.toNat?, skipS.toNat?, nmS.toNat? with
+      | some gw, some gh, some st, some cs, some cf, some bx, some bb, some skip, some nm =>
+          match parseIntList (rest.take (2 * nm)), parseNumList (rest.drop (2 * nm)) with
+          | some maps, some vals =>
+              let n := st * gh
+              let plane (k : Nat) : Array Float32 :=
+                ((vals.drop (k * n)).take n).map (fun u => Float32.ofBits (UInt32.ofNat u)) |>.toArray
+              let res := Exr.JxlCfl.cflHf #[plane 0, plane 1, plane 2] st gw gh
+                (maps.take nm).toArray (maps.drop nm).toArray cs
+                (Float32.ofBits (UInt32.ofNat bx)) (Float32.ofBits (UInt32.ofNat bb))
+                cf (skip == 1)
+              let outs := vals.drop (3 * n)
+              let flat := (res.getD 0 #[]) ++ (res.getD 1 #[]) ++ (res.getD 2 #[])
+              vals.length == 6 * n && outs.length == flat.size &&
+                (flat.toList.zip outs).all (fun pr => (Float32.toBits pr.1).toNat == pr.2)
+          | _, _ => false
+      | _, _, _, _, _, _, _, _, _ => false
+  | _ => false
+
 def checkE6 (args : List String) : Bool :=
   match args with
   | cfS :: bxS :: bbS :: xfS :: bfS :: skipS :: rest =>
@@ -1200,6 +1225,178 @@ def check64 (args : List String) (lfOnly : Bool) : Bool :=
         (expected.toList.zip outs).all (fun pr => (Float32.toBits pr.1).toNat == pr.2)
   | none => false
 
+def checkZ2 (args : List String) : Bool :=
+  match args with
+  | hex :: statusS :: bitsS :: hsS :: m0 :: m1 :: m2 :: m3 :: rest =>
+      match parseBytes hex, statusS.toNat?, bitsS.toNat?, hsS.toNat? with
+      | some sb, some status, some bits, some hs =>
+          match hfPassRead sb 0 1 3 with
+          | none => status != 0
+          | some (hp, p1) =>
+              if status != 0 then false
+              else
+                match hp.dist with
+                | none => false
+                | some d =>
+                    let initArr : Array (Array (List (Nat × Nat))) :=
+                      Array.replicate 13 #[[], [], []]
+                    let ordArr := hp.orders.foldl (fun acc (e : Nat × Nat × List (Nat × Nat)) =>
+                        acc.set! e.1 ((acc.getD e.1 #[]).set! e.2.1 e.2.2)) initArr
+                    let pass : Exr.JxlHfCoeff.HfPassL := { order := ordArr, dist := d }
+                    let prm : Exr.JxlHfCoeff.HfCoeffParams :=
+                      { biW := 2, biH := 2, biOrigin := 0, biStride := 2,
+                        outOrigin := 0, outStride := 16, coeffShift := 0,
+                        discardMask := 0, numHfPresets := 1 }
+                    let bc : Exr.JxlHfCoeff.HfBlockCtxL :=
+                      { nlf := [1, 1, 1], lfThresholds := [[0], [0], [0]], nqf := 1,
+                        qfThresholds := [1], map := (List.range 512).map (fun i => i % 3),
+                        numBlockClusters := 3 }
+                    let ds := [0, 4, 3, 0]
+                    let mk := [7, 3, 5, 1]
+                    let blockInfo : Array Exr.JxlHfCoeff.HfBlockInfo :=
+                      ((List.range 4).map fun i =>
+                        { dctSelect := ds.getD i 0, hfMul := ((i + 1 : Nat) : Int),
+                          hfNonzeroMask := mk.getD i 0 }).toArray
+                    let lfq : Array (Array Int) :=
+                      ((List.range 3).map fun c =>
+                        ((List.range 64).map fun i =>
+                          (((i * 37 + c * 11) % 21 : Nat) : Int) - 10).toArray).toArray
+                    let out0 : Array (Array Int) :=
+                      #[Array.replicate 256 0, Array.replicate 256 0, Array.replicate 256 0]
+                    match Exr.JxlHfCoeff.writeHfCoeff prm bc pass blockInfo (some lfq) out0 sb p1 with
+                    | none => false
+                    | some (out, bis, _, _, pos) =>
+                        let hs2 := out.foldl (fun acc (ch : Array Int) =>
+                          ch.foldl (fun acc (v : Int) =>
+                            (acc * 16777619 + (v % 4294967296).toNat) % 4294967296) acc)
+                          2166136261
+                        let expSamples := (List.range 6).map fun k =>
+                          let idx := (k * 256) / 6
+                          ((out.getD (k % 3) #[]).getD idx 0 % 4294967296).toNat
+                        pos == bits && hs2 == hs &&
+                          bis.toList.map (fun x => x.hfNonzeroMask) == [m0, m1, m2, m3].map (fun v => v.toNat?.getD 0) &&
+                          expSamples == rest.map (fun v => v.toNat?.getD 0)
+      | _, _, _, _ => false
+  | _ => false
+
+def checkZ3 (args : List String) : Bool :=
+  match args with
+  | hex :: statusS :: bitsS :: hsS :: maskS :: rest =>
+      match parseBytes hex, statusS.toNat?, bitsS.toNat?, hsS.toNat?, maskS.toNat? with
+      | some sb, some status, some bits, some hs, some mask =>
+          match hfPassRead sb 0 1 1 with
+          | none => status != 0
+          | some (hp, p1) =>
+              if status != 0 then false
+              else
+                match hp.dist with
+                | none => false
+                | some d =>
+                    let initArr : Array (Array (List (Nat × Nat))) :=
+                      Array.replicate 13 #[[], [], []]
+                    let ordArr := hp.orders.foldl (fun acc (e : Nat × Nat × List (Nat × Nat)) =>
+                        acc.set! e.1 ((acc.getD e.1 #[]).set! e.2.1 e.2.2)) initArr
+                    let pass : Exr.JxlHfCoeff.HfPassL := { order := ordArr, dist := d }
+                    let prm : Exr.JxlHfCoeff.HfCoeffParams :=
+                      { biW := 1, biH := 1, biOrigin := 0, biStride := 1,
+                        outOrigin := 0, outStride := 64, coeffShift := 0,
+                        discardMask := 0, numHfPresets := 1 }
+                    let bc : Exr.JxlHfCoeff.HfBlockCtxL :=
+                      { nlf := [0, 0, 0], lfThresholds := [], nqf := 0,
+                        qfThresholds := [], map := List.replicate 39 0,
+                        numBlockClusters := 1 }
+                    let bi : Exr.JxlHfCoeff.HfBlockInfo :=
+                      { dctSelect := 0, hfMul := 1, hfNonzeroMask := 0 }
+                    let out0 : Array (Array Int) :=
+                      #[Array.replicate 4096 0, Array.replicate 4096 0,
+                        Array.replicate 4096 0]
+                    match Exr.JxlHfCoeff.writeHfCoeff prm bc pass #[bi] none out0 sb p1 with
+                    | none => false
+                    | some (out, bis, _, _, pos) =>
+                        let hs2 := out.foldl (fun acc (ch : Array Int) =>
+                          ch.foldl (fun acc (v : Int) =>
+                            (acc * 16777619 + (v % 4294967296).toNat) % 4294967296) acc)
+                          2166136261
+                        let expSamples := (List.range 4).map fun k =>
+                          let idx := (k * 4096) / 4
+                          ((out.getD (k % 3) #[]).getD idx 0 % 4294967296).toNat
+                        pos == bits && hs2 == hs && (bis.getD 0 bi).hfNonzeroMask == mask &&
+                          expSamples == rest.map (fun v => v.toNat?.getD 0)
+      | _, _, _, _, _ => false
+  | _ => false
+
+def checkZ4 (args : List String) : Bool :=
+  match args with
+  | hex :: statusS :: bitsS :: hsS :: maskS :: rest =>
+      match parseBytes hex, statusS.toNat?, bitsS.toNat?, hsS.toNat?, maskS.toNat? with
+      | some sb, some status, some bits, some hs, some mask =>
+          match hfPassRead sb 0 1 1 with
+          | none => status != 0
+          | some (hp, p1) =>
+              if status != 0 then false
+              else
+                match hp.dist with
+                | none => false
+                | some d =>
+                    let initArr : Array (Array (List (Nat × Nat))) :=
+                      Array.replicate 13 #[[], [], []]
+                    let ordArr := hp.orders.foldl (fun acc (e : Nat × Nat × List (Nat × Nat)) =>
+                        acc.set! e.1 ((acc.getD e.1 #[]).set! e.2.1 e.2.2)) initArr
+                    let pass : Exr.JxlHfCoeff.HfPassL := { order := ordArr, dist := d }
+                    let prm : Exr.JxlHfCoeff.HfCoeffParams :=
+                      { biW := 1, biH := 1, biOrigin := 0, biStride := 1,
+                        outOrigin := 0, outStride := 64, coeffShift := 0,
+                        discardMask := 0, numHfPresets := 1 }
+                    let bc : Exr.JxlHfCoeff.HfBlockCtxL :=
+                      { nlf := [0, 0, 0], lfThresholds := [], nqf := 0,
+                        qfThresholds := [], map := List.replicate 39 0,
+                        numBlockClusters := 1 }
+                    let bi : Exr.JxlHfCoeff.HfBlockInfo :=
+                      { dctSelect := 0, hfMul := 1, hfNonzeroMask := 0 }
+                    let out0 : Array (Array Int) :=
+                      #[Array.replicate 4096 0, Array.replicate 4096 0,
+                        Array.replicate 4096 0]
+                    match Exr.JxlHfCoeff.writeHfCoeff prm bc pass #[bi] none out0 sb p1 with
+                    | none => false
+                    | some (out, bis, _, _, pos) =>
+                        let hs2 := out.foldl (fun acc (ch : Array Int) =>
+                          ch.foldl (fun acc (v : Int) =>
+                            (acc * 16777619 + (v % 4294967296).toNat) % 4294967296) acc)
+                          2166136261
+                        let expSamples := (List.range 4).map fun k =>
+                          let idx := (k * 4096) / 4
+                          ((out.getD (k % 3) #[]).getD idx 0 % 4294967296).toNat
+                        pos == bits && hs2 == hs && (bis.getD 0 bi).hfNonzeroMask == mask &&
+                          expSamples == rest.map (fun v => v.toNat?.getD 0)
+      | _, _, _, _, _ => false
+  | _ => false
+
+def genDctInput (n : Nat) : Array Float32 :=
+  ((List.range (n * n)).map (fun i =>
+    let u := 0x3e800000 + ((i * 2654435761) % 4294967296) % 0x04000000
+    let u := if (i * 40503) % 2 == 1 then u + 0x80000000 else u
+    Float32.ofBits (UInt32.ofNat u))).toArray
+
+def hashArr (a : Array Float32) : Nat :=
+  a.foldl (fun hs (v : Float32) =>
+    (hs * 16777619 + (Float32.toBits v).toNat) % 4294967296) 2166136261
+
+def checkBigDct (args : List String) (n : Nat) (lfOnly : Bool) : Bool :=
+  match args with
+  | hsS :: rest =>
+      match hsS.toNat?, parseNumList rest with
+      | some hs, some samples =>
+          let data := genDctInput n
+          let expected :=
+            if lfOnly then Exr.JxlDct.idct2dLfOnly data n n n
+            else Exr.JxlDct.dct2dInv data n n n
+          let expSamples := (List.range 6).map fun k =>
+            let idx := (k * (n * n)) / 6
+            (Float32.toBits (expected.getD idx 0)).toNat
+          hashArr expected == hs && expSamples == samples
+      | _, _ => false
+  | _ => false
+
 def checkLine (line : String) : Bool :=
   match fields line with
   | "T" :: args => checkT args
@@ -1233,6 +1430,10 @@ def checkLine (line : String) : Bool :=
   | "U" :: args => checkU args
   | "A" :: args => checkA args
   | "Z" :: args => checkZ args
+  | "Z2" :: args => checkZ2 args
+  | "Z3" :: args => checkZ3 args
+  | "Z4" :: args => checkZ4 args
+  | "Z5" :: args => checkZ4 args
   | "G" :: args => checkG args
   | "J" :: args => checkJ args
   | "E" :: args => checkE args
@@ -1249,10 +1450,15 @@ def checkLine (line : String) : Bool :=
   | "E4" :: args => checkE4 args
   | "E5" :: args => checkE5 args
   | "E6" :: args => checkE6 args
+  | "E7" :: args => checkE7 args
   | "F32" :: args => check32 args false
   | "I32" :: args => check32 args true
   | "F64" :: args => check64 args false
   | "I64" :: args => check64 args true
+  | "F128" :: args => checkBigDct args 128 false
+  | "I128" :: args => checkBigDct args 128 true
+  | "F256" :: args => checkBigDct args 256 false
+  | "I256" :: args => checkBigDct args 256 true
   | _ => false
 
 def main (args : List String) : IO Unit := do

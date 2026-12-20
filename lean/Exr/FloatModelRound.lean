@@ -3586,5 +3586,156 @@ theorem roundBinary64_eq_of_grid_close (x y : ℝ) (hx : x ≠ 0)
     exact (round_eq_iff (x := x / scale) (n := K)).mpr hinterval
   rw [hround]
 
+/-- Restricted structural form of zero-mantissa `roundWithAccuracy` at or below
+    the subnormal limit: signed zero, or (only at `e = -1074` with round-up
+    accuracy) the canonical finite value `1 * 2^-1074`. -/
+theorem roundWithAccuracy_zero_le_struct (sign : Sign) (e : Int) (acc : Accuracy)
+    (he : e ≤ -1074) :
+    UnpackedFloat.roundWithAccuracy Format.binary64 sign 0 e acc = .zero sign ∨
+    ∃ m' e' hm', UnpackedFloat.roundWithAccuracy Format.binary64 sign 0 e acc =
+        .finite sign m' e' hm' ∧ m' = 1 ∧ e' = -1074 := by
+  unfold UnpackedFloat.roundWithAccuracy
+  have hT : Format.binary64.targetExponent (totalExponent 0 e) = -1074 := by
+    rw [targetExp64]
+    simp [Nat.log2]
+    omega
+  set S : Nat := (-1074 - e).toNat with hSdef
+  have hSval : (S : Int) = -1074 - e := Int.toNat_sub_of_le he
+  rw [show UnpackedFloat.shiftToTargetExponent Format.binary64 0 e acc =
+      (ExtendedMantissa.ofMantissaAndAccuracy 0 acc >>> S, e + (S : Int)) by
+    rw [shiftToTargetExponent_binary64_unfold]
+    rw [hT]]
+  have he1 : e + (S : Int) = -1074 := by omega
+  dsimp only
+  rw [he1]
+  by_cases hS0 : S = 0
+  · rw [hS0, extendedMantissa_shift_zero]
+    have hcond0 : (UnpackedFloat.shiftToTargetExponent Format.binary64 0 (-1074) .exact).1.mantissa = 0 := by
+      rw [shiftToTargetExponent_binary64_unfold]
+      rw [show Format.binary64.targetExponent (totalExponent 0 (-1074)) = -1074 by
+        rw [targetExp64]
+        simp [Nat.log2]]
+      simp [ofMantissaAndAccuracy_shift_mantissa_acc]
+    have hcond1 : ¬ (UnpackedFloat.shiftToTargetExponent Format.binary64 1 (-1074) .exact).1.mantissa = 0 := by
+      rw [shiftToTargetExponent_binary64_unfold]
+      rw [show Format.binary64.targetExponent (totalExponent 1 (-1074)) = -1074 by
+        rw [targetExp64]
+        simp [Nat.log2]]
+      simp [ofMantissaAndAccuracy_shift_mantissa_acc]
+    cases acc with
+    | exact =>
+        left
+        simp only [ExtendedMantissa.ofMantissaAndAccuracy, ExtendedMantissa.roundedMantissa,
+          ExtendedMantissa.accuracy, Accuracy.roundToNearestEven]
+        simp [hcond0]
+    | inexact ord =>
+        cases ord with
+        | lt =>
+            left
+            simp only [ExtendedMantissa.ofMantissaAndAccuracy, ExtendedMantissa.roundedMantissa,
+              ExtendedMantissa.accuracy, Accuracy.roundToNearestEven]
+            simp [hcond0]
+        | eq =>
+            left
+            simp only [ExtendedMantissa.ofMantissaAndAccuracy, ExtendedMantissa.roundedMantissa,
+              ExtendedMantissa.accuracy, Accuracy.roundToNearestEven]
+            simp [hcond0]
+        | gt =>
+            right
+            refine ⟨1, -1074, by decide, ?_, rfl, rfl⟩
+            have hc1 : (UnpackedFloat.shiftToTargetExponent Format.binary64 1 (-1074) .exact).1.mantissa = 1 := by
+              rw [shiftToTargetExponent_binary64_unfold]
+              rw [show Format.binary64.targetExponent (totalExponent 1 (-1074)) = -1074 by
+                rw [targetExp64]
+                simp [Nat.log2]]
+              rfl
+            have hc2 : (UnpackedFloat.shiftToTargetExponent Format.binary64 1 (-1074) .exact).2 = -1074 := by
+              rw [shiftToTargetExponent_binary64_unfold]
+              rw [show Format.binary64.targetExponent (totalExponent 1 (-1074)) = -1074 by
+                rw [targetExp64]
+                simp [Nat.log2]]
+              rfl
+            simp only [ExtendedMantissa.ofMantissaAndAccuracy, ExtendedMantissa.roundedMantissa,
+              ExtendedMantissa.accuracy, Accuracy.roundToNearestEven, Nat.zero_add, hc1, hc2]
+            simp
+  · have hSpos : 0 < S := Nat.pos_of_ne_zero hS0
+    have hm : (ExtendedMantissa.ofMantissaAndAccuracy 0 acc >>> S).mantissa = 0 := by
+      rw [ofMantissaAndAccuracy_shift_mantissa_acc]
+      simp
+    have hrb : (ExtendedMantissa.ofMantissaAndAccuracy 0 acc >>> S).roundBit = false :=
+      rangeBit_false_of_shift_pos_zero acc S hSpos
+    have hr : (ExtendedMantissa.ofMantissaAndAccuracy 0 acc >>> S).roundedMantissa = 0 := by
+      have hz := roundedMantissa_zero_of_zero_roundfalse
+        (ExtendedMantissa.ofMantissaAndAccuracy 0 acc >>> S) hm hrb 0
+      simpa [extendedMantissa_shift_zero] using hz
+    left
+    rw [hr]
+    rw [shiftToTargetExponent_binary64_eq_no_shift 0 (-1074) .exact (by
+      rw [targetExp64]
+      simp [Nat.log2])]
+    rfl
+
+/-- Zero-mantissa `roundWithAccuracy` at or below the subnormal limit packs back
+    to itself (its result is signed zero or the canonical `1 * 2^-1074`). -/
+theorem pack_roundWithAccuracy_zero_of_le (sign : Sign) (e : Int)
+    (acc : Accuracy) (he : e ≤ -1074) :
+    (Float.Model.pack (UnpackedFloat.roundWithAccuracy Format.binary64 sign 0 e acc)).unpack =
+      UnpackedFloat.roundWithAccuracy Format.binary64 sign 0 e acc := by
+  rcases roundWithAccuracy_zero_le_struct sign e acc he with hz | ⟨m', e', hm', hfin, hm1, he1⟩
+  · rw [hz]
+    cases sign <;> rfl
+  · subst hm1
+    subst he1
+    rw [hfin]
+    exact unpack_pack_finite_roundtrip sign 1 (-1074) (by decide) (by decide)
+      (by omega) (by omega) (fun _ => rfl)
+
+/-- The finite division lift without a positivity hypothesis on the quotient
+    mantissa. -/
+theorem unpacked_div_pack_roundtrip_or_overflow
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hcanon : 2 ^ 52 ≤ (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 ∨
+      (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 ≤ -1074) :
+    let res := UnpackedFloat.div Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2)
+    (Float.Model.pack res).unpack = res ∨
+      (Float.Model.pack res).unpack = .infinity (s1 / s2) := by
+  by_cases hpos : 0 < (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1
+  · exact unpacked_div_pack_roundtrip_or_overflow_of_canonical s1 s2 m1 m2 e1 e2
+      hm1 hm2 hpos hcanon
+  · have hT : (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 ≤ -1074 := by
+      rcases hcanon with h | h
+      · omega
+      · exact h
+    have h := pack_roundWithAccuracy_zero_of_le (s1 / s2)
+      (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1
+      (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.2 hT
+    have hm0 : (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 = 0 :=
+      Nat.eq_zero_of_not_pos hpos
+    rw [← hm0] at h
+    have hdiv : UnpackedFloat.div Format.binary64
+          (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) =
+        UnpackedFloat.roundWithAccuracy Format.binary64 (s1 / s2)
+          (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1
+          (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1
+          (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.2 := rfl
+    rw [hdiv]
+    left
+    exact h
+
+/-- No-tie instantiation of the ideal bridge: a packed binary64 significand at
+    the operation's ULP exponent within a strict half-ULP of `x` is exactly the
+    ideal rounding of `x` (overflow is excluded by hypothesis). -/
+theorem roundBinary64_eq_of_packed_strict (s : Sign) (m : Nat) (bb : ℤ)
+    (_hm : 0 < m) (_hm53 : m < 2 ^ 53) (x : ℝ) (hx : x ≠ 0) (hb : binExp x = bb)
+    (hlt : |signValue s * (m : ℝ) * (2 : ℝ) ^ ((bb - 52 : ℤ) : ℝ) - x| <
+      (1 / 2) * (2 : ℝ) ^ ((bb - 52 : ℤ) : ℝ)) :
+    roundBinary64 x = signValue s * (m : ℝ) * (2 : ℝ) ^ ((bb - 52 : ℤ) : ℝ) := by
+  apply roundBinary64_eq_of_grid_close x
+    (signValue s * (m : ℝ) * (2 : ℝ) ^ ((bb - 52 : ℤ) : ℝ)) hx
+  · refine ⟨if s = .negative then -(m : ℤ) else (m : ℤ), ?_⟩
+    cases s <;> simp [signValue, hb]
+  · simpa [hb] using hlt
+
 end Exr.FloatModelRound
 

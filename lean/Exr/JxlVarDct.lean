@@ -1061,6 +1061,51 @@ theorem coeffAdd_zero (a : Int) (ha : -2147483648 ≤ a ∧ a < 2147483648) :
   unfold coeffAdd
   rw [Int.add_zero, wrapI32_eq_self a ha]
 
+/-! ## Port of the nanojpxl double-precision math helpers -/
+
+def njSqrt (x : Float) : Float :=
+  if !(x > 0) then 0
+  else
+    let u := x.toBits
+    let v0 := Float.ofBits ((u >>> 1) + (1023 : UInt64) <<< 51)
+    (List.range 5).foldl (fun v _ => 0.5 * (v + x / v)) v0
+
+def njSqrtF (x : Float32) : Float32 := Float.toFloat32 (njSqrt x.toFloat)
+
+/-- `nj_log2` of a positive finite double. -/
+def njLog2 (x : Float) : Float :=
+  let u := x.toBits
+  let e : Int := (u >>> 52).toNat - 1023
+  let m0 := Float.ofBits ((u &&& 0x000fffffffffffff) ||| 0x3ff0000000000000)
+  let (m, e) := if m0 > 1.4142135623730951 then (m0 * 0.5, e + 1) else (m0, e)
+  let t := (m - 1) / (m + 1)
+  let t2 := t * t
+  let (sum, _) := (List.range 10).foldl (fun (sum, term) k =>
+    let kk := 2 * k + 1
+    (sum + term / Float.ofNat kk, term * t2)) (0, t)
+  Float.ofInt e + 2 * sum * 1.4426950408889634
+
+/-- `nj_exp2`. -/
+def njExp2 (x0 : Float) : Float :=
+  let x := if x0 > 1023 then 1023 else x0
+  if !(x > -1022) then 0
+  else
+    let nf := if x < 0 then (x - 0.5).floor else (x + 0.5).floor
+    let n : Int := if nf < 0 then -((((-nf).toUInt64).toNat : Int)) else (((nf.toUInt64).toNat : Int))
+    let f := (x - Float.ofInt n) * 0.6931471805599453
+    let (sum, _) := (List.range 13).foldl (fun (sum, term) k =>
+      let kk := k + 1
+      let term := term * f / Float.ofNat kk
+      (sum + term, term)) (1, 1)
+    let scale := Float.ofBits ((UInt64.ofNat (n + 1023).toNat) <<< 52)
+    sum * scale
+
+def njPowF (x : Float32) (y : Float32) : Float32 :=
+  if y.toFloat == 0 then 1
+  else if !(x.toFloat > 0) then 0
+  else Float.toFloat32 (njExp2 (y.toFloat * njLog2 x.toFloat))
+
+
 /-- `dq_mult`: expand the DCT parameter into a multiplicative band factor. -/
 def dqMult (x : Float32) : Float32 :=
   if x > 0.0 then 1.0 + x else 1.0 / (1.0 - x)
@@ -1077,7 +1122,7 @@ def dqInterpolate (pos maxV : Float32) (bands : Array Float32) (len : Nat) : Flo
     let frac := scaledPos - Float32.ofNat idx
     let a := bands.getD idx 0
     let b := bands.getD (idx + 1) 0
-    a * Float32.pow (b / a) frac
+    a * njPowF (b / a) frac
 
 /-- `dct_quant_weights`: band construction (rejecting non-positive bands) and
     the radial interpolation over a `width × height` grid. -/
@@ -1094,7 +1139,7 @@ def dctQuantWeights (params : Array Float32) (width height : Nat) :
     (List.range width).foldl (fun out x =>
       let dx := Float32.ofNat x / Float32.ofNat (width - 1)
       let dy := Float32.ofNat y / Float32.ofNat (height - 1)
-      let distance := Float32.sqrt (dx * dx + dy * dy)
+      let distance := njSqrtF (dx * dx + dy * dy)
       out.set! (y * width + x)
         (dqInterpolate distance (1.4142135623730951 + 0.000001) bands n)) out)
     (Array.replicate (width * height) 0))

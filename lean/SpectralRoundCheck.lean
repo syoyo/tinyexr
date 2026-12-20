@@ -219,5 +219,9 @@ def main (args : List String) : IO Unit := do
   have _ := Exr.FloatModelRound.unpack_pack_inf_model
   have _ := Exr.FloatModelRound.unpack_pack_zero_model
   have _ := Exr.FloatModelRound.roundBinary64_eq_of_grid_close
+  have _ := Exr.FloatModelRound.roundWithAccuracy_zero_le_struct
+  have _ := Exr.FloatModelRound.pack_roundWithAccuracy_zero_of_le
+  have _ := Exr.FloatModelRound.unpacked_div_pack_roundtrip_or_overflow
+  have _ := Exr.FloatModelRound.roundBinary64_eq_of_packed_strict
   IO.println s!"{ls.length} spectral literal/unpack/round vectors checked ({unpackCount} binary64 unpacks, {roundCount} mantissa-rounds, {divCount} binary64 divisions, {specCount} packed special/finite ops), {bad} mismatches"
   if bad != 0 then throw (IO.userError "spectral rounding literal/unpack mismatch")
