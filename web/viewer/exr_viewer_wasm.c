@@ -1237,20 +1237,18 @@ done:
     return rc;
 }
 
-/* Load all wavelength planes of the (single) spectral part into a float cube,
+/* Load all wavelength planes of the (single) spectral part into a cube,
  * (re)allocate the shared RGBA buffer sized to the image, and a per-pixel
- * spectrum scratch. Returns the number of wavelengths (> 0) or -1. The cube
- * keeps the spectral channels in memory so wavelength scrubbing and per-pixel
- * spectra are allocation-free afterwards. */
-EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
-    exrv_session *s = session_from_handle(h);
+ * spectrum scratch. `full` selects float band planes; otherwise band data use
+ * the compact HALF cache. Returns the number of wavelengths (> 0) or -1. */
+static int spectral_open_part_impl(exrv_session *s, int part, int full) {
     const exr_header *hd;
     size_t npix;
     int nwl;
-    if (!s) return -1;
 
     session_reset_selection(s); /* frees any 2D rgba buffer + selection */
     session_reset_spectral(s);
+    s->spec_full = full ? 1 : 0;
 
     if (part < 0) {
         int i;
@@ -1284,8 +1282,22 @@ EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
     s->spec_pixel = (float *)malloc(
         (s->spec.num_wavelengths ? (size_t)s->spec.num_wavelengths : 1) *
         sizeof(float));
-    if (!s->rgba || !s->spec_pixel) return -1;
+    if (!s->rgba || !s->spec_pixel) {
+        free(s->rgba);
+        s->rgba = NULL;
+        free(s->spec_pixel);
+        s->spec_pixel = NULL;
+        session_reset_spectral(s);
+        return -1;
+    }
     return s->spec.num_wavelengths;
+}
+
+/* Load a spectral part with the default HALF band cache. */
+EXRV_EXPORT int exrv_spectral_open_part(int h, int part) {
+    exrv_session *s = session_from_handle(h);
+    if (!s) return -1;
+    return spectral_open_part_impl(s, part, 0);
 }
 
 /* Retain the existing entry point for consumers selecting the first part. */
@@ -1317,14 +1329,21 @@ EXRV_EXPORT int exrv_spectral_is_full(int h) {
     return (s && s->spec_loaded && s->spec_full) ? 1 : 0;
 }
 /* Re-decode the loaded spectral part with the requested cache precision.
- * Returns the wavelength count (> 0) or -1. The caller must re-apply its view. */
+ * On failure the previous precision is reopened when possible; the session's
+ * is_full()/width() accessors tell the caller whether that succeeded. Returns
+ * the wavelength count (> 0) or -1. The caller must re-apply its view. */
 EXRV_EXPORT int exrv_spectral_set_full(int h, int full) {
     exrv_session *s = session_from_handle(h);
     int want = full ? 1 : 0;
+    int old, part, n;
     if (!s || !s->spec_loaded || !s->spec_band) return -1;
     if (s->spec_full == want) return s->spec.num_wavelengths;
-    s->spec_full = want;
-    return exrv_spectral_open_part(h, s->spec_part);
+    old = s->spec_full;
+    part = s->spec_part;
+    n = spectral_open_part_impl(s, part, want);
+    if (n > 0) return n;
+    (void)spectral_open_part_impl(s, part, old);
+    return -1;
 }
 
 EXRV_EXPORT int exrv_spectral_num_stokes(int h) {

@@ -3,15 +3,20 @@
 #
 # Serves a temporary directory containing exr_viewer.mjs/.wasm, the test page
 # and the ColorChecker samples, runs headless Chrome and checks that every
-# sample opens and decodes. Skips (exit 0) when Chrome is not installed.
+# sample opens and decodes. Skips (exit 0) when Chrome is not installed unless
+# VIEWER_REQUIRE_BROWSER=1 (CI sets it).
 #
 #   ./test_spectral_smoke.sh            # uses google-chrome / chromium
-#   CHROME=/path/to/chrome ./test_spectral_smoke.sh
+#   CHROME=/path/to/chrome VIEWER_REQUIRE_BROWSER=1 ./test_spectral_smoke.sh
 set -eu
 cd "$(dirname "$0")"
 
 CHROME="${CHROME:-$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)}"
 if [ -z "$CHROME" ]; then
+  if [ "${VIEWER_REQUIRE_BROWSER:-0}" = "1" ]; then
+    echo "error: no Chrome/Chromium found (set CHROME=...)" >&2
+    exit 1
+  fi
   echo "skip: no Chrome/Chromium found (set CHROME=...)"
   exit 0
 fi
@@ -26,7 +31,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cp exr_viewer.mjs exr_viewer.wasm exr_transcode.mjs exr_transcode.wasm \
-   test/spectral_smoke.html "$TMP/"
+   test/spectral_smoke.html test/polarised_spectral.exr "$TMP/"
 for f in colorchecker_320x224.exr \
          colorchecker_320x224_htj2k.exr \
          colorchecker_320x224_jxl.exr \

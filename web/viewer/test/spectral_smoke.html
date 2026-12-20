@@ -71,8 +71,17 @@ try {
       let fullOk = 1;
       if (canFull > 0)
         fullOk = M._exrv_spectral_set_full(h, 1) > 0 &&
+                 M._exrv_spectral_is_full(h) === 1 &&
                  M._exrv_spectral_show(h, 0) === 1 &&
-                 M._exrv_spectral_set_full(h, 0) > 0;
+                 M._exrv_spectral_set_full(h, 0) > 0 &&
+                 M._exrv_spectral_is_full(h) === 0;
+      if (part.spectralFourier) {
+        /* Fourier parts are always float; requesting a band-cache change must
+         * fail without destroying the loaded image. */
+        fullOk = canFull === 0 && M._exrv_spectral_set_full(h, 1) < 0 &&
+                 M._exrv_spectral_width(h) === w &&
+                 M._exrv_spectral_show(h, 0) === 1;
+      }
       const show = nwl > 0 ? M._exrv_spectral_show(h, 0) : -1;
       const comp = nwl > 0 ? M._exrv_spectral_composite(h) : -1;
       const prev = M._exrv_spectral_has_preview(h);
@@ -89,6 +98,30 @@ try {
     } catch (e) {
       out(`FAIL ${name}: ${e}`);
     }
+  }
+  // Polarised sample: all four Stokes components and degree of polarisation.
+  try {
+    const bytes = new Uint8Array(
+      await (await fetch("polarised_spectral.exr")).arrayBuffer());
+    const { h, part } = openBytes(M, bytes);
+    const nwl = M._exrv_spectral_open_part(h, 0);
+    const nst = M._exrv_spectral_num_stokes(h);
+    let compOk = nwl > 0 && nst === 4;
+    for (let c = 0; c < 5 && compOk; ++c)
+      compOk = M._exrv_spectral_show_component(h, 0, c) === 1;
+    const dop = nwl > 0 ? M._exrv_spectral_pixel_component(h, 0, 0, 4) : 0;
+    const fullOk = M._exrv_spectral_can_full(h) > 0 &&
+                   M._exrv_spectral_set_full(h, 1) > 0 &&
+                   M._exrv_spectral_show_component(h, 0, 4) === 1 &&
+                   M._exrv_spectral_set_full(h, 0) > 0;
+    M._exrv_close(h);
+    const ok = part.spectral === 1 && part.spectrumType === "polarised" &&
+               compOk && dop !== 0 && fullOk;
+    out(`${ok ? "PASS" : "FAIL"} polarised_spectral.exr: ` +
+        `nstokes=${nst} nwl=${nwl} comp=${compOk} dop=${dop ? 1 : 0} ` +
+        `full=${fullOk}`);
+  } catch (e) {
+    out(`FAIL polarised_spectral.exr: ${e}`);
   }
 } catch (e) {
   out("FAIL module: " + e);

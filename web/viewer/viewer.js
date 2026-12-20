@@ -1036,13 +1036,28 @@ function setupInput() {
   // Full-float band cache (reloads the spectral part)
   document.getElementById("spectralFull").addEventListener("change", async (e) => {
     const want = e.target.checked ? 1 : 0;
+    const estMb = spectralCubeMb(header.parts[sel.part], want ? 4 : 2);
+    if (estMb > 128 &&
+        !window.confirm(`Full-precision decoding needs about ${estMb} MB. ` +
+                        `Continue?`)) {
+      e.target.checked = !want;
+      return;
+    }
     setProgress(0, "Re-decoding spectral planes…");
     await raf();
     const n = M._exrv_spectral_set_full(handle, want);
     if (n <= 0) {
-      e.target.checked = !want;
-      setProgress(-1);
+      const restored = M._exrv_spectral_width(handle) > 0;
+      e.target.checked = M._exrv_spectral_is_full(handle) > 0;
       showError("Could not change the spectral cache precision.");
+      if (restored) {
+        setProgress(100);
+        lastSpecPixel = null;
+        clearSpecPlot();
+        applySpectralView(false);
+      } else {
+        setProgress(-1);
+      }
       return;
     }
     specNwl = n;
@@ -1462,16 +1477,23 @@ function spectrumLabel(ph) {
   return ph.spectralFourier ? base + " · Fourier coefficients" : base;
 }
 
+// Estimated memory of the spectral cube, including all Stokes components.
+// `bytesPerSample` is 2 for the default HALF band cache, 4 for float bands or
+// Fourier coefficients.
+function spectralCubeMb(ph, bytesPerSample) {
+  const nstokes = ph.spectrumType === "polarised" ? 4 : 1;
+  const bytes = (Number(ph.width) || 0) * (Number(ph.height) || 0) *
+                (Number(ph.numWavelengths) || 0) * nstokes * bytesPerSample;
+  return Number.isFinite(bytes) ? Math.ceil(bytes / (1024 * 1024)) : Infinity;
+}
+
 // Decode all wavelength planes of a spectral part and switch to spectral mode:
 // a grayscale view of one wavelength at a time (scrubbed with the slider) plus
 // a per-pixel spectrum plot. Uses the flat 2D render path (exposure/gamma apply).
 async function enterSpectralMode(part) {
   const ph = header.parts[part];
-  // The cube dominates memory (HALF for band data, float for Fourier). Ask
-  // before opening something that would need a very large allocation.
-  const estMb = Math.round(
-    ((ph.width || 0) * (ph.height || 0) * (ph.numWavelengths || 0) *
-     (ph.spectralFourier ? 4 : 2)) / (1024 * 1024));
+  // Opening a part resets to the HALF band cache (or float for Fourier).
+  const estMb = spectralCubeMb(ph, ph.spectralFourier ? 4 : 2);
   if (estMb > 128 &&
       !window.confirm(`This spectral image needs about ${estMb} MB to decode. ` +
                       `Continue?`)) {

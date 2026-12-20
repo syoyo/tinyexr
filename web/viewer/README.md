@@ -75,10 +75,11 @@ This viewer is deployed to GitHub Pages from the `release` branch by
 
 ➡️ <https://syoyo.github.io/tinyexr/>
 
-The deploy is a plain static-file upload — the generated `exr_viewer.*`,
-`exr_transcode.*`, and a small `sample.exr` are committed to the repo, so no
-Emscripten build runs in CI. After changing the C binding or UI, rebuild
-locally (below) and commit the regenerated `.mjs` / `.wasm`.
+The Pages deploy is a plain static-file upload — the generated `exr_viewer.*`,
+`exr_transcode.*`, and a small `sample.exr` are committed to the repo. CI does
+build the viewer from source in the `viewer-smoke` job, then runs the
+headless-WASM test against that fresh build. After changing the C binding or
+UI, rebuild locally (below) and commit the regenerated `.mjs` / `.wasm`.
 
 ## Build
 
@@ -86,7 +87,7 @@ Requires the [Emscripten SDK](https://emscripten.org/) on `PATH`
 (`emcmake`, `emcc`) and CMake ≥ 3.13.
 
 ```sh
-./build.sh
+./build.sh            # or: make viewer-build
 ```
 
 This runs an Emscripten CMake build (`MinSizeRel` + `-Oz`) and copies
@@ -149,8 +150,11 @@ gitignored):
 The data and its provenance are documented in
 [`data/colorchecker_spectral/README.md`](../../data/colorchecker_spectral/README.md).
 `./test_spectral_smoke.sh` (or `make viewer-smoke` from the repo root) runs the
-samples through the WASM module in headless Chrome and checks that each one
-opens and decodes; the CI workflow runs the same target.
+samples plus a small polarised fixture through the WASM module in headless
+Chrome. It checks each spectral sample, the lazy JPEG XL transcode, the
+HALF/full-float cache switch and all Stokes/DoP views. The CI workflow rebuilds
+the WASM from the current sources and sets `VIEWER_REQUIRE_BROWSER=1`, so a
+missing browser or stale binary fails the job.
 
 ## Files
 
@@ -163,5 +167,5 @@ opens and decodes; the CI workflow runs the same target.
 | `exr_viewer_transcode.c` | Lazy JPEG XL side module: decodes a JXL EXR and re-encodes it as ZIP. |
 | `exr_viewer.mjs`, `exr_viewer.wasm` | Committed build outputs served by GitHub Pages. |
 | `exr_transcode.mjs`, `exr_transcode.wasm` | Committed lazily loaded JPEG XL transcoder. |
-| `stage_spectral.sh`, `test_spectral_smoke.sh` | Local sample staging and the headless WASM smoke test. |
+| `stage_spectral.sh`, `test_spectral_smoke.sh`, `test/polarised_spectral.exr` | Local sample staging, the headless WASM smoke test, and its tiny polarised fixture. |
 | `gen_sample.c`, `sample.exr` | One-off HDR test-pattern generator and its output. |
