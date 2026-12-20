@@ -64,8 +64,9 @@ __unsafe static inline void stdio_trust_fill_sink(exr_data_sink *sink, FILE *fp,
 __unsafe static inline void stdio_trust_set_sink_user(exr_data_sink *sink, FILE *fp) {
     sink->user = (void *)fp;
 }
-__unsafe static inline void stdio_trust_zero_image(exr_image *img) {
-    memset(img, 0, sizeof(*img));
+/* Checked: a compound literal zeroes the struct without a void * cast. */
+static inline void stdio_trust_zero_image(exr_image *img) {
+    *img = (exr_image){0};
 }
 __unsafe static inline void stdio_trust_zero_spectral(exr_spectral_image *img) {
     memset(img, 0, sizeof(*img));

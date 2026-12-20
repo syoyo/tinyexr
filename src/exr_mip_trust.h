@@ -36,12 +36,10 @@ __unsafe static inline void ds_job(void *ctx, int job) {
     int y0 = job * d->chunk;
     int y1 = y0 + d->chunk;
     if (y1 > d->dh) y1 = d->dh;
-    __unsafe {
-        downsample_rows(__unsafe_forge_bidi_indexable(const uint8_t *, d->src, d->sbytes),
-                        d->sbytes, d->sw, d->sh, d->pt,
-                        __unsafe_forge_bidi_indexable(uint8_t *, d->dst, d->dbytes),
-                        d->dbytes, d->dw, d->dh, y0, y1);
-    }
+    downsample_rows(__unsafe_forge_bidi_indexable(const uint8_t *, d->src, d->sbytes),
+                    d->sbytes, d->sw, d->sh, d->pt,
+                    __unsafe_forge_bidi_indexable(uint8_t *, d->dst, d->dbytes),
+                    d->dbytes, d->dw, d->dh, y0, y1);
 }
 
 __unsafe static inline void ds_parallel(int nt, int njobs,

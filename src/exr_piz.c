@@ -73,7 +73,7 @@ typedef struct exr_piz_workspace {
         size_t bytes; \
         if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
         type *p = (type *)(clear ? exr_calloc(a, n, sizeof(type)) : exr_malloc(a, bytes)); \
-        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, bytes); } \
+        return __unsafe_forge_bidi_indexable(type *, p, bytes); \
     }
 PIZ_ALLOCATOR(uint16_t, u16)
 PIZ_ALLOCATOR(uint32_t, u32)

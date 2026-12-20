@@ -42,10 +42,8 @@ __unsafe static inline int cg_sb_decfloat(toc_sb *sb, float v) {
 
 /* Start an emit: zero *sh and set its allocator. */
 __unsafe static inline void cg_shader_init(toc_shader *sh, const toc_allocator *a) {
-    __unsafe {
-        memset(__unsafe_forge_bidi_indexable(char *, (void *)sh, sizeof(*sh)), 0,
-               sizeof(*sh));
-    }
+    memset(__unsafe_forge_bidi_indexable(char *, (void *)sh, sizeof(*sh)), 0,
+           sizeof(*sh));
     sh->alloc = *a;
 }
 
@@ -58,20 +56,18 @@ __unsafe static inline toc_texture_desc *_Nullable cg_shader_push_texture(toc_sh
     if (toc_sc_mul_ovf(n + 1, sizeof(toc_texture_desc), &bytes)) return NULL;
     raw = toc_malloc(&sh->alloc, bytes);
     if (!raw) return NULL;
-    __unsafe {
-        char *nb = __unsafe_forge_bidi_indexable(char *, raw, bytes);
-        if (sh->textures) {
-            memcpy(nb, __unsafe_forge_bidi_indexable(const char *, (const void *)sh->textures,
-                                                     n * sizeof(toc_texture_desc)),
-                   n * sizeof(toc_texture_desc));
-            toc_free(&sh->alloc, (void *)sh->textures);
-        }
-        memset(nb + n * sizeof(toc_texture_desc), 0, sizeof(toc_texture_desc));
-        sh->textures = (toc_texture_desc *)raw;
-        sh->num_textures = n + 1;
-        toc_texture_desc *nt = __unsafe_forge_bidi_indexable(toc_texture_desc *, raw, bytes);
-        return &nt[n];
+    char *nb = __unsafe_forge_bidi_indexable(char *, raw, bytes);
+    if (sh->textures) {
+        memcpy(nb, __unsafe_forge_bidi_indexable(const char *, (const void *)sh->textures,
+                                                 n * sizeof(toc_texture_desc)),
+               n * sizeof(toc_texture_desc));
+        toc_free(&sh->alloc, (void *)sh->textures);
     }
+    memset(nb + n * sizeof(toc_texture_desc), 0, sizeof(toc_texture_desc));
+    sh->textures = (toc_texture_desc *)raw;
+    sh->num_textures = n + 1;
+    toc_texture_desc *nt = __unsafe_forge_bidi_indexable(toc_texture_desc *, raw, bytes);
+    return &nt[n];
 }
 
 /* Finish an emit: move the builder's text into sh->source (0 when out of

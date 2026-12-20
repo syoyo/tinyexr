@@ -113,12 +113,10 @@ static int resize_add_ovf(size_t a, size_t b, size_t *out) {
 }
 
 static const uint8_t *__counted_by(n) resize_cbytes(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 static uint8_t *__counted_by(n) resize_bytes(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+    return exr_sc_raw_bytes(p, n);
 }
 static const float *__counted_by(n) resize_cfloats(const float *p, size_t n) {
     (void)n; /* bound only under Safe C */

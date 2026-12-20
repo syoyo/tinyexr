@@ -33,8 +33,7 @@ static uint8_t *__counted_by(n) dp_plane(exr_part *p, int c, size_t n) {
 }
 /* View of an owned compressed buffer whose size the codec reported. */
 static const uint8_t *__counted_by(n) dp_bytes(const uint8_t *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 static const uint64_t *__counted_by(n) dp_u64(const uint64_t *p, size_t n) {
     (void)n; /* bound only under Safe C */

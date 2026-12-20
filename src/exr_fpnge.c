@@ -28,7 +28,7 @@
         size_t bytes; \
         if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
         type *p = (type *)exr_malloc(a, bytes ? bytes : 1); \
-        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, p ? bytes : 0); } \
+        return __unsafe_forge_bidi_indexable(type *, p, p ? bytes : 0); \
     }
 FPNGE_ALLOCATOR(uint64_t, u64)
 FPNGE_ALLOCATOR(uint32_t, u32)

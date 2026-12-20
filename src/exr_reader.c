@@ -17,12 +17,10 @@
  * None keeps a pointer. (No-ops without Safe C.)
  * -------------------------------------------------------------------------- */
 static uint8_t *__counted_by(n) rd_bytes(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+    return exr_sc_raw_bytes(p, n);
 }
 static const uint8_t *__counted_by(n) rd_cbytes(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 /* An empty block description. */
 static void rd_block_info_zero(exr_block_info *bi) {
@@ -79,8 +77,7 @@ static const uint8_t *_Nullable rd_attr_ptr(const exr_attr *at) {
 }
 static const uint8_t *__counted_by(n) rd_attr_data(const exr_attr *at, size_t n) {
     const uint8_t *p = rd_attr_ptr(at);
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 /* Trust-base pieces of exr_attr_list_append: forge the destination span for
  * the slot copy, free the old slot array, store the new one, and fill a slot

@@ -40,11 +40,9 @@ __unsafe char *_Owned _Nullable toc_arena_strndup(toc_arena *ar, const char *s, 
     if (n == SIZE_MAX) return NULL;
     raw = toc_arena_alloc(ar, n + 1);
     if (!raw) return NULL;
-    __unsafe {
-        char *p = __unsafe_forge_bidi_indexable(char *, raw, n + 1);
-        memcpy(p, __unsafe_forge_bidi_indexable(const char *, s, n), n);
-        p[n] = 0;
-    }
+    char *p = __unsafe_forge_bidi_indexable(char *, raw, n + 1);
+    memcpy(p, __unsafe_forge_bidi_indexable(const char *, s, n), n);
+    p[n] = 0;
     return (char *)raw;
 }
 __unsafe void *_Owned _Nullable toc_malloc(const toc_allocator *a, size_t size) {
@@ -59,7 +57,7 @@ __unsafe void *_Nullable toc_calloc(const toc_allocator *a, size_t count, size_t
     if (!total) total = 1;
     p = toc_malloc(a, total);
     if (p) {
-        __unsafe { memset(__unsafe_forge_bidi_indexable(char *, p, total), 0, total); }
+        memset(__unsafe_forge_bidi_indexable(char *, p, total), 0, total);
     }
     return p;
 }
@@ -72,11 +70,9 @@ __unsafe char *_Nullable toc_strndup(const toc_allocator *a, const char *s, size
     if (n == SIZE_MAX) return NULL;
     raw = toc_malloc(a, n + 1);
     if (!raw) return NULL;
-    __unsafe {
-        char *p = __unsafe_forge_bidi_indexable(char *, raw, n + 1);
-        memcpy(p, __unsafe_forge_bidi_indexable(const char *, s, n), n);
-        p[n] = 0;
-    }
+    char *p = __unsafe_forge_bidi_indexable(char *, raw, n + 1);
+    memcpy(p, __unsafe_forge_bidi_indexable(const char *, s, n), n);
+    p[n] = 0;
     return (char *)raw;
 }
 
@@ -93,25 +89,21 @@ __unsafe toc_op *_Nullable toc_op_list_push(toc_op_list *list, toc_op_kind kind)
         n = toc_malloc(&list->alloc, bytes);
         if (!n) return NULL;
         if (list->ops) {
-            __unsafe {
-                memcpy(__unsafe_forge_bidi_indexable(char *, n, bytes),
-                       __unsafe_forge_bidi_indexable(const char *, (const void *)list->ops,
-                                                     list->count * sizeof(toc_op)),
-                       list->count * sizeof(toc_op));
-            }
+            memcpy(__unsafe_forge_bidi_indexable(char *, n, bytes),
+                   __unsafe_forge_bidi_indexable(const char *, (const void *)list->ops,
+                                                 list->count * sizeof(toc_op)),
+                   list->count * sizeof(toc_op));
             toc_free(&list->alloc, (void *)list->ops);
         }
-        __unsafe { list->ops = (toc_op *)n; }
+        list->ops = (toc_op *)n;
         list->cap = ncap;
     }
-    __unsafe {
-        toc_op *ops = __unsafe_forge_bidi_indexable(toc_op *, list->ops,
-                                                    list->cap * sizeof(toc_op));
-        toc_op *op = &ops[list->count++];
-        memset(op, 0, sizeof(*op));
-        op->kind = kind;
-        return op;
-    }
+    toc_op *ops = __unsafe_forge_bidi_indexable(toc_op *, list->ops,
+                                                list->cap * sizeof(toc_op));
+    toc_op *op = &ops[list->count++];
+    memset(op, 0, sizeof(*op));
+    op->kind = kind;
+    return op;
 }
 
 #if defined(__clang__)

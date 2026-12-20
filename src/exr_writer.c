@@ -20,18 +20,15 @@
  * made with. None keeps a pointer. (No-ops without Safe C.)
  * -------------------------------------------------------------------------- */
 uint8_t *__counted_by(n) wr_bytes(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+    return exr_sc_raw_bytes(p, n);
 }
 const uint8_t *_Nullable __counted_by_or_null(n)
 wr_cbytes(const void *_Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 /* Non-null-counted view: the caller has checked p != NULL when n > 0. */
 static const uint8_t *__counted_by(n) wr_cbytes_nn(const void *_Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 static exr_channel *_Owned _Nullable __counted_by(n) wr_alloc_channels(const exr_allocator *a, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(exr_channel *, exr_calloc(a, n ? n : 1, sizeof(exr_channel)), n * sizeof(exr_channel)); }
@@ -1394,14 +1391,12 @@ static exr_result wr_emit_deep_level(obuf *b, const exr_allocator *a,
                                     st->off, st->chunks, ci);
     rc = exr_deep_build_level(a, pt, prefix, lw, lh, &lvl);
     if (!EXR_OK(rc)) return rc;
-    __unsafe {
     lpfx = exr_sc_unown_u64(deep_prefix(a, &lvl, &ln));
     if (!lpfx) rc = EXR_ERROR_OUT_OF_MEMORY;
     else {
         rc = emit_deep_tile_level(b, a, comp, &lvl, lpfx, p, multipart, lx, ly,
                                   st->off, st->chunks, ci);
         exr_sc_free_void(a, lpfx);
-    }
     }
     exr_deep_level_free(a, &lvl);
     return rc;

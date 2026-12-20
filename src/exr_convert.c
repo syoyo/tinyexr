@@ -43,12 +43,10 @@ static const uint32_t *__counted_by(n) cv_cu32(const void *p, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint32_t *, p, n * sizeof(uint32_t)); }
 }
 static uint8_t *__counted_by(n) cv_bytes(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+    return exr_sc_raw_bytes(p, n);
 }
 static const uint8_t *__counted_by(n) cv_cbytes(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 
 /* Owned float scratch; the allocator promises suitably aligned storage. */

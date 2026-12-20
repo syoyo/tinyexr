@@ -49,6 +49,18 @@ static inline void exr_safec_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
     exr_wr_u32(p, v);
 }
 
+/* Audited raw byte views: the caller has established that p addresses at
+ * least n bytes (an attribute size, a checked plane size, a buffer it sized).
+ * The single forge behind the per-module *_bytes / *_cbytes accessors. */
+static inline uint8_t *__counted_by(n) exr_sc_raw_bytes(void *_Nullable p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+}
+static inline const uint8_t *__counted_by(n) exr_sc_raw_cbytes(const void *_Nullable p, size_t n) {
+    (void)n; /* bound only under Safe C */
+    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+}
+
 /* Typed owning allocation with a `__counted_by(n)` span (void* cast audited). */
 static inline uint8_t *_Owned _Nullable __counted_by(n)
 exr_safec_malloc_u8(const exr_allocator *a, size_t n) {

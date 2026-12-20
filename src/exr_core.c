@@ -58,12 +58,10 @@ const exr_allocator *_Static _Nullable exr_default_allocator(void) { return NULL
 /* Audited views: each forge's length is the allocation size the caller
  * established (attribute size, checked plane size, part/channel count). */
 static uint8_t *__counted_by(n) core_bytes(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
+    return exr_sc_raw_bytes(p, n);
 }
 static const uint8_t *__counted_by(n) core_cbytes(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
+    return exr_sc_raw_cbytes(p, n);
 }
 static const uint8_t *__counted_by(n) core_str_bytes(const char *s, size_t n) {
     (void)n; /* bound only under Safe C */

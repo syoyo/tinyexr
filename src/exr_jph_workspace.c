@@ -18,7 +18,7 @@ static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
     jph_alloc_##kind(const exr_allocator *a, size_t count, size_t bytes) { \
         (void)count; \
         type *p = (type *)exr_malloc(a, bytes); \
-        __unsafe { return __unsafe_forge_bidi_indexable(type *, p, bytes); } \
+        return __unsafe_forge_bidi_indexable(type *, p, bytes); \
     } \
     void jph_buffer_free_##kind(const exr_allocator *a, JphBuffer_##kind *_Empties buffer) { \
         exr_safec_free(a, _Take(buffer->data)); \

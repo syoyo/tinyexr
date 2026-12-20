@@ -42,35 +42,27 @@ exr_result decode_tile_chunk(exr_reader *r, exr_int_part *p,
                              uint32_t idx);
 
 __unsafe static inline void decode_scanline_job(void *vctx, int job) {
-    __unsafe {
     scanline_job_ctx *jc = (scanline_job_ctx *)vctx;
     uint32_t ci = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[ci] =
         decode_scanline_chunk(jc->r, jc->p, jc->part_idx, jc->out, ci);
-    }
 }
 /* Jobs 0..n-1 on the thread pool (c outlives the call). */
 __unsafe static inline void rd_run_scanline_jobs(scanline_job_ctx *c, int n) {
-    __unsafe {
     exr_parallel_for(exr_get_num_threads(), n, decode_scanline_job, c);
-    }
 }
 
 __unsafe static inline void decode_tile_job(void *vctx, int job) {
-    __unsafe {
     tile_job_ctx *jc = (tile_job_ctx *)vctx;
     uint32_t idx = (uint32_t)job;
     __unsafe_forge_bidi_indexable(exr_result *, jc->rc,
                                   jc->p->num_chunks * sizeof(exr_result))[idx] =
         decode_tile_chunk(jc->r, jc->p, jc->part_idx, jc->out, jc->nxt, idx);
-    }
 }
 /* Jobs 0..n-1 on the thread pool (c outlives the call). */
 __unsafe static inline void rd_run_tile_jobs(tile_job_ctx *c, int n) {
-    __unsafe {
     exr_parallel_for(exr_get_num_threads(), n, decode_tile_job, c);
-    }
 }
 
 #endif /* EXR_READER_TRUST_H */

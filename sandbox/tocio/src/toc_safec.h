@@ -42,7 +42,7 @@ static inline int toc_sc_add_ovf(size_t a, size_t b, size_t *out) {
  * function. */
 __unsafe static inline const char *_Nullable __null_terminated
 toc_sc_str(const char *_Nullable s) {
-    __unsafe { return __unsafe_forge_null_terminated(const char *, s); }
+    return __unsafe_forge_null_terminated(const char *, s);
 }
 /* The same string with its length as bounds (s must be non-NULL). */
 static inline const char *__counted_by(n)
@@ -63,7 +63,7 @@ toc_sc_span_mut(char *s, size_t n) {
 __unsafe static inline toc_op *__counted_by(n)
 toc_sc_ops(const toc_op_list *list, size_t n) {
     (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(toc_op *, list->ops, n * sizeof(toc_op)); }
+    return __unsafe_forge_bidi_indexable(toc_op *, list->ops, n * sizeof(toc_op));
 }
 static inline size_t toc_sc_op_count(const toc_op_list *list) { return list->count; }
 
@@ -96,7 +96,7 @@ toc_sc_lut3d_data(const toc_lut3d *L, size_t n) {
 }
 /* The ACES 2.0 blob of a TOC_OP_ACES_OUTPUT op (made by toc_aces2_init). */
 __unsafe static inline const toc_aces2 *_Nullable toc_sc_aces2(const toc_op *op) {
-    __unsafe { return (const toc_aces2 *)op->aces.t; }
+    return (const toc_aces2 *)op->aces.t;
 }
 
 /* ---- YAML nodes ------------------------------------------------------------ */
@@ -105,38 +105,32 @@ __unsafe static inline const toc_aces2 *_Nullable toc_sc_aces2(const toc_op *op)
 __unsafe static inline const toc_node *_Nullable
 toc_sc_node_item(const toc_node *n, size_t i) {
     if (!n->items || i >= n->n_items) return NULL;
-    __unsafe {
-        toc_node *__single *items = __unsafe_forge_bidi_indexable(
-            toc_node *__single *, n->items, n->n_items * sizeof(toc_node *));
-        return items[i];
-    }
+    toc_node *__single *items = __unsafe_forge_bidi_indexable(
+        toc_node *__single *, n->items, n->n_items * sizeof(toc_node *));
+    return items[i];
 }
 /* keys[i] / vals[i] of a MAP (n_pairs entries); NULL when out of range. */
 __unsafe static inline const char *_Nullable __null_terminated
 toc_sc_node_key(const toc_node *n, size_t i) {
     if (!n->keys || i >= n->n_pairs) return NULL;
-    __unsafe {
-        const char *__single *keys = __unsafe_forge_bidi_indexable(
-            const char *__single *, n->keys, n->n_pairs * sizeof(const char *));
-        return __unsafe_forge_null_terminated(const char *, keys[i]);
-    }
+    const char *__single *keys = __unsafe_forge_bidi_indexable(
+        const char *__single *, n->keys, n->n_pairs * sizeof(const char *));
+    return __unsafe_forge_null_terminated(const char *, keys[i]);
 }
 __unsafe static inline const toc_node *_Nullable
 toc_sc_node_val(const toc_node *n, size_t i) {
     if (!n->vals || i >= n->n_pairs) return NULL;
-    __unsafe {
-        toc_node *__single *vals = __unsafe_forge_bidi_indexable(
-            toc_node *__single *, n->vals, n->n_pairs * sizeof(toc_node *));
-        return vals[i];
-    }
+    toc_node *__single *vals = __unsafe_forge_bidi_indexable(
+        toc_node *__single *, n->vals, n->n_pairs * sizeof(toc_node *));
+    return vals[i];
 }
 __unsafe static inline const char *_Nullable __null_terminated
 toc_sc_node_scalar(const toc_node *n) {
-    __unsafe { return __unsafe_forge_null_terminated(const char *, n->scalar); }
+    return __unsafe_forge_null_terminated(const char *, n->scalar);
 }
 __unsafe static inline const char *_Nullable __null_terminated
 toc_sc_node_tag(const toc_node *n) {
-    __unsafe { return __unsafe_forge_null_terminated(const char *, n->tag); }
+    return __unsafe_forge_null_terminated(const char *, n->tag);
 }
 
 /* ---- allocation ------------------------------------------------------------ */

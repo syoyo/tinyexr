@@ -240,7 +240,7 @@ __unsafe static inline double *__counted_by(n)
 tir_sc_f64_span_at(double *base, size_t off, size_t n) {
     (void)n; /* bound only under Safe C */
     char *b = __unsafe_forge_bidi_indexable(char *, base, (off + n) * sizeof(double));
-    __unsafe { return __unsafe_forge_bidi_indexable(double *, b + off * sizeof(double), n * sizeof(double)); }
+    return __unsafe_forge_bidi_indexable(double *, b + off * sizeof(double), n * sizeof(double));
 }
 
 #if defined(__clang__)
