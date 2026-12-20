@@ -159,6 +159,32 @@ source_operation *_Owned _Nullable sp_alloc_op(const exr_allocator *a) {
     }
 }
 
+exr_result sp_store_op_header(exr_reader *r, int32_t part,
+                              source_operation *_Owned _Nullable op) {
+    exr_result rc;
+    if (!op) return EXR_ERROR_OUT_OF_MEMORY;
+    {
+        exr_int_part *p = &r->parts[part];
+        rc = exr_header_copy(&r->alloc, &op->output.header, &p->header);
+        if (rc != EXR_SUCCESS) {
+            exr_free(&r->alloc, op);
+            return rc;
+        }
+    }
+    r->read_operation = (void *)op;
+    return EXR_SUCCESS;
+}
+
+exr_result sp_flat_planes_alloc_part(exr_reader *r, int32_t part,
+                                     const exr_allocator *a,
+                                     int32_t min_x, int32_t min_y,
+                                     int32_t width, int32_t height) {
+    exr_int_part *p = &r->parts[part];
+    source_operation *op = (source_operation *)r->read_operation;
+    return exr_flat_planes_alloc(a, &p->header, min_x, min_y, width, height,
+                                 &op->output);
+}
+
 source_operation *sp_store_op(exr_reader *r,
                                                    source_operation *_Owned _Nullable __counted_by_or_null(1) op) {
     __unsafe {
@@ -173,6 +199,57 @@ void sp_shadow_copy(const source_operation *op, exr_reader *out) {
     *out = *op->reader;
 
     }
+}
+
+void sp_job_recycle(source_operation *op, int i) {
+    source_job *j = &op->jobs[i];
+    exr_source_recycle(op->reader, j->data, j->size);
+    (void)_Take(j->data);
+    j->size = 0;
+}
+
+exr_result exr_sc_parse_one_header(exr_reader *r, size_t *pos) {
+    exr_int_part *p = &r->parts[r->num_parts];
+    return parse_one_header(r, r->mem, r->mem_size, pos, p);
+}
+exr_result exr_sc_interpret_header(exr_reader *r) {
+    exr_int_part *p = &r->parts[r->num_parts];
+    return interpret_header(r, p);
+}
+exr_result exr_sc_part_chunk_count(exr_reader *r, int32_t part_idx,
+                                   uint32_t *out_count) {
+    exr_int_part *p = &r->parts[part_idx];
+    return part_chunk_count(r, p, out_count);
+}
+exr_result exr_sc_read_scanline_part(exr_reader *r, int32_t part_idx, exr_part *out) {
+    exr_int_part *p = &r->parts[part_idx];
+    return read_scanline_part(r, p, part_idx, out);
+}
+exr_result exr_sc_read_tiled_part(exr_reader *r, int32_t part_idx, exr_part *out) {
+    exr_int_part *p = &r->parts[part_idx];
+    return read_tiled_part(r, p, part_idx, out);
+}
+exr_result exr_sc_read_deep_scanline_part(exr_reader *r, int32_t part_idx, exr_part *out) {
+    exr_int_part *p = &r->parts[part_idx];
+    return exr_read_deep_scanline_part(r, p, part_idx, out);
+}
+exr_result exr_sc_read_deep_tiled_part(exr_reader *r, int32_t part_idx, exr_part *out) {
+    exr_int_part *p = &r->parts[part_idx];
+    return exr_read_deep_tiled_part(r, p, part_idx, out);
+}
+exr_result exr_sc_deep_decode_counts(exr_reader *r, int32_t part_idx, uint32_t idx,
+                                     int bw, int bh, int is_tiled, int32_t *counts,
+                                     uint64_t *out_total_samples) {
+    exr_int_part *p = &r->parts[part_idx];
+    return exr_deep_decode_counts_core(r, p, part_idx, idx, bw, bh, is_tiled,
+                                       counts, out_total_samples);
+}
+exr_result exr_sc_deep_decode_samples(exr_reader *r, int32_t part_idx, uint32_t idx,
+                                      int bw, int bh, int is_tiled,
+                                      exr_buffer *chan_dst) {
+    exr_int_part *p = &r->parts[part_idx];
+    return exr_deep_decode_samples_core(r, p, part_idx, idx, bw, bh, is_tiled,
+                                        chan_dst);
 }
 
 void chunk_drop(source_operation *op, exr_out_buf *_Empties chunk) {
@@ -960,6 +1037,69 @@ void exr_sc_reader_set_mem(exr_reader *r, const uint8_t *_Nullable mem,
     }
 }
 
+int exr_sc_reader_pending_is_prefix(const exr_reader *r) {
+    return r->have_pending && r->pending_buffer == &r->prefix;
+}
+int exr_sc_reader_range_is_pending(const exr_reader *r, int i) {
+    return r->pending_buffer == &r->ranges[i];
+}
+
+static exr_input_buffer *sc_reader_buf(exr_reader *r, int idx) {
+    return idx < 0 ? &r->prefix : &r->ranges[idx];
+}
+void exr_sc_reader_prefix_to_mem(exr_reader *r) {
+    exr_sc_reader_set_mem(r, exr_sc_buffer_data(&r->prefix, r->prefix.capacity),
+                          r->prefix.size);
+}
+exr_result exr_sc_reader_input_reserve(exr_reader *r, int idx, size_t n) {
+    exr_input_buffer *b = sc_reader_buf(r, idx);
+    uint8_t *_Owned _Nullable p;
+    if (n <= b->capacity) return EXR_SUCCESS;
+    if (r->have_pending && r->pending_buffer == b)
+        return EXR_ERROR_INVALID_ARGUMENT;
+    if (idx < 0) {
+        size_t cap = b->capacity ? b->capacity : 4096;
+        uint64_t limit = exr_context_max_header_bytes(exr_sc_reader_context(r));
+        while (cap < n && cap <= SIZE_MAX / 2) cap *= 2;
+        if (cap < n) cap = n;
+        if (limit && (uint64_t)cap > limit) cap = (size_t)limit;
+        if ((uint64_t)cap > r->file_size) cap = (size_t)r->file_size;
+        n = cap;
+    }
+    p = exr_malloc(&r->alloc, n ? n : 1);
+    if (!p) return EXR_ERROR_OUT_OF_MEMORY;
+    if (b->size) memcpy(p, b->data, b->size);
+    exr_free(&r->alloc, (void *)b->data);
+    b->data = p;
+    b->capacity = n;
+    return EXR_SUCCESS;
+}
+exr_result exr_sc_reader_input_fill(exr_reader *r, int idx, size_t n) {
+    exr_input_buffer *b = sc_reader_buf(r, idx);
+    exr_result rc;
+    if (r->have_pending)
+        return r->pending_buffer == b ? EXR_WOULD_BLOCK : EXR_ERROR_INVALID_ARGUMENT;
+    if (b->offset > r->file_size || (uint64_t)n > r->file_size - b->offset)
+        return EXR_ERROR_CORRUPT;
+    rc = exr_sc_reader_input_reserve(r, idx, n ? n : 1);
+    if (rc != EXR_SUCCESS) return rc;
+    b = sc_reader_buf(r, idx);
+    b->target = n;
+    while (b->size < n) {
+        size_t len = n - b->size;
+        if (len > 65536u) len = 65536u;
+        rc = exr_sc_reader_read(r, b->offset + b->size, len,
+                                exr_sc_buffer_data(b, b->capacity) + b->size);
+        if (rc == EXR_WOULD_BLOCK) {
+            exr_sc_reader_set_pending(r, b, b->offset + b->size, len);
+            return rc;
+        }
+        if (rc != EXR_SUCCESS) return rc;
+        b->size += len;
+    }
+    return EXR_SUCCESS;
+}
+
 exr_int_part *__counted_by(n)
 exr_sc_reader_parts(const exr_reader *r, size_t n) {
     __unsafe {
@@ -1016,6 +1156,18 @@ exr_sc_dp_cplane(const exr_part *p, int c, size_t n) {
         void *const *, p->deep_images,
         exr_sc_num_channels(&p->header) * sizeof(void *));
     return __unsafe_forge_bidi_indexable(const uint8_t *, imgs[c], n);
+
+    }
+}
+
+uint8_t *__counted_by(n)
+exr_sc_dp_plane_c(const exr_part *p, int c, size_t n) {
+    __unsafe {
+    (void)n; /* bound only under Safe C */
+    void *const *imgs = __unsafe_forge_bidi_indexable(
+        void *const *, p->deep_images,
+        exr_sc_num_channels(&p->header) * sizeof(void *));
+    return __unsafe_forge_bidi_indexable(uint8_t *, imgs[c], n);
 
     }
 }
@@ -1238,10 +1390,10 @@ void exr_sc_int_part_zero(exr_int_part *p) {
     }
 }
 
-int exr_sc_part_alloc_offsets(exr_reader *r, exr_int_part *p,
+int exr_sc_part_alloc_offsets(const exr_allocator *a, exr_int_part *p,
                                                      size_t n) {
     __unsafe {
-    uint64_t *offs = (uint64_t *)exr_calloc(&r->alloc, n, sizeof(uint64_t));
+    uint64_t *offs = (uint64_t *)exr_calloc(a, n, sizeof(uint64_t));
     if (!offs) return 0;
     p->offsets = __unsafe_forge_bidi_indexable(uint64_t *, offs, n * sizeof(uint64_t));
     p->num_chunks = (uint32_t)n;
@@ -1852,6 +2004,12 @@ exr_sc_own_reader(exr_reader *r) {
     return __unsafe_forge_single(exr_reader *, r);
 
     }
+}
+
+exr_reader *_Owned _Nullable
+exr_sc_own_reader_memory(const void *data, size_t size,
+                         const exr_allocator *alloc, exr_result *status) {
+    return exr_reader_open_memory_core(data, size, alloc, status);
 }
 
 const exr_channel *__counted_by(n)

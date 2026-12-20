@@ -124,6 +124,15 @@ static void matvec4(const float m[16] /*row-major*/, const float v[4], float out
 }
 
 /* ---- MonCurve (ExponentWithLinear) forward params from (gamma,offset) ----- */
+
+/* Invert the last op in place: the op lives in the list, so the lookup and the
+ * call on the same owner stay inside this audited helper. */
+__unsafe static toc_result proc_invert_last(toc_op_list *list) {
+    size_t n = toc_sc_op_count(list);
+    toc_op *ops = toc_sc_ops(list, n);
+    return toc_invert_op(list, &ops[n - 1]);
+}
+
 static void moncurve_params(float gamma, float offset, float *scale, float *off,
                             float *g, float *brk, float *slope) {
     double G = gamma < 1.000001 ? 1.000001 : gamma;
@@ -409,7 +418,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         rc = toc_push_range(list, hasIn, minIn, minOut, hasInH, maxIn, maxOut,
                             noclamp);
         if (TOC_OK(rc) && invert)
-            return toc_invert_op(list, &toc_sc_ops(list, toc_sc_op_count(list))[toc_sc_op_count(list) - 1]);
+            return proc_invert_last(list);
         return rc;
     }
 
@@ -442,6 +451,7 @@ static void proc_set_lut3d_data(toc_lut3d *lut, const float *data) {
  * each target, the input is found by binary search + linear interpolation on the
  * forward curve. Non-monotonic or degenerate curves are not invertible. */
 static toc_result lut1d_invert(toc_op_list *_Nullable list, toc_lut1d *lut) {
+    toc_allocator av; /* inv is handed to the list */
     int N = lut->length, ch = lut->channels, c, j;
     size_t cnt = toc_sc_lut1d_count(lut);
     const float *_Nullable fwd = toc_sc_lut1d_data(lut, cnt);
@@ -449,6 +459,7 @@ static toc_result lut1d_invert(toc_op_list *_Nullable list, toc_lut1d *lut) {
     float omin = 1e30f, omax = -1e30f, *inv;
     if (!list || N < 2 || (ch != 1 && ch != 3) || !fwd)
         return TOC_ERROR_NONINVERTIBLE;
+    av = list->alloc;
     for (c = 0; c < ch; ++c) {
         int i;
         for (i = 0; i + 1 < N; ++i)
@@ -458,7 +469,7 @@ static toc_result lut1d_invert(toc_op_list *_Nullable list, toc_lut1d *lut) {
         if (fwd[(N - 1) * ch + c] > omax) omax = fwd[(N - 1) * ch + c];
     }
     if (!(omax > omin)) return TOC_ERROR_NONINVERTIBLE; /* flat / degenerate */
-    inv = toc_sc_alloc_f32(&list->alloc, cnt);
+    inv = toc_sc_alloc_f32(&av, cnt);
     if (!inv) return TOC_ERROR_OUT_OF_MEMORY;
     for (c = 0; c < ch; ++c) {
         for (j = 0; j < N; ++j) {
@@ -514,6 +525,7 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
     float *_Nullable cand_out = NULL, *_Nullable cand_in = NULL, *_Nullable inv = NULL;
     const float *_Nullable data = toc_sc_lut3d_data(L, toc_sc_lut3d_count(L));
     if (!list || N < 2 || N > 64 || !data) return TOC_ERROR_NONINVERTIBLE;
+    toc_allocator av = list->alloc; /* the arrays are handed to or freed via list */
     M = N;
     for (k = 0; k < 3; ++k) {
         idmin[k] = L->domain_min[k];
@@ -536,9 +548,9 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
 
     Kc = N < 16 ? N : 16; /* coarse seed grid for the initial guess */
     ncand = Kc * Kc * Kc;
-    cand_out = toc_sc_alloc_f32(&list->alloc, (size_t)ncand * 3);
-    cand_in = toc_sc_alloc_f32(&list->alloc, (size_t)ncand * 3);
-    inv = toc_sc_alloc_f32(&list->alloc, (size_t)M * M * M * 3);
+    cand_out = toc_sc_alloc_f32(&av, (size_t)ncand * 3);
+    cand_in = toc_sc_alloc_f32(&av, (size_t)ncand * 3);
+    inv = toc_sc_alloc_f32(&av, (size_t)M * M * M * 3);
     if (!cand_out || !cand_in || !inv) {
         proc_free_f32(list, cand_out);
         proc_free_f32(list, cand_in);

@@ -29,26 +29,21 @@ static size_t row_len(const tir_sampler *s) {
 }
 
 void tir__reset(tir_sampler *s) {
-    int i;
+    int i, ring_cap;
     size_t decn = row_len(s);
-    float *__bidi_indexable dec = tir_sc_decode_row(s, decn);
-    int32_t *__bidi_indexable srcy = tir_sc_srcy(s, (size_t)s->ring_cap);
+    size_t used = (size_t)s->sw * (size_t)s->wc;
 
     s->rows_pushed = 0;
     s->push_base = 0;
     s->cur_dst = 0;
     s->last_pending = 0;
     s->err_sticky = TIR_SUCCESS;
-    for (i = 0; i < s->ring_cap; ++i) srcy[i] = -1;
+    ring_cap = s->ring_cap;
+    for (i = 0; i < ring_cap; ++i) tir_sc_srcy(s, (size_t)ring_cap)[i] = -1;
     /* zero the decode-row slack so padded horizontal taps read finite 0s */
-    {
-        size_t used = (size_t)s->sw * (size_t)s->wc;
-        memset(dec + used, 0, (decn - used) * sizeof(float));
-        if (tir_sc_has_vstaging(s)) {
-            float *__bidi_indexable vs = tir_sc_vstaging(s, decn);
-            memset(vs + used, 0, (decn - used) * sizeof(float));
-        }
-    }
+    memset(tir_sc_decode_row(s, decn) + used, 0, (decn - used) * sizeof(float));
+    if (tir_sc_has_vstaging(s))
+        memset(tir_sc_vstaging(s, decn) + used, 0, (decn - used) * sizeof(float));
 }
 
 /* ---- horizontal helpers ----------------------------------------------------- */
@@ -137,7 +132,9 @@ static void h_pass(tir_sampler *s, const float *__unsafe_indexable src,
 /* decode_row holds the final filtering-domain row: run the horizontal pass
  * into the ring slot for source row r (h-first), or park the raw row there
  * for the vertical-first pipeline. */
-static void finalize_row(tir_sampler *s, int r) {
+/* The row finalize touches several arena pointers of the sampler in turn;
+ * Safe C tracks each as owned by s, so the sequence stays audited here. */
+__unsafe static void tir_row_finalize_all(tir_sampler *s, int r) {
     int slot = r % s->ring_cap;
     size_t nring = (size_t)s->ring_cap * s->ring_stride;
     size_t rowf = (size_t)s->dw * (size_t)s->wc;
@@ -168,12 +165,16 @@ static void finalize_row(tir_sampler *s, int r) {
     }
     tir_sc_srcy(s, (size_t)s->ring_cap)[slot] = r;
 }
+static void finalize_row(tir_sampler *s, int r) {
+    tir_row_finalize_all(s, r);
+}
+
 
 /* ---- push -------------------------------------------------------------------- */
 
 /* REPAIR path: rebuild decode_row for source row r from the raw 3-row window
  * held in repwin, then run the horizontal pass. */
-static void finalize_from_repwin(tir_sampler *s, int r) {
+__unsafe static void tir_repair_finalize_all(tir_sampler *s, int r) {
     size_t nraw = (size_t)s->sw * (size_t)s->ch;
     float *__bidi_indexable rep = tir_sc_repwin(s, 3u * nraw);
     const float *__bidi_indexable prev =
@@ -185,8 +186,13 @@ static void finalize_from_repwin(tir_sampler *s, int r) {
                           s->sw, s->ch);
     finalize_row(s, r);
 }
+static void finalize_from_repwin(tir_sampler *s, int r) {
+    tir_repair_finalize_all(s, r);
+}
 
-tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
+
+__unsafe static tir_result tir_push_row_all(tir_sampler *s, int src_y,
+                                          const void *src_row) {
     int fin = -1, repair;
     size_t nraw;
     float *__bidi_indexable dec;
@@ -240,6 +246,10 @@ tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
     s->rows_pushed = src_y + 1;
     return TIR_SUCCESS;
 }
+tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row) {
+    return tir_push_row_all(s, src_y, src_row);
+}
+
 
 /* ---- pull -------------------------------------------------------------------- */
 
@@ -267,7 +277,7 @@ static void lengths_only(const float *__counted_by(3 * npix) xyz,
     }
 }
 
-tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
+__unsafe tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row) {
     int oy, t, count, is_fast;
     const int32_t *__bidi_indexable rows_idx;
     const float *__bidi_indexable wt;

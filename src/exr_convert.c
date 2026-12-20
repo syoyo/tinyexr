@@ -617,9 +617,8 @@ exr_result exr_rgba_float_to_part(const exr_allocator *_Nullable alloc,
     rc = cv_part_alloc_arrays(a, out, channels);
     if (!EXR_OK(rc)) goto fail;
     plane_bytes = npx * exr_pixel_size(dst_type);
-    exr_channel *chans = exr_sc_channels_mut(&out->header, (size_t)channels);
     for (c = 0; c < channels; ++c) {
-        exr_channel *ch = &chans[c];
+        exr_channel *ch = &exr_sc_channels_mut(&out->header, (size_t)channels)[c];
         ch->name[0] = names[channels - 1][c][0];
         ch->name[1] = '\0';
         ch->pixel_type = dst_type;

@@ -611,6 +611,7 @@ static int clf_array_dims(xr *r, int *__counted_by(4) dims) {
 
 /* --- <LUT1D> --------------------------------------------------------------- */
 static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
+    toc_allocator av = list->alloc; /* data is handed to the list */
     int length = 0, channels = 3;
     float *_Nullable data = NULL;
     char tag[64];
@@ -627,7 +628,7 @@ static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
             if (length < 2 ||
                 !((size_t)length * (size_t)channels <= (r->len - r->p) / 2 + 1))
                 return TOC_ERROR_PARSE; /* toc_values_fit */
-            data = toc_sc_alloc_f32(&list->alloc, (size_t)length * 3);
+            data = toc_sc_alloc_f32(&av, (size_t)length * 3);
             if (!data) return TOC_ERROR_OUT_OF_MEMORY;
             {
                 size_t total = (size_t)length * (size_t)channels, n, i, c;
@@ -677,6 +678,7 @@ parse_fail:
 
 /* --- <LUT3D> --------------------------------------------------------------- */
 static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
+    toc_allocator av = list->alloc; /* data is handed to the list */
     int size = 0;
     float *_Nullable data = NULL;
     char tag[64];
@@ -700,7 +702,7 @@ static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
                 if (!file) return TOC_ERROR_OUT_OF_MEMORY;
                 got = xfloats(r, file, need);
                 if (got != need) { toc_lutfile_free(&list->alloc, file); return TOC_ERROR_PARSE; }
-                data = toc_sc_alloc_f32(&list->alloc, need);
+                data = toc_sc_alloc_f32(&av, need);
                 if (!data) { toc_lutfile_free(&list->alloc, file); return TOC_ERROR_OUT_OF_MEMORY; }
                 for (ir = 0; ir < N; ++ir)
                     for (ig = 0; ig < N; ++ig)

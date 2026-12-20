@@ -57,73 +57,21 @@ input_range_bytes(const exr_input_range *range, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range->data, n); }
 }
 
-static exr_result input_reserve(exr_reader *r, exr_input_buffer *b, size_t n) {
-    uint8_t *_Owned _Nullable p;
-    if (n <= b->capacity) return EXR_SUCCESS;
-    if (r->have_pending && exr_sc_reader_pending_buffer(r) == b)
-        return EXR_ERROR_INVALID_ARGUMENT;
-    if (b == exr_sc_reader_prefix(r)) {
-        size_t cap = b->capacity ? b->capacity : 4096;
-        uint64_t limit = exr_context_max_header_bytes(exr_sc_reader_context(r));
-        while (cap < n && cap <= SIZE_MAX / 2) cap *= 2;
-        if (cap < n) cap = n;
-        if (limit && (uint64_t)cap > limit) cap = (size_t)limit;
-        if ((uint64_t)cap > r->file_size) cap = (size_t)r->file_size;
-        n = cap;
-    }
-    p = exr_safec_malloc_u8(&r->alloc, n ? n : 1);
-    if (!p) return EXR_ERROR_OUT_OF_MEMORY;
-    if (b->size) memcpy(p, input_bytes(b, b->capacity), b->size);
-    exr_safec_free(&r->alloc, exr_sc_buffer_take_data(b));
-    exr_sc_buffer_set_data(b, p, n);
-    return EXR_SUCCESS;
-}
-
-static exr_result input_fill(exr_reader *r, exr_input_buffer *b, size_t n) {
-    exr_result rc;
-    if (r->have_pending) return exr_sc_reader_pending_buffer(r) == b ? EXR_WOULD_BLOCK
-                                                                     : EXR_ERROR_INVALID_ARGUMENT;
-    if (b->offset > r->file_size || (uint64_t)n > r->file_size - b->offset)
-        return EXR_ERROR_CORRUPT;
-    rc = input_reserve(r, b, n ? n : 1);
-    if (rc != EXR_SUCCESS) return rc;
-    b->target = n;
-    while (b->size < n) {
-        size_t len = n - b->size;
-        if (len > INPUT_REQUEST_MAX) len = INPUT_REQUEST_MAX;
-        rc = exr_sc_reader_read(r, b->offset + b->size, len,
-                                input_bytes(b, b->capacity) + b->size);
-        if (rc == EXR_WOULD_BLOCK) {
-            exr_sc_reader_set_pending(r, b, b->offset + b->size, len);
-            return rc;
-        }
-        if (rc != EXR_SUCCESS) return rc;
-        b->size += len;
-    }
-    return EXR_SUCCESS;
-}
-
 exr_result exr_source_prefix(exr_reader *r, size_t needed) {
     exr_result rc;
     uint64_t limit = exr_context_max_header_bytes(exr_sc_reader_context(r));
     size_t target = needed;
     if (limit && (uint64_t)needed > limit) return EXR_ERROR_LIMIT_EXCEEDED;
     if ((uint64_t)needed > r->file_size) return EXR_ERROR_CORRUPT;
-    if (r->have_pending && exr_sc_reader_pending_buffer(r) == exr_sc_reader_prefix(r))
+    if (r->have_pending && exr_sc_reader_pending_is_prefix(r))
         return EXR_WOULD_BLOCK;
     if (exr_sc_reader_prefix(r)->size >= needed) return EXR_SUCCESS;
     /* Read ahead only a small metadata window, never a file-sized allocation. */
     if (needed <= SIZE_MAX - 4095u) target = (needed + 4095u) & ~(size_t)4095u;
     if ((uint64_t)target > r->file_size) target = (size_t)r->file_size;
     if (limit && (uint64_t)target > limit) target = (size_t)limit;
-    rc = input_fill(r, exr_sc_reader_prefix(r), target);
-    {
-        const uint8_t *mem = exr_sc_reader_prefix(r)->size
-            ? exr_sc_buffer_data(exr_sc_reader_prefix(r),
-                                 exr_sc_reader_prefix(r)->size)
-            : NULL;
-        exr_sc_reader_set_mem(r, mem, exr_sc_reader_prefix(r)->size);
-    }
+    rc = exr_sc_reader_input_fill(r, -1, target);
+    exr_sc_reader_prefix_to_mem(r);
     return rc;
 }
 
@@ -203,7 +151,6 @@ exr_result exr_source_select(exr_reader *r, int32_t part, uint32_t index) {
 
 exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
                                           exr_input_range *out) {
-    exr_input_buffer *b = NULL;
     exr_result rc;
     int i;
     if (!r || !out) return EXR_ERROR_INVALID_ARGUMENT;
@@ -226,23 +173,38 @@ exr_result exr_reader_fetch_range(exr_reader *r, uint64_t offset, size_t size,
     if (r->kind == EXR_SRC_MEMORY) {
         out->data = input_memory(r, r->mem_size) + (size_t)offset; return EXR_SUCCESS;
     }
-    for (i = 0; i < 3; ++i) {
-        exr_input_buffer *v = exr_sc_reader_range(r, i);
-        if (v->stamp && v->offset == offset && v->target == size) { b = v; break; }
+    {
+        int bi = -1;
+        for (i = 0; i < 3; ++i) {
+            exr_input_buffer *v = exr_sc_reader_range(r, i);
+            if (v->stamp && v->offset == offset && v->target == size) { bi = i; break; }
+        }
+        if (bi < 0) {
+            uint64_t bstamp = 0;
+            if (r->have_pending) return EXR_ERROR_INVALID_ARGUMENT;
+            for (i = 0; i < 3; ++i) {
+                uint64_t st = exr_sc_reader_range(r, i)->stamp;
+                if (bi < 0 || st < bstamp) { bi = i; bstamp = st; }
+            }
+            {
+                exr_input_buffer *bb = exr_sc_reader_range(r, bi);
+                bb->offset = offset; bb->size = 0; bb->target = size;
+                bb->stamp = ++r->input_clock;
+                if (bb->size < size || !exr_sc_buffer_ptr(bb)) {
+                    rc = exr_sc_reader_input_fill(r, bi, size);
+                    if (rc != EXR_SUCCESS) return rc;
+                }
+            }
+        } else {
+            exr_input_buffer *bb = exr_sc_reader_range(r, bi);
+            bb->stamp = ++r->input_clock;
+            if (bb->size < size || !exr_sc_buffer_ptr(bb)) {
+                rc = exr_sc_reader_input_fill(r, bi, size);
+                if (rc != EXR_SUCCESS) return rc;
+            }
+        }
+        out->data = exr_sc_buffer_ptr(exr_sc_reader_range(r, bi));
     }
-    if (!b) {
-        if (r->have_pending) return EXR_ERROR_INVALID_ARGUMENT;
-        b = exr_sc_reader_range(r, 0);
-        for (i = 1; i < 3; ++i)
-            if (exr_sc_reader_range(r, i)->stamp < b->stamp) b = exr_sc_reader_range(r, i);
-        b->offset = offset; b->size = 0; b->target = size;
-    }
-    b->stamp = ++r->input_clock;
-    if (b->size < size || !exr_sc_buffer_ptr(b)) {
-        rc = input_fill(r, b, size);
-        if (rc != EXR_SUCCESS) return rc;
-    }
-    out->data = exr_sc_buffer_ptr(b);
     return EXR_SUCCESS;
 }
 
@@ -265,31 +227,47 @@ exr_result exr_reader_supply(exr_reader *r, uint64_t offset,
         return EXR_ERROR_INVALID_ARGUMENT;
     memcpy(input_bytes(b, b->capacity) + b->size, data, size); b->size += size;
     r->pending.offset += size; r->pending.size -= size;
-    if (!r->pending.size) exr_sc_reader_clear_pending(r);
-    if (b == exr_sc_reader_prefix(r))
-        exr_sc_reader_set_mem(r, exr_sc_buffer_data(b, b->capacity), b->size);
+    {
+        int is_prefix = exr_sc_reader_pending_is_prefix(r);
+        if (!r->pending.size) exr_sc_reader_clear_pending(r);
+        if (is_prefix) {
+            exr_sc_reader_prefix_to_mem(r);
+        }
+    }
     return EXR_SUCCESS;
 }
 
 void exr_source_free(exr_reader *r) {
     int i;
-    exr_safec_free(&r->alloc, exr_sc_buffer_take_data(exr_sc_reader_prefix(r)));
-    for (i = 0; i < 3; ++i)
-        exr_safec_free(&r->alloc, exr_sc_buffer_take_data(exr_sc_reader_range(r, i)));
+    {
+        uint8_t *_Owned _Nullable p = exr_sc_buffer_take_data(exr_sc_reader_prefix(r));
+        exr_safec_free(&r->alloc, p);
+    }
+    for (i = 0; i < 3; ++i) {
+        uint8_t *_Owned _Nullable p = exr_sc_buffer_take_data(exr_sc_reader_range(r, i));
+        exr_safec_free(exr_sc_reader_alloc(r), p);
+    }
 }
 
 /* Reuse a completed batch buffer. No worker or pending request refers to it
  * here; retaining at most the three range slots keeps the input bound intact. */
 void exr_source_recycle(exr_reader *r, uint8_t *data, size_t size) {
-    exr_input_buffer *b = NULL;
+    exr_input_buffer *b;
+    int bi = -1;
+    size_t bcap = SIZE_MAX;
     int i;
     for (i = 0; i < 3; ++i) {
-        exr_input_buffer *candidate = exr_sc_reader_range(r, i);
-        if (candidate == exr_sc_reader_pending_buffer(r)) continue;
-        if (!b || candidate->capacity < b->capacity) b = candidate;
+        if (exr_sc_reader_range_is_pending(r, i)) continue;
+        size_t cap = exr_sc_reader_range(r, i)->capacity;
+        if (bi < 0 || cap < bcap) { bi = i; bcap = cap; }
     }
-    if (!b || b->capacity > size) { exr_sc_free_u8(&r->alloc, data); return; }
-    exr_safec_free(&r->alloc, exr_sc_buffer_take_data(b));
+    if (bi < 0 || bcap > size) { exr_sc_free_u8(exr_sc_reader_alloc(r), data); return; }
+    b = exr_sc_reader_range(r, bi);
+    {
+        uint8_t *_Owned _Nullable old = exr_sc_buffer_take_data(b);
+        exr_safec_free(exr_sc_reader_alloc(r), old);
+    }
+    b = exr_sc_reader_range(r, bi);
     exr_sc_buffer_store(b, exr_sc_span_u8_v(data, size), size);
 }
 
@@ -300,7 +278,8 @@ exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
     const exr_int_part *p = &parts[part];
     const exr_header *h = &p->header;
     int deep = h->part_type == EXR_PART_DEEP_SCANLINE || h->part_type == EXR_PART_DEEP_TILED;
-    size_t hsz = deep ? (h->tiled ? 40u : 28u) : (h->tiled ? 20u : 8u);
+    int tiled = h->tiled;
+    size_t hsz = deep ? (tiled ? 40u : 28u) : (tiled ? 20u : 8u);
     uint64_t off = input_offsets(p, p->num_chunks)[index], n, samples = 0;
     exr_input_range range;
     exr_result rc;
@@ -316,10 +295,10 @@ exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
     if (rc != EXR_SUCCESS) return rc;
     if (r->is_multipart) hdr += 4;
     if (deep) {
-        n = exr_rd_u64(hdr + (h->tiled ? 16 : 4));
-        if (!counts_only) samples = exr_rd_u64(hdr + (h->tiled ? 24 : 12));
+        n = exr_rd_u64(hdr + (tiled ? 16 : 4));
+        if (!counts_only) samples = exr_rd_u64(hdr + (tiled ? 24 : 12));
     } else {
-        int32_t sz = exr_rd_i32(hdr + (h->tiled ? 16 : 4));
+        int32_t sz = exr_rd_i32(hdr + (tiled ? 16 : 4));
         if (sz < 0) return EXR_ERROR_CORRUPT;
         n = (uint32_t)sz;
     }
@@ -332,29 +311,29 @@ exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
     /* Preserve the already-read header and append only its payload. This keeps
      * sequential file reads sequential and avoids reading each header twice. */
     {
-        exr_input_buffer *buffer = NULL;
+        int bi = -1;
         for (i = 0; i < 3; ++i)
             if (r->ranges[i].stamp && r->ranges[i].offset == off &&
-                r->ranges[i].target == (size_t)n) { buffer = &r->ranges[i]; break; }
-        if (!buffer) {
+                r->ranges[i].target == (size_t)n) { bi = i; break; }
+        if (bi < 0) {
             if (r->have_pending) return EXR_ERROR_INVALID_ARGUMENT;
             for (i = 0; i < 3; ++i) {
-                exr_input_buffer *candidate = &r->ranges[i];
-                if (input_buffer_holds(candidate, fetched)) continue;
-                if (!buffer || candidate->stamp < buffer->stamp) buffer = candidate;
+                if (input_buffer_holds(&r->ranges[i], fetched)) continue;
+                if (bi < 0 || r->ranges[i].stamp < r->ranges[bi].stamp) bi = i;
             }
-            if (!buffer) return EXR_ERROR_CORRUPT;
-            buffer->size = 0; buffer->offset = off; buffer->target = (size_t)n;
-            rc = input_reserve(r, buffer, (size_t)n);
+            if (bi < 0) return EXR_ERROR_CORRUPT;
+            r->ranges[bi].size = 0; r->ranges[bi].offset = off;
+            r->ranges[bi].target = (size_t)n;
+            rc = exr_sc_reader_input_reserve(r, bi, (size_t)n);
             if (rc != EXR_SUCCESS) return rc;
-            memcpy(input_bytes(buffer, buffer->capacity), fetched, hsz);
-            buffer->size = hsz;
+            memcpy(input_bytes(&r->ranges[bi], r->ranges[bi].capacity), fetched, hsz);
+            r->ranges[bi].size = hsz;
         }
-        buffer->stamp = ++r->input_clock;
-        rc = input_fill(r, buffer, (size_t)n);
+        r->ranges[bi].stamp = ++r->input_clock;
+        rc = exr_sc_reader_input_fill(r, bi, (size_t)n);
         if (rc != EXR_SUCCESS) return rc;
         (void)_Take(out->data);
-        input_buffer_give(buffer, out, (size_t)n);
+        input_buffer_give(&r->ranges[bi], out, (size_t)n);
         return EXR_SUCCESS;
     }
 }

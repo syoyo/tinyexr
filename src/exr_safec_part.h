@@ -109,7 +109,7 @@ void exr_sc_reader_free_mem(const exr_allocator *a,
                                                    exr_reader *r);
 int exr_sc_reader_grow_parts(exr_reader *r, int32_t ncap);
 void exr_sc_int_part_zero(exr_int_part *p);
-int exr_sc_part_alloc_offsets(exr_reader *r, exr_int_part *p,
+int exr_sc_part_alloc_offsets(const exr_allocator *a, exr_int_part *p,
                                                      size_t n);
 void exr_sc_reader_free_parts(const exr_allocator *a,
                                                      exr_reader *r);
@@ -230,6 +230,9 @@ void exr_sc_free_context(const exr_allocator *a,
                                                 exr_context *_Owned _Nullable ctx);
 exr_reader *_Owned _Nullable
 exr_sc_own_reader(exr_reader *r);
+exr_reader *_Owned _Nullable
+exr_sc_own_reader_memory(const void *data, size_t size,
+                         const exr_allocator *alloc, exr_result *status);
 const exr_channel *__counted_by(n)
 exr_sc_header_channels_span(const exr_header *h, size_t n);
 
@@ -359,7 +362,7 @@ static inline void exr_sc_spec_clear(exr_spectral_image *img) {
     img->height = 0;
     img->type = (exr_spectrum_type)0;
     img->num_wavelengths = 0;
-    img->wavelengths = NULL;
+    (void)_Take(img->wavelengths);
     for (s = 0; s < 4; ++s) img->stokes[s] = NULL;
     memset(img->units, 0, sizeof(img->units));
     memset(img->handedness, 0, sizeof(img->handedness));
@@ -453,14 +456,15 @@ static inline void exr_sc_buffer_set_data(exr_input_buffer *b,
                                                    uint8_t *_Owned _Nullable __counted_by(cap) p,
                                                    size_t cap) {
     uint8_t *_Owned _Nullable q = _Take(p);
-    b->capacity = cap;
-    b->data = q;
+    (void)_Take(b->data);
+    _Set(b->data, b->capacity, q, cap);
 }
 static inline void exr_sc_buffer_zero(exr_input_buffer *b) {
     b->size = 0;
     b->target = 0;
     b->offset = 0;
     b->stamp = 0;
+    (void)_Take(b->data);
     _Set(b->data, b->capacity, NULL, 0);
 }
 static inline int exr_sc_buffer_ptr_eq(const exr_input_buffer *b,
@@ -476,6 +480,11 @@ static inline exr_input_buffer *exr_sc_reader_prefix(exr_reader *r) {
 static inline exr_input_buffer *_Nullable exr_sc_reader_pending_buffer(const exr_reader *r) {
     return r->pending_buffer;
 }
+int exr_sc_reader_pending_is_prefix(const exr_reader *r);
+int exr_sc_reader_range_is_pending(const exr_reader *r, int i);
+exr_result exr_sc_reader_input_reserve(exr_reader *r, int idx, size_t n);
+exr_result exr_sc_reader_input_fill(exr_reader *r, int idx, size_t n);
+void exr_sc_reader_prefix_to_mem(exr_reader *r);
 
 static inline void exr_sc_reader_clear_pending(exr_reader *r) {
     r->have_pending = 0;
@@ -561,6 +570,8 @@ exr_sc_dp_counts_mut_c(const exr_part *p, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, p->deep_sample_counts,
                                          n * sizeof(int32_t)); }
 }
+uint8_t *__counted_by(n)
+exr_sc_dp_plane_c(const exr_part *p, int c, size_t n);
 
 static inline void *_Nullable exr_sc_plane_data_ptr(const exr_buffer *__counted_by(n) planes,
                                                    size_t c, size_t n) {

@@ -22,14 +22,14 @@
 static const int32_t *__counted_by(n) dp_counts(const exr_part *p, size_t n) {
     return exr_sc_dp_counts(p, n);
 }
-static int32_t *__counted_by(n) dp_counts_mut(exr_part *p, size_t n) {
-    return exr_sc_dp_counts_mut(p, n);
+static int32_t *__counted_by(n) dp_counts_mut(const exr_part *p, size_t n) {
+    return exr_sc_dp_counts_mut_c(p, n);
 }
 static const uint8_t *__counted_by(n) dp_cplane(const exr_part *p, int c, size_t n) {
     return exr_sc_dp_cplane(p, c, n);
 }
-static uint8_t *__counted_by(n) dp_plane(exr_part *p, int c, size_t n) {
-    return exr_sc_dp_plane(p, c, n);
+static uint8_t *__counted_by(n) dp_plane(const exr_part *p, int c, size_t n) {
+    return exr_sc_dp_plane_c(p, c, n);
 }
 /* View of an owned compressed buffer whose size the codec reported. */
 static const uint8_t *__counted_by(n) dp_bytes(const uint8_t *p, size_t n) {
@@ -250,15 +250,19 @@ dp_p2_totals(const deep_p2_ctx *c, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->totals, n * sizeof(uint64_t)); }
 }
 
+static void dp_p2_set_rc(deep_p2_ctx *c, uint32_t ci, exr_result rc) {
+    dp_p2_rcs(c, c->nchunks)[ci] = rc;
+}
+
 void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     exr_reader *r = dp_p2_reader(c);
     const exr_header *h = dp_p2_header(c);
     exr_part *out = dp_p2_out(c);
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const uint64_t *offsets = dp_p2_offsets(c, c->nchunks);
     const uint64_t *starts = dp_p2_starts(c, c->nchunks);
     const uint64_t *totals = dp_p2_totals(c, c->nchunks);
-    exr_result *rcs = dp_p2_rcs(c, c->nchunks);
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     uint64_t off = offsets[ci];
     size_t hsz = c->is_multipart ? 32 : 28;
@@ -267,30 +271,39 @@ void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
     int cc;
     size_t soff = 0;
     const uint8_t *hdr = dp_fetch(r, off, hsz, &rc);
-    if (!hdr) { rcs[ci] = rc != EXR_SUCCESS ? rc : EXR_ERROR_IO; return; }
+    if (!hdr) { dp_p2_set_rc(c, ci, rc != EXR_SUCCESS ? rc : EXR_ERROR_IO); return; }
+    out = dp_p2_out(c);
+    h = dp_p2_header(c);
     if (c->is_multipart) hdr += 4;
     pots = dp_rd_u64(hdr + 4);
     psds = dp_rd_u64(hdr + 12);
     usds = dp_rd_u64(hdr + 20);
-    if (usds != total * c->sample_size) { rcs[ci] = EXR_ERROR_CORRUPT; return; }
+    if (usds != total * c->sample_size) { dp_p2_set_rc(c, ci, EXR_ERROR_CORRUPT); return; }
     /* The chunk's lines, for the row layout (pass 1 validated y). */
     int width = out->width, lines = exr_lines_per_block(h->compression);
     int y = dp_rd_i32(hdr) - h->data_window.min_y;
-    if (width <= 0 || y < 0 || y >= out->height) { rcs[ci] = EXR_ERROR_CORRUPT; return; }
+    if (width <= 0 || y < 0 || y >= out->height) { dp_p2_set_rc(c, ci, EXR_ERROR_CORRUPT); return; }
     if (lines > out->height - y) lines = out->height - y;
-    const int32_t *counts = dp_counts(out, (size_t)width * (size_t)out->height);
     uint8_t *_Owned _Nullable sbuf = exr_safec_malloc_u8(a, (size_t)usds ? (size_t)usds : 1);
-    if (!sbuf) { rcs[ci] = EXR_ERROR_OUT_OF_MEMORY; return; }
+    if (!sbuf) { dp_p2_set_rc(c, ci, EXR_ERROR_OUT_OF_MEMORY); return; }
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
+    out = dp_p2_out(c);
+    h = dp_p2_header(c);
+    {
+    const int32_t *counts = dp_counts(out, (size_t)width * (size_t)out->height);
     if (rc == EXR_SUCCESS && packed)
         rc = deep_decompress(a, h->compression,
                              dp_layout_counts(h, width, lines, counts,
                                  (size_t)y * (size_t)width,
                                  (size_t)width),
                              packed, (size_t)psds, sbuf, (size_t)usds);
+    }
     if (rc == EXR_SUCCESS) {
         for (cc = 0; cc < c->nch; ++cc) {
+            out = dp_p2_out(c);
+            h = dp_p2_header(c);
+            chs = exr_sc_channels(h, exr_sc_num_channels(h));
             size_t ps = exr_pixel_size(chs[cc].pixel_type);
             size_t cb = (size_t)total * ps;
             uint8_t *plane = dp_plane(out, cc, (size_t)out->deep_total_samples * ps);
@@ -299,7 +312,7 @@ void deep_p2_one(deep_p2_ctx *c, uint32_t ci) {
         }
     }
     exr_safec_free(a, sbuf);
-    rcs[ci] = rc;
+    dp_p2_set_rc(c, ci, rc);
 }
 
 /* Chunks 1..n on the thread pool (c outlives the call). */
@@ -321,7 +334,8 @@ dp_alloc_rc(const exr_allocator *a, size_t n) {
 
 exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
                                        int32_t part_idx, exr_part *out) {
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const exr_header *h = &p->header;
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     int width = p->width, height = p->height, nch = h->num_channels;
@@ -497,7 +511,7 @@ static uint8_t *__counted_by(n) dp_buf_bytes(const exr_buffer *b, size_t n) {
     return exr_sc_buffer_bytes(b, n);
 }
 static int dp_buf_has_data(const exr_buffer *b) { return exr_sc_buffer_data_ptr(b) != NULL; }
-static exr_result dp_check_chunk(exr_reader *r, int32_t part_idx, uint32_t idx,
+static exr_result dp_check_chunk(const exr_reader *r, int32_t part_idx, uint32_t idx,
                                           const uint8_t *hdr) {
     return exr_reader_check_chunk(r, part_idx, idx, hdr);
 }
@@ -525,7 +539,8 @@ exr_result exr_deep_decode_counts_core(exr_reader *r, exr_int_part *p,
                                   int32_t part_idx, uint32_t idx, int bw, int bh,
                                   int is_tiled, int32_t *counts_ptr,
                                   uint64_t *out_total_samples) {
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const exr_header *h = &p->header;
     uint64_t off, pots;
     size_t hsz, need, bytes, i, total = 0;
@@ -537,6 +552,7 @@ exr_result exr_deep_decode_counts_core(exr_reader *r, exr_int_part *p,
     off = dp_offsets(p, p->num_chunks)[idx];
     const uint8_t *hdr = dp_chunk_header(r, p, part_idx, idx, is_tiled, &hsz, &rc);
     if (!hdr) return rc;
+    h = &p->header;
     pots = is_tiled ? dp_rd_u64(hdr + 16) : dp_rd_u64(hdr + 4);
 
     if (exr_sc_mul_ovf((size_t)bw, (size_t)bh, &need) ||
@@ -583,7 +599,8 @@ exr_result exr_deep_decode_counts_core(exr_reader *r, exr_int_part *p,
 exr_result exr_deep_decode_samples_core(exr_reader *r, exr_int_part *p,
                                    int32_t part_idx, uint32_t idx, int bw, int bh,
                                    int is_tiled, exr_buffer *chan_dst_ptr) {
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const exr_header *h = &p->header;
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     int nch = h->num_channels, c;
@@ -606,6 +623,8 @@ exr_result exr_deep_decode_samples_core(exr_reader *r, exr_int_part *p,
     off = dp_offsets(p, p->num_chunks)[idx];
     const uint8_t *hdr = dp_chunk_header(r, p, part_idx, idx, is_tiled, &hsz, &rc);
     if (!hdr) return rc;
+    h = &p->header;
+    chs = exr_sc_channels(h, exr_sc_num_channels(h));
     if (is_tiled) {
         pots = dp_rd_u64(hdr + 16);
         psds = dp_rd_u64(hdr + 24);
@@ -884,15 +903,19 @@ dp_t2_prefix(const deep_t2_ctx *c, size_t n) {
     __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->prefix, n * sizeof(uint64_t)); }
 }
 
+static void dp_t2_set_rc(deep_t2_ctx *c, uint32_t idx, exr_result rc) {
+    dp_t2_rcs(c, c->nchunks)[idx] = rc;
+}
+
 void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     exr_reader *r = dp_t2_reader(c);
     const exr_header *h = dp_t2_header(c);
     exr_part *out = dp_t2_out(c);
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const uint64_t *offsets = dp_t2_offsets(c, c->nchunks);
     const uint64_t *prefix = dp_t2_prefix(c, c->npix);
     const int32_t *counts = dp_counts(out, c->npix);
-    exr_result *rcs = dp_t2_rcs(c, c->nchunks);
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     int txi = (int)(idx % (uint32_t)c->nxt), tyi = (int)(idx / (uint32_t)c->nxt);
     int tw = (c->tx < c->width - txi * c->tx) ? c->tx : (c->width - txi * c->tx);
@@ -903,7 +926,11 @@ void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
     int rr, x, cc;
     size_t soff = 0, tile_total = 0;
     const uint8_t *hdr = dp_fetch(r, off, hsz, &rc);
-    if (!hdr) { rcs[idx] = rc != EXR_SUCCESS ? rc : EXR_ERROR_IO; return; }
+    if (!hdr) { dp_t2_set_rc(c, idx, rc != EXR_SUCCESS ? rc : EXR_ERROR_IO); return; }
+    out = dp_t2_out(c);
+    h = dp_t2_header(c);
+    counts = dp_counts(out, c->npix);
+    chs = exr_sc_channels(h, exr_sc_num_channels(h));
     if (c->is_multipart) hdr += 4;
     pots = dp_rd_u64(hdr + 16);
     psds = dp_rd_u64(hdr + 24);
@@ -913,21 +940,25 @@ void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
             int32_t count = counts[(size_t)(tyi * c->ty + rr) * c->width +
                                    (txi * c->tx + x)];
             if (count < 0 || exr_add_ovf(tile_total, (size_t)count, &tile_total)) {
-                rcs[idx] = EXR_ERROR_CORRUPT; return;
+                dp_t2_set_rc(c, idx, EXR_ERROR_CORRUPT); return;
             }
         }
     {
         size_t expected;
         if (exr_mul_ovf(tile_total, c->sample_size, &expected) ||
             usds != (uint64_t)expected) {
-            rcs[idx] = EXR_ERROR_CORRUPT; return;
+            dp_t2_set_rc(c, idx, EXR_ERROR_CORRUPT); return;
         }
     }
     uint8_t *_Owned _Nullable sbuf = exr_safec_malloc_u8(a, (size_t)usds ? (size_t)usds : 1);
-    if (!sbuf) { rcs[idx] = EXR_ERROR_OUT_OF_MEMORY; return; }
+    if (!sbuf) { dp_t2_set_rc(c, idx, EXR_ERROR_OUT_OF_MEMORY); return; }
     const uint8_t *packed = dp_fetch(r, off + hsz + pots, (size_t)psds, &rc);
     if (!packed && rc == EXR_SUCCESS) rc = EXR_ERROR_IO;
-    if (rc == EXR_SUCCESS && packed)
+    if (rc == EXR_SUCCESS && packed) {
+        out = dp_t2_out(c);
+        h = dp_t2_header(c);
+        counts = dp_counts(out, c->npix);
+        chs = exr_sc_channels(h, exr_sc_num_channels(h));
         rc = deep_decompress(a, h->compression,
                              dp_layout_counts(h, tw, th, counts,
                                  (size_t)(tyi * c->ty) * (size_t)c->width +
@@ -936,7 +967,13 @@ void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
                              packed, (size_t)psds,
                              dp_head(sbuf, (size_t)usds ? (size_t)usds : 1, (size_t)usds),
                              (size_t)usds);
+    }
     if (rc == EXR_SUCCESS) {
+        out = dp_t2_out(c);
+        h = dp_t2_header(c);
+        counts = dp_counts(out, c->npix);
+        chs = exr_sc_channels(h, exr_sc_num_channels(h));
+        prefix = dp_t2_prefix(c, c->npix);
         for (rr = 0; rr < th; ++rr) {
             for (cc = 0; cc < c->nch; ++cc) {
                 size_t ps = exr_pixel_size(chs[cc].pixel_type);
@@ -956,7 +993,7 @@ void deep_t2_one(deep_t2_ctx *c, uint32_t idx) {
         }
     }
     exr_safec_free(a, sbuf);
-    rcs[idx] = rc;
+    dp_t2_set_rc(c, idx, rc);
 }
 
 /* Tiles 1..n on the thread pool (c outlives the call). */
@@ -966,7 +1003,8 @@ static void deep_t2_run(deep_t2_ctx *c, int n) {
 
 exr_result exr_read_deep_tiled_part(exr_reader *r, exr_int_part *p,
                                     int32_t part_idx, exr_part *out) {
-    const exr_allocator *a = &r->alloc;
+    exr_allocator av = r->alloc;
+    const exr_allocator *a = &av;
     const exr_header *h = &p->header;
     const exr_channel *chs = exr_sc_channels(h, exr_sc_num_channels(h));
     int width = p->width, height = p->height, nch = h->num_channels;
@@ -1282,6 +1320,7 @@ exr_result exr_deep_build_level(const exr_allocator *a, const exr_part *src,
         }
         rc = dp_alloc_plane(a, out, c, bytes);
         if (rc != EXR_SUCCESS) goto fail;
+        ocounts = dp_counts_mut(out, npix);
         uint8_t *dst = dp_plane(out, c, bytes);
         const uint8_t *sp = dp_cplane(src, c, sbytes);
         for (y = 0; y < lh; ++y) {

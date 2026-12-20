@@ -104,6 +104,7 @@ static int kweq(const char *__counted_by(n) w, size_t n,
 
 /* ---- Iridas .cube -------------------------------------------------------- */
 static toc_result load_cube(toc_op_list *list, lf_cur *c) {
+    toc_allocator av = list->alloc; /* allocations handed to the list */
     int dim = 0, size = 0;
     float dmin[3] = {0, 0, 0}, dmax[3] = {1, 1, 1};
     float *_Nullable arr = NULL;
@@ -129,7 +130,7 @@ static toc_result load_cube(toc_op_list *list, lf_cur *c) {
                 nwant = dim == 1 ? (size_t)size * 3
                                  : (size_t)size * size * size * 3;
                 if (!lf_values_fit(nwant, c)) goto parse_fail;
-                arr = toc_sc_alloc_f32(&list->alloc, nwant);
+                arr = toc_sc_alloc_f32(&av, nwant);
                 if (!arr) return TOC_ERROR_OUT_OF_MEMORY;
                 want = nwant;
             } else if (kweq(w, sizeof(w), "DOMAIN_MIN")) {
@@ -218,7 +219,8 @@ static toc_result load_spi1d(toc_op_list *list, lf_cur *c) {
     want = (size_t)length * (size_t)comps;
     if (want > (SIZE_MAX / sizeof(float)) || !lf_values_fit(want, c))
         return TOC_ERROR_PARSE;
-    float *_Nullable arr = toc_sc_alloc_f32(&list->alloc, want);
+    toc_allocator av = list->alloc; /* the array is handed to the list */
+    float *_Nullable arr = toc_sc_alloc_f32(&av, want);
     if (!arr) return TOC_ERROR_OUT_OF_MEMORY;
     while (got < want) {
         float v;
@@ -257,7 +259,8 @@ static toc_result load_spi3d(toc_op_list *list, lf_cur *c) {
     want = N * N * N * 3;
     /* each entry is three indices plus three values */
     if (!lf_values_fit(want * 2, c)) return TOC_ERROR_PARSE;
-    float *_Nullable arr = toc_sc_alloc_f32(&list->alloc, want);
+    toc_allocator av = list->alloc; /* the array is handed to the list */
+    float *_Nullable arr = toc_sc_alloc_f32(&av, want);
     if (!arr) return TOC_ERROR_OUT_OF_MEMORY;
     for (i = 0; i < want; ++i) arr[i] = 0.0f; /* unset entries read as 0 */
     while (filled < N * N * N) {

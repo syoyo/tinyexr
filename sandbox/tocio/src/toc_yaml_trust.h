@@ -38,6 +38,7 @@ typedef struct {
     int n, i;
     int err_line;
     int depth; /* current block/flow nesting, bounded by TOC_YAML_MAX_DEPTH */
+    toc_arena *_Unchecked _Nullable ar; /* the arena the tree is built in (helpers) */
 } yparser;
 
 /* ---- parser views and arena helpers (audited) ----------------------------- */
@@ -165,6 +166,20 @@ __unsafe static inline const char *_Nullable __null_terminated sb_to_arena(toc_a
     if (!sb->buf) return y_dup(ar, "", 0);
     return y_dup(ar, __unsafe_forge_bidi_indexable(const char *, sb->buf, sb->len), sb->len);
 }
+
+/* A scalar node whose text is the block scalar in `sb`: the arena may grow
+ * between the two allocations, so both are made here, in order. */
+__unsafe static inline toc_node *_Nullable y_scalar_node(toc_arena *ar, toc_sb *sb,
+                                                          const char *_Unchecked _Nullable tag) {
+    const char *txt = sb_to_arena(ar, sb);
+    toc_node *n = node_new(ar, TOC_NODE_SCALAR);
+    if (!n) return NULL;
+    n->scalar = txt;
+    n->tag = tag;
+    return n;
+}
+
+
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

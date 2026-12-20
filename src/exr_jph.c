@@ -642,7 +642,7 @@ static void jph_advance_precinct(JphPrecinctState *st) {
  * Do not cache buffers whose owning allocator differs from the context. */
 
 
-static JphContextState *_Owned _Nullable jph_context_acquire(exr_context *ctx,
+static JphContextState *_Owned _Nullable jph_context_acquire(const exr_context *ctx,
     const exr_allocator *a) {
     JphContextState *_Owned _Nullable state = jph_context_take(ctx);
     if (state) return state;
@@ -666,8 +666,11 @@ static void jph_context_clear(const exr_allocator *a, JphContextState *_Empties 
 }
 
 void exr_jph_context_free(exr_context *ctx) {
+    const exr_allocator *a;
+    exr_allocator av;
     if (!ctx) return;
-    const exr_allocator *a = jph_cached_allocator(ctx);
+    av = *jph_cached_allocator(ctx);
+    a = &av;
     for (;;) {
         JphContextState *_Owned _Nullable state = jph_context_take(ctx);
         if (!state) return;
@@ -677,7 +680,7 @@ void exr_jph_context_free(exr_context *ctx) {
 }
 
 /* Return a state to the context, or free it when the context keeps enough. */
-static void jph_context_restore(exr_context *ctx, const exr_allocator *a,
+static void jph_context_restore(const exr_context *ctx, const exr_allocator *a,
     JphContextState *_Owned state) {
     JphContextState *_Owned _Nullable rest = jph_context_give(ctx, state);
     if (rest) {
@@ -1400,8 +1403,9 @@ static exr_result jph_decode_tile_payload(const exr_codec_ctx *ctx, const JphPro
     if ((!collect || collect->gpu_fn) && expected != dst_size) return EXR_ERROR_CORRUPT;
     if (jp->mc_trans && ctx->num_channels < 3) return EXR_ERROR_CORRUPT;
 
-    const exr_allocator *a = jph_allocator(ctx->alloc);
-    exr_context *_Nullable context = ctx->context;
+    exr_allocator av = *jph_allocator(ctx->alloc);
+    const exr_allocator *a = &av;
+    const exr_context *_Nullable context = ctx->context;
     if (context) context = jph_cache_home(context, a);
     if (context && jph_context_can_cache(context, a)) {
         JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
@@ -2234,20 +2238,32 @@ done:
     return rc;
 }
 
+static exr_result jph_compress_try_cached(const exr_codec_ctx *ctx,
+    const uint8_t *__counted_by(n) block, size_t n, exr_out_buf *_Nullable out,
+    JphEncCollect *_Nullable collect, const exr_allocator *a,
+    const exr_context *context) {
+    JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
+    if (!state) return EXR_ERROR_OUT_OF_MEMORY;
+    exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect,
+        &state->enc_planes, &state->enc_temp, &state->enc_out);
+    jph_context_restore(context, a, state);
+    return rc;
+}
+
 static exr_result jph_compress_impl(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(n) block, size_t n,
     exr_out_buf *_Nullable out, JphEncCollect *_Nullable collect) {
-    const exr_allocator *a = jph_allocator(ctx->alloc);
-    exr_context *_Nullable context = ctx->context;
+    exr_allocator av = *jph_allocator(ctx->alloc);
+    const exr_allocator *a = &av;
+    const exr_context *_Nullable context = ctx->context;
     /* Saves without a context use the process cache, as loads do. */
-    if (!context) context = jph_save_cache(a);
-    if (context && jph_context_can_cache(context, a)) {
-        JphContextState *_Owned _Nullable state = jph_context_acquire(context, a);
-        if (!state) return EXR_ERROR_OUT_OF_MEMORY;
-        exr_result rc = jph_compress_with_planes(ctx, block, n, out, collect,
-            &state->enc_planes, &state->enc_temp, &state->enc_out);
-        jph_context_restore(context, a, state);
-        return rc;
+    if (context) {
+        if (jph_context_can_cache(context, a))
+            return jph_compress_try_cached(ctx, block, n, out, collect, a, context);
+    } else {
+        const exr_context *_Nullable cached = jph_save_cache(a);
+        if (cached && jph_context_can_cache(cached, a))
+            return jph_compress_try_cached(ctx, block, n, out, collect, a, cached);
     }
     JphPlanes planes = {0};
     JphBuffer_i32 temp = {0};

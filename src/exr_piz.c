@@ -101,12 +101,8 @@ void exr_piz_context_free(exr_context *ctx) {
 
 /* A serial reader can reuse its scratch. Reader workers use private scratch
  * since they share the public context. */
-static int piz_use_cached_workspace(exr_context *_Nullable ctx) {
+static int piz_use_cached_workspace(const exr_context *_Nullable ctx) {
     return ctx != NULL && exr_get_num_threads() <= 1;
-}
-
-static PizHufWorkspace *_Nullable piz_cached_workspace(exr_context *ctx) {
-    return piz_trust_cached_workspace(ctx);
 }
 
 /* ---- range LUT ------------------------------------------------------------ */
@@ -781,10 +777,6 @@ static PIZ_OPT_O3 int huf_uncompress(
 
 /* ---- orchestrator --------------------------------------------------------- */
 
-static const exr_allocator *piz_context_allocator(exr_context *ctx) {
-    return piz_trust_context_allocator(ctx);
-}
-
 static exr_result piz_layout(const exr_codec_ctx *ctx,
     PizChan *__counted_by(count) layout, size_t count, size_t total) {
     int64_t xmax = (int64_t)ctx->x + ctx->width - 1;
@@ -936,13 +928,15 @@ done:
 
 /* The codec context provides geometry only during decode. Its public
  * context is the single owner of this cached workspace. */
-static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_context *context,
+__unsafe static exr_result piz_decode_cached(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    PizHufWorkspace *scratch = piz_cached_workspace(context);
+    exr_context *context = (exr_context *)ctx->context;
     exr_allocator ac;
+    PizHufWorkspace *scratch;
+    ac = *piz_trust_context_allocator(context);
+    scratch = piz_trust_cached_workspace(context);
     if (!scratch) return EXR_ERROR_OUT_OF_MEMORY;
-    ac = *piz_context_allocator(context);
     return piz_decompress_with_workspace(ctx, &ac, scratch,
                                          src, src_size, dst, dst_size);
 }
@@ -950,9 +944,9 @@ static exr_result piz_decode_cached(const exr_codec_ctx *ctx, exr_context *conte
 exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    exr_context *_Nullable context = ctx->context;
+    const exr_context *_Nullable context = ctx->context;
     if (context && piz_use_cached_workspace(context))
-        return piz_decode_cached(ctx, context, src, src_size, dst, dst_size);
+        return piz_decode_cached(ctx, src, src_size, dst, dst_size);
     const exr_allocator *a = exr_codec_alloc(ctx->alloc);
     PizHufWorkspace scratch = {0};
     exr_result rc = piz_decompress_with_workspace(ctx, a, &scratch, src, src_size, dst, dst_size);

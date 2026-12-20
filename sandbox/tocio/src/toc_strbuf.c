@@ -22,18 +22,18 @@ static char *__bidi_indexable sb_buffer(toc_sb *sb) {
     return toc_sc_sb_buffer(sb);
 }
 
-static char *_Nullable __counted_by(cap) sb_alloc(toc_sb *sb, size_t cap) {
-    return toc_sc_sb_alloc(sb, cap);
-}
-
-static char *_Nullable sb_buf_ptr(const toc_sb *sb) {
-    return toc_sc_sb_buf_ptr(sb);
-}
-static void sb_set_buf(toc_sb *sb, char *_Nullable buf, size_t cap) {
-    toc_sc_sb_set_buf(sb, buf, cap);
-}
-static void sb_free_buf(toc_sb *sb) {
-    toc_sc_sb_free_buf(sb);
+/* Grow sb to ncap bytes, keeping its contents: the new buffer comes from the
+ * same allocator, so this is the audited reallocation boundary. */
+__unsafe static void sb_grow(toc_sb *sb, size_t ncap) {
+    char *__bidi_indexable n =
+        __unsafe_forge_bidi_indexable(char *, toc_malloc(&sb->alloc, ncap), ncap);
+    if (!n) { sb->oom = 1; return; }
+    if (sb->buf) {
+        __builtin_memcpy(n, sb->buf, sb->len);
+        toc_free(&sb->alloc, sb->buf);
+    }
+    sb->buf = n;
+    sb->cap = ncap;
 }
 
 static int sb_reserve(toc_sb *sb, size_t extra) {
@@ -44,19 +44,13 @@ static int sb_reserve(toc_sb *sb, size_t extra) {
     if (need <= sb->cap) return 1;
     {
         size_t ncap = sb->cap ? sb->cap : 256;
-        char *n;
         while (ncap < need) {
             if (ncap > SIZE_MAX / 2) { sb->oom = 1; return 0; }
             ncap *= 2;
         }
         if (ncap < need) { sb->oom = 1; return 0; }
-        n = sb_alloc(sb, ncap);
-        if (!n) { sb->oom = 1; return 0; }
-        if (sb_buf_ptr(sb)) {
-            __builtin_memcpy(n, sb_buffer(sb), sb->len);
-            sb_free_buf(sb);
-        }
-        sb_set_buf(sb, n, ncap);
+        sb_grow(sb, ncap);
+        if (sb->oom) return 0;
     }
     return 1;
 }

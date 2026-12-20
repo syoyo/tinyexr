@@ -818,18 +818,18 @@ void exr_part_free(const exr_allocator *a, exr_part *p) {
 
 void exr_image_free(exr_image *img) {
     int32_t i, np;
-    const exr_allocator *a;
+    exr_allocator aa;
     exr_part *parts;
     if (!img) return;
     if (!exr_sc_image_parts_ptr(img)) {
         exr_sc_image_zero(img);
         return;
     }
-    a = exr_sc_image_alloc(img);
     np = exr_sc_image_num_parts(img);
     parts = core_parts(img, np > 0 ? (size_t)np : 0);
-    for (i = 0; i < np; ++i) exr_part_free(a, &parts[i]);
-    exr_sc_free_parts_array(a, parts);
+    aa = *exr_sc_image_alloc(img);
+    for (i = 0; i < np; ++i) exr_part_free(&aa, &parts[i]);
+    exr_sc_free_parts_array(&aa, parts);
     exr_sc_image_zero(img);
 }
 

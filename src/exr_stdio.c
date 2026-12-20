@@ -66,7 +66,10 @@ exr_result exr_load_from_file_ctx(exr_context *context, const char *path,
         return rc;
     }
     if (!r) return EXR_ERROR_IO;
-    rc = exr_load_reader_core(r, &r->alloc, out);
+    {
+        const exr_allocator a = *exr_sc_reader_alloc(r);
+        rc = exr_load_reader_core(r, &a, out);
+    }
     if (rc != EXR_SUCCESS) exr_image_free(out);
     exr_sc_reader_close(_Take(r));
     return rc;
@@ -243,7 +246,7 @@ exr_result exr_writer_finalize_to_file(exr_writer *w, const char *path) {
 
 /* ---- file-backed streaming sink ---------------------------------------- */
 
-static exr_result file_sink_write(void *user, const void *__sized_by(len) data, size_t len) {
+static exr_result file_sink_write(void *user, const void *data, size_t len) {
     FILE *fp = stdio_trust_file(user);
     if (len && stdio_trust_fwrite(data, len, fp) != len) return EXR_ERROR_IO;
     return EXR_SUCCESS;
@@ -262,7 +265,6 @@ static exr_result file_sink_close(void *user) {
 
 exr_result exr_writer_begin_stream_file(exr_writer *w, const char *path,
                                         exr_compression comp) {
-    __unsafe {
     exr_data_sink sink;
     exr_result rc;
     FILE *_Owned _Nullable fp;
@@ -274,5 +276,4 @@ exr_result exr_writer_begin_stream_file(exr_writer *w, const char *path,
     if (!EXR_OK(rc)) (void)stdio_trust_fclose(fp); /* ownership not transferred on failure */
     else (void)_Take(fp); /* the writer owns it via sink.user */
     return rc;
-    }
 }

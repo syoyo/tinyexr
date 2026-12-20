@@ -157,6 +157,8 @@ exr_result exr_mip_generate(const exr_allocator *a, const exr_part *part,
     ww = w;
     hh = h;
     for (L = 0; L < levels; ++L) {
+        lw = mip_lw(out, nl);
+        lh = mip_lh(out, nl);
         lw[L] = ww;
         lh[L] = hh;
         rc = mip_alloc_slot(a, out, nl, (size_t)L, unch);
@@ -181,6 +183,8 @@ exr_result exr_mip_generate(const exr_allocator *a, const exr_part *part,
                 if (!src) { rc = EXR_ERROR_INVALID_ARGUMENT; goto fail; }
                 memcpy(dst, src, bytes);
             } else {
+                lw = mip_lw(out, nl);
+                lh = mip_lh(out, nl);
                 int pcw = exr_num_samples(0, lw[L - 1] - 1, xs);
                 int pch = exr_num_samples(0, lh[L - 1] - 1, ys);
                 size_t pbytes = plane_bytes(pcw, pch, ps);
@@ -244,11 +248,15 @@ exr_result exr_ripmap_generate(const exr_allocator *a, const exr_part *part,
             size_t i = (size_t)lx * (size_t)nyl + (size_t)ly;
             rc = rip_alloc_slot(a, out, nimg, i, unch);
             if (!EXR_OK(rc)) goto fail;
+            lw = rip_lw(out, (size_t)nxl);
+            lh = rip_lh(out, (size_t)nyl);
             for (c = 0; c < nch; ++c) {
                 const exr_channel *ch = &chans[c];
                 int xs = ch->x_sampling < 1 ? 1 : ch->x_sampling;
                 int ys = ch->y_sampling < 1 ? 1 : ch->y_sampling;
                 size_t ps = exr_pixel_size(ch->pixel_type);
+                lw = rip_lw(out, (size_t)nxl);
+                lh = rip_lh(out, (size_t)nyl);
                 int rw = exr_num_samples(0, lw[lx] - 1, xs);
                 int rh = exr_num_samples(0, lh[ly] - 1, ys);
                 size_t bytes;
@@ -265,6 +273,8 @@ exr_result exr_ripmap_generate(const exr_allocator *a, const exr_part *part,
     }
     /* Fill: (0,0) = level 0; x-chain at ly=0; then y-chain per lx. */
     for (c = 0; c < nch; ++c) {
+        lw = rip_lw(out, (size_t)nxl);
+        lh = rip_lh(out, (size_t)nyl);
         const exr_channel *ch = &chans[c];
         exr_pixel_type pt = ch->pixel_type;
         int xs = ch->x_sampling < 1 ? 1 : ch->x_sampling;
@@ -281,6 +291,8 @@ exr_result exr_ripmap_generate(const exr_allocator *a, const exr_part *part,
             memcpy(dst, src, bytes);
         }
         for (lx = 1; lx < nxl; ++lx) {
+            lw = rip_lw(out, (size_t)nxl);
+            lh = rip_lh(out, (size_t)nyl);
             int sw = GW(lw[lx - 1]), sh = GH(lh[0]);
             int dw = GW(lw[lx]), dh = GH(lh[0]);
             size_t sb = plane_bytes(sw, sh, ps), db = plane_bytes(dw, dh, ps);
@@ -292,6 +304,8 @@ exr_result exr_ripmap_generate(const exr_allocator *a, const exr_part *part,
         }
         for (lx = 0; lx < nxl; ++lx)
             for (ly = 1; ly < nyl; ++ly) {
+                lw = rip_lw(out, (size_t)nxl);
+                lh = rip_lh(out, (size_t)nyl);
                 int sw = GW(lw[lx]), sh = GH(lh[ly - 1]);
                 int dw = GW(lw[lx]), dh = GH(lh[ly]);
                 size_t sb = plane_bytes(sw, sh, ps), db = plane_bytes(dw, dh, ps);

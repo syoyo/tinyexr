@@ -69,9 +69,10 @@ static inline float ff_clampf(float x, float lo, float hi) {
 static toc_op *_Nullable bi_push(toc_op_list *list, toc_op_kind kind) {
     return toc_op_list_push(list, kind);
 }
-/* Invert ops[i] in place (i < list->count). */
-static toc_result bi_invert_op(toc_op_list *list, size_t i) {
-    toc_op *ops = toc_sc_ops(list, list->count);
+/* Invert ops[i] in place (i < list->count). The op lives in the list, so
+ * re-fetching it alongside the list is the audited ownership boundary. */
+__unsafe static toc_result bi_invert_op(toc_op_list *list, size_t i) {
+    toc_op *ops = toc_sc_ops(list, toc_sc_op_count(list));
     return toc_invert_op(list, &ops[i]);
 }
 static const toc_node *_Nullable bi_map_get(const toc_node *_Nullable n,
@@ -86,7 +87,8 @@ bi_scalar(const toc_node *_Nullable n) {
  * TOC_OP_ACES_OUTPUT op reading it. Returns 0 on OOM (blob freed if unowned). */
 static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
     toc_op *op;
-    toc_aces2 *blob = toc_aces2_init(&list->alloc, peak, lim);
+    toc_allocator av = list->alloc;
+    toc_aces2 *blob = toc_aces2_init(&av, peak, lim);
     if (!blob || !toc_op_list_own(list, toc_sc_aces2_as_floats(blob))) {
         if (blob) toc_sc_free_aces2(&list->alloc, blob);
         return 0;

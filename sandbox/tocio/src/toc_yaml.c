@@ -99,6 +99,120 @@ static const char *_Nullable __null_terminated unescape_scalar(toc_arena *ar, co
     return y_str(out, cap);
 }
 
+/* A scalar node holding text[off..off+len): the arena may grow between the
+ * text copy and the node allocation, so both are made here, in order. */
+__unsafe static toc_node *_Nullable y_scalar_node_text(toc_arena *ar, yparser *y,
+                                                       size_t off, size_t len,
+                                                       const char *_Unchecked _Nullable tag) {
+    const char *__null_terminated str = unescape_scalar(ar, y, off, (int)len);
+    toc_node *n;
+    if (!str) return NULL;
+    n = node_new(ar, TOC_NODE_SCALAR);
+    if (!n) return NULL;
+    n->scalar = str;
+    n->tag = tag;
+    return n;
+}
+
+/* The tag-only line: copy its tag, then parse the body (or make an empty
+ * scalar) and attach the tag. Both allocations touch the arena, so the
+ * sequence is audited here. */
+static toc_node *_Nullable parse_block(toc_arena *ar, yparser *y, int indent);
+
+__unsafe static toc_node *_Nullable y_tagged_block(toc_arena *ar, yparser *y,
+                                                   int indent, size_t gt, size_t k) {
+    const char *tag = y_dup_text(ar, y, gt, k);
+    toc_node *node;
+    ++y->i; /* consume the tag-only line */
+    if (y->i < y->n && y_lines(y)[y->i].indent >= indent)
+        node = parse_block(ar, y, y_lines(y)[y->i].indent);
+    else
+        node = node_new(ar, TOC_NODE_SCALAR);
+    if (node) node->tag = tag;
+    return node;
+}
+
+static toc_node *_Nullable parse_flow(toc_arena *ar, yparser *y, size_t *pp, size_t end);
+/* One flow-map entry: parse the value, unescape the key text at [kp,ke), and
+ * push the pair into m. Every step may grow the arena, so they stay together. */
+__unsafe static int y_flow_pair(yparser *y, toc_node *_Unchecked _Nullable m,
+                                size_t kp, size_t ke, size_t *pp, size_t end) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *mp = __unsafe_forge_single(toc_node *, m);
+    toc_node *v = parse_flow(ar, y, pp, end);
+    const char *key = unescape_scalar(ar, y, kp, (int)(ke - kp));
+    if (!mp || !v || !key) return 0;
+    return map_push(ar, mp, key, v);
+}
+
+/* Parse one block item (at indent) and append it to seq. */
+__unsafe static int y_seq_add_block(yparser *y, toc_node *_Unchecked _Nullable seq, int indent) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *sp = __unsafe_forge_single(toc_node *, seq);
+    toc_node *it = parse_block(ar, y, indent);
+    if (!sp || !it) return 0;
+    return seq_push(ar, sp, it);
+}
+
+/* Attach the block tag copied from [gt, gt+k) to n (the copy may grow the
+ * arena after n was made). */
+__unsafe static void y_apply_tag(yparser *y, toc_node *_Unchecked _Nullable n, size_t gt, size_t k) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *np = __unsafe_forge_single(toc_node *, n);
+    if (np) np->tag = y_dup_text(ar, y, gt, k);
+}
+
+/* Push one map entry for the unchecked map. */
+__unsafe static int y_map_push(yparser *y, toc_node *_Unchecked _Nullable map,
+                               const char *__null_terminated key,
+                               toc_node *_Unchecked _Nullable val) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *mp = __unsafe_forge_single(toc_node *, map);
+    toc_node *vp = __unsafe_forge_single(toc_node *, val);
+    if (!mp || !vp) return 0;
+    return map_push(ar, mp, key, vp);
+}
+
+/* Attach the block tag copied from [gt, gt+k) to the unchecked seq. */
+__unsafe static void y_seq_set_tag(yparser *y, toc_node *_Unchecked _Nullable seq,
+                                   size_t gt, size_t k) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *sp = __unsafe_forge_single(toc_node *, seq);
+    const char *tag = y_dup_text(ar, y, gt, k);
+    if (sp) sp->tag = tag;
+}
+
+/* Append a fresh scalar node to the unchecked seq. */
+__unsafe static int y_seq_add_scalar(yparser *y, toc_node *_Unchecked _Nullable seq) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *sp = __unsafe_forge_single(toc_node *, seq);
+    toc_node *it = node_new(ar, TOC_NODE_SCALAR);
+    if (!sp || !it) return 0;
+    return seq_push(ar, sp, it);
+}
+
+/* One flow-sequence item: parse the value and append it to the unchecked seq. */
+__unsafe static int y_flow_seq_item(yparser *y, toc_node *_Unchecked _Nullable s,
+                                    size_t *pp, size_t end) {
+    toc_arena *ar = __unsafe_forge_single(toc_arena *, y->ar);
+    toc_node *sp = __unsafe_forge_single(toc_node *, s);
+    toc_node *v = parse_flow(ar, y, pp, end);
+    if (!sp || !v) return 0;
+    return seq_push(ar, sp, v);
+}
+
+/* Parse a flow value at [p,end) and attach the block tag copied from
+ * [gt, gt+k) (the copy may grow the arena after the parse). */
+__unsafe static toc_node *_Nullable y_flow_tagged(toc_arena *ar, yparser *y,
+                                                  size_t p, size_t end,
+                                                  size_t gt, size_t k) {
+    toc_node *v = parse_flow(ar, y, &p, end);
+    const char *tag = y_dup_text(ar, y, gt, k);
+    if (!v) return NULL;
+    v->tag = tag;
+    return v;
+}
+
 /* ---- flow parser (single line): {k: v, ...}, [a, b], scalar ------------- */
 /* Positions are offsets into y->text; `end` bounds the flow text. */
 static size_t flow_skip_ws(const yparser *y, size_t p, size_t end) {
@@ -152,20 +266,17 @@ static toc_node *_Nullable parse_flow_inner(toc_arena *ar, yparser *y, size_t *p
     size_t p = flow_skip_ws(y, *pp, end);
     if (p >= end) { *pp = p; return node_new(ar, TOC_NODE_SCALAR); }
     if (y_text(y)[p] == '{') {
-        toc_node *m = node_new(ar, TOC_NODE_MAP);
+        toc_node *_Unchecked _Nullable m = node_new(ar, TOC_NODE_MAP);
         ++p;
         for (;;) {
-            size_t ke;
-            const char *__null_terminated key;
-            toc_node *v;
+            size_t ke, kp;
             p = flow_skip_ws(y, p, end);
             if (p < end && y_text(y)[p] == '}') { ++p; break; }
+            kp = p;
             ke = flow_scalar_end(y, p, end);
-            key = unescape_scalar(ar, y, p, (int)(ke - p));
             p = flow_skip_ws(y, ke, end);
             if (p < end && y_text(y)[p] == ':') ++p;
-            v = parse_flow(ar, y, &p, end);
-            if (!m || !key || !v || !map_push(ar, m, key, v)) return NULL;
+            if (!y_flow_pair(y, m, kp, ke, &p, end)) return NULL;
             p = flow_skip_ws(y, p, end);
             if (p < end && y_text(y)[p] == ',') { ++p; continue; }
             if (p < end && y_text(y)[p] == '}') { ++p; break; }
@@ -173,17 +284,15 @@ static toc_node *_Nullable parse_flow_inner(toc_arena *ar, yparser *y, size_t *p
             break; /* unexpected char: stop rather than spin (no forward progress) */
         }
         *pp = p;
-        return m;
+        __unsafe { return m; }
     }
     if (y_text(y)[p] == '[') {
-        toc_node *s = node_new(ar, TOC_NODE_SEQ);
+        toc_node *_Unchecked _Nullable s = node_new(ar, TOC_NODE_SEQ);
         ++p;
         for (;;) {
-            toc_node *v;
             p = flow_skip_ws(y, p, end);
             if (p < end && y_text(y)[p] == ']') { ++p; break; }
-            v = parse_flow(ar, y, &p, end);
-            if (!s || !v || !seq_push(ar, s, v)) return NULL;
+            if (!y_flow_seq_item(y, s, &p, end)) return NULL;
             p = flow_skip_ws(y, p, end);
             if (p < end && y_text(y)[p] == ',') { ++p; continue; }
             if (p < end && y_text(y)[p] == ']') { ++p; break; }
@@ -191,16 +300,12 @@ static toc_node *_Nullable parse_flow_inner(toc_arena *ar, yparser *y, size_t *p
             break; /* unexpected char: stop rather than spin (no forward progress) */
         }
         *pp = p;
-        return s;
+        __unsafe { return s; }
     }
     {
         size_t e = flow_scalar_end(y, p, end);
-        toc_node *sc = node_new(ar, TOC_NODE_SCALAR);
-        const char *__null_terminated str;
-        if (!sc) return NULL;
-        str = unescape_scalar(ar, y, p, (int)(e - p));
-        if (!str) return NULL; /* OOM: never leave a NULL scalar */
-        node_set_scalar(sc, str);
+        toc_node *sc = y_scalar_node_text(ar, y, p, e - p, NULL);
+        if (!sc) return NULL; /* OOM: never leave a NULL scalar */
         *pp = e;
         return sc;
     }
@@ -242,9 +347,7 @@ static void sb_line(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
 /* parse a value that may be inline (after a tag/colon) or a deeper block;
  * the inline text is text[inl .. inl+inl_len) */
 static toc_node *_Nullable parse_inline_or_block(toc_arena *ar, yparser *y, size_t inl,
-                                                 int inl_len,
-                                                 const char *_Nullable __null_terminated tag,
-                                                 int child_indent) {
+                                                 int inl_len, int child_indent) {
     /* trim leading ws on inline */
     while (inl_len > 0 && (y_text(y)[inl] == ' ' || y_text(y)[inl] == '\t')) { ++inl; --inl_len; }
     if (inl_len > 0) {
@@ -260,41 +363,27 @@ static toc_node *_Nullable parse_inline_or_block(toc_arena *ar, yparser *y, size
                 sb_line(&sb, y_text(y) + ln->off, (size_t)ln->len);
                 ++y->i;
             }
-            if (sc) {
-                node_set_scalar(sc, sb_to_arena(ar, &sb));
-                node_set_tag(sc, tag);
-            }
-            if (sc && (!node_has_scalar(sc) || sb_oom(&sb))) sc = NULL; /* OOM: fail, not truncate */
+            if (sc) sc = y_scalar_node(ar, &sb, NULL);
+            /* OOM: fail, not truncate */
+            if (sc && (!node_has_scalar(sc) || sb_oom(&sb))) sc = NULL;
             toc_sc_sb_free(&sb);
             return sc;
         }
         if (c0 == '{' || c0 == '[') {
             size_t p = inl;
-            toc_node *v = parse_flow(ar, y, &p, inl + (size_t)inl_len);
-            if (v) node_set_tag(v, tag);
-            return v;
+            return parse_flow(ar, y, &p, inl + (size_t)inl_len);
         }
-        {
-            toc_node *sc = node_new(ar, TOC_NODE_SCALAR);
-            const char *__null_terminated str;
-            if (!sc) return NULL;
-            str = unescape_scalar(ar, y, inl, inl_len);
-            if (!str) return NULL;
-            node_set_scalar(sc, str);
-            node_set_tag(sc, tag);
-            return sc;
-        }
+        return y_scalar_node_text(ar, y, inl, inl_len, NULL);
     }
     /* no inline value: the value is the block on following deeper lines */
     if (y->i < y->n && y_lines(y)[y->i].indent >= child_indent) {
         toc_node *child = parse_block(ar, y, y_lines(y)[y->i].indent);
-        if (child) node_set_tag(child, tag);
         return child;
     }
     {
         /* empty value (e.g. "isdata:") -> empty scalar carrying the tag */
         toc_node *sc = node_new(ar, TOC_NODE_SCALAR);
-        if (sc) { node_set_scalar(sc, ""); node_set_tag(sc, tag); }
+        if (sc) node_set_scalar(sc, "");
         return sc;
     }
 }
@@ -320,7 +409,8 @@ static int tag_len(const yparser *y, size_t gt, int tl) {
 
 static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int indent) {
     yline *L = &y_lines(y)[y->i];
-    const char *__null_terminated blk_tag = NULL;
+    int have_tag = 0;
+    size_t tag_gt = 0, tag_k = 0;
     /* A leading "!<Tag>" on a non-dash line: the tag applies to the block. If
      * the tag is the whole line, the block body is the following lines (same or
      * deeper indent); otherwise the remainder is the block's first line. */
@@ -330,24 +420,14 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
         int tl = L->len - 2, k = tag_len(y, gt, tl);
         size_t rest;
         int rest_len;
-        blk_tag = y_dup_text(ar, y, gt, (size_t)k);
+        tag_gt = gt; tag_k = (size_t)k; have_tag = 1;
         rest = gt + (size_t)(k < tl ? k + 1 : k);
         rest_len = (int)(L->off + (size_t)L->len - rest);
         while (rest_len > 0 && y_text(y)[rest] == ' ') { ++rest; --rest_len; }
-        if (rest_len == 0) {
-            toc_node *node;
-            ++y->i; /* consume the tag-only line */
-            if (y->i < y->n && y_lines(y)[y->i].indent >= indent)
-                node = parse_block(ar, y, y_lines(y)[y->i].indent);
-            else
-                node = node_new(ar, TOC_NODE_SCALAR);
-            if (node) node_set_tag(node, blk_tag);
-            return node;
-        }
+        if (rest_len == 0) return y_tagged_block(ar, y, indent, gt, (size_t)k);
         if (y_text(y)[rest] == '{' || y_text(y)[rest] == '[') {
-            size_t p = rest;
-            toc_node *v = parse_flow(ar, y, &p, rest + (size_t)rest_len);
-            if (v) node_set_tag(v, blk_tag);
+            toc_node *v = y_flow_tagged(ar, y, rest, rest + (size_t)rest_len,
+                                       gt, (size_t)k);
             ++y->i;
             return v;
         }
@@ -356,7 +436,7 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
         L->len = rest_len;
     }
     if (line_is_dash(y, L)) {
-        toc_node *seq = node_new(ar, TOC_NODE_SEQ);
+        toc_node *_Unchecked _Nullable seq = node_new(ar, TOC_NODE_SEQ);
         if (!seq) return NULL;
         while (y->i < y->n && y_lines(y)[y->i].indent == indent &&
                line_is_dash(y, &y_lines(y)[y->i])) {
@@ -371,41 +451,34 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
                 /* item block on following deeper lines */
                 ++y->i;
                 if (y->i < y->n && y_lines(y)[y->i].indent > dash_col) {
-                    toc_node *it = parse_block(ar, y, y_lines(y)[y->i].indent);
-                    if (!it || !seq_push(ar, seq, it)) return NULL;
+                    if (!y_seq_add_block(y, seq, y_lines(y)[y->i].indent))
+                        return NULL;
                 } else {
-                    toc_node *it = node_new(ar, TOC_NODE_SCALAR);
-                    if (!it || !seq_push(ar, seq, it)) return NULL;
+                    if (!y_seq_add_scalar(y, seq)) return NULL;
                 }
             } else {
                 /* rewrite this line as content at content_col, parse as block */
                 d->off = rest;
                 d->len = rest_len;
                 d->indent = content_col;
-                {
-                    toc_node *it = parse_block(ar, y, content_col);
-                    if (!it || !seq_push(ar, seq, it)) return NULL;
-                }
+                if (!y_seq_add_block(y, seq, content_col)) return NULL;
             }
         }
-        if (blk_tag) node_set_tag(seq, blk_tag);
-        return seq;
+        if (have_tag) y_seq_set_tag(y, seq, tag_gt, tag_k);
+        __unsafe { return seq; }
     }
     {
         int colon = find_colon(y, L->off, L->len);
         if (colon < 0) {
             /* a bare scalar line */
-            toc_node *sc = node_new(ar, TOC_NODE_SCALAR);
-            if (sc) {
-                node_set_scalar(sc, unescape_scalar(ar, y, L->off, L->len));
-                node_set_tag(sc, blk_tag);
-            }
+            toc_node *sc = y_scalar_node_text(ar, y, L->off, L->len, NULL);
+            if (sc && have_tag) y_apply_tag(y, sc, tag_gt, tag_k);
             ++y->i;
             return (sc && node_has_scalar(sc)) ? sc : NULL;
         }
         /* mapping: collect all key: value lines at this indent */
         {
-            toc_node *map = node_new(ar, TOC_NODE_MAP);
+            toc_node *_Unchecked _Nullable map = node_new(ar, TOC_NODE_MAP);
             if (!map) return NULL;
             while (y->i < y->n && y_lines(y)[y->i].indent == indent &&
                    !line_is_dash(y, &y_lines(y)[y->i])) {
@@ -414,12 +487,13 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
                 const char *__null_terminated key;
                 size_t val;
                 int val_len;
-                const char *__null_terminated tag = NULL;
+                size_t tag_gt = 0, tag_k = 0;
+                int have_vtag = 0;
                 int child_indent = indent + 1;
-                toc_node *v;
+                toc_node *_Unchecked _Nullable v;
+                size_t key_off;
                 if (cc < 0) break; /* not a map line */
-                key = unescape_scalar(ar, y, ln->off, cc);
-                if (!key) return NULL; /* OOM: a NULL key would reach strcmp */
+                key_off = ln->off;
                 val = ln->off + (size_t)cc + 1;
                 val_len = ln->len - cc - 1;
                 while (val_len > 0 && y_text(y)[val] == ' ') { ++val; --val_len; }
@@ -427,7 +501,7 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
                 if (val_len >= 2 && y_text(y)[val] == '!' && y_text(y)[val + 1] == '<') {
                     size_t gt = val + 2;
                     int tl = val_len - 2, k = tag_len(y, gt, tl);
-                    tag = y_dup_text(ar, y, gt, (size_t)k);
+                    tag_gt = gt; tag_k = (size_t)k; have_vtag = 1;
                     val = gt + (size_t)(k < tl ? k + 1 : k);
                     val_len = (int)(ln->off + (size_t)ln->len - val);
                     while (val_len > 0 && y_text(y)[val] == ' ') { ++val; --val_len; }
@@ -435,11 +509,15 @@ static toc_node *_Nullable parse_block_inner(toc_arena *ar, yparser *y, int inde
                 ++y->i; /* consume the key line before reading children */
                 if (y->i < y->n && y_lines(y)[y->i].indent > indent)
                     child_indent = y_lines(y)[y->i].indent;
-                v = parse_inline_or_block(ar, y, val, val_len, tag, child_indent);
-                if (!v || !map_push(ar, map, key, v)) return NULL;
+                v = parse_inline_or_block(ar, y, val, val_len, child_indent);
+                if (have_vtag) y_apply_tag(y, v, tag_gt, tag_k);
+                /* after the parse: the arena may have grown */
+                key = unescape_scalar(ar, y, key_off, cc);
+                if (!key) return NULL; /* OOM: a NULL key would reach strcmp */
+                if (!y_map_push(y, map, key, v)) return NULL;
             }
-            if (blk_tag) node_set_tag(map, blk_tag);
-            return map;
+            if (have_tag) y_apply_tag(y, map, tag_gt, tag_k);
+            __unsafe { return map; }
         }
     }
 }
@@ -510,9 +588,15 @@ toc_node *_Nullable toc_yaml_parse_tree(toc_arena *ar,
             yline *nl;
             if (cap > INT_MAX / 2) { *rc = TOC_ERROR_PARSE; return NULL; }
             ncap = cap * 2;
+            y.lines = lines; /* the live table, read back through the view */
+            y.cap = cap;
             nl = y_lines_alloc(ar, (size_t)ncap);
             if (!nl) { *rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
-            __builtin_memcpy(nl, lines, (size_t)count * sizeof(yline));
+            {
+                const yline *old = y_lines(&y);
+                int k;
+                for (k = 0; k < count; ++k) nl[k] = old[k];
+            }
             lines = nl;
             cap = ncap;
         }
@@ -530,6 +614,7 @@ toc_node *_Nullable toc_yaml_parse_tree(toc_arena *ar,
     y.i = 0;
     y.err_line = 0;
     y.depth = 0;
+    y.ar = ar;
     if (count == 0) {
         root = node_new(ar, TOC_NODE_MAP);
         *rc = root ? TOC_SUCCESS : TOC_ERROR_OUT_OF_MEMORY;
@@ -543,7 +628,7 @@ toc_node *_Nullable toc_yaml_parse_tree(toc_arena *ar,
     }
     if (y.i != y.n) {
         /* trailing unparsed content (indentation inconsistency) */
-        if (err_line) *err_line = lines[y.i].lineno;
+        if (err_line) *err_line = y_lines(&y)[y.i].lineno;
         *rc = TOC_ERROR_PARSE;
         return NULL;
     }

@@ -22,14 +22,15 @@ __unsafe static inline void jph_context_state_init(JphContextState *s) {
     *s = (JphContextState){0};
 }
 
-__unsafe static inline JphContextState *_Owned _Nullable jph_context_take(exr_context *ctx) {
+__unsafe static inline JphContextState *_Owned _Nullable jph_context_take(const exr_context *ctx) {
     JphContextState *state = NULL;
-    exr_input_lock(&ctx->jph_lock);
-    if (ctx->jph_count > 0 && ctx->jph_count <= EXR_JPH_STATE_SLOTS) {
-        state = ctx->jph_state[--ctx->jph_count];
-        ctx->jph_state[ctx->jph_count] = NULL;
+    exr_context *m = (exr_context *)ctx;
+    exr_input_lock(&m->jph_lock);
+    if (m->jph_count > 0 && m->jph_count <= EXR_JPH_STATE_SLOTS) {
+        state = m->jph_state[--m->jph_count];
+        m->jph_state[m->jph_count] = NULL;
     }
-    exr_input_unlock(&ctx->jph_lock);
+    exr_input_unlock(&m->jph_lock);
     return state;
 }
 
@@ -38,7 +39,7 @@ __unsafe static inline int jph_is_default_allocator(const exr_allocator *a) {
     return d && a->alloc == d->alloc && a->free == d->free && a->user == d->user;
 }
 
-__unsafe static inline exr_context *jph_cache_home(exr_context *ctx, const exr_allocator *a) {
+__unsafe static inline const exr_context *jph_cache_home(const exr_context *ctx, const exr_allocator *a) {
     if (ctx->reader_owned && jph_is_default_allocator(a)) return exr_jph_shared_cache();
     return ctx;
 }
@@ -66,14 +67,15 @@ __unsafe static inline JphContextState *_Owned _Nullable jph_context_new(const e
 }
 
 __unsafe static inline JphContextState *_Owned _Nullable jph_context_give(
-    exr_context *ctx, JphContextState *_Owned state) {
+    const exr_context *ctx, JphContextState *_Owned state) {
     JphContextState *rest = state;
-    exr_input_lock(&ctx->jph_lock);
-    if (ctx->jph_count >= 0 && ctx->jph_count < jph_cache_limit(ctx)) {
-        ctx->jph_state[ctx->jph_count++] = state;
+    exr_context *m = (exr_context *)ctx;
+    exr_input_lock(&m->jph_lock);
+    if (m->jph_count >= 0 && m->jph_count < jph_cache_limit(ctx)) {
+        m->jph_state[m->jph_count++] = state;
         rest = NULL;
     }
-    exr_input_unlock(&ctx->jph_lock);
+    exr_input_unlock(&m->jph_lock);
     return rest;
 }
 

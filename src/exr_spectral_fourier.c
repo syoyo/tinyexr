@@ -87,6 +87,7 @@ static exr_result sf_alloc_out(const exr_allocator *a, exr_spectral_image *img,
     int s;
     float *_Owned _Nullable wl = exr_sc_calloc_f32(a, nwl);
     if (nwl && !wl) { exr_safec_free(a, wl); return EXR_ERROR_OUT_OF_MEMORY; }
+    (void)_Take(img->wavelengths);
     img->wavelengths = _Take(wl);
     for (s = 0; s < nstokes; ++s) {
         if (!exr_sc_spec_alloc_stokes(img, a, s, cube * sizeof(float)))
@@ -374,7 +375,7 @@ static void sf_store_plane(uint8_t *__counted_by(bytes) dst, size_t bytes,
 }
 
 /* Encode one Stokes cube (root r) into channels [base, base + n). */
-static exr_result sf_encode_root(const exr_allocator *a, exr_part *part, exr_header *h,
+static exr_result sf_encode_root(const exr_allocator *a, exr_part *part,
                                  int root, int32_t base, const float *__counted_by(cn) cube,
                                  size_t cn, const double *__counted_by(nn) A, size_t n,
                                  size_t nn, int32_t w, int32_t hgt,
@@ -468,7 +469,7 @@ static exr_result sf_encode_root(const exr_allocator *a, exr_part *part, exr_hea
         }
         for (j = 0; j < 2 * (n - 1); ++j) sf_put_f32(buf, sz, j, rng[j]);
         sf_range_name(name, sizeof(name), root);
-        rc = sf_set_attr(a, h, name, "floatvector", buf, sz);
+        rc = sf_set_attr(a, &part->header, name, "floatvector", buf, sz);
         exr_safec_free(a, buf);
     }
 
@@ -572,12 +573,13 @@ exr_result exr_spectral_fourier_setup(const exr_allocator *_Nullable alloc0,
                 break;
             }
             c = (int32_t)((size_t)s * n);
-            rc = sf_encode_root(a, part, h, root, c, cb, cube, A, n, nn, src->width,
+            rc = sf_encode_root(a, part, root, c, cb, cube, A, n, nn, src->width,
                                 src->height, &p, sub);
         }
         sf_free(a, A);
         if (!EXR_OK(rc)) goto fail;
     }
+    h = &part->header;
 
     {
         uint32_t sz = (uint32_t)(n * sizeof(float));

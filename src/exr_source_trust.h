@@ -35,7 +35,14 @@ exr_context *_Owned _Nullable sp_op_codec_context(const source_operation *op);
 source_operation *_Owned _Nullable sp_alloc_op(const exr_allocator *a);
 source_operation *sp_store_op(exr_reader *r,
                                                    source_operation *_Owned _Nullable __counted_by_or_null(1) op);
+exr_result sp_store_op_header(exr_reader *r, int32_t part,
+                              source_operation *_Owned _Nullable op);
+exr_result sp_flat_planes_alloc_part(exr_reader *r, int32_t part,
+                                     const exr_allocator *a,
+                                     int32_t min_x, int32_t min_y,
+                                     int32_t width, int32_t height);
 void sp_shadow_copy(const source_operation *op, exr_reader *out);
+void sp_job_recycle(source_operation *op, int i);
 void chunk_drop(source_operation *op, exr_out_buf *_Empties chunk);
 void source_background(void *user, int unused);
 void source_producer(void *user);

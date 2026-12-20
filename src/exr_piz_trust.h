@@ -46,18 +46,21 @@ __unsafe static inline void piz_trust_context_free(exr_context *ctx) {
         exr_safec_free(a, w);
     }
 }
-__unsafe static inline PizHufWorkspace *_Nullable piz_trust_cached_workspace(exr_context *ctx) {
-    if (!ctx->piz_state) {
-        const exr_allocator *a = exr_context_allocator(ctx);
+__unsafe static inline PizHufWorkspace *_Nullable piz_trust_cached_workspace(const exr_context *ctx) {
+    exr_context *m = (exr_context *)ctx;
+    if (!m->piz_state) {
+        const exr_allocator *a = exr_context_allocator(m);
         PizHufWorkspace *w = (PizHufWorkspace *)exr_malloc(a, sizeof(*w));
         if (!w) return NULL;
         *w = (PizHufWorkspace){0};
-        ctx->piz_state = w;
+        m->piz_state = w;
     }
-    return ctx->piz_state;
+    return m->piz_state
+               ? __unsafe_forge_single(PizHufWorkspace *, (void *)m->piz_state)
+               : NULL;
 }
-__unsafe static inline const exr_allocator *piz_trust_context_allocator(exr_context *ctx) {
-    return __unsafe_forge_single(const exr_allocator *, (uintptr_t)exr_context_allocator(ctx));
+__unsafe static inline const exr_allocator *piz_trust_context_allocator(const exr_context *ctx) {
+    return __unsafe_forge_single(const exr_allocator *, (uintptr_t)exr_context_allocator((exr_context *)ctx));
 }
 
 #endif /* EXR_PIZ_TRUST_H */

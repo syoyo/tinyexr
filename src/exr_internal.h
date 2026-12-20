@@ -921,7 +921,7 @@ exr_result exr_source_chunk(exr_reader *r, int32_t part, uint32_t index,
                              int counts_only, exr_out_buf *out);
 exr_result exr_reader_tile_index(const exr_int_part *p, int tx, int ty,
                                   int lx, int ly, uint32_t *index);
-exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
+exr_result exr_reader_check_chunk(const exr_reader *r, int32_t part, uint32_t index,
                                   const uint8_t *hdr);
 exr_result exr_source_headers(exr_reader *r);
 exr_result exr_source_prefix(exr_reader *r, size_t needed);

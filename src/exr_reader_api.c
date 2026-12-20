@@ -138,3 +138,21 @@ __attribute__((weak)) char exr_sc_shim_open_memory_core
     __asm__("__safec_type_differs_or_defined_without_safe_c.exr_reader_open_memory_core.569DE4441042A1EE");
 __attribute__((weak)) char exr_sc_shim_open_memory_ctx_core
     __asm__("__safec_type_differs_or_defined_without_safe_c.exr_reader_open_memory_ctx_core.1C56BFFEA02A6821");
+__attribute__((weak)) char exr_sc_shim_parse_one_header
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_parse_one_header.909C14E2EA9D8331");
+__attribute__((weak)) char exr_sc_shim_interpret_header
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_interpret_header.2057C04DA8D59CF9");
+__attribute__((weak)) char exr_sc_shim_part_chunk_count
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_part_chunk_count.ED0CDD067B3F99DE");
+__attribute__((weak)) char exr_sc_shim_read_scanline_part
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_read_scanline_part.7BF08C2F18A49392");
+__attribute__((weak)) char exr_sc_shim_read_tiled_part
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_read_tiled_part.7BF08C2F18A49392");
+__attribute__((weak)) char exr_sc_shim_read_deep_scanline_part
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_read_deep_scanline_part.7BF08C2F18A49392");
+__attribute__((weak)) char exr_sc_shim_read_deep_tiled_part
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_read_deep_tiled_part.7BF08C2F18A49392");
+__attribute__((weak)) char exr_sc_shim_deep_decode_counts
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_deep_decode_counts.9EBFDA2554CD1896");
+__attribute__((weak)) char exr_sc_shim_deep_decode_samples
+    __asm__("__safec_type_differs_or_defined_without_safe_c.exr_sc_deep_decode_samples.FC7A57525B580E27");

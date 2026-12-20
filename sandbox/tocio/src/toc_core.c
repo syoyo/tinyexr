@@ -92,13 +92,19 @@ void *_Owned _Nullable toc_arena_alloc(toc_arena *ar, size_t size) {
 
 /* Copy s[0..n) into the arena, NUL-terminated (s holds >= n bytes). */
 
-void toc_arena_free(toc_arena *ar) {
-    toc_arena_block *b = toc_sc_arena_head(ar);
+/* Free every arena block: walking and freeing the same list is the audited
+ * ownership transfer (each next block is read before its predecessor dies). */
+__unsafe static void arena_blocks_free(toc_arena *ar) {
+    toc_arena_block *b = ar->head;
     while (b) {
-        toc_arena_block *next = toc_sc_block_next(b);
+        toc_arena_block *next = b->next;
         toc_sc_free_block(&ar->alloc, b);
         b = next;
     }
+}
+
+void toc_arena_free(toc_arena *ar) {
+    arena_blocks_free(ar);
     toc_sc_arena_set_head(ar, NULL);
 }
 
@@ -116,10 +122,11 @@ int toc_op_list_own(toc_op_list *list, float *data) {
         n = toc_malloc(&list->alloc, bytes);
         if (!n) return 0;
         if (toc_sc_op_list_owned_ptr(list)) {
+            void *__single _Nullable old = toc_sc_op_list_owned_ptr(list);
             memcpy(toc_sc_span_u8_v(n, bytes),
-                   toc_sc_span_u8_c(toc_sc_op_list_owned_ptr(list), ocount * sizeof(float *)),
+                   toc_sc_span_u8_c(old, ocount * sizeof(float *)),
                    ocount * sizeof(float *));
-            toc_sc_free_owned_array(&list->alloc, toc_sc_op_list_owned_ptr(list));
+            toc_sc_free_owned_array(&list->alloc, old);
         }
         toc_sc_op_list_set_owned(list, toc_sc_owned_from_raw(n));
         (void)_Take(n);
@@ -139,13 +146,15 @@ void toc_op_list_free(toc_op_list *list) {
     toc_allocator alloc;
     if (!list) return;
     a = toc_sc_op_list_alloc(list);
+    alloc = *a;
+    a = &alloc;
     {
         size_t ocount = toc_sc_op_list_owned_count(list);
-        for (i = 0; i < ocount; ++i) toc_sc_free_floats(a, toc_sc_op_list_owned_at(list, i));
+        for (i = 0; i < ocount; ++i)
+            toc_sc_free_floats(a, toc_sc_op_list_owned_at(list, i));
     }
     toc_sc_free_owned_array(a, toc_sc_op_list_owned_ptr(list));
     toc_sc_free_ops_array(a, toc_sc_op_list_ops_ptr(list));
-    alloc = *a;
     toc_sc_op_list_zero(list);
     toc_sc_free_op_list(&alloc, list);
 }

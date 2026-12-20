@@ -43,19 +43,27 @@ __unsafe static inline void tir_core_options_zero(tir_options *opt) {
     memset(opt, 0, sizeof(*opt));
 }
 
-/* Carry the raw normal-length output pointer to its resolved slot. */
-__unsafe static inline void tir_core_take_nlen(tir_sampler *s,
-                                               tir_options *o) {
-    s->nlen_out = o->normal_length_out;
+/* Carry the raw normal-length output pointer to its resolved slot. The
+ * sampler is a _View, so the field is written through the arena memory it
+ * was bound in, before any checked code uses it. */
+__unsafe static inline void tir_core_set_nlen(void *mem, float *_Nullable p) {
+    tir_sampler *s = (tir_sampler *)mem;
+    s->nlen_out = p;
+}
+/* The legacy options struct's raw output pointer. */
+__unsafe static inline float *_Nullable tir_core_nlen_opt(const tir_options *o) {
+    return o->normal_length_out;
 }
 
-/* Install the kernel table into the sampler's arena slot. */
-static inline void tir_core_set_kernels(tir_sampler *s, int deterministic) {
+/* Install the kernel table into the sampler's arena slot (a _View field
+ * write, so it goes through the arena memory). */
+__unsafe static inline void tir_core_set_kernels(void *mem, int deterministic) {
+    tir_sampler *s = (tir_sampler *)mem;
     if (deterministic) {
         tir__kernels_set_scalar(&s->k);
     } else {
         tir__kernels_init();
-        __unsafe { s->k = tir__k; }
+        s->k = tir__k;
     }
 }
 
@@ -142,6 +150,27 @@ __unsafe static inline double *tir_core_arena_f64(void *mem, size_t n,
     char *base = __unsafe_forge_bidi_indexable(char *, mem, n);
     return __unsafe_forge_single(double *, base + off);
 }
+
+/* Reset the sampler through its arena memory (a _View's fields are written
+ * only inside the trust helpers). */
+__unsafe static inline void tir_core_reset(void *mem) {
+    tir_sampler *s = (tir_sampler *)mem;
+    tir__reset(s);
+}
+
+/* Fill both axis tables: the sampler's axis pointers and the scratch pointer
+ * all come from the same arena, so the calls stay together here. */
+__unsafe static inline void tir_core_fill_axes(void *mem, size_t total, size_t off_scratch,
+                                               const tir__axis_params *px,
+                                               const tir__axis_dims *dx,
+                                               const tir__axis_params *py,
+                                               const tir__axis_dims *dy) {
+    tir_sampler *s = (tir_sampler *)mem;
+    double *sc = tir_core_arena_f64(mem, total, off_scratch);
+    tir__axis_fill(px, dx, &s->fx, sc);
+    tir__axis_fill(py, dy, &s->fy, sc);
+}
+
 
 /* Row `off` of a caller-owned image buffer; `size` is the row's length. The
  * returned span covers that row (the caller's rows may be strided). */

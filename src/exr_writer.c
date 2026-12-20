@@ -1864,15 +1864,14 @@ exr_result exr_save_to_memory_ob(exr_context *context,
                                           const exr_image *img,
                                           exr_compression compression,
                                           exr_out_buf *out) {
-    __unsafe {
+    const exr_allocator *_Nullable a = alloc;
     out->size = 0;
     out->status = EXR_SUCCESS;
     if (!img || img->num_parts <= 0) return EXR_ERROR_INVALID_ARGUMENT;
-    if (!alloc) alloc = exr_default_allocator();
-    if (!exr_allocator_valid(alloc)) return EXR_ERROR_INVALID_ARGUMENT;
-    return serialize(context, alloc, exr_sc_image_parts_ptr(img), img->num_parts,
+    if (!a) a = exr_default_allocator();
+    if (!a || !exr_allocator_valid(a)) return EXR_ERROR_INVALID_ARGUMENT;
+    return serialize(context, a, exr_sc_image_parts_ptr(img), img->num_parts,
                      (int)compression, out);
-    }
 }
 
 /* exr_save_to_file lives in src/exr_stdio.c (the only stdio translation unit). */
@@ -2003,12 +2002,14 @@ void exr_writer_destroy(exr_writer *w) {
     __unsafe {
     int p;
     exr_part *parts;
+    exr_allocator ac;
     if (!w) return;
     if (w->streaming || w->st) (void)stream_free_state(w);
     parts = wr_parts(w, (size_t)w->cap);
+    ac = w->alloc;
     for (p = 0; p < w->num_parts; ++p) {
-        exr_sc_free_void(&w->alloc, exr_sc_part_images_cptr(&parts[p])); /* pixels are caller-owned */
-        exr_header_free(&w->alloc, &parts[p].header);
+        exr_sc_free_void(&ac, exr_sc_part_images_cptr(&parts[p])); /* pixels are caller-owned */
+        exr_header_free(&ac, &parts[p].header);
     }
     wr_trust_free_parts(w);
     wr_trust_free_writer(w);
@@ -2032,14 +2033,20 @@ exr_result exr_writer_add_part(exr_writer *w, const exr_header *hdr,
     }
     pt = wr_part(w, w->num_parts);
     wr_zero_part(pt);
-    rc = exr_header_copy(&w->alloc, &pt->header, hdr);
+    {
+        exr_allocator ac = w->alloc;
+        rc = exr_header_copy(&ac, &pt->header, hdr);
+    }
     if (!EXR_OK(rc)) return rc;
     pt->width = width;
     pt->height = height;
     pt->deep_sample_counts = NULL;
-    if (!wr_alloc_part_images(pt, &w->alloc, exr_sc_num_channels(hdr))) {
-        exr_header_free(&w->alloc, &pt->header);
-        return EXR_ERROR_OUT_OF_MEMORY;
+    {
+        exr_allocator ac = w->alloc;
+        if (!wr_alloc_part_images(pt, &ac, exr_sc_num_channels(hdr))) {
+            exr_header_free(&ac, &pt->header);
+            return EXR_ERROR_OUT_OF_MEMORY;
+        }
     }
     if (out_part) *out_part = w->num_parts;
     w->num_parts++;
@@ -2544,6 +2551,7 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     const exr_part *pt;
     const exr_header *h;
     const exr_allocator *a;
+    exr_allocator ac;
     int ymin, ymax, lpb, nlines;
     uint32_t ci;
     size_t blk_size;
@@ -2557,7 +2565,8 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     pt = wr_part(w, part);
     h = &pt->header;
-    a = &w->alloc;
+    ac = w->alloc;
+    a = &ac;
     if (h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
     ymin = h->data_window.min_y;
     ymax = h->data_window.max_y;
@@ -2585,6 +2594,7 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
                        block, blk_size);
     wr_cx_init(&cx, a, wr_writer_context(w), w->scomp, wr_st(w, part)->sorted,
                h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+    h = &wr_part(w, part)->header;
     wr_cx_options(&cx, h);
     rc = wr_compress(&cx, block, blk_size, &pl);
     exr_safec_free(a, block);
@@ -2605,6 +2615,7 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
     const exr_part *pt;
     const exr_header *h;
     const exr_allocator *a;
+    exr_allocator ac;
     int ymin, ymax, lpb, nlines;
     uint32_t ci;
     size_t blk_size;
@@ -2617,7 +2628,8 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     pt = wr_part(w, part);
     h = &pt->header;
-    a = &w->alloc;
+    ac = w->alloc;
+    a = &ac;
     if (h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
     ymin = h->data_window.min_y;
     ymax = h->data_window.max_y;
@@ -2638,6 +2650,7 @@ exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
         blk_size > wr_image_limit(w)) return EXR_ERROR_LIMIT_EXCEEDED;
     wr_cx_init(&cx, a, wr_writer_context(w), w->scomp, wr_st(w, part)->sorted,
                h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
+    h = &wr_part(w, part)->header;
     wr_cx_options(&cx, h);
     rc = EXR_ERROR_UNSUPPORTED;
 #ifndef EXR_NO_JPH
@@ -2675,6 +2688,7 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
     const exr_part *pt;
     const exr_header *h;
     const exr_allocator *a;
+    exr_allocator ac;
     int lw, lh, nxt, nyt, tsx, tsy, x0l, y0l, tw, th, abs_x0, abs_y0;
     uint32_t ci;
     size_t blk_size;
@@ -2688,7 +2702,8 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
     if (part < 0 || part >= w->num_parts) return EXR_ERROR_INVALID_ARGUMENT;
     pt = wr_part(w, part);
     h = &pt->header;
-    a = &w->alloc;
+    ac = w->alloc;
+    a = &ac;
     if (!h->tiled || header_is_deep(h)) return EXR_ERROR_INVALID_ARGUMENT;
     rc = w_tile_index(h, pt->width, pt->height, tile_x, tile_y, level_x, level_y,
                       &ci);
@@ -2724,6 +2739,7 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
                        blk_size);
     wr_cx_init(&cx, a, wr_writer_context(w), w->scomp, wr_st(w, part)->sorted,
                h->num_channels, abs_x0, abs_y0, tw, th);
+    h = &wr_part(w, part)->header;
     wr_cx_options(&cx, h);
     rc = wr_compress(&cx, block, blk_size, &pl);
     exr_safec_free(a, block);

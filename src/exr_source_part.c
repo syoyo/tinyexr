@@ -33,7 +33,10 @@ void exr_source_operation_free(exr_reader *r) {
         sp_free_any(a, data);
         sp_free_any(exr_sc_reader_alloc(r), scratch);
     }
-    exr_part_free(a, &op->output);
+    {
+        exr_allocator ac = *exr_sc_reader_alloc(r);
+        exr_part_free(&ac, &op->output);
+    }
     {
         uint64_t *_Owned _Nullable pfx = sp_op_take_prefix(op);
         exr_safec_free(exr_sc_reader_alloc(r), pfx);
@@ -121,7 +124,8 @@ static exr_reader *sp_op_reader(const source_operation *op) {
     __unsafe { return op->reader; }
 }
 static exr_result op_alloc_deep_plane(source_operation *op, int c, size_t bytes) {
-    return exr_sc_dp_alloc_plane(&op->output, exr_sc_reader_alloc(sp_op_reader(op)), c, bytes, 0)
+    exr_allocator ac = *exr_sc_reader_alloc(sp_op_reader(op));
+    return exr_sc_dp_alloc_plane(&op->output, &ac, c, bytes, 0)
                ? EXR_SUCCESS
                : EXR_ERROR_OUT_OF_MEMORY;
 }
@@ -152,17 +156,8 @@ static uint64_t op_image_limit(const source_operation *op) {
     __unsafe { v = exr_reader_image_limit(op->reader); }
     return v;
 }
-/* The job takes the chunk bytes; job_recycle / the operation free return them. */
-/* Return any chunk bytes a failed fetch left behind to the reader. */
-static void sp_job_clear(source_job *j) {
-    (void)_Take(j->data);
-    j->size = 0;
-}
-
 static void job_recycle(source_operation *op, int i) {
-    source_job *j = &op->jobs[i];
-    exr_source_recycle(sp_op_reader(op), sp_job_data(j), j->size);
-    sp_job_clear(j);
+    sp_job_recycle(op, i);
 }
 /* The wait queue lives for the operation; the reader frees nothing here. */
 void op_lock(source_operation *op) { exr_wait_queue_lock(sp_op_queue(op)); }
@@ -221,7 +216,10 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
     }
     op = sp_alloc_op(&r->alloc);
     if (!op) return EXR_ERROR_OUT_OF_MEMORY;
-    source_operation *opb = sp_store_op(r, op);
+    rc = sp_store_op_header(r, part, op);
+    if (rc != EXR_SUCCESS) return rc;
+    source_operation *opb = sp_op(r);
+    exr_allocator ac = r->alloc;
     if (!opb) return EXR_ERROR_OUT_OF_MEMORY;
     opb->reader = r; opb->part = part; opb->kind = kind;
     opb->x = x; opb->y = y; opb->lx = lx; opb->ly = ly;
@@ -233,17 +231,15 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
     if (opb->batch_width > SOURCE_BATCH_CAP) opb->batch_width = SOURCE_BATCH_CAP;
     if ((uint32_t)opb->batch_width > end - first) opb->batch_width = (int)(end - first);
     if (opb->batch_width < 1) opb->batch_width = 1;
-    if (opb->batch_width > 1) opb->queue = exr_wait_queue_create(&r->alloc);
+    if (opb->batch_width > 1) opb->queue = exr_wait_queue_create(&ac);
     if (!opb->queue) opb->batch_width = 1;
     /* Serial file/source reads otherwise rebuild PIZ's large Huffman tables
      * for every chunk. A private context reuses bounded codec scratch for this
      * operation without changing ownership of a caller-supplied context. */
-    rc = exr_header_copy(&r->alloc, &opb->output.header, h);
-    if (rc != EXR_SUCCESS) return rc;
-    rc = exr_header_crop(&r->alloc, &opb->output.header, crop);
+    rc = exr_header_crop(&ac, &opb->output.header, crop);
     if (rc != EXR_SUCCESS) return rc;
     {
-        size_t h_nch = (size_t)h->num_channels;
+        size_t h_nch = hnch;
         opb->output.width = opb->width; opb->output.height = opb->height;
         opb->output.deep_sample_counts = NULL;
         opb->output.is_deep = (uint8_t)deep;
@@ -258,29 +254,29 @@ static exr_result source_init(exr_reader *r, int32_t part, int kind,
         if (exr_sc_mul_ovf(npix, sizeof(int32_t), &bytes)) return EXR_ERROR_LIMIT_EXCEEDED;
         rc = source_owned(opb, bytes);
         if (rc != EXR_SUCCESS) return rc;
-        if (!exr_sc_dp_alloc_arrays(&opb->output, &r->alloc, npix, (int)hnch))
+        if (!exr_sc_dp_alloc_arrays(&opb->output, &ac, npix, (int)hnch))
             return EXR_ERROR_OUT_OF_MEMORY;
     } else {
         /* Planes share one block when small enough (see exr_flat_planes_alloc).
          * The pointer array was charged above; charge the padded planes. */
         size_t total;
+        int ow = opb->width, oh = opb->height;
         exr_header *h2 = &sp_part(r, part)->header;
-        rc = exr_flat_planes_size(h2, crop.min_x, crop.min_y, opb->width,
-                                  opb->height, &total);
+        rc = exr_flat_planes_size(h2, crop.min_x, crop.min_y, ow,
+                                  oh, &total);
         if (rc != EXR_SUCCESS) return EXR_ERROR_LIMIT_EXCEEDED;
+        opb = sp_op(r);
         rc = source_owned(opb, total - ptrbytes);
         if (rc != EXR_SUCCESS) return rc;
-        {
-            exr_header *h3 = &sp_part(r, part)->header;
-            rc = exr_flat_planes_alloc(&r->alloc, h3, crop.min_x, crop.min_y,
-                                       opb->width, opb->height, &opb->output);
-        }
+        rc = sp_flat_planes_alloc_part(r, part, &ac, crop.min_x, crop.min_y,
+                                       ow, oh);
         if (rc != EXR_SUCCESS) return rc;
     }
     if (!sp_reader_context(r) && hdr_comp == EXR_COMPRESSION_PIZ &&
         exr_get_num_threads() <= 1) {
-        exr_context *_Owned _Nullable cc = sp_create_context(&r->alloc, &rc);
+        exr_context *_Owned _Nullable cc = sp_create_context(&ac, &rc);
         if (!cc) return rc;
+        opb = sp_op(r);
         sp_set_codec_context(opb, cc);
     }
     return EXR_SUCCESS;
@@ -334,7 +330,8 @@ static void source_job_run(source_operation *op, int index) {
     exr_reader shadow;
     sp_shadow_copy(op, &shadow);
     const exr_header *h = &op->output.header;
-    const exr_allocator *a = &shadow.alloc;
+    exr_allocator aval = shadow.alloc;
+    const exr_allocator *a = &aval;
     int c, yy, xx;
     size_t npix, k = 0;
     shadow.kind = EXR_SRC_CHUNK;

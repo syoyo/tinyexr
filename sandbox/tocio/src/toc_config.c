@@ -29,11 +29,6 @@ static const toc_node *_Nullable cfg_root(const toc_config *cfg) {
     return toc_sc_cfg_root(cfg);
 }
 
-/* Hang the tree (allocated from cfg->ar, which owns it) on the config. */
-static void cfg_set_root(toc_config *cfg, toc_node *root) {
-    toc_sc_cfg_set_root(cfg, root);
-}
-
 /* A zeroed config from `a`, its allocator and empty arena set, or NULL. */
 static toc_config *_Owned _Nullable cfg_alloc_raw(const toc_allocator *a) {
     return toc_sc_cfg_alloc_raw(a);
@@ -55,13 +50,18 @@ static void cfg_release(const toc_allocator *a, toc_config *_Owned _Nullable cfg
     (void)_Take(cfg);
 }
 
+/* Hang the tree (allocated from cfg->ar, which owns it) on the config. */
+__unsafe static void cfg_set_root_raw(toc_config *cfg, toc_node *_Unchecked _Nullable root) {
+    toc_sc_cfg_set_root(cfg, __unsafe_forge_single(toc_node *, root));
+}
+
 toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) yaml,
                                            size_t len,
                                            const toc_allocator *_Nullable a,
                                            toc_result *rc) {
     const toc_allocator *al = a ? a : sc_default_allocator();
     toc_config *_Owned cfg;
-    toc_node *root;
+    toc_node *_Unchecked _Nullable root;
     int err = 0;
     cfg = cfg_alloc(al);
     if (!cfg) {
@@ -74,7 +74,7 @@ toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) 
         cfg_release(al, cfg);
         return NULL;
     }
-    cfg_set_root(cfg, root);
+    cfg_set_root_raw(cfg, root);
     *rc = TOC_SUCCESS;
     return cfg;
 }

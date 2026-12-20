@@ -69,6 +69,7 @@ static exr_result spec_alloc_wavelengths(const exr_allocator *a,
                                                    exr_spectral_image *img) {
     float *_Owned _Nullable p = exr_sc_alloc_f32(a, EXR_SPECTRAL_MAX_WL);
     if (!p) return EXR_ERROR_OUT_OF_MEMORY;
+    (void)_Take(img->wavelengths);
     img->wavelengths = _Take(p);
     return EXR_SUCCESS;
 }
@@ -119,7 +120,7 @@ spec_open_memory(const void *_Nullable data, size_t size,
     if (!data) { *rc = EXR_ERROR_INVALID_ARGUMENT; return NULL; }
     if (!alloc) alloc = exr_default_allocator();
     if (!alloc) { *rc = EXR_ERROR_OUT_OF_MEMORY; return NULL; }
-    return exr_sc_own_reader(exr_reader_open_memory_core(data, size, alloc, rc));
+    return exr_sc_own_reader_memory(data, size, alloc, rc);
 }
 static void spec_close(exr_reader *_Owned _Nullable r) { exr_sc_reader_close(_Take(r)); }
 static exr_result spec_parse_header(exr_reader *r) { return exr_reader_parse(r); }
@@ -492,6 +493,8 @@ static exr_result spectral_fill(const exr_allocator *a, const exr_part *part,
         rc = spec_alloc_stokes(a, out, s, cube_bytes);
         if (!EXR_OK(rc)) return rc;
     }
+    wls = spec_wavelengths(out, EXR_SPECTRAL_MAX_WL);
+    if (!wls) return EXR_ERROR_OUT_OF_MEMORY;
 
     nc = exr_sc_num_channels(h);
     const exr_channel *chans = exr_sc_channels(h, nc);
@@ -741,9 +744,9 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
     part->height = height;
     part->deep_sample_counts = NULL;
 
-    exr_channel *chans = exr_sc_channels_mut(h, (size_t)num_wavelengths);
     for (c = 0; c < num_wavelengths; ++c) {
-        exr_channel *ch = &chans[c];
+        h = &part->header;
+        exr_channel *ch = &exr_sc_channels_mut(h, (size_t)num_wavelengths)[c];
         exr_spectral_channel_name(ch->name, sizeof(ch->name), type, 0,
                                   wavelengths[c]);
         ch->pixel_type = EXR_PIXEL_FLOAT;
@@ -757,6 +760,7 @@ static exr_result spectral_setup(const exr_allocator *_Nullable a0,
         }
         memcpy(plane, samples + (size_t)c * npix, npix * sizeof(float));
     }
+    h = &part->header;
 
     rc = exr_spectral_set_attributes(a, h, type, units);
     if (!EXR_OK(rc)) {

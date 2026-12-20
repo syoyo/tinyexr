@@ -83,7 +83,7 @@ exr_result exr_save_to_memory_ob(exr_context *context,
                                  exr_compression compression, exr_out_buf *out);
 exr_result exr_reader_parse(exr_reader *r);
 exr_result exr_reader_read_part_core(exr_reader *r, int32_t part, exr_part *out);
-exr_result exr_reader_check_chunk(exr_reader *r, int32_t part, uint32_t index,
+exr_result exr_reader_check_chunk(const exr_reader *r, int32_t part, uint32_t index,
                                   const uint8_t *hdr_raw);
 exr_result exr_source_read_part(exr_reader *r, int32_t part, int kind,
                                 int32_t x, int32_t y, int32_t lx, int32_t ly,
@@ -105,6 +105,31 @@ exr_result exr_read_deep_scanline_part(exr_reader *r, struct exr_int_part *p,
                                        int32_t part_idx, exr_part *out);
 exr_result exr_read_deep_tiled_part(exr_reader *r, struct exr_int_part *p,
                                     int32_t part_idx, exr_part *out);
+/* Checked helpers called with both a reader and a part borrowed from it. */
+exr_result parse_one_header(exr_reader *r,
+                            const uint8_t *__counted_by(size) buf,
+                            size_t size, size_t *pos, struct exr_int_part *part);
+exr_result interpret_header(exr_reader *r, struct exr_int_part *part);
+exr_result part_chunk_count(exr_reader *r, struct exr_int_part *part,
+                            uint32_t *out_count);
+exr_result exr_sc_interpret_header(exr_reader *r);
+exr_result exr_sc_part_chunk_count(exr_reader *r, int32_t part_idx,
+                                   uint32_t *out_count);
+exr_result read_scanline_part(exr_reader *r, struct exr_int_part *p,
+                              int32_t part_idx, exr_part *out);
+exr_result read_tiled_part(exr_reader *r, struct exr_int_part *p,
+                           int32_t part_idx, exr_part *out);
+exr_result exr_sc_parse_one_header(exr_reader *r, size_t *pos);
+exr_result exr_sc_read_scanline_part(exr_reader *r, int32_t part_idx, exr_part *out);
+exr_result exr_sc_read_tiled_part(exr_reader *r, int32_t part_idx, exr_part *out);
+exr_result exr_sc_read_deep_scanline_part(exr_reader *r, int32_t part_idx, exr_part *out);
+exr_result exr_sc_read_deep_tiled_part(exr_reader *r, int32_t part_idx, exr_part *out);
+exr_result exr_sc_deep_decode_counts(exr_reader *r, int32_t part_idx, uint32_t idx,
+                                     int bw, int bh, int is_tiled, int32_t *counts,
+                                     uint64_t *out_total_samples);
+exr_result exr_sc_deep_decode_samples(exr_reader *r, int32_t part_idx, uint32_t idx,
+                                      int bw, int bh, int is_tiled,
+                                      exr_buffer *chan_dst);
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

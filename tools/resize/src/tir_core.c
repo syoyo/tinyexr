@@ -404,20 +404,17 @@ tir_result tir__sampler_create(const tir_allocator *a, int src_w, int src_h,
     s->clamp_lo = hicomp_ch && o.clamp_min < 0.0f ? 0.0f : o.clamp_min;
         s->clamp_hi = o.clamp_max;
         s->do_clamp = (s->clamp_lo > -TIR_INF_F) || (s->clamp_hi < TIR_INF_F);
-        tir_core_take_nlen(s, &o);
+        tir_core_set_nlen(mem, tir_core_nlen_opt(&o));
         normal_map_coeffs(o.normal_encoding, src_type, &s->n_dec_a,
                           &s->n_dec_b);
         normal_map_coeffs(o.normal_encoding, dst_type, &s->n_enc_a,
                           &s->n_enc_b);
 
         /* kernels: deterministic pins the scalar reference set */
-        tir_core_set_kernels(s, o.deterministic);
+        tir_core_set_kernels(mem, o.deterministic);
 
-        tir__axis_fill(&px, &dx, &s->fx,
-                       tir_core_arena_f64(mem, b.total, off_scratch));
-        tir__axis_fill(&py, &dy, &s->fy,
-                       tir_core_arena_f64(mem, b.total, off_scratch));
-        tir__reset(s);
+        tir_core_fill_axes(mem, b.total, off_scratch, &px, &dx, &py, &dy);
+        tir_core_reset(mem);
         out->p = s;
     }
     return TIR_SUCCESS;
