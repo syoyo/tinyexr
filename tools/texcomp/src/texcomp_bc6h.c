@@ -780,7 +780,7 @@ static uint64_t tc_bc6h_mode9_selectors(const uint32_t q[16][3],
 
 static void tc_bc6h_w(uint8_t out[16], uint32_t *bp, uint32_t v,
                                uint32_t n) {
-    __unsafe { tc_set_bits(out, bp, v, (int)n); }
+    tc_set_bits_block(out, bp, v, n);
 }
 
 /* Per-texel 3-bit selectors for mode 0 (10-bit endpoints + w3 weight table).

@@ -24,6 +24,13 @@ void tc_etc2_options_init(tc_etc2_options *opt);
 
 void tc_set_bits(uint8_t *__unsafe_indexable dst, uint32_t *bitpos,
                  uint32_t val, uint32_t nbits);
+/* Bit writer over a block buffer the caller sized for every field it packs
+ * (ASTC/BC6H/BC7 blocks are 16 bytes): the one audited call that drops the
+ * buffer's bounds into tc_set_bits. */
+static inline void tc_set_bits_block(uint8_t *dst, uint32_t *bitpos,
+                                     uint32_t val, uint32_t nbits) {
+    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
+}
 void tc_encode_bc4_block(const uint8_t v[16], uint8_t out[8]);
 void tc_decode_bc4_block(const uint8_t in[8], uint8_t v[16]);
 void tc_encode_bc1_color_block(const uint8_t px[16][4], int dxt1,

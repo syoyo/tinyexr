@@ -58,7 +58,7 @@ static int w_cem7_unpack(const uint8_t v[4], int o0[3], int o1[3]) {
 
 static void astc_set_bits(uint8_t *dst, uint32_t *bitpos,
                                    uint32_t val, uint32_t nbits) {
-    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
+    tc_set_bits_block(dst, bitpos, val, nbits);
 }
 
 static void w_wr_u24(uint8_t p[3], uint32_t v) {

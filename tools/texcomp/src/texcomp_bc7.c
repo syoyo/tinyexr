@@ -106,7 +106,7 @@ static int bc7_mul_ovf(size_t a, size_t b, size_t *out) {
 
 static void bc7_set_bits(uint8_t *dst, uint32_t *bitpos,
                                   uint32_t val, uint32_t nbits) {
-    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
+    tc_set_bits_block(dst, bitpos, val, nbits);
 }
 
 size_t tc_bc7_compressed_size(uint32_t width, uint32_t height) {

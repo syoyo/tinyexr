@@ -31,7 +31,7 @@ static const uint8_t *__counted_by(n) wr_cbytes_nn(const void *_Nullable p, size
     return exr_sc_raw_cbytes(p, n);
 }
 static exr_channel *_Owned _Nullable __counted_by(n) wr_alloc_channels(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_channel *, exr_calloc(a, n ? n : 1, sizeof(exr_channel)), n * sizeof(exr_channel)); }
+    return exr_sc_alloc_channels(a, n);
 }
 
 static int *_Owned _Nullable __counted_by(n) wr_alloc_int(const exr_allocator *a, size_t n) {
@@ -1884,6 +1884,10 @@ exr_result exr_save_to_memory_ob(exr_context *context,
 static exr_part *_Nullable __counted_by_or_null(n) wr_parts(const exr_writer *w, size_t n) {
     return wr_trust_writer_parts(w, n);
 }
+/* The writer's context (an exr_context holds _Atomic fields). */
+static exr_context *_Nullable wr_writer_context(const exr_writer *w) {
+    __unsafe { return w->context; }
+}
 /* begin_stream pieces over the writer's _Unchecked fields. */
 static writer_name *_Unchecked _Nullable
 wr_preflight_of(exr_writer *w, exr_compression comp, exr_result *rc) {
@@ -1907,9 +1911,6 @@ static exr_result wr_sink_write_raw(exr_writer *w,
     return wr_trust_sink_write(w, data, n);
 }
 
-static exr_context *_Nullable wr_writer_context(const exr_writer *w) {
-    __unsafe { return w->context; }
-}
 static exr_jph_gpu_block_encode_fn wr_gpu_fn(const exr_writer *w) {
     return wr_trust_gpu_fn(w);
 }
@@ -1925,15 +1926,15 @@ static int wr_sink_ok(const exr_data_sink *sink) {
 }
 /* The writer's context limit on file bytes (0: none). */
 static uint64_t wr_file_limit(const exr_writer *w) {
-    __unsafe { return exr_context_max_file_bytes(w->context); }
+    return exr_context_max_file_bytes(wr_writer_context(w));
 }
 /* The writer's context limit on header bytes (0: none). */
 static uint64_t wr_header_limit(const exr_writer *w) {
-    __unsafe { return exr_context_max_header_bytes(w->context); }
+    return exr_context_max_header_bytes(wr_writer_context(w));
 }
 /* The writer's context limit on image bytes (0: none). */
 static uint64_t wr_image_limit(const exr_writer *w) {
-    __unsafe { return exr_context_max_image_bytes(w->context); }
+    return exr_context_max_image_bytes(wr_writer_context(w));
 }
 /* Part p (0 <= p < num_parts <= cap) of a writer. */
 static void wr_zero_part(exr_part *pt) {
@@ -2330,6 +2331,11 @@ static exr_result sink_write(exr_writer *w,
     rc = w->stream_error;
     return rc;
 }
+/* Write a blob's whole payload (an _Unchecked field with its size beside
+ * it): the one audited read of a wr_blob's bytes on the sink path. */
+static exr_result wr_sink_blob(exr_writer *w, const wr_blob *x) {
+    __unsafe { return sink_write(w, wr_cbytes(x->data, x->size), x->size); }
+}
 
 static exr_result stream_free_state(exr_writer *w) {
     __unsafe {
@@ -2528,8 +2534,7 @@ static exr_result stream_emit_flat(exr_writer *w, int part, uint32_t ci,
     exr_wr_i32(hdr + hl, (int32_t)pl->size); hl += 4;
     rc = sink_write(w, hdr, hl);
     if (!EXR_OK(rc)) return rc;
-    /* pl owns its payload (_Unchecked field, size beside it) */
-    __unsafe { return sink_write(w, wr_cbytes(pl->data, pl->size), pl->size); }
+    return wr_sink_blob(w, pl);
 }
 
 exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
@@ -2578,10 +2583,8 @@ exr_result exr_writer_write_scanline_block(exr_writer *w, int32_t part,
                        exr_sc_num_channels(h), channel_rows, channel_count,
                        h->data_window.min_x, y0, pt->width, nlines,
                        block, blk_size);
-    __unsafe { /* the sorted list is an _Unchecked field */
-        wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
-                   h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
-    }
+    wr_cx_init(&cx, a, wr_writer_context(w), w->scomp, wr_st(w, part)->sorted,
+               h->num_channels, h->data_window.min_x, y0, pt->width, nlines);
     wr_cx_options(&cx, h);
     rc = wr_compress(&cx, block, blk_size, &pl);
     exr_safec_free(a, block);
@@ -2719,10 +2722,8 @@ exr_result exr_writer_write_tile(exr_writer *w, int32_t part, int32_t tile_x,
                        exr_sc_num_channels(h), channel_data, channel_count,
                        abs_x0, abs_y0, tw, th, block,
                        blk_size);
-    __unsafe { /* the sorted list is an _Unchecked field */
-        wr_cx_init(&cx, a, w->context, w->scomp, wr_st(w, part)->sorted,
-                   h->num_channels, abs_x0, abs_y0, tw, th);
-    }
+    wr_cx_init(&cx, a, wr_writer_context(w), w->scomp, wr_st(w, part)->sorted,
+               h->num_channels, abs_x0, abs_y0, tw, th);
     wr_cx_options(&cx, h);
     rc = wr_compress(&cx, block, blk_size, &pl);
     exr_safec_free(a, block);
@@ -2768,9 +2769,9 @@ static exr_result stream_emit_deep(exr_writer *w, int part, uint32_t ci,
     rc = sink_write(w, hdr, hl);
     if (!EXR_OK(rc)) return rc;
     /* the blobs own their payloads (_Unchecked fields, sizes beside them) */
-    __unsafe { rc = sink_write(w, wr_cbytes(poff->data, poff->size), poff->size); }
+    rc = wr_sink_blob(w, poff);
     if (!EXR_OK(rc)) return rc;
-    __unsafe { return sink_write(w, wr_cbytes(psamp->data, psamp->size), psamp->size); }
+    return wr_sink_blob(w, psamp);
 }
 
 exr_result exr_writer_write_deep_scanline_block(exr_writer *w, int32_t part,

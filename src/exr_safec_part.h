@@ -443,8 +443,7 @@ exr_sc_part_offsets(const exr_int_part *part, size_t n) {
 }
 static inline uint8_t *__counted_by(n)
 exr_sc_buffer_data(exr_input_buffer *b, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
+    return exr_sc_raw_bytes(b->data, n);
 }
 static inline uint8_t *_Owned _Nullable
 exr_sc_buffer_take_data(exr_input_buffer *b) {
@@ -534,8 +533,7 @@ exr_sc_dp_offsets(const exr_int_part *p, size_t n) {
 
 static inline uint8_t *__counted_by(n)
 exr_sc_buffer_bytes(const exr_buffer *b, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, b->data, n); }
+    return exr_sc_raw_bytes(b->data, n);
 }
 
 static inline void *_Nullable exr_sc_buffer_data_ptr(const exr_buffer *b) {
@@ -778,8 +776,7 @@ exr_sc_attr_type_nt(const exr_attr *at) {
 
 static inline const uint8_t *__counted_by(n)
 exr_sc_span_u8_c(const void *_Nullable base, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, base, n); }
+    return exr_sc_raw_cbytes(base, n);
 }
 
 static inline int exr_sc_ch_name_eq(const exr_channel *__counted_by(n) chs,
