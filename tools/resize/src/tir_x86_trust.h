@@ -63,34 +63,35 @@ tir_sc_dst_span(float *__unsafe_indexable p, size_t count) {
  * zeroed slack pixels) and writes a whole vector into a row with 4 floats of
  * write slack, so a load may touch the pixel after the window's last tap while
  * the row itself stays in bounds. The window's extent is bounded once by
- * tir_sc_row_span; these copies are unchecked so the vector-size overread does
- * not trip a per-access check. */
+ * tir_sc_row_span, and each call site passes a span that already includes the
+ * slack, so the copies are checked: the constant-size memcpy stays inside the
+ * counted span. */
 
 /* SSE: 4 floats. */
-__unsafe _No_bounds_checks static inline __m128 tir_sc_loadu_ps(const float *__counted_by(4) p) {
+static inline __m128 tir_sc_loadu_ps(const float *__counted_by(4) p) {
     __m128 v;
     memcpy(&v, p, 16);
     return v;
 }
-__unsafe _No_bounds_checks static inline void tir_sc_storeu_ps(float *__counted_by(4) p, __m128 v) {
+static inline void tir_sc_storeu_ps(float *__counted_by(4) p, __m128 v) {
     memcpy(p, &v, 16);
 }
-__unsafe _No_bounds_checks static inline void tir_sc_store_ss(float *__counted_by(1) p, __m128 v) {
+static inline void tir_sc_store_ss(float *__counted_by(1) p, __m128 v) {
     memcpy(p, &v, 4);
 }
 
 /* AVX2: 8 floats. */
-__unsafe _No_bounds_checks static inline __m256 tir_sc_loadu_ps256(const float *__counted_by(8) p) {
+static inline __m256 tir_sc_loadu_ps256(const float *__counted_by(8) p) {
     __m256 v;
     memcpy(&v, p, 32);
     return v;
 }
-__unsafe _No_bounds_checks static inline void tir_sc_storeu_ps256(float *__counted_by(8) p, __m256 v) {
+static inline void tir_sc_storeu_ps256(float *__counted_by(8) p, __m256 v) {
     memcpy(p, &v, 32);
 }
 
 /* AVX2 128+128 unaligned load (== _mm256_loadu2_m128). */
-__unsafe _No_bounds_checks static inline __m256 tir_sc_loadu2_m128(const float *__counted_by(4) hi,
+static inline __m256 tir_sc_loadu2_m128(const float *__counted_by(4) hi,
                                         const float *__counted_by(4) lo) {
     __m128 l, h;
     __m256 v;
@@ -108,31 +109,31 @@ __unsafe static inline __m128i tir_sc_cvtps_ph8(__m256 f) {
 }
 
 /* 64-bit half-row moves (2 floats / 4 uint16 / 8 bytes). */
-__unsafe _No_bounds_checks static inline __m128i tir_sc_load8_u8(const uint8_t *__counted_by(8) p) {
+static inline __m128i tir_sc_load8_u8(const uint8_t *__counted_by(8) p) {
     __m128i v;
     memcpy(&v, p, 8);
     return v;
 }
-__unsafe _No_bounds_checks static inline __m128i tir_sc_load16_u8(const uint8_t *__counted_by(16) p) {
+static inline __m128i tir_sc_load16_u8(const uint8_t *__counted_by(16) p) {
     __m128i v;
     memcpy(&v, p, 16);
     return v;
 }
-__unsafe _No_bounds_checks static inline void tir_sc_store8_u16(uint16_t *__counted_by(4) p, __m128i v) {
+static inline void tir_sc_store8_u16(uint16_t *__counted_by(4) p, __m128i v) {
     memcpy(p, &v, 8);
 }
-__unsafe _No_bounds_checks static inline void tir_sc_store16_u16(uint16_t *__counted_by(8) p, __m128i v) {
+static inline void tir_sc_store16_u16(uint16_t *__counted_by(8) p, __m128i v) {
     memcpy(p, &v, 16);
 }
-__unsafe _No_bounds_checks static inline __m128i tir_sc_load16_u16(const uint16_t *__counted_by(8) p) {
+static inline __m128i tir_sc_load16_u16(const uint16_t *__counted_by(8) p) {
     __m128i v;
     memcpy(&v, p, 16);
     return v;
 }
-__unsafe _No_bounds_checks static inline void tir_sc_store8_u8(uint8_t *__counted_by(8) p, __m128i v) {
+static inline void tir_sc_store8_u8(uint8_t *__counted_by(8) p, __m128i v) {
     memcpy(p, &v, 8);
 }
-__unsafe _No_bounds_checks static inline void tir_sc_store8f(float *__counted_by(2) p, __m128 v) {
+static inline void tir_sc_store8f(float *__counted_by(2) p, __m128 v) {
     memcpy(p, &v, 8);
 }
 
