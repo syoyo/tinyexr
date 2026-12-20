@@ -65,14 +65,16 @@ def decRead (hdr : DecHeader) (b : Bytes) (pos state ctxIdx : Nat) :
 /-- `perm_context`: bit-length clamped to 7. -/
 def permContext (x : Nat) : Nat := min (bitlen x) 7
 
-/-- Decode a Lehmer-coded permutation (`nj_read_permutation`), returning the
-    permutation, new decoder state and next bit position. -/
-def readPermutation (hdr : DecHeader) (b : Bytes) (pos0 state0 size skip : Nat) :
-    Option (List Nat × Nat × Nat) := Id.run do
+/-- Decode a Lehmer-coded permutation (`nj_read_permutation`) over any
+    decoder-state type `σ`: `rd s pos ctx` performs one `nj_dec_read`. Returns
+    the permutation, new decoder state and next bit position. -/
+def readPermutationWith {σ : Type} (rd : σ → Nat → Nat → Option (Nat × σ × Nat))
+    (pos0 : Nat) (state0 : σ) (size skip : Nat) :
+    Option (List Nat × σ × Nat) := Id.run do
   if skip > size then return none
   let mut pos := pos0
   let mut state := state0
-  let (endVal, st1, p1) ← match decRead hdr b pos state (permContext size) with
+  let (endVal, st1, p1) ← match rd state pos (permContext size) with
     | none => return none
     | some v => v
   pos := p1
@@ -81,7 +83,7 @@ def readPermutation (hdr : DecHeader) (b : Bytes) (pos0 state0 size skip : Nat) 
   let mut lehmer := Array.replicate endVal 0
   let mut prev := 0
   for i in [0:endVal] do
-    let (v, st2, p2) ← match decRead hdr b pos state (permContext prev) with
+    let (v, st2, p2) ← match rd state pos (permContext prev) with
       | none => return none
       | some x => x
     pos := p2
@@ -131,6 +133,13 @@ def readPermutation (hdr : DecHeader) (b : Bytes) (pos0 state0 size skip : Nat) 
       out := out.set! kk (skip + i)
       kk := kk + 1
   return some (out.toList, state, pos)
+
+/-- `readPermutation` with the LZ77-free clustered reader (`decRead`) and a
+    raw ANS state; used by TOC permutations. -/
+def readPermutation (hdr : DecHeader) (b : Bytes) (pos0 state0 size skip : Nat) :
+    Option (List Nat × Nat × Nat) :=
+  readPermutationWith (fun st pos ctx =>
+    (decRead hdr b pos st ctx).map fun (v, st', p) => (v, st', p)) pos0 state0 size skip
 
 /-- Special LZ77 distance table (`lz77_special_distances[120][2]`). -/
 def lz77SpecialDistances : List (Int × Int) :=
@@ -267,6 +276,14 @@ def decReadRT (rt : DecRuntime) (b : Bytes) (pos ctxIdx
   else
     let cluster := rt.hdr.clusters.getD ctxIdx 0
     decReadClusteredRT rt b pos cluster distMultiplier
+
+/-- `nj_read_permutation` through the full runtime decoder (`nj_dec_read`
+    with distance multiplier 0), so LZ77-enabled permutation streams and the
+    copy history shared by consecutive permutations are modelled. -/
+def readPermutationRT (rt : DecRuntime) (b : Bytes) (pos0 size skip : Nat) :
+    Option (List Nat × DecRuntime × Nat) :=
+  readPermutationWith (fun r pos ctx =>
+    (decReadRT r b pos ctx 0).map fun (r', p, v) => (v, r', p)) pos0 rt size skip
 
 /-- `nj_dec_finalize`: error flag and ANS signature check. -/
 def decFinalizeRT (rt : DecRuntime) : Bool :=

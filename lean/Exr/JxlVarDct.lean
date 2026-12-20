@@ -287,8 +287,7 @@ def hfPassRead (b : Bytes) (pos0 numHfPresets numClusters : Nat) :
     | some v => pure v
   let mut pos := p1
   let mut orders : List (Nat × Nat × List (Nat × Nat)) := []
-  let mut permHdr : Option DecHeader := none
-  let mut permState := 0
+  let mut permRt : Option DecRuntime := none
   if usedOrders != 0 then
     let (hdr, p2) ← match decInitParseFullFrom b pos 8 with
       | none => return none
@@ -298,11 +297,10 @@ def hfPassRead (b : Bytes) (pos0 numHfPresets numClusters : Nat) :
       | none => return none
       | some v => pure v
     pos := p3
-    permHdr := some hdr
-    permState := rt0.state
+    permRt := some rt0
   let mut mask := usedOrders
   for idx in [0:13] do
-    if permHdr.isSome && mask % 2 == 1 then
+    if permRt.isSome && mask % 2 == 1 then
       let (bw, bh) ← match listGet? orderBlockSizes idx with
         | none => return none
         | some v => pure v
@@ -312,19 +310,19 @@ def hfPassRead (b : Bytes) (pos0 numHfPresets numClusters : Nat) :
         | none => return none
         | some v => pure v
       for c in [0:3] do
-        let (perm, st1, p4) ← match permHdr with
-          | some hdr =>
-              match readPermutation hdr b pos permState size skip with
+        let (perm, rt1, p4) ← match permRt with
+          | some rt =>
+              match readPermutationRT rt b pos size skip with
               | none => return none
               | some v => pure v
           | none => return none
         pos := p4
-        permState := st1
+        permRt := some rt1
         let ord := perm.map (fun pi => nat.getD pi (0, 0))
         orders := orders ++ [(idx, c, ord)]
     mask := mask / 2
-  if let some hdr := permHdr then
-    if !decFinalizeRT { hdr := hdr, state := permState, err := false } then
+  if let some rt := permRt then
+    if !decFinalizeRT rt then
       return none
   if 495 * numHfPresets * numClusters > 2147483647 then return none
   let numDist := 495 * numHfPresets * numClusters
