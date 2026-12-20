@@ -561,6 +561,34 @@ static int piz_build_fast_table(
     return 1;
 }
 
+#ifdef EXR_TEST_PIZ_FAST
+#include <stdlib.h>
+/* Test-only oracle for the Lean fast-table model (test/v3/piz_fast_vectors.c).
+ * Compiles only in the standalone vector generator, never in the library. */
+int exr_test_piz_fast_table(const uint8_t *lengths, size_t n, uint32_t *fast_out) {
+    int64_t *hcode = (int64_t *)calloc(PIZ_HUF_ENCSIZE, sizeof(int64_t));
+    uint8_t *lens = (uint8_t *)calloc(PIZ_HUF_ENCSIZE, 1);
+    uint32_t *syms = (uint32_t *)calloc(PIZ_HUF_ENCSIZE, sizeof(uint32_t));
+    uint32_t *fast = (uint32_t *)calloc(HUF_DECSIZE, sizeof(uint32_t));
+    size_t m = 0;
+    int ok = 0;
+    size_t i;
+    if (!hcode || !lens || !syms || !fast || n > PIZ_HUF_ENCSIZE) goto done;
+    for (i = 0; i < n; ++i) {
+        lens[i] = lengths[i];
+        if (lengths[i] != 0) syms[m++] = (uint32_t)i;
+    }
+    canonical_code_table(lens, hcode, PIZ_HUF_ENCSIZE, syms, m);
+    if (piz_build_fast_table(hcode, syms, m, fast)) {
+        for (i = 0; i < HUF_DECSIZE; ++i) fast_out[i] = fast[i];
+        ok = 1;
+    }
+done:
+    free(hcode); free(lens); free(syms); free(fast);
+    return ok;
+}
+#endif
+
 static PIZ_OPT_O3 int huf_uncompress(
     const exr_allocator *a, PizHuffman *w, const uint8_t *__counted_by(in_len) in,
     size_t in_len, uint16_t *__counted_by(out_len) out, size_t out_len) {

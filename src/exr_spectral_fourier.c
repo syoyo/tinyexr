@@ -47,6 +47,11 @@
 
 #define SF_PI 3.14159265358979323846
 #define SF_MAX_BANDS 4096 /* matches the spectral loader's wavelength bound */
+/* Basis construction is cubic (Gauss-Jordan on an n x n matrix) and keeps two
+ * n x n doubles live. 512 bands already needs ~134M multiply-adds and 4.2 MB
+ * of scratch, so refuse larger Fourier parts before allocating anything. The
+ * shipped 401-band ColorChecker samples remain within the cap. */
+#define SF_MAX_FOURIER_BANDS 512u
 
 
 /* ------------------------------------------------ audited Safe C boundary */
@@ -496,10 +501,14 @@ exr_result exr_spectral_fourier_setup(const exr_allocator *_Nullable alloc0,
         p.ac_bits < 0 || p.ac_bits > 14 || (p.ac_subsample != 1 && p.ac_subsample != 2) ||
         (p.ac_bits > 0 && (p.ac_bits_last < 1 || p.ac_bits_last > 14)))
         return EXR_ERROR_INVALID_ARGUMENT;
-    if (src->type == EXR_SPECTRUM_NONE || src->width <= 0 || src->height <= 0 ||
+    if ((src->type != EXR_SPECTRUM_REFLECTIVE &&
+         src->type != EXR_SPECTRUM_EMISSIVE &&
+         src->type != EXR_SPECTRUM_POLARISED) ||
+        src->width <= 0 || src->height <= 0 ||
         src->num_wavelengths < 2 || src->num_wavelengths > SF_MAX_BANDS)
         return EXR_ERROR_INVALID_ARGUMENT;
     n = (size_t)src->num_wavelengths;
+    if (n > SF_MAX_FOURIER_BANDS) return EXR_ERROR_LIMIT_EXCEEDED;
     const float *_Nullable wl = sf_img_wavelengths(src, n);
     if (!wl || !sf_wavelengths_ok(wl, n)) return EXR_ERROR_INVALID_ARGUMENT;
     nstokes = src->type == EXR_SPECTRUM_POLARISED ? 4 : 1;
@@ -740,13 +749,26 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
     if (!wraw.data || wraw.size % 4 != 0) return EXR_ERROR_INVALID_FILE;
     n = wraw.size / 4;
     if (n < 2 || n > SF_MAX_BANDS) return EXR_ERROR_INVALID_FILE;
+    if (n > SF_MAX_FOURIER_BANDS) return EXR_ERROR_LIMIT_EXCEEDED;
+    if (braw.data && braw.size != (n - 1) * 4) return EXR_ERROR_INVALID_FILE;
     nstokes = type == EXR_SPECTRUM_POLARISED ? 4 : 1;
-    if (part->width <= 0 || part->height <= 0 ||
-        exr_sc_mul_ovf((size_t)part->width, (size_t)part->height, &npix) ||
-        exr_sc_mul_ovf(npix, n, &cube) || exr_sc_mul_ovf(n, n, &nn) ||
-        exr_sc_mul_ovf(cube, sizeof(float) * (size_t)nstokes, &total) ||
-        (limit && (uint64_t)total > limit))
-        return EXR_ERROR_LIMIT_EXCEEDED;
+    {
+        size_t basis_bytes, ac_bytes, px_bytes, wl_bytes, scratch, need;
+        if (part->width <= 0 || part->height <= 0 ||
+            exr_sc_mul_ovf((size_t)part->width, (size_t)part->height, &npix) ||
+            exr_sc_mul_ovf(npix, n, &cube) || exr_sc_mul_ovf(n, n, &nn) ||
+            exr_sc_mul_ovf(cube, sizeof(float) * (size_t)nstokes, &total) ||
+            exr_sc_mul_ovf(nn, 2u * sizeof(double), &basis_bytes) ||
+            exr_sc_mul_ovf(cube, sizeof(float), &ac_bytes) ||
+            exr_sc_mul_ovf(npix, sizeof(double) + 2u * sizeof(float), &px_bytes) ||
+            exr_sc_mul_ovf(n, 3u * sizeof(double), &wl_bytes) ||
+            exr_add_ovf(basis_bytes, ac_bytes, &scratch) ||
+            exr_add_ovf(scratch, px_bytes, &scratch) ||
+            exr_add_ovf(scratch, wl_bytes, &scratch) ||
+            exr_add_ovf(total, scratch, &need) ||
+            (limit && (uint64_t)need > limit))
+            return EXR_ERROR_LIMIT_EXCEEDED;
+    }
 
     rc = sf_alloc_out(a, out, nstokes, cube, n);
     if (!EXR_OK(rc)) return rc;
@@ -802,9 +824,9 @@ exr_result exr_spectral_fourier_fill(const exr_allocator *a, const exr_part *par
                 }
                 int bits = 0;
                 if (braw.data) {
-                    float fb = braw.size == (n - 1) * 4 ?
-                               sf_get_f32(braw.data, braw.size, j - 1) : 0.0f;
-                    bits = (fb >= 1.0f && fb <= 14.0f) ? (int)fb : -1;
+                    float fb = sf_get_f32(braw.data, braw.size, j - 1);
+                    bits = (fb >= 1.0f && fb <= 14.0f && (float)(int)fb == fb)
+                               ? (int)fb : -1;
                 }
                 rc = sf_expand(part, ci, bits, plane,
                                npix, tmp);

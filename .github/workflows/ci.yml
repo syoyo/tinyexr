@@ -260,14 +260,24 @@ jobs:
   viewer-smoke:
     name: linux-x64-viewer-wasm-smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      - name: Set up Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+
+      - name: Build the viewer WASM from source
+        run: make viewer-build
+
       - name: Run the WASM spectral smoke test
+        env:
+          VIEWER_REQUIRE_BROWSER: "1"
         run: make viewer-smoke
 
   lsan-fuzz-corpus:

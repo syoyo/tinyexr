@@ -883,6 +883,9 @@ void exrv_close(int);
 int exrv_spectral_open_part(int, int);
 int exrv_spectral_show(int, int);
 float *exrv_rgba(int);
+int exrv_spectral_can_full(int);
+int exrv_spectral_is_full(int);
+int exrv_spectral_set_full(int, int);
 #endif
 
 static void sparse_source_shapes(void) {
@@ -1007,7 +1010,14 @@ static void multipart_spectral(void) {
         REQUIRE(handle > 0);
         CHECK(exrv_spectral_open_part(handle, 1) == 3);
         CHECK(exrv_spectral_show(handle, 0) == 1 && exrv_rgba(handle)[0] == 10.0f);
+        CHECK(exrv_spectral_can_full(handle) == 1 &&
+              exrv_spectral_set_full(handle, 1) == 3 &&
+              exrv_spectral_is_full(handle) == 1);
+        CHECK(exrv_spectral_show(handle, 0) == 1 && exrv_rgba(handle)[0] == 10.0f);
+        CHECK(exrv_spectral_set_full(handle, 0) == 3 &&
+              exrv_spectral_is_full(handle) == 0);
         CHECK(exrv_spectral_open_part(handle, 2) == 3);
+        CHECK(exrv_spectral_is_full(handle) == 0); /* opening resets to HALF */
         CHECK(exrv_spectral_show(handle, 2) == 1 && exrv_rgba(handle)[0] == 22.0f);
         CHECK(exrv_spectral_open_part(handle, 0) < 0);
         exrv_close(handle);

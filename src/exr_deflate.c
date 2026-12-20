@@ -281,6 +281,100 @@ static int dfl_build(uint32_t *__counted_by(cap) table, size_t cap,
     return 1;
 }
 
+#ifdef EXR_TEST_DEFLATE_FAST
+#include <stdlib.h>
+
+/* Test-only oracle for the Lean DEFLATE fast-table model
+ * (test/v3/deflate_fast_vectors.c); never compiled into the library. */
+static uint32_t dfl_test_norm(const uint32_t *table, size_t main_size,
+                              unsigned tablebits, int kind, uint32_t idx) {
+    uint32_t e = table[idx & (uint32_t)(main_size - 1)];
+    unsigned total_code, low, cw, extra, tag;
+    uint32_t val;
+    if (e & DE_EXC) {
+        if (e & DE_SUB) {
+            unsigned subbits = (e >> 8) & 0xF;
+            uint32_t subidx = (idx >> tablebits) & ((UINT32_C(1) << subbits) - 1);
+            e = table[((e >> 16) & 0x7FFF) + subidx];
+            if ((e & DE_EXC) && !(e & DE_EOB)) return 0;
+            total_code = tablebits + ((e >> 8) & 0xF);
+            low = e & 0xFF;
+            cw = (e >> 8) & 0xF;
+            extra = low - cw;
+        } else if (e & DE_EOB) {
+            total_code = (e >> 8) & 0xF;
+            extra = 0;
+        } else {
+            return 0;
+        }
+    } else {
+        cw = (e >> 8) & 0xF;
+        total_code = cw;
+        low = e & 0xFF;
+        extra = low - cw;
+    }
+    val = (e >> 16) & 0x7FFF;
+    if (e & DE_LITERAL) { tag = 1; extra = 0; }
+    else if (e & DE_EOB) { tag = 2; val = 0; extra = 0; }
+    else if (kind == 0) tag = 5;
+    else if (kind == 1) tag = 3;
+    else tag = 4;
+    return (extra & 31u) | ((total_code & 15u) << 5) | (tag << 9) | (val << 13);
+}
+
+/* Build a decode table from explicit code lengths and hash the normalized
+ * effective lookup over every 15-bit prefix. Returns 0 if the table is
+ * rejected, 1 on success. */
+int exr_test_defl_build(const uint8_t *lens, size_t n, int kind,
+                        uint32_t *out_hash, uint32_t *out_valid,
+                        uint32_t *out_invalid) {
+    size_t cap;
+    unsigned bits;
+    uint32_t *table;
+    uint8_t *lens_copy;
+    int ok;
+    uint32_t h = UINT32_C(2166136261), valid = 0, invalid = 0;
+    size_t i;
+    if (!out_hash || !out_valid || !out_invalid || !lens) return 0;
+    if (kind == 0) { cap = DFL_PRECODE_ENOUGH; bits = DFL_PRECODE_TABLEBITS; }
+    else if (kind == 1) { cap = DFL_LITLEN_ENOUGH; bits = DFL_LITLEN_TABLEBITS; }
+    else if (kind == 2) { cap = DFL_DIST_ENOUGH; bits = DFL_DIST_TABLEBITS; }
+    else return 0;
+    if (n > DFL_LITLEN_CODES) return 0;
+    table = (uint32_t *)calloc(cap, sizeof(uint32_t));
+    lens_copy = (uint8_t *)calloc(n ? n : 1, 1);
+    if (!table || !lens_copy) { free(table); free(lens_copy); return 0; }
+    for (i = 0; i < n; ++i) lens_copy[i] = lens[i];
+    ok = dfl_build(table, cap, bits, lens_copy, (int)n, kind);
+    if (ok) {
+        for (i = 0; i < (size_t)1 << 15; ++i) {
+            uint32_t w = dfl_test_norm(table, (size_t)1 << bits, bits, kind, (uint32_t)i);
+            if (w) valid++; else invalid++;
+            h ^= w;
+            h *= UINT32_C(16777619);
+        }
+        *out_hash = h; *out_valid = valid; *out_invalid = invalid;
+    }
+    free(table); free(lens_copy);
+    return ok;
+}
+
+/* Test-only bit-buffer transitions for the Lean fast-bitbuf model. */
+void exr_test_defl_buf_refill(const uint8_t *src, size_t sn,
+                              uint64_t *bits, uint32_t *cnt, size_t *pos) {
+    *bits |= dfl_load64(src, sn, *pos) << (*cnt & 63u);
+    *pos += 7u - ((*cnt >> 3) & 7u);
+    *cnt |= 56u;
+}
+
+void exr_test_defl_buf_consume(uint64_t *bits, uint32_t *cnt, uint32_t x) {
+    *bits >>= (x & 63u);
+    *cnt -= x;
+}
+
+uint32_t exr_test_defl_buf_cnt6(uint32_t cnt) { return cnt & 63u; }
+#endif
+
 /* LZ77 back-reference copy inside the output span: write length bytes at
  * index o from index o - distance (callers check o >= distance and
  * o + length <= cap). */

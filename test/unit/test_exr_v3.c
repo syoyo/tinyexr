@@ -5122,9 +5122,13 @@ static void spectral_tests(void) {
 static double fourier_max_err(const exr_spectral_image *a, const exr_spectral_image *b) {
     size_t n = (size_t)a->width * a->height * a->num_wavelengths, i;
     double m = 0.0;
-    for (i = 0; i < n; ++i) {
-        double e = fabs((double)a->stokes[0][i] - (double)b->stokes[0][i]);
-        if (e > m) m = e;
+    int s;
+    for (s = 0; s < 4; ++s) {
+        if (!a->stokes[s] || !b->stokes[s]) continue;
+        for (i = 0; i < n; ++i) {
+            double e = fabs((double)a->stokes[s][i] - (double)b->stokes[s][i]);
+            if (e > m) m = e;
+        }
     }
     return m;
 }
@@ -5142,6 +5146,40 @@ static int fourier_roundtrip(const exr_spectral_image *src,
     }
     exr_image_free(&img);
     return exr_spectral_load_from_memory(*data, *size, NULL, back) == EXR_SUCCESS;
+}
+
+/* Replace one Fourier metadata attribute on a freshly encoded image, save it,
+ * and load it back. `*prepared` is 1 only when the malformed file was actually
+ * produced, so a setup/save failure cannot count as a rejection. */
+static exr_result fourier_load_with_attr(const exr_spectral_image *src,
+                                         const exr_spectral_fourier_params *params,
+                                         const char *name, const char *type,
+                                         const void *attr, uint32_t size,
+                                         exr_spectral_image *back,
+                                         int *prepared) {
+    exr_image img;
+    void *buf = NULL;
+    size_t sz = 0;
+    exr_result rc;
+    *prepared = 0;
+    memset(back, 0, sizeof(*back));
+    if (exr_spectral_fourier_setup(NULL, src, params, &img) != EXR_SUCCESS)
+        return EXR_ERROR_INVALID_ARGUMENT;
+    if (exr_header_set_attribute(NULL, &img.parts[0].header, name, type,
+                                 attr, size) != EXR_SUCCESS) {
+        exr_image_free(&img);
+        return EXR_ERROR_INVALID_ARGUMENT;
+    }
+    rc = exr_save_to_memory(&buf, &sz, NULL, &img, EXR_COMPRESSION_ZIP);
+    exr_image_free(&img);
+    if (!EXR_OK(rc)) {
+        free(buf);
+        return rc;
+    }
+    *prepared = 1;
+    rc = exr_spectral_load_from_memory(buf, sz, NULL, back);
+    free(buf);
+    return rc;
 }
 
 static void spectral_fourier_tests(void) {
@@ -5242,13 +5280,210 @@ static void spectral_fourier_tests(void) {
         CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
               "fourier ac_bits > 14 rejected");
         exr_spectral_fourier_default_params(&p);
+        src.type = (exr_spectrum_type)7;
+        CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
+              "fourier unknown spectrum type rejected");
+        src.type = EXR_SPECTRUM_EMISSIVE;
+        exr_spectral_fourier_default_params(&p);
         src.num_wavelengths = 1;
         CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
               "fourier single band rejected");
         src.num_wavelengths = NW;
-        wls[3] = wls[2];
-        CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
-              "fourier non-increasing wavelengths rejected");
+        {
+            float saved = wls[3];
+            wls[3] = wls[2];
+            CHECK(exr_spectral_fourier_setup(NULL, &src, &p, &img) == EXR_ERROR_INVALID_ARGUMENT,
+                  "fourier non-increasing wavelengths rejected");
+            wls[3] = saved;
+        }
+    }
+
+    /* Polarised data: all four Stokes planes and the handedness attribute
+     * survive the round trip. */
+    {
+        enum { PW = 5, PH = 4, PNW = 9 };
+        float pw[PNW], pcube[4][PNW * PW * PH];
+        exr_spectral_image psrc, pback;
+        exr_spectral_fourier_params pp;
+        void *pdata = NULL;
+        size_t psize = 0;
+        int st, k, x, y;
+        for (k = 0; k < PNW; ++k) pw[k] = 450.0f + 30.0f * k;
+        for (st = 0; st < 4; ++st)
+            for (y = 0; y < PH; ++y)
+                for (x = 0; x < PW; ++x)
+                    for (k = 0; k < PNW; ++k) {
+                        double t = (double)k / (PNW - 1);
+                        pcube[st][(size_t)k * PW * PH + (size_t)y * PW + x] =
+                            (float)((st == 0 ? 1.0 : 0.25 * (st == 1 ? 1 : -1)) *
+                                    (0.4 + 0.2 * t + 0.03 * ((x + y + st) % 5)));
+                    }
+        memset(&psrc, 0, sizeof(psrc));
+        psrc.width = PW; psrc.height = PH; psrc.num_wavelengths = PNW;
+        psrc.type = EXR_SPECTRUM_POLARISED;
+        psrc.wavelengths = pw;
+        for (st = 0; st < 4; ++st) psrc.stokes[st] = pcube[st];
+        memcpy(psrc.handedness, "right", 6);
+        exr_spectral_fourier_default_params(&pp);
+        pp.ac_bits = 0;
+        CHECK(fourier_roundtrip(&psrc, &pp, EXR_COMPRESSION_ZIP, &pback,
+                                &pdata, &psize),
+              "fourier polarised round trip");
+        if (pback.stokes[0]) {
+            CHECK(pback.type == EXR_SPECTRUM_POLARISED &&
+                      pback.num_wavelengths == PNW &&
+                      pback.width == PW && pback.height == PH,
+                  "fourier polarised geometry");
+            CHECK(strcmp(pback.handedness, "right") == 0,
+                  "fourier polarised handedness");
+            CHECK(fourier_max_err(&psrc, &pback) < 1e-3,
+                  "fourier polarised all-stokes error");
+        }
+        exr_spectral_image_free(&pback);
+        free(pdata);
+    }
+
+    /* Odd dimensions disable 2x2 AC subsampling (OpenEXR sampling must divide
+     * the data window) and still round-trip. */
+    {
+        enum { OW = 7, OH = 5, ONW = 6 };
+        float owl[ONW], ocube[ONW * OW * OH];
+        exr_spectral_image osrc, oback;
+        exr_spectral_fourier_params op;
+        exr_image oimg;
+        void *odata = NULL;
+        size_t osize = 0;
+        int k, x, y, ci, all_full = 1;
+        for (k = 0; k < ONW; ++k) owl[k] = 410.0f + 25.0f * k;
+        for (y = 0; y < OH; ++y)
+            for (x = 0; x < OW; ++x)
+                for (k = 0; k < ONW; ++k)
+                    ocube[(size_t)k * OW * OH + (size_t)y * OW + x] =
+                        (float)(0.5 + 0.1 * x + 0.2 * k + 0.03 * y * k);
+        memset(&osrc, 0, sizeof(osrc));
+        osrc.width = OW; osrc.height = OH; osrc.num_wavelengths = ONW;
+        osrc.type = EXR_SPECTRUM_REFLECTIVE;
+        osrc.wavelengths = owl; osrc.stokes[0] = ocube;
+        exr_spectral_fourier_default_params(&op);
+        op.ac_bits = 0;
+        op.ac_subsample = 2;
+        CHECK(exr_spectral_fourier_setup(NULL, &osrc, &op, &oimg) == EXR_SUCCESS,
+              "fourier odd-size setup");
+        if (oimg.num_parts == 1) {
+            for (ci = 1; ci < oimg.parts[0].header.num_channels; ++ci)
+                if (oimg.parts[0].header.channels[ci].x_sampling != 1 ||
+                    oimg.parts[0].header.channels[ci].y_sampling != 1)
+                    all_full = 0;
+        } else {
+            all_full = 0;
+        }
+        CHECK(all_full, "fourier odd-size disables subsampling");
+        exr_image_free(&oimg);
+        CHECK(fourier_roundtrip(&osrc, &op, EXR_COMPRESSION_ZIP, &oback,
+                                &odata, &osize),
+              "fourier odd-size round trip");
+        if (oback.stokes[0])
+            CHECK(fourier_max_err(&osrc, &oback) < 1e-3,
+                  "fourier odd-size error");
+        exr_spectral_image_free(&oback);
+        free(odata);
+    }
+
+    /* AC bit-depth extremes: maximum precision and the widest sigmoid span. */
+    {
+        exr_spectral_fourier_default_params(&p);
+        p.ac_bits = 14;
+        p.ac_bits_last = 14;
+        CHECK(fourier_roundtrip(&src, &p, EXR_COMPRESSION_HTJ2K32, &back, &data, &size),
+              "fourier ac_bits 14 round trip");
+        if (back.stokes[0])
+            CHECK(fourier_max_err(&src, &back) < 0.02, "fourier ac_bits 14 error");
+        exr_spectral_image_free(&back);
+        free(data);
+
+        exr_spectral_fourier_default_params(&p);
+        p.ac_bits = 14;
+        p.ac_bits_last = 1;
+        CHECK(fourier_roundtrip(&src, &p, EXR_COMPRESSION_HTJ2K32, &back, &data, &size),
+              "fourier ac_bits 14..1 round trip");
+        if (back.stokes[0])
+            CHECK(fourier_max_err(&src, &back) < 1.0, "fourier ac_bits 14..1 error");
+        exr_spectral_image_free(&back);
+        free(data);
+    }
+
+    /* Malformed Fourier metadata must be rejected before allocating scratch. */
+    {
+        enum { BIG = 513 };
+        float onebit = 8.0f, badbits[NW - 1], badrange[2 * (NW - 1)];
+        float badwl[NW], bigwl[BIG];
+        int32_t badtype = 99;
+        exr_result rc;
+        int prepared = 0;
+        exr_spectral_fourier_default_params(&p);
+        for (i = 0; i < NW - 1; ++i) {
+            badbits[i] = 1.5f; /* non-integral bit count */
+            badrange[i] = 0.0f;
+            badrange[(NW - 1) + i] = 1.0f;
+        }
+        badrange[0] = 2.0f; /* lo > hi */
+        badrange[NW - 1] = 1.0f;
+        for (i = 0; i < NW; ++i) badwl[i] = wls[i];
+        badwl[3] = badwl[2];
+        for (i = 0; i < BIG; ++i) bigwl[i] = 380.0f + (float)i;
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierACBits",
+                                    "floatvector", &onebit, sizeof(onebit),
+                                    &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_INVALID_FILE,
+              "fourier ACBits wrong size rejected");
+        exr_spectral_image_free(&back);
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierACBits",
+                                    "floatvector", badbits, sizeof(badbits),
+                                    &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_INVALID_FILE,
+              "fourier ACBits non-integral rejected");
+        exr_spectral_image_free(&back);
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierRange.S0",
+                                    "floatvector", badrange, sizeof(badrange),
+                                    &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_INVALID_FILE,
+              "fourier range lo > hi rejected");
+        exr_spectral_image_free(&back);
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierWavelengths",
+                                    "floatvector", badwl, sizeof(badwl),
+                                    &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_INVALID_FILE,
+              "fourier duplicate wavelengths rejected");
+        exr_spectral_image_free(&back);
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierType", "int",
+                                    &badtype, sizeof(badtype), &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_INVALID_FILE,
+              "fourier unknown spectrum type rejected");
+        exr_spectral_image_free(&back);
+
+        rc = fourier_load_with_attr(&src, &p, "spectralFourierWavelengths",
+                                    "floatvector", bigwl, sizeof(bigwl),
+                                    &back, &prepared);
+        CHECK(prepared && rc == EXR_ERROR_LIMIT_EXCEEDED,
+              "fourier basis band cap rejects hostile header");
+        exr_spectral_image_free(&back);
+
+        {
+            exr_image img;
+            src.num_wavelengths = BIG;
+            src.wavelengths = bigwl;
+            rc = exr_spectral_fourier_setup(NULL, &src, &p, &img);
+            CHECK(rc == EXR_ERROR_LIMIT_EXCEEDED,
+                  "fourier setup basis band cap");
+            if (EXR_OK(rc)) exr_image_free(&img);
+            src.num_wavelengths = NW;
+            src.wavelengths = wls;
+        }
     }
 }
 
