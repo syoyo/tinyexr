@@ -3739,3 +3739,677 @@ theorem roundBinary64_eq_of_packed_strict (s : Sign) (m : Nat) (bb : ℤ)
 
 end Exr.FloatModelRound
 
+
+/-! ## Conditional agreement with the ideal model (no overflow, no underflow, no tie)
+
+`Float.Model.pack` can overflow to infinity and rounds ties to even, while
+`roundBinary64` has an unbounded exponent and rounds ties away from zero.
+These theorems state exactly when the two agree. -/
+
+namespace Exr.FloatModelRound
+
+theorem binExp_eq_of_bounds (z : ℝ) (k : ℤ) (hz : z ≠ 0)
+    (hlo : (2 : ℝ) ^ ((k : ℤ) : ℝ) ≤ |z|)
+    (hhi : |z| < (2 : ℝ) ^ (((k + 1 : ℤ) : ℝ))) : binExp z = k := by
+  have hpos : 0 < |z| := abs_pos.mpr hz
+  unfold binExp
+  rw [Int.floor_eq_iff]
+  constructor
+  · exact (Real.le_logb_iff_rpow_le (by norm_num : (1 : ℝ) < 2) hpos).mpr hlo
+  · have := (Real.logb_lt_iff_lt_rpow (by norm_num : (1 : ℝ) < 2) hpos).mpr hhi
+    push_cast at this
+    exact this
+
+theorem binExp_finite_value (s : Sign) (m : Nat) (e : Int) (hm : 0 < m) :
+    binExp (signValue s * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)) =
+      (m.log2 : ℤ) + e := by
+  have hm0 : m ≠ 0 := Nat.pos_iff_ne_zero.mp hm
+  have hlo : 2 ^ m.log2 ≤ m := Nat.log2_self_le hm0
+  have hhi : m < 2 ^ (m.log2 + 1) := Nat.lt_log2_self
+  have hloR : (2 : ℝ) ^ m.log2 ≤ (m : ℝ) := by exact_mod_cast hlo
+  have hhiR : (m : ℝ) < (2 : ℝ) ^ (m.log2 + 1) := by exact_mod_cast hhi
+  have he : 0 < (2 : ℝ) ^ ((e : ℤ) : ℝ) := Real.rpow_pos_of_pos (by norm_num) _
+  have habs : |signValue s * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)| =
+      (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by
+    rw [abs_mul, abs_mul, abs_signValue, abs_of_pos he,
+      abs_of_nonneg (Nat.cast_nonneg m)]
+    ring
+  have hsplit : ∀ n : Nat, (2 : ℝ) ^ ((((n : ℤ) + e : ℤ)) : ℝ) =
+      (2 : ℝ) ^ n * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by
+    intro n
+    push_cast
+    rw [Real.rpow_add (by norm_num : (0 : ℝ) < 2), Real.rpow_natCast]
+  apply binExp_eq_of_bounds
+  · rw [← abs_pos, habs]
+    exact mul_pos (by exact_mod_cast hm) he
+  · rw [habs, hsplit]
+    exact mul_le_mul_of_nonneg_right hloR (le_of_lt he)
+  · rw [habs, show ((m.log2 : ℤ) + e + 1 : ℤ) = ((m.log2 + 1 : Nat) : ℤ) + e by push_cast; ring,
+      hsplit]
+    exact mul_lt_mul_of_pos_right hhiR he
+
+/-- Ideal-model agreement on a grid: when `y` lies on the binary64 grid of `x`,
+    is within half an ULP of `x`, and `x` is not a midpoint of that grid (no
+    tie), `roundBinary64 x = y`. -/
+theorem roundBinary64_eq_of_grid_le_noTie (x y : ℝ) (hx : x ≠ 0) (K : ℤ)
+    (hy : y = (K : ℝ) * (2 : ℝ) ^ (((binExp x - 52 : ℤ) : ℝ)))
+    (hle : |y - x| ≤ (1 / 2) * (2 : ℝ) ^ (((binExp x - 52 : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, x ≠ ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp x - 52 : ℤ) : ℝ))) :
+    roundBinary64 x = y := by
+  apply roundBinary64_eq_of_grid_close x y hx ⟨K, hy⟩
+  rcases lt_or_eq_of_le hle with hlt | heq
+  · exact hlt
+  · exfalso
+    set sc : ℝ := (2 : ℝ) ^ (((binExp x - 52 : ℤ) : ℝ))
+    rcases abs_eq (by positivity : (0 : ℝ) ≤ 1 / 2 * sc) |>.mp heq with h | h
+    · exact hnotie (K - 1) (by rw [hy] at h; push_cast; linarith)
+    · exact hnotie K (by rw [hy] at h; linarith)
+
+/-- Exact-accuracy binary64 rounding (`UnpackedFloat.roundWithAccuracy … .exact`,
+    the core of `mul`) agrees with the ideal `roundBinary64` when the result is
+    in the normal range (no underflow below the ideal grid) and the exact value
+    is not a tie. -/
+theorem roundWithAccuracy_exact_eq_roundBinary64 (sign : Sign) (m : Nat) (hm : 0 < m)
+    (e : Int) (hbig : 52 ≤ m.log2)
+    (hnormal : -1074 ≤ (m.log2 : ℤ) + e - 52)
+    (hnotie : ∀ J : ℤ, signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ ((((m.log2 : ℤ) + e - 52 : ℤ)) : ℝ)) :
+    unpackedValue (UnpackedFloat.roundWithAccuracy Format.binary64 sign m e .exact) =
+      some (roundBinary64 (signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ))) := by
+  set x := signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) with hxdef
+  have hexp : exp64 m e = (m.log2 : ℤ) + e - 52 := by
+    unfold exp64 shift64
+    rw [targetExp64]
+    have : max (Int.ofNat m.log2 + e - 52) (-1074) = Int.ofNat m.log2 + e - 52 := by
+      simp only [Int.ofNat_eq_natCast]; omega
+    rw [this]
+    simp only [Int.ofNat_eq_natCast]
+    omega
+  have hbx : binExp x = (m.log2 : ℤ) + e := binExp_finite_value sign m e hm
+  have hx : x ≠ 0 := by
+    have : 0 < |x| := by
+      rw [hxdef, abs_mul, abs_mul, abs_signValue]
+      have : (0 : ℝ) < (m : ℝ) := by exact_mod_cast hm
+      have : (0 : ℝ) < |(2 : ℝ) ^ ((e : ℤ) : ℝ)| :=
+        abs_pos.mpr (ne_of_gt (Real.rpow_pos_of_pos (by norm_num) _))
+      positivity
+    exact abs_pos.mp this
+  have hval := roundWithAccuracy_binary64_exact_eq_shifted sign m hm e
+  rcases roundWithAccuracy_binary64_exact_value_error sign m hm e with ⟨y, hy, herr⟩
+  rw [hval] at hy
+  have hyv := (Option.some.inj hy)
+  rw [hval, hyv]
+  congr 1
+  symm
+  have hsc : (((binExp x - 52 : ℤ)) : ℝ) = ((exp64 m e : ℤ) : ℝ) := by
+    rw [hbx, hexp]
+  apply roundBinary64_eq_of_grid_le_noTie x y hx
+    ((if sign = .negative then -1 else 1) * (rounded64 m e : ℤ))
+  · rw [← hyv, hsc]
+    cases sign <;> simp [signValue]
+  · rw [hsc]; exact herr
+  · intro J
+    rw [hbx]
+    have := hnotie J
+    simpa [hxdef] using this
+
+/-- Conditional agreement of the gated binary64 multiplication with the ideal
+    model: for normal-significand finite operands, if the packed product does
+    not overflow to infinity (`hnov`), the exact product is in the normal range
+    (`hnormal`, no underflow below the ideal grid) and is not a rounding tie
+    (`hnotie`), then the value of `Float.Model.pack (UnpackedFloat.mul …)` is
+    exactly `roundBinary64` of the real product. -/
+theorem unpacked_mul_pack_eq_roundBinary64
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (h1 : 2 ^ 52 ≤ m1) (h2 : 2 ^ 52 ≤ m2)
+    (hnormal : -1074 ≤ ((m1 * m2).log2 : ℤ) + (e1 + e2) - 52)
+    (hnov : (Float.Model.pack (UnpackedFloat.mul Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack ≠ .infinity (s1 * s2))
+    (hnotie : ∀ J : ℤ,
+      (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ)) *
+        (signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ ((((m1 * m2).log2 : ℤ) + (e1 + e2) - 52 : ℤ) : ℝ)) :
+    packedValue (Float.Model.pack (UnpackedFloat.mul Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))) =
+      some (roundBinary64 ((signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ)) *
+        (signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)))) := by
+  have hrt : (Float.Model.pack (UnpackedFloat.mul Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack =
+      UnpackedFloat.mul Format.binary64 (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) := by
+    rcases unpacked_mul_pack_roundtrip_or_overflow s1 s2 m1 m2 e1 e2 hm1 hm2
+      (Or.inl h1) (Or.inl h2) with h | h
+    · exact h
+    · exact absurd h hnov
+  have hprod : (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ)) *
+        (signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)) =
+      signValue (s1 * s2) * ((m1 * m2 : Nat) : ℝ) *
+        (2 : ℝ) ^ (((e1 + e2 : Int) : ℤ) : ℝ) := by
+    rw [signValue_mul]
+    have hcast : (((e1 + e2 : Int) : ℤ) : ℝ) = ((e1 : ℤ) : ℝ) + ((e2 : ℤ) : ℝ) := by
+      push_cast; ring
+    rw [hcast, Real.rpow_add (by norm_num : (0 : ℝ) < 2)]
+    push_cast
+    ring
+  have hmul : 0 < m1 * m2 := Nat.mul_pos hm1 hm2
+  have hbig : 52 ≤ (m1 * m2).log2 := by
+    have h104 : 2 ^ 104 ≤ m1 * m2 := by
+      calc 2 ^ 104 = 2 ^ 52 * 2 ^ 52 := by norm_num
+        _ ≤ m1 * m2 := Nat.mul_le_mul h1 h2
+    have := (Nat.le_log2 (Nat.pos_iff_ne_zero.mp hmul)).mpr h104
+    omega
+  unfold packedValue
+  rw [hrt, hprod]
+  unfold UnpackedFloat.mul
+  exact roundWithAccuracy_exact_eq_roundBinary64 (s1 * s2) (m1 * m2) hmul (e1 + e2)
+    hbig hnormal (by intro J; rw [← hprod]; exact hnotie J)
+
+end Exr.FloatModelRound
+
+namespace Exr.FloatModelRound
+
+/-! ### Add/sub (shifted `round`) and division (inexact accuracy) agreement -/
+
+/-- A value on the `2^E` grid within half a step of `x`, where `x` lies in the
+    binade `[2^(E+52), 2^(E+53))`, is `roundBinary64 x` unless `x` is a tie. -/
+theorem roundBinary64_eq_of_binade (x y : ℝ) (E K : ℤ)
+    (hy : y = (K : ℝ) * (2 : ℝ) ^ ((E : ℤ) : ℝ))
+    (hlo : (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) ≤ |x|)
+    (hhi : |x| < (2 : ℝ) ^ (53 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ))
+    (hle : |y - x| ≤ (1 / 2) * (2 : ℝ) ^ ((E : ℤ) : ℝ))
+    (hnotie : ∀ J : ℤ, x ≠ ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp x - 52 : ℤ)) : ℝ)) :
+    roundBinary64 x = y := by
+  have hpos : (0 : ℝ) < (2 : ℝ) ^ ((E : ℤ) : ℝ) := Real.rpow_pos_of_pos (by norm_num) _
+  have hx : x ≠ 0 := by
+    intro h0
+    rw [h0, abs_zero] at hlo
+    have : (0 : ℝ) < (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) := by positivity
+    linarith
+  have hsplit : ∀ n : ℕ, (2 : ℝ) ^ ((((E + n : ℤ)) : ℝ)) =
+      (2 : ℝ) ^ n * (2 : ℝ) ^ ((E : ℤ) : ℝ) := by
+    intro n
+    push_cast
+    rw [Real.rpow_add (by norm_num : (0 : ℝ) < 2), Real.rpow_natCast]
+    ring
+  have hb : binExp x = E + 52 := by
+    apply binExp_eq_of_bounds x (E + 52) hx
+    · have := hsplit 52; push_cast at this ⊢; rw [this]; exact hlo
+    · have := hsplit 53
+      rw [show ((E + 52 + 1 : ℤ)) = E + ((53 : ℕ) : ℤ) by push_cast; ring, hsplit]
+      exact hhi
+  have hE : (((binExp x - 52 : ℤ)) : ℝ) = ((E : ℤ) : ℝ) := by rw [hb]; push_cast; ring
+  apply roundBinary64_eq_of_grid_le_noTie x y hx K
+  · rw [hE]; exact hy
+  · rw [hE]; exact hle
+  · exact hnotie
+
+/-- `UnpackedFloat.round` (the shifted-left path used by `normalize`, hence by
+    `add`/`sub`) agrees with `roundBinary64` in the normal range without a tie. -/
+theorem round_eq_roundBinary64 (sign : Sign) (m : Nat) (hm : 0 < m) (e : Int)
+    (hnormal : -1022 ≤ binExp (signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp (signValue sign * (m : ℝ) *
+        (2 : ℝ) ^ ((e : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    unpackedValue (UnpackedFloat.round Format.binary64 sign m e) =
+      some (roundBinary64 (signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ))) := by
+  unfold UnpackedFloat.round
+  set t : Int := Format.binary64.targetExponent (totalExponent m e) with ht
+  let k : Nat := (e - t).toNat
+  let m' : Nat := m <<< k
+  let e' : Int := e - (k : Int)
+  have hspec := decreaseExponent_value m e t
+  have hval : (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) =
+      (m' : ℝ) * (2 : ℝ) ^ ((e' : ℤ) : ℝ) := by
+    simpa [m', e', k] using hspec.2
+  have hm' : 0 < m' := by
+    have hmul : m' = m * 2 ^ k := by simpa [m', k] using hspec.1
+    rw [hmul]
+    positivity
+  change unpackedValue (UnpackedFloat.roundWithAccuracy Format.binary64 sign m' e' .exact) = _
+  have hx : signValue sign * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) =
+      signValue sign * (m' : ℝ) * (2 : ℝ) ^ ((e' : ℤ) : ℝ) := by
+    rw [mul_assoc, hval, ← mul_assoc]
+  have hb1 := binExp_finite_value sign m e hm
+  have hb2 := binExp_finite_value sign m' e' hm'
+  have hL : (m'.log2 : ℤ) + e' = (m.log2 : ℤ) + e := by
+    rw [← hb2, ← hx, hb1]
+  have htv : t = max (Int.ofNat m.log2 + e - 52) (-1074) := by
+    rw [ht]; exact targetExp64 m e
+  rw [hb1] at hnormal
+  have ht' : t = (m.log2 : ℤ) + e - 52 := by
+    rw [htv]; simp only [Int.ofNat_eq_natCast]; omega
+  have he' : e' ≤ t := by
+    show e - (((e - t).toNat : Nat) : Int) ≤ t
+    omega
+  have hbig : 52 ≤ m'.log2 := by omega
+  have hres := roundWithAccuracy_exact_eq_roundBinary64 sign m' hm' e' hbig (by omega)
+    (by
+      intro J
+      rw [hL, ← hb1, hx.symm]
+      exact hnotie J)
+  rw [hres, ← hx]
+
+theorem roundBinary64_zero : roundBinary64 0 = 0 := by
+  simp [roundBinary64]
+
+private theorem signValue_natAbs_neg (z : Int) (hz : z < 0) :
+    signValue .negative * (((-z).toNat : Nat) : ℝ) = (z : ℝ) := by
+  have h : (((-z).toNat : Nat) : ℤ) = -z := Int.toNat_of_nonneg (by omega)
+  have h' : ((((-z).toNat : Nat) : ℤ) : ℝ) = ((-z : ℤ) : ℝ) := by rw [h]
+  simp only [Int.cast_natCast] at h'
+  rw [h']
+  simp [signValue]
+
+private theorem signValue_natAbs_pos (z : Int) (hz : 0 < z) :
+    signValue .positive * ((z.toNat : Nat) : ℝ) = (z : ℝ) := by
+  have h : ((z.toNat : Nat) : ℤ) = z := Int.toNat_of_nonneg (by omega)
+  have h' : (((z.toNat : Nat) : ℤ) : ℝ) = ((z : ℤ) : ℝ) := by rw [h]
+  simp only [Int.cast_natCast] at h'
+  rw [h']
+  simp [signValue]
+
+/-- `UnpackedFloat.normalize` of a signed integer significand agrees with
+    `roundBinary64`; a zero significand (exact cancellation) gives zero on both
+    sides, otherwise normal range and no tie are required. -/
+theorem normalize_eq_roundBinary64 (z : Int) (e : Int) (zeroSign : Sign)
+    (hnormal : (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠ 0 →
+      -1022 ≤ binExp ((z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp ((z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    unpackedValue (UnpackedFloat.normalize Format.binary64 z e zeroSign) =
+      some (roundBinary64 ((z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ))) := by
+  have hpos : (0 : ℝ) < (2 : ℝ) ^ ((e : ℤ) : ℝ) := Real.rpow_pos_of_pos (by norm_num) _
+  unfold UnpackedFloat.normalize
+  rcases lt_trichotomy z 0 with hz | hz | hz
+  · have hc : compare z 0 = .lt := compare_lt_iff_lt.mpr hz
+    simp only [hc]
+    have hm : 0 < (-z).toNat := by omega
+    have hx : signValue .negative * (((-z).toNat : Nat) : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) =
+        (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by rw [signValue_natAbs_neg z hz]
+    have hne : (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠ 0 := by
+      have : (z : ℝ) < 0 := by exact_mod_cast hz
+      nlinarith
+    rw [round_eq_roundBinary64 .negative _ hm e (by rw [hx]; exact hnormal hne)
+      (by rw [hx]; exact hnotie), hx]
+  · have hc : compare z 0 = .eq := by rw [hz]; rfl
+    simp only [hz]
+    simp [unpackedValue, roundBinary64_zero]
+  · have hc : compare z 0 = .gt := compare_gt_iff_gt.mpr hz
+    simp only [hc]
+    have hm : 0 < z.toNat := by omega
+    have hx : signValue .positive * ((z.toNat : Nat) : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) =
+        (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by rw [signValue_natAbs_pos z hz]
+    have hne : (z : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) ≠ 0 := by
+      have : (0 : ℝ) < (z : ℝ) := by exact_mod_cast hz
+      positivity
+    rw [round_eq_roundBinary64 .positive _ hm e (by rw [hx]; exact hnormal hne)
+      (by rw [hx]; exact hnotie), hx]
+
+private theorem aligned_term_value (s : Sign) (m : Nat) (e emin : Int) (hle : emin ≤ e) :
+    ((s.apply (((m <<< (e - emin).toNat : Nat) : Int)) : Int) : ℝ) *
+        (2 : ℝ) ^ ((emin : ℤ) : ℝ) =
+      signValue s * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by
+  rw [apply_cast_sign]
+  have h := align_value m e emin hle
+  calc signValue s * ((m <<< (e - emin).toNat : Nat) : ℝ) * (2 : ℝ) ^ ((emin : ℤ) : ℝ)
+      = signValue s * (((m <<< (e - emin).toNat : Nat) : ℝ) *
+          (2 : ℝ) ^ ((emin : ℤ) : ℝ)) := by ring
+    _ = signValue s * ((m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ)) := by rw [← h]
+    _ = signValue s * (m : ℝ) * (2 : ℝ) ^ ((e : ℤ) : ℝ) := by ring
+
+private theorem packedValue_of_noOverflow (u : UnpackedFloat) (h : PackedOrOverflow u)
+    (hnov : ∀ s, (Float.Model.pack u).unpack ≠ .infinity s) :
+    packedValue (Float.Model.pack u) = unpackedValue u := by
+  rcases h with h | ⟨s, h⟩
+  · unfold packedValue; rw [h]
+  · exact absurd h (hnov s)
+
+/-- Conditional agreement of binary64 addition with the ideal model: finite
+    operands, no overflow of the packed sum, and the exact sum (possibly zero:
+    exact cancellation gives `+0 = roundBinary64 0`) normal and not a tie. -/
+theorem unpacked_add_pack_eq_roundBinary64
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hnov : ∀ s, (Float.Model.pack (UnpackedFloat.add Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack ≠ .infinity s)
+    (hnormal : signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) ≠ 0 →
+      -1022 ≤ binExp (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    packedValue (Float.Model.pack (UnpackedFloat.add Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))) =
+      some (roundBinary64 (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ))) := by
+  rw [packedValue_of_noOverflow _ (packedOrOverflow_add_finite s1 s2 m1 m2 e1 e2 hm1 hm2) hnov]
+  set emin := min e1 e2
+  set z := s1.apply (((m1 <<< (e1 - emin).toNat : Nat) : Int)) +
+           s2.apply (((m2 <<< (e2 - emin).toNat : Nat) : Int)) with hz
+  have hxz : (z : ℝ) * (2 : ℝ) ^ ((emin : ℤ) : ℝ) =
+      signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) +
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) := by
+    rw [hz, Int.cast_add, add_mul, aligned_term_value s1 m1 e1 emin (min_le_left _ _),
+      aligned_term_value s2 m2 e2 emin (min_le_right _ _)]
+  unfold UnpackedFloat.add
+  change unpackedValue (UnpackedFloat.normalize Format.binary64 z emin .positive) = _
+  rw [normalize_eq_roundBinary64 z emin .positive (by rw [hxz]; exact hnormal)
+    (by rw [hxz]; exact hnotie), hxz]
+
+/-- Subtraction counterpart of `unpacked_add_pack_eq_roundBinary64`. -/
+theorem unpacked_sub_pack_eq_roundBinary64
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hnov : ∀ s, (Float.Model.pack (UnpackedFloat.sub Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack ≠ .infinity s)
+    (hnormal : signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) ≠ 0 →
+      -1022 ≤ binExp (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    packedValue (Float.Model.pack (UnpackedFloat.sub Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))) =
+      some (roundBinary64 (signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ))) := by
+  rw [packedValue_of_noOverflow _ (packedOrOverflow_sub_finite s1 s2 m1 m2 e1 e2 hm1 hm2) hnov]
+  set emin := min e1 e2
+  set z := s1.apply (((m1 <<< (e1 - emin).toNat : Nat) : Int)) -
+           s2.apply (((m2 <<< (e2 - emin).toNat : Nat) : Int)) with hz
+  have hxz : (z : ℝ) * (2 : ℝ) ^ ((emin : ℤ) : ℝ) =
+      signValue s1 * (m1 : ℝ) * (2 : ℝ) ^ ((e1 : ℤ) : ℝ) -
+        signValue s2 * (m2 : ℝ) * (2 : ℝ) ^ ((e2 : ℤ) : ℝ) := by
+    rw [hz, Int.cast_sub, sub_mul, aligned_term_value s1 m1 e1 emin (min_le_left _ _),
+      aligned_term_value s2 m2 e2 emin (min_le_right _ _)]
+  unfold UnpackedFloat.sub
+  change unpackedValue (UnpackedFloat.normalize Format.binary64 z emin .positive) = _
+  rw [normalize_eq_roundBinary64 z emin .positive (by rw [hxz]; exact hnormal)
+    (by rw [hxz]; exact hnotie), hxz]
+
+/-- Conditional agreement of binary64 division (the inexact-accuracy path) with
+    the ideal model: finite operands, no overflow of the packed quotient, the
+    `divCore` target exponent above the subnormal clamp (`hcore`, the normal
+    range), and the exact quotient not a tie. -/
+theorem unpacked_div_pack_eq_roundBinary64
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hcore : (-1074 : Int) < (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1)
+    (hnov : (Float.Model.pack (UnpackedFloat.div Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack ≠ .infinity (s1 / s2))
+    (hnotie : ∀ J : ℤ, signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp (signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    packedValue (Float.Model.pack (UnpackedFloat.div Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))) =
+      some (roundBinary64 (signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ))) := by
+  set q : ℝ := signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+    (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) with hq
+  have hm52 : 2 ^ 52 ≤ (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 :=
+    divCore_four_pow52_of_target_gt m1 e1 m2 e2 hm1 hm2 hcore
+  have hrt : (Float.Model.pack (UnpackedFloat.div Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack =
+      UnpackedFloat.div Format.binary64 (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) := by
+    rcases unpacked_div_pack_roundtrip_or_overflow s1 s2 m1 m2 e1 e2 hm1 hm2
+      (Or.inl hm52) with h | h
+    · exact h
+    · exact absurd h hnov
+  unfold packedValue
+  rw [hrt]
+  rcases unpacked_div_finite_value_error s1 s2 m1 m2 e1 e2 hm1 hm2 with ⟨y, hy, herr⟩
+  rw [hy]
+  congr 1
+  symm
+  obtain ⟨R, hR, hrel⟩ : ∃ R : Nat, R < m2 ∧
+      (m1 : ℝ) / (m2 : ℝ) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) =
+        (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 : ℝ) + (R : ℝ) / (m2 : ℝ)) *
+          (2 : ℝ) ^ (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 : ℤ) : ℝ) :=
+    ⟨_, Nat.mod_lt _ hm2, divCore_value_relation m1 e1 m2 e2 hm2⟩
+  set m := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 with hmdef
+  set T := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 with hTdef
+  set acc := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.2 with haccdef
+  have hmpos : 0 < m := lt_of_lt_of_le (by norm_num) hm52
+  have hL : 52 ≤ m.log2 := (Nat.le_log2 (Nat.pos_iff_ne_zero.mp hmpos)).mpr hm52
+  have hTle : T ≤ Format.binary64.targetExponent (totalExponent m T) :=
+    divCore_target_le_targetExponent m1 e1 m2 e2 hm1 hm2
+  have hdiv : UnpackedFloat.div Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) =
+      UnpackedFloat.roundWithAccuracy Format.binary64 (s1 / s2) m T acc := rfl
+  have hval := roundWithAccuracy_binary64_acc_eq_shifted (s1 / s2) m hmpos T acc hTle
+  rw [← hdiv, hy] at hval
+  have hyv := Option.some.inj hval
+  have hexp : exp64 m T = (m.log2 : ℤ) + T - 52 := by
+    unfold exp64 shift64
+    rw [targetExp64]
+    simp only [Int.ofNat_eq_natCast]
+    omega
+  set E : ℤ := (m.log2 : ℤ) + T - 52 with hEdef
+  have two : (0 : ℝ) < 2 := by norm_num
+  have hpw : ∀ a b : ℝ, (2 : ℝ) ^ a * (2 : ℝ) ^ b = (2 : ℝ) ^ (a + b) :=
+    fun a b => (Real.rpow_add two a b).symm
+  have hT0 : (0 : ℝ) < (2 : ℝ) ^ ((T : ℤ) : ℝ) := Real.rpow_pos_of_pos two _
+  have hlo2 : (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) =
+      (2 : ℝ) ^ m.log2 * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    rw [← Real.rpow_natCast, ← Real.rpow_natCast (2 : ℝ) m.log2, hpw, hpw, hEdef]
+    congr 1; push_cast; ring
+  have hhi2 : (2 : ℝ) ^ (53 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) =
+      (2 : ℝ) ^ (m.log2 + 1) * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    rw [← Real.rpow_natCast, ← Real.rpow_natCast (2 : ℝ) (m.log2 + 1), hpw, hpw, hEdef]
+    congr 1; push_cast; ring
+  have hloN : (2 : ℝ) ^ m.log2 ≤ (m : ℝ) := by exact_mod_cast Nat.log2_self_le (by omega)
+  have hhiN : (m : ℝ) + 1 ≤ (2 : ℝ) ^ (m.log2 + 1) := by
+    have : m + 1 ≤ 2 ^ (m.log2 + 1) := Nat.lt_log2_self
+    exact_mod_cast this
+  have hm2R : (0 : ℝ) < (m2 : ℝ) := by exact_mod_cast hm2
+  have hδ0 : 0 ≤ (R : ℝ) / (m2 : ℝ) := by positivity
+  have hδ1 : (R : ℝ) / (m2 : ℝ) < 1 := by
+    rw [div_lt_one hm2R]; exact_mod_cast hR
+  have habs : |q| = ((m : ℝ) + (R : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    rw [hq, mul_assoc, hrel, abs_mul, abs_signValue, one_mul, abs_of_nonneg]
+    positivity
+  apply roundBinary64_eq_of_binade q y E
+    ((if s1 / s2 = .negative then -1 else 1) * (roundedAcc64 m T acc : ℤ))
+  · rw [hyv, hexp]
+    cases (s1 / s2) <;> simp [signValue]
+  · rw [habs, hlo2]
+    apply mul_le_mul_of_nonneg_right _ (le_of_lt hT0)
+    linarith
+  · rw [habs, hhi2]
+    apply mul_lt_mul_of_pos_right _ hT0
+    linarith
+  · rw [← hexp]; exact herr
+  · exact hnotie
+
+/-- The exact quotient in terms of the `divCore` result: some remainder
+    `R < m2` gives `|q| = (m + R/m2) * 2^T`. -/
+private theorem divCore_abs_quotient (s : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm2 : 0 < m2) :
+    ∃ R : Nat, R < m2 ∧
+      |signValue s * ((m1 : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)| =
+        (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 : ℝ) + (R : ℝ) / (m2 : ℝ)) *
+          (2 : ℝ) ^ (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 : ℤ) : ℝ) := by
+  obtain ⟨R, hR, hrel⟩ : ∃ R : Nat, R < m2 ∧
+      (m1 : ℝ) / (m2 : ℝ) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) =
+        (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 : ℝ) + (R : ℝ) / (m2 : ℝ)) *
+          (2 : ℝ) ^ (((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 : ℤ) : ℝ) :=
+    ⟨_, Nat.mod_lt _ hm2, divCore_value_relation m1 e1 m2 e2 hm2⟩
+  refine ⟨R, hR, ?_⟩
+  rw [mul_assoc, hrel, abs_mul, abs_signValue, one_mul, abs_of_nonneg]
+  have : (0 : ℝ) < (m2 : ℝ) := by exact_mod_cast hm2
+  positivity
+
+/-- Linking lemma: for a nonzero `divCore` quotient mantissa `m` at target
+    exponent `T`, the exact quotient lies in binade `log2 m + T`. -/
+theorem divCore_binExp_quotient (s : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm2 : 0 < m2)
+    (hm : 0 < (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1) :
+    binExp (signValue s * ((m1 : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)) =
+      ((UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1.log2 : ℤ) +
+        (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 := by
+  obtain ⟨R, hR, habs⟩ := divCore_abs_quotient s m1 m2 e1 e2 hm2
+  set m := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1
+  set T := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1
+  have two : (0 : ℝ) < 2 := by norm_num
+  have hT0 : (0 : ℝ) < (2 : ℝ) ^ ((T : ℤ) : ℝ) := Real.rpow_pos_of_pos two _
+  have hm2R : (0 : ℝ) < (m2 : ℝ) := by exact_mod_cast hm2
+  have hδ0 : 0 ≤ (R : ℝ) / (m2 : ℝ) := by positivity
+  have hδ1 : (R : ℝ) / (m2 : ℝ) < 1 := by rw [div_lt_one hm2R]; exact_mod_cast hR
+  have hloN : (2 : ℝ) ^ m.log2 ≤ (m : ℝ) := by exact_mod_cast Nat.log2_self_le (by omega)
+  have hhiN : (m : ℝ) + 1 ≤ (2 : ℝ) ^ (m.log2 + 1) := by
+    have : m + 1 ≤ 2 ^ (m.log2 + 1) := Nat.lt_log2_self
+    exact_mod_cast this
+  have hsplit : ∀ n : ℕ, (2 : ℝ) ^ ((((n : ℤ) + T : ℤ)) : ℝ) =
+      (2 : ℝ) ^ n * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    intro n; push_cast
+    rw [Real.rpow_add two, Real.rpow_natCast]
+  have hqne : signValue s * ((m1 : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) ≠ 0 := by
+    intro h0
+    have h1 : |signValue s * ((m1 : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)| = 0 := by
+      rw [h0, abs_zero]
+    rw [habs] at h1
+    have : (0 : ℝ) < (m : ℝ) := by exact_mod_cast hm
+    have : (0 : ℝ) < ((m : ℝ) + (R : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by positivity
+    linarith
+  apply binExp_eq_of_bounds _ _ hqne
+  · rw [habs, hsplit]
+    exact mul_le_mul_of_nonneg_right (by linarith) (le_of_lt hT0)
+  · rw [habs, show ((m.log2 : ℤ) + T + 1 : ℤ) = ((m.log2 + 1 : ℕ) : ℤ) + T by push_cast; ring,
+      hsplit]
+    exact mul_lt_mul_of_pos_right (by linarith) hT0
+
+/-- Linking lemma: a normal exact quotient (`-1022 ≤ binExp q`) forces a full
+    53-bit `divCore` mantissa, also when the target exponent is at or below the
+    subnormal clamp (`T ≤ -1074`). -/
+theorem divCore_two_pow52_of_binExp (s : Sign) (m1 m2 : Nat) (e1 e2 : Int)
+    (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hq : -1022 ≤ binExp (signValue s * ((m1 : ℝ) / (m2 : ℝ)) *
+      (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ))) :
+    2 ^ 52 ≤ (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 := by
+  by_cases hT : (-1074 : Int) < (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1
+  · exact divCore_four_pow52_of_target_gt m1 e1 m2 e2 hm1 hm2 hT
+  obtain ⟨R, hR, habs⟩ := divCore_abs_quotient s m1 m2 e1 e2 hm2
+  set q := signValue s * ((m1 : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)
+  set m := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1
+  set T := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1
+  have two : (0 : ℝ) < 2 := by norm_num
+  have hm2R : (0 : ℝ) < (m2 : ℝ) := by exact_mod_cast hm2
+  have hδ1 : (R : ℝ) / (m2 : ℝ) < 1 := by rw [div_lt_one hm2R]; exact_mod_cast hR
+  have hqne : q ≠ 0 := by
+    have hs : signValue s ≠ 0 := by cases s <;> norm_num [signValue]
+    have : (0 : ℝ) < (m1 : ℝ) := by exact_mod_cast hm1
+    have : (0 : ℝ) < (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) := Real.rpow_pos_of_pos two _
+    have : (0 : ℝ) < (m1 : ℝ) / (m2 : ℝ) := by positivity
+    simp only [q]
+    positivity
+  have hc : (0 : ℝ) < (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) := Real.rpow_pos_of_pos two _
+  have hlow : (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) ≤ |q| := by
+    have h1 : (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) =
+        (2 : ℝ) ^ (((-1022 : ℤ)) : ℝ) := by
+      rw [← Real.rpow_natCast, ← Real.rpow_add two]; norm_num
+    rw [h1]
+    exact le_trans (Real.rpow_le_rpow_of_exponent_le (by norm_num) (by exact_mod_cast hq))
+      (binExp_lower q hqne)
+  have hTle : (2 : ℝ) ^ ((T : ℤ) : ℝ) ≤ (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) :=
+    Real.rpow_le_rpow_of_exponent_le (by norm_num) (by exact_mod_cast (by omega : T ≤ -1074))
+  have hup : |q| < ((m : ℝ) + 1) * (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) := by
+    rw [habs]
+    have hT0 : (0 : ℝ) < (2 : ℝ) ^ ((T : ℤ) : ℝ) := Real.rpow_pos_of_pos two _
+    calc ((m : ℝ) + (R : ℝ) / (m2 : ℝ)) * (2 : ℝ) ^ ((T : ℤ) : ℝ)
+        < ((m : ℝ) + 1) * (2 : ℝ) ^ ((T : ℤ) : ℝ) :=
+          mul_lt_mul_of_pos_right (by linarith) hT0
+      _ ≤ ((m : ℝ) + 1) * (2 : ℝ) ^ (((-1074 : ℤ)) : ℝ) :=
+          mul_le_mul_of_nonneg_left hTle (by positivity)
+  have hlt : (2 : ℝ) ^ (52 : ℕ) < (m : ℝ) + 1 :=
+    lt_of_mul_lt_mul_right (lt_of_le_of_lt hlow hup) (le_of_lt hc)
+  have hltN : 2 ^ 52 < m + 1 := by exact_mod_cast hlt
+  omega
+
+/-- Division agreement with the normal-range hypothesis on the exact quotient
+    (`-1022 ≤ binExp q`), matching the add/sub theorems. -/
+theorem unpacked_div_pack_eq_roundBinary64'
+    (s1 s2 : Sign) (m1 m2 : Nat) (e1 e2 : Int) (hm1 : 0 < m1) (hm2 : 0 < m2)
+    (hnov : (Float.Model.pack (UnpackedFloat.div Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack ≠ .infinity (s1 / s2))
+    (hnormal : -1022 ≤ binExp (signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)))
+    (hnotie : ∀ J : ℤ, signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) ≠
+      ((J : ℝ) + 1 / 2) * (2 : ℝ) ^ (((binExp (signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ)) - 52 : ℤ)) : ℝ)) :
+    packedValue (Float.Model.pack (UnpackedFloat.div Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))) =
+      some (roundBinary64 (signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+        (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ))) := by
+  have hm52 := divCore_two_pow52_of_binExp (s1 / s2) m1 m2 e1 e2 hm1 hm2 hnormal
+  have hmpos : 0 < (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 :=
+    lt_of_lt_of_le (by norm_num) hm52
+  have hb := divCore_binExp_quotient (s1 / s2) m1 m2 e1 e2 hm2 hmpos
+  have hL : 52 ≤ (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1.log2 :=
+    (Nat.le_log2 (Nat.pos_iff_ne_zero.mp hmpos)).mpr hm52
+  have hrt : (Float.Model.pack (UnpackedFloat.div Format.binary64
+      (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2))).unpack =
+      UnpackedFloat.div Format.binary64 (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) := by
+    rcases unpacked_div_pack_roundtrip_or_overflow s1 s2 m1 m2 e1 e2 hm1 hm2
+      (Or.inl hm52) with h | h
+    · exact h
+    · exact absurd h hnov
+  unfold packedValue
+  rw [hrt]
+  rcases unpacked_div_finite_value_error s1 s2 m1 m2 e1 e2 hm1 hm2 with ⟨y, hy, herr⟩
+  rw [hy]
+  congr 1
+  symm
+  obtain ⟨R, hR, habs⟩ := divCore_abs_quotient (s1 / s2) m1 m2 e1 e2 hm2
+  set q : ℝ := signValue (s1 / s2) * ((m1 : ℝ) / (m2 : ℝ)) *
+    (2 : ℝ) ^ (((e1 - e2 : Int) : ℤ) : ℝ) with hq
+  set m := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).1 with hmdef
+  set T := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.1 with hTdef
+  set acc := (UnpackedFloat.divCore Format.binary64 m1 e1 m2 e2).2.2 with haccdef
+  have hTle : T ≤ Format.binary64.targetExponent (totalExponent m T) :=
+    divCore_target_le_targetExponent m1 e1 m2 e2 hm1 hm2
+  have hdiv : UnpackedFloat.div Format.binary64
+        (.finite s1 m1 e1 hm1) (.finite s2 m2 e2 hm2) =
+      UnpackedFloat.roundWithAccuracy Format.binary64 (s1 / s2) m T acc := rfl
+  have hval := roundWithAccuracy_binary64_acc_eq_shifted (s1 / s2) m hmpos T acc hTle
+  rw [← hdiv, hy] at hval
+  have hyv := Option.some.inj hval
+  rw [hb] at hnormal
+  have hexp : exp64 m T = (m.log2 : ℤ) + T - 52 := by
+    unfold exp64 shift64
+    rw [targetExp64]
+    simp only [Int.ofNat_eq_natCast]
+    omega
+  set E : ℤ := (m.log2 : ℤ) + T - 52 with hEdef
+  have two : (0 : ℝ) < 2 := by norm_num
+  have hpw : ∀ a b : ℝ, (2 : ℝ) ^ a * (2 : ℝ) ^ b = (2 : ℝ) ^ (a + b) :=
+    fun a b => (Real.rpow_add two a b).symm
+  have hT0 : (0 : ℝ) < (2 : ℝ) ^ ((T : ℤ) : ℝ) := Real.rpow_pos_of_pos two _
+  have hlo2 : (2 : ℝ) ^ (52 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) =
+      (2 : ℝ) ^ m.log2 * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    rw [← Real.rpow_natCast, ← Real.rpow_natCast (2 : ℝ) m.log2, hpw, hpw, hEdef]
+    congr 1; push_cast; ring
+  have hhi2 : (2 : ℝ) ^ (53 : ℕ) * (2 : ℝ) ^ ((E : ℤ) : ℝ) =
+      (2 : ℝ) ^ (m.log2 + 1) * (2 : ℝ) ^ ((T : ℤ) : ℝ) := by
+    rw [← Real.rpow_natCast, ← Real.rpow_natCast (2 : ℝ) (m.log2 + 1), hpw, hpw, hEdef]
+    congr 1; push_cast; ring
+  have hloN : (2 : ℝ) ^ m.log2 ≤ (m : ℝ) := by exact_mod_cast Nat.log2_self_le (by omega)
+  have hhiN : (m : ℝ) + 1 ≤ (2 : ℝ) ^ (m.log2 + 1) := by
+    have : m + 1 ≤ 2 ^ (m.log2 + 1) := Nat.lt_log2_self
+    exact_mod_cast this
+  have hm2R : (0 : ℝ) < (m2 : ℝ) := by exact_mod_cast hm2
+  have hδ0 : 0 ≤ (R : ℝ) / (m2 : ℝ) := by positivity
+  have hδ1 : (R : ℝ) / (m2 : ℝ) < 1 := by
+    rw [div_lt_one hm2R]; exact_mod_cast hR
+  apply roundBinary64_eq_of_binade q y E
+    ((if s1 / s2 = .negative then -1 else 1) * (roundedAcc64 m T acc : ℤ))
+  · rw [hyv, hexp]
+    cases (s1 / s2) <;> simp [signValue]
+  · rw [habs, hlo2]
+    apply mul_le_mul_of_nonneg_right _ (le_of_lt hT0)
+    linarith
+  · rw [habs, hhi2]
+    apply mul_lt_mul_of_pos_right _ hT0
+    linarith
+  · rw [← hexp]; exact herr
+  · exact hnotie
+
+end Exr.FloatModelRound

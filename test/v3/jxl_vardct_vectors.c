@@ -11,7 +11,15 @@
 #include "nanojpxl_vardct.c"
 #include "nanojpxl_dct.c"
 #include "nanojpxl_filter.c"
+/* Capture the HF pass headers the frame decoder reads (P records from real
+   libjxl files): every call from nanojpxl_lossy.c goes through hf_pass_hook. */
+static int hf_pass_hook(nj_ctx *ctx, nj_br *br, nj_hf_pass *hp,
+                        const nj_hf_block_ctx *bc, uint32_t num_hf_presets,
+                        nj_natural_orders *no);
+#define nj_hf_pass_read(ctx, br, hp, bc, presets, no) \
+    hf_pass_hook(ctx, br, hp, bc, presets, no)
 #include "nanojpxl_lossy.c"
+#undef nj_hf_pass_read
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -318,7 +326,7 @@ static void write_dist_dec_header(bw_t *w, uint32_t num_dist, int nbits) {
 
 static void emit_hf_pass(const bw_t *w, uint32_t presets, uint32_t bc_nc,
                          uint32_t used_orders) {
-    static uint8_t ws[1 << 20];
+    static uint8_t ws[1 << 23]; /* room for the 4 MiB LZ77 window */
     nj_ctx ctx = {ws, sizeof ws, 0, 0};
     size_t len = bw_bytes(w);
     if (len == 0) len = 1;
@@ -366,6 +374,158 @@ static void emit_hf_pass(const bw_t *w, uint32_t presets, uint32_t bc_nc,
     nj_natural_orders_free(&ctx, &no);
 }
 
+/* ---- captured HF pass headers from real files ---- */
+#define HF_CAP_MAX 128
+static bw_t hf_caps[HF_CAP_MAX];
+static uint32_t hf_cap_presets[HF_CAP_MAX], hf_cap_nc[HF_CAP_MAX];
+static int hf_cap_n = 0;
+
+static int hf_pass_hook(nj_ctx *ctx, nj_br *br, nj_hf_pass *hp,
+                        const nj_hf_block_ctx *bc, uint32_t num_hf_presets,
+                        nj_natural_orders *no) {
+    if (hf_cap_n < HF_CAP_MAX) {
+        bw_t *w = &hf_caps[hf_cap_n];
+        size_t pos = nj_br_bits_read(br), endb = br->end * 8;
+        size_t nb = endb > pos ? endb - pos : 0;
+        if (nb > 8 * sizeof w->d) nb = 8 * sizeof w->d;
+        bw_init(w);
+        for (size_t i = 0; i < nb; ++i) {
+            size_t b = pos + i;
+            bw_put(w, (br->data[b / 8] >> (b % 8)) & 1u, 1);
+        }
+        hf_cap_presets[hf_cap_n] = num_hf_presets;
+        hf_cap_nc[hf_cap_n] = bc->num_block_clusters;
+        hf_cap_n++;
+    }
+    return nj_hf_pass_read(ctx, br, hp, bc, num_hf_presets, no);
+}
+
+static uint32_t peek_used_orders(const bw_t *w) {
+    uint32_t sel = (w->d[0] & 3u), v = 0;
+    if (sel == 0) return 0x5F;
+    if (sel == 1) return 0x13;
+    if (sel == 2) return 0;
+    for (int i = 0; i < 13; ++i) {
+        size_t b = 2 + (size_t)i;
+        v |= (uint32_t)((w->d[b / 8] >> (b % 8)) & 1u) << i;
+    }
+    return v;
+}
+
+/* Emit P records for the captured pass headers that code real coefficient
+   orders (used_orders != 0), plus truncations of the first such header. */
+static void emit_hf_pass_captured(void) {
+    int first = -1;
+    for (int i = 0; i < hf_cap_n; ++i) {
+        uint32_t uo = peek_used_orders(&hf_caps[i]);
+        if (uo == 0) continue;
+        if (first < 0) first = i;
+        emit_hf_pass(&hf_caps[i], hf_cap_presets[i], hf_cap_nc[i], uo);
+    }
+    if (first >= 0) {
+        bw_t t = hf_caps[first];
+        size_t full = t.nbits;
+        for (int k = 1; k <= 6; ++k) {
+            t.nbits = full * (size_t)k / 64u;
+            emit_hf_pass(&t, hf_cap_presets[first], hf_cap_nc[first],
+                         peek_used_orders(&t));
+        }
+    }
+}
+
+/* ---- hand-built multi-symbol / LZ77 coefficient-order permutations ----
+   The permutation decoder is a 4-symbol simple prefix code over a 32-entry
+   alphabet: literals {a < b < c} and, with LZ77 on, copy token 16
+   (min_symbol 16, min_length 3 or 4, length config split 8, distance read
+   through the same cluster with dist_multiplier 0). */
+static uint64_t hp_rng = 0x2545f4914f6cdd1dULL;
+static uint32_t hp_rnd(void) {
+    hp_rng ^= hp_rng << 13; hp_rng ^= hp_rng >> 7; hp_rng ^= hp_rng << 17;
+    return (uint32_t)(hp_rng >> 11);
+}
+static void write_perm_dec_header_multi(bw_t *w, const uint32_t sym[4], int lz,
+                                        uint32_t minlen_sel) {
+    bw_put(w, (uint32_t)lz, 1);
+    if (lz) {
+        bw_put(w, 3, 2); bw_put(w, 8, 15); /* min_symbol 16 */
+        bw_put(w, minlen_sel, 2);
+        bw_put(w, 8, 4);                   /* length config split 8 */
+    }
+    bw_put(w, 1, 1); bw_put(w, 0, 2);      /* one cluster */
+    bw_put(w, 1, 1);                       /* use_prefix */
+    bw_put(w, 15, 4);
+    bw_put(w, 1, 1); bw_put(w, 4, 4); bw_put(w, 15, 4); /* alphabet 32 */
+    bw_put(w, 1, 2); bw_put(w, 3, 2);
+    for (int i = 0; i < 4; ++i) bw_put(w, sym[i], 5);
+    bw_put(w, 0, 1);
+}
+static void wcode(bw_t *w, uint32_t k) {
+    bw_put(w, ((k & 1u) << 1) | ((k >> 1) & 1u), 2);
+}
+/* Codes every permutation of the active orders, simulating the shared LZ77
+   history so copies may span permutation (and order) boundaries. */
+static void write_perm_bodies(bw_t *w, const uint32_t sym[4], int lz,
+                              uint32_t minlen, uint32_t mask, uint32_t lz_pct) {
+    static uint32_t hist[1 << 14];
+    uint32_t nd = 0, to_copy = 0, cpos = 0;
+    for (int idx = 0; idx < 13; ++idx) {
+        if (!((mask >> idx) & 1u)) continue;
+        uint32_t size = order_block_sizes[idx][0] * order_block_sizes[idx][1];
+        uint32_t n = size - size / 64;
+        for (int c = 0; c < 3; ++c) {
+            uint32_t reads = 0, need = 1;
+            while (reads < need && nd < (1u << 14)) {
+                uint32_t v;
+                uint32_t lim = reads == 0 ? n + 1u : n - (reads - 1u);
+                if (to_copy > 0) {
+                    v = hist[cpos++];
+                    to_copy--;
+                } else if (lz && nd > 0 && hp_rnd() % 100u < lz_pct) {
+                    uint32_t dj = hp_rnd() % 3u, d;
+                    wcode(w, 3);
+                    wcode(w, dj);
+                    d = sym[dj] + 1u;
+                    if (d > nd) d = nd;
+                    cpos = nd - d;
+                    to_copy = minlen - 1u;
+                    v = hist[cpos++];
+                } else {
+                    uint32_t j = hp_rnd() % 3u;
+                    for (int t = 0; t < 3 && !(sym[j] < lim); ++t) j = (j + 1u) % 3u;
+                    wcode(w, j);
+                    v = sym[j];
+                }
+                hist[nd++] = v;
+                if (reads == 0) need = 1u + (v <= n ? v : 0u);
+                reads++;
+            }
+        }
+    }
+}
+static void emit_hf_pass_multi(uint32_t mask, int lz, uint32_t lz_pct) {
+    uint32_t sym[4], pool[16];
+    for (uint32_t i = 0; i < 16; ++i) pool[i] = i;
+    for (int i = 15; i > 0; --i) {
+        uint32_t j = hp_rnd() % (uint32_t)(i + 1), t = pool[i];
+        pool[i] = pool[j]; pool[j] = t;
+    }
+    for (int i = 0; i < 3; ++i) sym[i] = pool[i];
+    for (int i = 0; i < 3; ++i)
+        for (int k = i + 1; k < 3; ++k)
+            if (sym[k] < sym[i]) { uint32_t t = sym[i]; sym[i] = sym[k]; sym[k] = t; }
+    /* without LZ77 the fourth code is one more literal above the others */
+    sym[3] = lz ? 16u : 16u + hp_rnd() % 16u;
+    uint32_t minlen_sel = hp_rnd() % 2u;
+    uint32_t presets = 1u + hp_rnd() % 2u, bc_nc = 1u + hp_rnd() % 3u;
+    bw_t w;
+    bw_init(&w);
+    write_field(&w, 3, mask, uo_c, uo_n);
+    write_perm_dec_header_multi(&w, sym, lz, minlen_sel);
+    write_perm_bodies(&w, sym, lz, 3u + minlen_sel, mask, lz_pct);
+    write_dist_dec_header(&w, 495u * presets * bc_nc, (int)(hp_rnd() % 3u));
+    emit_hf_pass(&w, presets, bc_nc, mask);
+}
+
 static void emit_hf_pass_vectors(void) {
     for (int it = 0; it < 25; ++it) {
         uint32_t presets = 1u + (uint32_t)(it % 3);
@@ -391,6 +551,13 @@ static void emit_hf_pass_vectors(void) {
             emit_hf_pass(&w, presets, bc_nc, masks[mi]);
         }
     }
+    /* Non-identity permutations: multi-symbol prefix streams without LZ77,
+       and LZ77 streams whose copies span permutations and orders. */
+    static const uint32_t pmasks[8] = {1u, 2u, 3u, 5u, 0x11u, 0x1Fu, 0x41u, 0x8Fu};
+    for (int it = 0; it < 16; ++it)
+        emit_hf_pass_multi(pmasks[it % 8], 0, 0);
+    for (int it = 0; it < 32; ++it)
+        emit_hf_pass_multi(pmasks[it % 8], 1, 15u + (uint32_t)(it % 4) * 20u);
     /* rejects */
     for (int it = 0; it < 4; ++it) {
         bw_t w;
@@ -985,7 +1152,11 @@ static void emit_mat(const char *tag, uint32_t slot, uint32_t mode,
     int rc = nj_dequant_matrices_read(&ctx, &br, &dm, 1, NULL);
     int tr = dq_slot_tr[slot];
     if (rc != 0 || nj_dequant_matrices_ensure(&ctx, &dm, tr) != 0) {
-        printf("X %s %u %u - - -\n", tag, p1, p2);
+        /* Reject: the inputs follow so the model can rebuild the encoding. */
+        printf("X %s %u %u %d ", tag, p1, p2, nf);
+        for (int i = 0; i < nf; ++i) printf("%u ", (unsigned)fv[i]);
+        printf("-\n");
+        nj_dequant_matrices_free(&ctx, &dm);
         return;
     }
     const nj_buf_f32 *mat = &dm.matrix[slot][0];
@@ -998,6 +1169,41 @@ static void emit_mat(const char *tag, uint32_t slot, uint32_t mode,
     for (size_t i = 0; i < trb->size; ++i) printf("%u ", f32_bits(tp[i]));
     putchar('\n');
     nj_dequant_matrices_free(&ctx, &dm);
+}
+
+/* A random finite f16 (exponent 9..18, i.e. about 2^-6..2^3); sign as given. */
+static uint32_t mat5_rng = 0x5eed1234u;
+static uint16_t mat5_f16(int neg) {
+    mat5_rng = mat5_rng * 1664525u + 1013904223u;
+    uint32_t r = mat5_rng >> 8;
+    uint32_t e = 9u + (r % 10u);
+    uint32_t m = (r >> 4) & 1023u;
+    return (uint16_t)((neg ? 0x8000u : 0u) | (e << 10) | m);
+}
+
+/* Mode 5 (AFV) from random valid f16 parameters: 9 fixed values (the first six
+   scaled by 64), then 1..8 DCT8x4 and 1..8 DCT4x4 band parameters.  Every
+   fifth record makes one positive-only value negative, so element validation
+   (or a non-positive band) rejects it. */
+static void emit_mat5_random(void) {
+    for (int k = 0; k < 40; ++k) {
+        uint16_t fv[9 + 16];
+        uint32_t p1, p2;
+        mat5_rng = mat5_rng * 1664525u + 1013904223u;
+        p1 = 1u + ((mat5_rng >> 12) % 8u);
+        p2 = 1u + ((mat5_rng >> 20) % 8u);
+        for (int i = 0; i < 9; ++i) fv[i] = mat5_f16(i >= 6 && (k & 1) && i != 6);
+        for (uint32_t i = 0; i < p1; ++i) fv[9 + i] = mat5_f16(i > 0 && ((i + k) & 1));
+        for (uint32_t i = 0; i < p2; ++i)
+            fv[9 + p1 + i] = mat5_f16(i > 0 && ((i + k) & 2));
+        if (k % 5 == 4) {
+            static const int pos[5] = {2, 4, 5, 9, 0};
+            int j = pos[(k / 5) % 5];
+            if (j == 0) j = 9 + (int)p1; /* first DCT4x4 param */
+            fv[j] |= 0x8000u;
+        }
+        emit_mat("5", 10, 5, p1, p2, fv, (int)(9 + p1 + p2));
+    }
 }
 
 static void emit_mat_vectors(void) {
@@ -1016,6 +1222,7 @@ static void emit_mat_vectors(void) {
         0x3800, 0x3400, 0xb400, 0x3000
     };
     emit_mat("5", 10, 5, 4, 4, m5, 17);
+    emit_mat5_random();
 }
 
 static void emit_mat_mode7(uint32_t denbits) {
@@ -4460,6 +4667,7 @@ static void emit_dq_vectors(void) {
     emit_decode_pixels(px_file_g70x70, sizeof px_file_g70x70, 70, 70, 1);
     emit_decode_pixels(px_file_c130x20prog, sizeof px_file_c130x20prog, 130, 20, 3);
     emit_decode_pixels(px_file_lz77perm_129x20_3, sizeof px_file_lz77perm_129x20_3, 129, 20, 3);
+    emit_hf_pass_captured();
     emit_epf_pass();
     emit_apply_epf();
     emit_dequant_varblock();

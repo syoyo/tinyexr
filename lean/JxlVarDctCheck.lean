@@ -365,7 +365,9 @@ def checkX (args : List String) : Bool :=
       | some p1, some p2, some nf =>
           match parseNumList (rest.take nf), rest.drop nf with
           | some fvals, size :: entries =>
-              match size.toNat?, parseNumList entries with
+              let reject := size == "-" && entries.isEmpty
+              match (if reject then some 0 else size.toNat?),
+                  (if reject then some [] else parseNumList entries) with
               | some sz, some es =>
                   let f32s := fvals.map f16ToF32Bits
                   let scaled := fvals.map fun u => mul64F32Bits (f16ToF32Bits u)
@@ -393,12 +395,9 @@ def checkX (args : List String) : Bool :=
                   let tr := if tag == "1" || tag == "0" then 0
                     else if tag == "2" || tag == "3" then 2
                     else if tag == "4" then 12 else 10
-                  let mat := match encOpt with
-                    | some enc =>
-                        match Exr.JxlFrame.ensureChannel enc tr 0 with
-                        | some v => v
-                        | none => []
-                    | none => []
+                  let matOpt := encOpt.bind fun enc => Exr.JxlFrame.ensureChannel enc tr 0
+                  if reject then encOpt.isSome && matOpt.isNone else
+                  let mat := matOpt.getD []
                   let trb := transposeBits 8 8 mat
                   let expected := mat ++ trb
                   sz == 64 && es.length == 128 && (es.zip expected).all (fun pr => pr.1 == pr.2)

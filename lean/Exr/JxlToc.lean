@@ -12,11 +12,12 @@
   SPDX-License-Identifier: BSD-3-Clause
 -/
 import Exr.JxlDecode
+import Exr.JxlFullStream
 import Exr.JxlStream
 
 namespace Exr.JxlToc
 
-open Exr Exr.JxlBits Exr.JxlStream Exr.JxlDecode
+open Exr Exr.JxlBits Exr.JxlStream Exr.JxlDecode Exr.JxlFullStream
 
 /-- One TOC entry: byte offset and length of a section. -/
 structure TocEntry where
@@ -63,7 +64,9 @@ private def buildPermEntries (sizes offs perm : List Nat) (acc : List TocEntry) 
       | _, _ => none
 
 /-- Parse a TOC (`nj_read_toc`), supporting the identity path and the
-    entropy-coded permutation branch (without LZ77 decoder execution).
+    entropy-coded permutation branch through the full decoder init
+    (`decInitParseFullFrom`) and the LZ77 runtime reader (`readPermutationRT`,
+    `decFinalizeRT`), as `nj_read_toc` does.
     Returns entries and consumed bit position. -/
 def readToc (b : Bytes) (count : Nat) (pos0 : Nat := 0) : Option (List TocEntry × Nat) :=
   if count > 65536 then none
@@ -72,21 +75,16 @@ def readToc (b : Bytes) (count : Nat) (pos0 : Nat := 0) : Option (List TocEntry 
     | none => none
     | some (permFlag, p1) =>
         if permFlag != 0 then
-          match decInitParseFrom b p1 8 with
+          match decInitParseFullFrom b p1 8 with
           | none => none
           | some (hdr, pd) =>
-              if hdr.lz77Enabled then none
-              else
-                let beginRes :=
-                  if hdr.usePrefix then some (0, pd)
-                  else readBits b pd 32
-                match beginRes with
-                | none => none
-                | some (state0, pb) =>
-                    match readPermutation hdr b pb state0 count 0 with
+              match decBeginRT hdr b pd with
+              | none => none
+              | some (rt0, pb) =>
+                    match readPermutationRT rt0 b pb count 0 with
                     | none => none
-                    | some (perm, st, pp) =>
-                        if !(hdr.usePrefix || st == 0x130000) then none
+                    | some (perm, rt, pp) =>
+                        if !decFinalizeRT rt then none
                         else
                           match zeroPadToByte b pp with
                           | none => none
