@@ -500,7 +500,7 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   Safe C toolchain ships no sanitizer or fuzzer runtimes), and
   `safe-c-fuzz-corpus` / `tocio-safe-c-fuzz-corpus` replay the regression
   corpora on them. Some findings trap only there
-  (`safec-empty-chunk-at-eof.exr`). Safe C 0.5.14 miscompiles UBSan's
+  (`safec-empty-chunk-at-eof.exr`). Safe C 0.5.25 miscompiles UBSan's
   pointer-overflow check for `p - n` with unsigned `n` once `p` has been
   advanced (it compares against p's lower bound), so strict objects are built
   with `-fno-sanitize=pointer-overflow`; their bounds checks still trap.

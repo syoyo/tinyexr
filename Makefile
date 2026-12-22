@@ -2670,7 +2670,7 @@ fuzz-corpus: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/fuzzer/fuzz_v3.
 # fuzzer runtimes). Corpus/replay: see safe-c-fuzz-corpus.
 SAFEC_FUZZ_DIR = build/safec-fuzz
 SAFEC_FUZZ_SAN = -O1 -g -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
-# Safe C 0.5.14 miscompiles UBSan's pointer-overflow check for `p - n` with an
+# Safe C 0.5.25 miscompiles UBSan's pointer-overflow check for `p - n` with an
 # unsigned n: it compares the result with p's lower bound instead of p, so it
 # fires whenever p has been advanced (e.g. `d + a - b`, or `q = d + 6; q - 2u`).
 # The strict objects go without that one check; their bounds checks still trap
