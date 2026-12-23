@@ -62,14 +62,12 @@ typedef struct tc_band_job {
     int result;
 } tc_band_job;
 
-#ifdef TC_PLATFORM_HAVE_THREADS
 static int tc_band_entry(void *arg) {
     tc_band_job *j = (tc_band_job *)arg;
     j->result = j->fn(j->ctx, j->rgba, j->width, j->height, j->stride,
                       j->opt, j->out, j->out_size, j->brow_begin, j->brow_end);
     return 0;
 }
-#endif
 
 int tc_astc_run_bands(struct tc_astc_encode_context *ctxs, size_t ctx_bytes,
                       const uint8_t *rgba, uint32_t width, uint32_t height,

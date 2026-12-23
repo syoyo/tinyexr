@@ -74,6 +74,7 @@ static void h_dot1_neon(float *__counted_by(dst_n) dst, size_t dst_n,
                         int padded, int x0, int x1, int ch) {
     int x = x0;
     (void)count; /* bound only under Safe C */
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch;
     for (; x + 4 <= x1; x += 4) {
         const float *w0 = w + (size_t)(x + 0) * (size_t)padded;

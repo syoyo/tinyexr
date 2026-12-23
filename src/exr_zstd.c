@@ -17,16 +17,15 @@
 exr_result exr_zstd_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    size_t n;
-
 #ifdef EXR_FREESTANDING
-    n = exr_zstd_fs_decompress(a, src, src_size, dst, dst_size);
+    return exr_zstd_fs_decompress(a, src, src_size, dst, dst_size);
 #else
+    size_t n;
     (void)a;
     n = tinyexr_zstd_decompress(dst, dst_size, src, src_size);
-#endif
     if (tinyexr_zstd_is_error(n) || n != dst_size) return EXR_ERROR_CORRUPT;
     return EXR_SUCCESS;
+#endif
 }
 
 exr_result exr_zstd_compress(const exr_allocator *a,
@@ -47,26 +46,12 @@ exr_result exr_zstd_compress(const exr_allocator *a,
         if (!comp) return out->status = EXR_ERROR_OUT_OF_MEMORY;
         size_t clen;
 #ifdef EXR_FREESTANDING
-        size_t work = tinyexr_zstd_ZSTD_estimateCCtxSize(EXR_ZSTD_LEVEL);
-        size_t capacity;
-        if (work == 0 || tinyexr_zstd_is_error(work) || exr_add_ovf(work, 7u, &capacity)) {
+        out->status = exr_zstd_fs_compress(a, src, n, comp, bound,
+                                           EXR_ZSTD_LEVEL, &clen);
+        if (out->status != EXR_SUCCESS) {
             exr_safec_free(a, comp);
-            return out->status = EXR_ERROR_CORRUPT;
+            return out->status;
         }
-        uint8_t *_Owned _Nullable base = exr_safec_malloc_u8(a, capacity);
-        if (!base) {
-            exr_safec_free(a, comp);
-            return out->status = EXR_ERROR_OUT_OF_MEMORY;
-        }
-        uint8_t *workspace = base + ((-(uintptr_t)base) & 7u);
-        ZSTD_CCtx *cctx = tinyexr_zstd_ZSTD_initStaticCCtx(workspace, work);
-        if (!cctx) {
-            exr_safec_free(a, base);
-            exr_safec_free(a, comp);
-            return out->status = EXR_ERROR_CORRUPT;
-        }
-        clen = tinyexr_zstd_ZSTD_compressCCtx(cctx, comp, bound, src, n, EXR_ZSTD_LEVEL);
-        exr_safec_free(a, base);
 #else
         clen = tinyexr_zstd_compress(comp, bound, src, n, EXR_ZSTD_LEVEL);
 #endif

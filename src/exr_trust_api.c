@@ -3079,8 +3079,8 @@ b44_alloc_channels(const exr_allocator *a, size_t n) {
     }
 }
 
-#if defined(EXR_FREESTANDING) && defined(EXR_FREESTANDING_ZSTD)
-size_t exr_zstd_fs_decompress(const exr_allocator *a,
+#if defined(EXR_FREESTANDING) && !defined(EXR_NO_ZSTD)
+exr_result exr_zstd_fs_decompress(const exr_allocator *a,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
     uint8_t *_Owned _Nullable base;
@@ -3089,18 +3089,38 @@ size_t exr_zstd_fs_decompress(const exr_allocator *a,
     ZSTD_DCtx *dctx;
 
     wsize = tinyexr_zstd_ZSTD_estimateDCtxSize();
-    if (wsize == 0) return dst_size == 0 ? 1 : 0;
-    if (exr_add_ovf(wsize, 7u, &capacity)) return dst_size == 0 ? 1 : 0;
+    if (wsize == 0) return EXR_ERROR_CORRUPT; /* defensive: never happens */
+    if (exr_add_ovf(wsize, 7u, &capacity)) return EXR_ERROR_OUT_OF_MEMORY;
     base = exr_safec_malloc_u8(a, capacity);
-    if (!base) return dst_size == 0 ? 1 : 0;
+    if (!base) return EXR_ERROR_OUT_OF_MEMORY;
     __unsafe {
         ws = base + ((-(uintptr_t)base) & 7u);
         dctx = tinyexr_zstd_ZSTD_initStaticDCtx(ws, wsize);
     }
-    if (!dctx) { exr_safec_free(a, base); return dst_size == 0 ? 1 : 0; }
+    if (!dctx) { exr_safec_free(a, base); return EXR_ERROR_CORRUPT; }
     n = tinyexr_zstd_ZSTD_decompressDCtx(dctx, dst, dst_size, src, src_size);
     exr_safec_free(a, base);
-    return n;
+    if (tinyexr_zstd_is_error(n) || n != dst_size) return EXR_ERROR_CORRUPT;
+    return EXR_SUCCESS;
+}
+
+exr_result exr_zstd_fs_compress(const exr_allocator *a,
+    const uint8_t *__counted_by(n) src, size_t n,
+    uint8_t *__counted_by(bound) dst, size_t bound, int level, size_t *clen) {
+    size_t work = tinyexr_zstd_ZSTD_estimateCCtxSize(level);
+    size_t capacity;
+    uint8_t *base;
+    ZSTD_CCtx *cctx;
+
+    if (work == 0 || tinyexr_zstd_is_error(work) || exr_add_ovf(work, 7u, &capacity))
+        return EXR_ERROR_CORRUPT;
+    base = exr_safec_malloc_u8(a, capacity);
+    if (!base) return EXR_ERROR_OUT_OF_MEMORY;
+    cctx = tinyexr_zstd_ZSTD_initStaticCCtx(base + ((-(uintptr_t)base) & 7u), work);
+    if (!cctx) { exr_safec_free(a, base); return EXR_ERROR_CORRUPT; }
+    *clen = tinyexr_zstd_ZSTD_compressCCtx(cctx, dst, bound, src, n, level);
+    exr_safec_free(a, base);
+    return EXR_SUCCESS;
 }
 #endif
 

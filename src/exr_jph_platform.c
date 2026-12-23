@@ -147,11 +147,6 @@ void jph_trust_free_band_storage(const exr_allocator *a, JphEncodedCb *blocks) {
 
 /* ---- wavelet job and fused helpers ------------------------------------- */
 
-static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
-                                        size_t *total) {
-    return exr_mul_ovf(count * 4u, w, rows) || exr_add_ovf(*rows, w + 16u, total);
-}
-
 void jph_inverse_job(void *vctx, int job) {
     JphInverseCtx *c = (JphInverseCtx *)vctx;
     JphPlane *planes = ((JphPlane *)(c->planes));
@@ -169,6 +164,11 @@ void jph_inverse_run(int threads, JphInverseCtx *ctx) {
 }
 
 #if defined(EXR_X86)
+static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
+                                        size_t *total) {
+    return exr_mul_ovf(count * 4u, w, rows) || exr_add_ovf(*rows, w + 16u, total);
+}
+
 exr_result jph_fused_hrow(const JphFusedCtx *f, size_t k, size_t r,
                                           int32_t *out, int32_t *ev, int32_t *od) {
     const JphPlane *planes = ((const JphPlane *)(f->planes));
