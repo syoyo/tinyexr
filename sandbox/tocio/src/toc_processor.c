@@ -13,6 +13,7 @@
 #include "toc_internal.h"
 #include "toc_safec.h"
 #include "toc_processor.h"
+#include "toc_config.h"
 #include "toc_processor_trust.h"
 
 /* ---- audited adapters over legacy (toc_internal.h) functions -------------
@@ -54,10 +55,6 @@ pl_find_view_transform(const toc_config *cfg, const char *__null_terminated name
 }
 static const toc_node *_Nullable pl_default_view_transform(const toc_config *cfg) {
         return toc_cfg_default_view_transform(cfg);
-}
-static const toc_node *_Nullable
-pl_find_look(const toc_config *cfg, const char *_Nullable __null_terminated name) {
-        return toc_cfg_find_look(cfg, name);
 }
 static void pl_lut3d_apply_pixel(const toc_op *op, float px[4], int ch) {
         toc_lut3d_apply_pixel(op, px, ch);
@@ -125,13 +122,6 @@ static void matvec4(const float m[16] /*row-major*/, const float v[4], float out
 
 /* ---- MonCurve (ExponentWithLinear) forward params from (gamma,offset) ----- */
 
-/* Invert the last op in place: the op lives in the list, so the lookup and the
- * call on the same owner stay inside this audited helper. */
-__unsafe static toc_result proc_invert_last(toc_op_list *list) {
-    size_t n = toc_sc_op_count(list);
-    toc_op *ops = toc_sc_ops(list, n);
-    return toc_invert_op(list, &ops[n - 1]);
-}
 
 static void moncurve_params(float gamma, float offset, float *scale, float *off,
                             float *g, float *brk, float *slope) {
@@ -727,6 +717,7 @@ static toc_result emit_from_ref(const toc_config *, toc_op_list *,
  * them. Real configs nest a handful of levels and load a few LUTs. */
 #define TOC_MAX_WALK_DEPTH 64
 #define TOC_MAX_FILE_LOADS 256
+#define TOC_MAX_VIEW_LOOKS 256
 
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert);
@@ -1020,13 +1011,15 @@ toc_op_list *_Owned _Nullable toc_processor_display_view_new(
     if (!TOC_OK(rc)) goto fail;
     /* 2. apply looks (comma-separated) in order */
     {
-        proc_looks looks;
-        int nlk = proc_view_looks(vnode, &looks);
-        int li;
-        for (li = 0; li < nlk; ++li) {
-            const toc_node *lk = pl_find_look(cfg, proc_look_name(&looks, li));
+        const toc_node *looks = pl_map_get(vnode, "looks");
+        const char *_Nullable __null_terminated names = looks ? pl_scalar(looks) : NULL;
+        size_t n = toc_strlen(names), pos = 0, start = 0, len = 0;
+        int nlk = 0;
+        while (looks && n && toc_cfg_view_looks_next(looks, n, &pos, &start, &len)) {
+            const toc_node *lk = toc_cfg_find_look(cfg, looks, start, len);
             const toc_node *tf, *ps;
             if (!lk) { rc = TOC_ERROR_NOT_FOUND; goto fail; }
+            if (++nlk > TOC_MAX_VIEW_LOOKS) { rc = TOC_ERROR_PARSE; goto fail; }
             ps = pl_map_get(lk, "process_space");
             if (ps) {
                 const char *_Nullable __null_terminated ps_name = pl_scalar(ps);

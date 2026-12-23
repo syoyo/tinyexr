@@ -444,14 +444,20 @@ static const char *g_look_cfg =
     "looks:\n"
     "  - !<Look>\n"
     "    name: darken\n"
+    "    aliases: [dk]\n"
     "    process_space: lin\n"
     "    transform: !<ExponentTransform> {value: [0.5, 0.5, 0.5, 1]}\n"
+    "  - !<Look>\n"
+    "    name: nop\n"
     "active_displays: [sRGB]\n"
     "active_views: [Raw]\n"
     "displays:\n"
     "  sRGB:\n"
     "    - !<View> {name: Raw, colorspace: srgb}\n"
-    "    - !<View> {name: Dark, colorspace: srgb, looks: darken}\n";
+    "    - !<View> {name: Dark, colorspace: srgb, looks: darken}\n"
+    "    - !<View> {name: Darker, colorspace: srgb, looks: \"darken, darken\"}\n"
+    "    - !<View> {name: Ten, colorspace: srgb, looks: \"nop,nop,nop,nop,nop,nop,nop,nop,nop,dk\"}\n"
+    "    - !<View> {name: Bad, colorspace: srgb, looks: \"darken, dark\"}\n";
 
 static void test_looks(void) {
     toc_config *cfg = NULL;
@@ -460,7 +466,7 @@ static void test_looks(void) {
     CHECK(TOC_OK(rc), "looks config parse");
     if (!TOC_OK(rc)) return;
     /* introspection */
-    CHECK(toc_config_num_looks(cfg) == 1, "num_looks == 1");
+    CHECK(toc_config_num_looks(cfg) == 2, "num_looks == 2");
     {
         const char *n = toc_config_look_name(cfg, 0);
         CHECK(n && strcmp(n, "darken") == 0, "look name");
@@ -494,6 +500,40 @@ static void test_looks(void) {
                   "Raw view (srgb ^0.45)");
             toc_op_list_free(ops);
         }
+    }
+    /* comma-separated looks: every entry applies, however often the view is
+     * built from the same config */
+    {
+        int pass;
+        for (pass = 0; pass < 3; ++pass) {
+            toc_op_list *ops = NULL;
+            float px[3] = {0.3f, 0.3f, 0.3f};
+            rc = toc_processor_from_display_view(cfg, "lin", "sRGB", "Darker",
+                                                 NULL, &ops);
+            CHECK(TOC_OK(rc) && ops, "two-look view");
+            if (TOC_OK(rc)) {
+                toc_apply(ops, px, 1, 3);
+                CHECK(approx(px[0], powf(0.3f, 0.25f * 0.45f), 1e-3f),
+                      "two looks (^0.5 twice, srgb ^0.45)");
+                toc_op_list_free(ops);
+            }
+        }
+    }
+    /* ten looks (nine without a transform) all apply; an unknown one is an error */
+    {
+        toc_op_list *ops = NULL;
+        float px[3] = {0.3f, 0.3f, 0.3f};
+        rc = toc_processor_from_display_view(cfg, "lin", "sRGB", "Ten", NULL, &ops);
+        CHECK(TOC_OK(rc) && ops, "ten-look view");
+        if (TOC_OK(rc)) {
+            toc_apply(ops, px, 1, 3);
+            CHECK(approx(px[0], powf(0.3f, 0.5f * 0.45f), 1e-3f), "tenth look applies");
+            toc_op_list_free(ops);
+        }
+        ops = NULL;
+        rc = toc_processor_from_display_view(cfg, "lin", "sRGB", "Bad", NULL, &ops);
+        CHECK(rc == TOC_ERROR_NOT_FOUND, "unknown look (a prefix of a real one)");
+        if (TOC_OK(rc)) toc_op_list_free(ops);
     }
     /* view with look: src -> reference -> process_space lin -> ^0.5 -> reference -> srgb */
     {

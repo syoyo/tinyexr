@@ -268,12 +268,6 @@ const toc_node *toc_cfg_find_view_transform(const toc_config *cfg, const char *n
 /* The default view transform (config `default_view_transform`, else the first),
  * used to bridge scene<->display references in colorspace conversions. */
 const toc_node *toc_cfg_default_view_transform(const toc_config *cfg);
-/* Find a Look node by name (from the `looks` top-level seq). */
-const toc_node *toc_cfg_find_look(const toc_config *cfg, const char *name);
-/* Parse a comma-separated `looks` list from a view node. Returns count written
- * to `names` (up to max), or 0 if absent/empty. Mutates the arena-owned string
- * in place (NUL-separating the entries). */
-int toc_cfg_view_looks(const toc_node *vnode, const char **names, int max);
 /* Public active-displays/views API is in tocio.h (toc_config_* names). */
 
 /* ============================================================================

@@ -3,7 +3,7 @@
  *
  * Strict Safe C trust base (like src/exr_core.c): the allocation and
  * lifetime functions here hand out and take back raw allocator memory, so
- * they are __unsafe, and each forged span is the size of the allocation the
+ * they are checked against the allocation size the
  * function itself made or was given.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
@@ -22,9 +22,6 @@
 #ifndef TOC_FREESTANDING
 #include <stdlib.h>
 #endif
-#include "toc_core_trust.h"
-
-const toc_allocator *toc_default_allocator(void) { return &g_default; }
 
 /* Copy s[0..n) into a fresh NUL-terminated allocation (s holds >= n bytes). */
 
@@ -94,17 +91,8 @@ void *_Owned _Nullable toc_arena_alloc(toc_arena *ar, size_t size) {
 
 /* Free every arena block: walking and freeing the same list is the audited
  * ownership transfer (each next block is read before its predecessor dies). */
-__unsafe static void arena_blocks_free(toc_arena *ar) {
-    toc_arena_block *b = ar->head;
-    while (b) {
-        toc_arena_block *next = b->next;
-        toc_sc_free_block(&ar->alloc, b);
-        b = next;
-    }
-}
-
 void toc_arena_free(toc_arena *ar) {
-    arena_blocks_free(ar);
+    toc_sc_arena_blocks_free(ar);
     toc_sc_arena_set_head(ar, NULL);
 }
 

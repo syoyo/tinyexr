@@ -28,7 +28,7 @@ const char *_Nullable __null_terminated toc_yaml_scalar(const toc_node *_Nullabl
 
 /* Parse YAML text into a node tree allocated from `ar` (toc_yaml_parse). On
  * error returns NULL, sets *rc and (optionally) *err_line. */
-toc_node *_Nullable toc_yaml_parse_tree(toc_arena *ar,
+toc_node *_Nullable toc_yaml_parse_tree(const toc_arena *ar,
                                         const char *__counted_by(len) text,
                                         size_t len, toc_result *rc,
                                         int *_Nullable err_line);
@@ -38,12 +38,16 @@ toc_config *_Owned _Nullable
 toc_config_parse_new(const char *__counted_by(len) yaml, size_t len,
                      const toc_allocator *_Nullable a, toc_result *rc);
 
-/* One step of toc_cfg_view_looks over a view's `looks` scalar node: skip
- * separators from *pos, NUL-terminate the next comma-separated entry in place
- * (the arena owns the string) and store its byte offset in *start. Returns 0
- * when no entry is left (or `lk` holds no string). */
-int toc_cfg_view_looks_next(const toc_node *lk, size_t *pos,
-                            size_t *start);
+/* Step through a view's comma-separated `looks` scalar (n bytes): store the
+ * next entry's offset and length and move *pos past it. Returns 0 when no entry
+ * is left. The string is only read, since a config may be shared by threads. */
+int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
+                            size_t *start, size_t *len);
+/* The Look (from the config's `looks` list) whose name or alias is the entry
+ * [start, start + len) of `lk`. */
+const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,
+                                            const toc_node *lk, size_t start,
+                                            size_t len);
 
 #ifndef TOC_FREESTANDING
 /* toc_config_load_file without the reader install: read and parse `path`.

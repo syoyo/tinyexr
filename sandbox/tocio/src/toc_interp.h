@@ -49,7 +49,7 @@ void toc_cdl_batch_scalar(const toc_op *op,
                           size_t npix, int ch);
 
 /* Zero a scratch op (toc_op holds pointers in its union, so no `= {0}`). */
-__unsafe static inline void toc_interp_op_zero(toc_op *op) { memset(op, 0, sizeof(*op)); }
+void toc_interp_op_zero(toc_op *op);
 static inline void toc_interp_op_init(toc_op *op) { toc_interp_op_zero(op); }
 
 #endif /* TOCIO_INTERP_H_ */

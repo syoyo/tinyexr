@@ -48,12 +48,8 @@ static inline toc_op *_Nullable toc_lutfile_push(toc_op_list *list, toc_op_kind 
 
 /* Point a LUT op at a sample array already handed to toc_lutfile_own: the
  * op borrows it from the list (tocio.h: "borrowed from the op list"). */
-__unsafe static inline void toc_lutfile_set_lut1d(toc_op *op, const float *data) {
-    op->lut1d.data = data;
-}
-__unsafe static inline void toc_lutfile_set_lut3d(toc_op *op, const float *data) {
-    op->lut3d.data = data;
-}
+void toc_lutfile_set_lut1d(toc_op *op, const float *data);
+void toc_lutfile_set_lut3d(toc_op *op, const float *data);
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

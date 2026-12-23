@@ -18,23 +18,13 @@ void toc_sb_init(toc_sb *sb, const toc_allocator *a) {
 }
 
 /* The public builder stores a legacy pointer and its allocation capacity. */
-static char *__bidi_indexable sb_buffer(toc_sb *sb) {
-    return toc_sc_sb_buffer(sb);
+static char *__counted_by(cap) sb_buffer(toc_sb *sb, size_t cap) {
+    return toc_sc_sb_buffer(sb, cap);
 }
 
-/* Grow sb to ncap bytes, keeping its contents: the new buffer comes from the
- * same allocator, so this is the audited reallocation boundary. */
-__unsafe static void sb_grow(toc_sb *sb, size_t ncap) {
-    char *__bidi_indexable n =
-        __unsafe_forge_bidi_indexable(char *, toc_malloc(&sb->alloc, ncap), ncap);
-    if (!n) { sb->oom = 1; return; }
-    if (sb->buf) {
-        __builtin_memcpy(n, sb->buf, sb->len);
-        toc_free(&sb->alloc, sb->buf);
-    }
-    sb->buf = n;
-    sb->cap = ncap;
-}
+/* Grow sb to ncap bytes, keeping its contents (plain-C reallocation). */
+extern void toc_sb_grow_raw(toc_sb *sb, size_t ncap);
+static void sb_grow(toc_sb *sb, size_t ncap) { toc_sb_grow_raw(sb, ncap); }
 
 static int sb_reserve(toc_sb *sb, size_t extra) {
     size_t need;
@@ -57,14 +47,14 @@ static int sb_reserve(toc_sb *sb, size_t extra) {
 
 int toc_sb_putc(toc_sb *sb, char c) {
     if (!sb_reserve(sb, 1)) return 0;
-    char *buf = sb_buffer(sb);
+    char *buf = sb_buffer(sb, sb->cap);
     buf[sb->len++] = c;
     buf[sb->len] = 0;
     return 1;
 }
 int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n) {
     if (!sb_reserve(sb, n)) return 0;
-    char *buf = sb_buffer(sb);
+    char *buf = sb_buffer(sb, sb->cap);
     __builtin_memcpy(buf + sb->len, s, n);
     sb->len += n;
     buf[sb->len] = 0;

@@ -13,13 +13,7 @@
 #pragma clang assume_nonnull begin
 #endif
 
-__unsafe static inline toc_aces2 *_Nullable a2_alloc_blob(const toc_allocator *_Nullable a) {
-    toc_aces2 *_Nullable t;
-    if (!a) a = toc_default_allocator();
-    t = (toc_aces2 *)toc_malloc(a, sizeof(toc_aces2));
-    if (t) *t = (toc_aces2){0};
-    return t;
-}
+toc_aces2 *_Nullable a2_alloc_blob(const toc_allocator *_Nullable a);
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

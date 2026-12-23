@@ -53,20 +53,8 @@
 #endif
 #endif
 
-/* mem is an OS mapping (not allocator memory) of mapsz bytes; it is released
- * with munmap in toc_jit_destroy. */
-struct toc_jit {
-    void *_Unchecked _Nullable mem;
-    size_t mapsz;
-    toc_allocator alloc;
-};
-
 #include "toc_jit_trust.h"
 
-#if defined(TOC_JIT_X86) && (defined(__GNUC__) || defined(__clang__))
-#else
-static int host_has_avx(void) { return 0; }
-#endif
 
 
 toc_jit *_Owned _Nullable toc_jit_new(const toc_op_list *ops, int channels,
@@ -146,7 +134,6 @@ void toc_jit_destroy(toc_jit *_Nullable j) {
 #else /* other architectures: stub */
 
 #include <stddef.h>
-struct toc_jit { int unused; };
 toc_jit *_Owned _Nullable toc_jit_new(const toc_op_list *ops, int channels,
                                       const toc_allocator *a, uint64_t helper,
                                       toc_result *out_rc) {

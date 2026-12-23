@@ -246,26 +246,7 @@ void toc_cdl_batch_scalar(const toc_op *op,
 }
 
 /* ---- SIMD dispatch table ------------------------------------------------- */
-/* toc_simd itself (scalar defaults) is defined in toc_interp_table.c. Audited:
- * the __unsafe functions below only store kernel addresses into it; every
- * kernel's definition carries the bounds its callers pass (m 16 floats, the
- * 4-vectors 4, rgba npix*ch), and the only caller is batch_op below. They run
- * from toc_simd_init / toc_simd_force, before the table is shared. */
-void toc_simd_force(int level) {
-    simd_set_scalar();
-    simd_set_level(level);
-}
-
-/* Set once by the first toc_apply; a later racing call stores the same
- * kernel addresses. */
-__unsafe static int simd_done = 0;
-
-void toc_simd_init(void) {
-    if (simd_done) return;
-    /* SSE2 (x86-64) / NEON (aarch64) are baseline; AVX2 range when present. */
-    simd_set_level(2);
-    simd_done = 1;
-}
+/* toc_simd and its init/force transitions live in toc_platform.c. */
 
 /* toc_aces2_apply_pixel (toc_aces2.c) has only its legacy prototype. Audited:
  * it reads/writes px[0..2] (callers pass ch 3 or 4) and frees nothing. */

@@ -20,9 +20,11 @@
 #include <stdio.h>
 
 /* n bytes from the allocator (caller frees with buf_free), or NULL. */
+extern char *_Owned _Nullable __counted_by(n) toc_buf_alloc_raw(
+    const toc_allocator *a, size_t n);
 static char *_Owned _Nullable __counted_by(n) buf_alloc(const toc_allocator *a,
                                                                  size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(char *, toc_malloc(a, n ? n : 1), n); }
+    return toc_buf_alloc_raw(a, n);
 }
 /* Return a buffer to the allocator it came from. */
 static void buf_free(const toc_allocator *a, char *_Owned buf) {

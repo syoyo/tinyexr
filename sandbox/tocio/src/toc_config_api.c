@@ -19,18 +19,6 @@ toc_result toc_config_parse(const char *yaml, size_t len, const toc_allocator *a
     return rc;
 }
 
-int toc_cfg_view_looks(const toc_node *vnode, const char **names, int max) {
-    const toc_node *lk = toc_node_map_get(vnode, "looks");
-    const char *s;
-    size_t pos = 0, start = 0;
-    int n = 0;
-    if (!lk || lk->kind != TOC_NODE_SCALAR) return 0;
-    s = toc_node_scalar(lk);
-    while (n < max && toc_cfg_view_looks_next(lk, &pos, &start))
-        names[n++] = s + start;
-    return n;
-}
-
 void toc_config_set_file_reader(toc_config *cfg, toc_file_reader fn,
                                 void *user) {
     if (!cfg) return;

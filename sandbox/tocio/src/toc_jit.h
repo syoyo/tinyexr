@@ -22,6 +22,14 @@
 
 /* Growable code buffer. buf holds cap bytes (allocated from alloc), len of
  * them emitted; oom is sticky. The caller frees buf with toc_free(&alloc, buf). */
+/* Compiled op chain: the executable mapping (OS memory, released with
+ * munmap) and the allocator the object itself came from. */
+typedef struct toc_jit {
+    void *_Unchecked _Nullable mem;
+    size_t mapsz;
+    toc_allocator alloc;
+} toc_jit;
+
 typedef struct toc_jit_code {
     uint8_t *_Owned _Nullable __counted_by(cap) buf;
     size_t cap;

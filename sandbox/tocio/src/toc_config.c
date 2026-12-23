@@ -3,8 +3,7 @@
  * provide colorspace/role/display/view lookups.
  *
  * Strict Safe C. The node tree is read through the toc_sc_node_* views
- * (toc_safec.h). The `T **` entry points (toc_config_parse,
- * toc_cfg_view_looks) and toc_config_set_file_reader (its function-pointer
+ * (toc_safec.h). toc_config_parse (a `T **`) and toc_config_set_file_reader (its function-pointer
  * type has `T **` parameters) live in plain-C toc_config_api.c.
  *
  * Reimplemented from the OpenColorIO config format (BSD-3-Clause).
@@ -50,18 +49,13 @@ static void cfg_release(const toc_allocator *a, toc_config *_Owned _Nullable cfg
     (void)_Take(cfg);
 }
 
-/* Hang the tree (allocated from cfg->ar, which owns it) on the config. */
-__unsafe static void cfg_set_root_raw(toc_config *cfg, toc_node *_Unchecked _Nullable root) {
-    toc_sc_cfg_set_root(cfg, __unsafe_forge_single(toc_node *, root));
-}
-
 toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) yaml,
                                            size_t len,
                                            const toc_allocator *_Nullable a,
                                            toc_result *rc) {
     const toc_allocator *al = a ? a : sc_default_allocator();
     toc_config *_Owned cfg;
-    toc_node *_Unchecked _Nullable root;
+    toc_node *_Nullable root;
     int err = 0;
     cfg = cfg_alloc(al);
     if (!cfg) {
@@ -74,7 +68,7 @@ toc_config *_Owned _Nullable toc_config_parse_new(const char *__counted_by(len) 
         cfg_release(al, cfg);
         return NULL;
     }
-    cfg_set_root_raw(cfg, root);
+    toc_sc_cfg_set_root(cfg, root);
     *rc = TOC_SUCCESS;
     return cfg;
 }
@@ -292,32 +286,55 @@ const toc_node *_Nullable toc_cfg_default_view_transform(const toc_config *_Null
 }
 
 /* ---- look lookup --------------------------------------------------------- */
-const toc_node *_Nullable toc_cfg_find_look(const toc_config *_Nullable cfg,
-                                            const char *_Nullable __null_terminated name) {
-    if (!cfg) return NULL;
-    return find_in_seq(cs_seq(cfg, "looks"), name);
+/* Whether the NUL-terminated `s` is exactly the n bytes at `name`. */
+static int span_eq(const char *_Nullable __null_terminated s,
+                   const char *__counted_by(n) name, size_t n) {
+    size_t i;
+    if (!s) return 0;
+    for (i = 0; i < n; ++i, ++s)
+        if (!*s || *s != name[i]) return 0;
+    return *s == '\0';
+}
+static int look_matches(const toc_node *_Nullable look,
+                        const char *__counted_by(n) name,
+                        size_t n) {
+    const toc_node *al = toc_yaml_map_get(look, "aliases");
+    size_t i;
+    if (span_eq(toc_yaml_scalar(toc_yaml_map_get(look, "name")), name, n))
+        return 1;
+    if (al && al->kind == TOC_NODE_SEQ) {
+        for (i = 0; i < al->n_items; ++i)
+            if (span_eq(toc_yaml_scalar(toc_sc_node_item(al, i)), name, n))
+                return 1;
+        return 0;
+    }
+    return span_eq(toc_yaml_scalar(al), name, n);
 }
 
-/* The arena-owned bytes of a SCALAR node's string seen from offset pos:
- * [0, pos + strlen(scalar + pos) + 1). The YAML parser allocates every
- * scalar it stores from the config's arena, so the bytes are writable; pos
- * only ever moves past NULs toc_cfg_view_looks_next wrote itself (it stops
- * at the string's own terminator), so scalar + pos stays inside the
- * allocation. */
-
-int toc_cfg_view_looks_next(const toc_node *lk, size_t *pos, size_t *start) {
-    char *s;
+int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
+                            size_t *start, size_t *len) {
+    const char *s = toc_sc_looks_bytes(lk, n);
     size_t i = *pos;
-    if (!toc_yaml_scalar(lk)) return 0;
-    s = toc_sc_looks_bytes(lk, i);
-    if (!s[i]) return 0;
-    while (s[i] == ' ' || s[i] == ',') ++i;
-    if (!s[i]) { *pos = i; return 0; }
+    while (i < n && (s[i] == ' ' || s[i] == ',')) ++i;
     *start = i;
-    while (s[i] && s[i] != ',') ++i;
-    if (s[i]) { s[i] = '\0'; ++i; } /* mutate in place (owned by arena) */
+    while (i < n && s[i] != ',') ++i;
+    *len = i - *start;
     *pos = i;
-    return 1;
+    return *len != 0;
+}
+
+const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,
+                                            const toc_node *lk, size_t start,
+                                            size_t len) {
+    const toc_node *looks = cs_seq(cfg, "looks");
+    size_t i;
+    if (!looks || looks->kind != TOC_NODE_SEQ) return NULL;
+    for (i = 0; i < looks->n_items; ++i) {
+        const toc_node *it = toc_sc_node_item(looks, i);
+        if (look_matches(it, toc_sc_looks_bytes(lk, start + len) + start, len))
+            return it;
+    }
+    return NULL;
 }
 
 /* ---- active displays/views ------------------------------------------------ */

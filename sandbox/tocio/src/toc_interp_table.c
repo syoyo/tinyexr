@@ -4,7 +4,7 @@
  * toc_simd_init() / toc_simd_force() in toc_interp.c upgrade the entries. The
  * static initializer of kernel addresses stays plain C11: strict Safe C
  * (-fsafe-c) checks a kernel only when it is called by name, so toc_interp.c
- * stores addresses only from audited __unsafe functions.
+ * stores addresses through the plain-C helpers in toc_platform.c.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause

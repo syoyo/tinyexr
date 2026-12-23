@@ -1,7 +1,7 @@
 /*
  * tocio - Safe C contracts for functions declared in the legacy
  * toc_internal.h: the same functions, re-declared with their bounds
- * so strict files call them without __unsafe wrappers. Annotations
+ * so strict files call them directly. Annotations
  * match the definitions exactly.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
@@ -43,12 +43,12 @@ struct toc_sb {
 };
 struct toc_node {
     toc_node_kind kind;
-    const char *_Nullable __null_terminated tag;
-    const char *_Nullable __null_terminated scalar;
-    struct toc_node **items;
+    const char *_Nullable _Unchecked tag;
+    const char *_Nullable _Unchecked scalar;
+    struct toc_node *_Nullable *_Nullable _Unchecked items;
     size_t n_items;
-    const char **keys;
-    struct toc_node **vals;
+    const char *_Nullable *_Nullable _Unchecked keys;
+    struct toc_node *_Nullable *_Nullable _Unchecked vals;
     size_t n_pairs;
 };
 struct toc_config {
@@ -178,8 +178,6 @@ const toc_node *_Nullable toc_cfg_cs_transform(const toc_node *_Nullable cs,
 const toc_node *_Nullable toc_cfg_find_view_transform(const toc_config *_Nullable cfg,
                                                       const char *_Nullable __null_terminated name);
 const toc_node *_Nullable toc_cfg_default_view_transform(const toc_config *_Nullable cfg);
-const toc_node *_Nullable toc_cfg_find_look(const toc_config *_Nullable cfg,
-                                            const char *_Nullable __null_terminated name);
 toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert);
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node, int invert);
 void toc_lut3d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch);

@@ -11,15 +11,11 @@
 
 #include "../../../src/safec.h"
 
-#if defined(__GNUC__) || defined(__clang__)
-__unsafe static inline int tx_cpuid(unsigned leaf, unsigned *a, unsigned *b,
-                                    unsigned *c, unsigned *d) {
-    return __get_cpuid(leaf, a, b, c, d);
-}
-__unsafe static inline int tx_cpuid_count(unsigned leaf, unsigned sub, unsigned *a,
-                                          unsigned *b, unsigned *c, unsigned *d) {
-    return __get_cpuid_count(leaf, sub, a, b, c, d);
-}
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__i386__) || defined(__x86_64__))
+int tx_cpuid(unsigned leaf, unsigned *a, unsigned *b, unsigned *c, unsigned *d);
+int tx_cpuid_count(unsigned leaf, unsigned sub, unsigned *a, unsigned *b,
+                   unsigned *c, unsigned *d);
 #endif
 
 #endif /* TOCIO_CPUID_TRUST_H */

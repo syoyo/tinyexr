@@ -71,9 +71,8 @@ static toc_op *_Nullable bi_push(toc_op_list *list, toc_op_kind kind) {
 }
 /* Invert ops[i] in place (i < list->count). The op lives in the list, so
  * re-fetching it alongside the list is the audited ownership boundary. */
-__unsafe static toc_result bi_invert_op(toc_op_list *list, size_t i) {
-    toc_op *ops = toc_sc_ops(list, toc_sc_op_count(list));
-    return toc_invert_op(list, &ops[i]);
+static toc_result bi_invert_op(toc_op_list *list, size_t i) {
+    return toc_sc_invert_at(list, i);
 }
 static const toc_node *_Nullable bi_map_get(const toc_node *_Nullable n,
                                                      const char *key) {

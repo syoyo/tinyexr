@@ -16,17 +16,9 @@
 #pragma clang assume_nonnull begin
 #endif
 
-/* Audited: toc_free releases a block from toc_malloc (buf came from
- * jit_alloc with the same allocator) and keeps nothing. */
-__unsafe static inline void jit_free(const toc_allocator *a, uint8_t *_Owned _Nullable p) {
-    toc_free(a, p);
-}
-/* n bytes from the allocator, or NULL (n > 0). */
-__unsafe static inline uint8_t *_Owned _Nullable __counted_by(n)
-jit_alloc(const toc_allocator *a, size_t n) {
-    uint8_t *p = (uint8_t *)toc_malloc(a, n);
-    return __unsafe_forge_bidi_indexable(uint8_t *, p, p ? n : 0);
-}
+/* The allocator wrappers live in the plain-C toc_platform.c. */
+void jit_free(const toc_allocator *a, uint8_t *_Owned _Nullable p);
+uint8_t *_Owned _Nullable __counted_by(n) jit_alloc(const toc_allocator *a, size_t n);
 
 static inline int cb_reserve(toc_jit_code *c, size_t extra) {
     if (c->oom) return 0;
