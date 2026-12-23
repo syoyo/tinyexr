@@ -260,7 +260,7 @@ static uint8_t tc_eac_r11_to_u8(uint16_t v) {
 
 /* ---- public surface decoders ------------------------------------------- */
 
-tc_result tc_etc2_decompress_rgba8(const uint8_t *etc2, uint32_t width,
+tc_result tc_etc2_decompress_rgba8(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) etc2, uint32_t width,
                                    uint32_t height, int alpha, size_t stride,
                                    uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
     size_t bxc, bx, by, xx, yy;
@@ -271,7 +271,7 @@ tc_result tc_etc2_decompress_rgba8(const uint8_t *etc2, uint32_t width,
                               : tc_etc2_rgb_compressed_size(width, height);
     if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *blocks = tc_input_span(etc2, compressed_size);
+    const uint8_t *blocks = etc2;
     bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
@@ -298,7 +298,7 @@ tc_result tc_etc2_decompress_rgba8(const uint8_t *etc2, uint32_t width,
     return TC_SUCCESS;
 }
 
-tc_result tc_eac_decompress_rgba8(const uint8_t *eac, uint32_t width,
+tc_result tc_eac_decompress_rgba8(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) eac, uint32_t width,
                                   uint32_t height, int rg11, size_t stride,
                                   uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
     size_t bxc, bx, by, xx, yy;
@@ -309,7 +309,7 @@ tc_result tc_eac_decompress_rgba8(const uint8_t *eac, uint32_t width,
                              : tc_eac_r11_compressed_size(width, height);
     if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *blocks = tc_input_span(eac, compressed_size);
+    const uint8_t *blocks = eac;
     bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {

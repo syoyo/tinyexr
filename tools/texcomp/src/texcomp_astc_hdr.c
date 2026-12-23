@@ -776,7 +776,7 @@ static uint64_t astc_hdr_cem7_block(const int lns[16][3],
     return tc_encode_astc_hdr_cem7_block(lns, out);
 }
 
-tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
+tc_result tc_astc_hdr_compress_rgbf(const float *__counted_by(((size_t)height * stride_bytes) / sizeof(float)) rgb, uint32_t width,
                                     uint32_t height, size_t stride_bytes,
                                     const tc_astc_hdr_options *opt,
                                     uint8_t *__counted_by(out_size) out_astc,
@@ -791,7 +791,7 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_astc_hdr_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    ib = tc_input_span((const uint8_t *)rgb, image_size);
+    ib = (const uint8_t *)rgb;
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -878,7 +878,7 @@ tc_result tc_astc_hdr_compress_rgbf(const float *rgb, uint32_t width,
  * the CEM 15 (HDR RGB + HDR alpha) single-subset block encoder. Constant blocks
  * still use an exact FP16 void-extent (now carrying real alpha). `rgba` is
  * per-texel float RGBA. */
-tc_result tc_astc_hdr_compress_rgbaf(const float *rgba, uint32_t width,
+tc_result tc_astc_hdr_compress_rgbaf(const float *__counted_by(((size_t)height * stride_bytes) / sizeof(float)) rgba, uint32_t width,
                                      uint32_t height, size_t stride_bytes,
                                      const tc_astc_hdr_options *opt,
                                      uint8_t *__counted_by(out_size) out_astc,
@@ -894,7 +894,7 @@ tc_result tc_astc_hdr_compress_rgbaf(const float *rgba, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_astc_hdr_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    ib = tc_input_span((const uint8_t *)rgba, image_size);
+    ib = (const uint8_t *)rgba;
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {

@@ -26,7 +26,7 @@ static void bc3_decode_pair(const uint8_t *__counted_by(16) encoded,
     tc_decode_bc1_color_block(encoded + 8u, 0, block);
 }
 
-tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_bc3_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba, uint32_t width,
                                 uint32_t height, size_t stride,
                                 const tc_bc3_options *opt, uint8_t *__counted_by_or_null(out_size) out_bc3,
                                 size_t out_size) {
@@ -41,7 +41,7 @@ tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc3_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *pixels = tc_input_span(rgba, image_size);
+    const uint8_t *pixels = rgba;
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -71,7 +71,7 @@ tc_result tc_bc3_compress_rgba8(const uint8_t *rgba, uint32_t width,
 
 /* --- decode ------------------------------------------------------------- */
 
-tc_result tc_bc3_decompress_rgba8(const uint8_t *bc3, uint32_t width,
+tc_result tc_bc3_decompress_rgba8(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) bc3, uint32_t width,
                                   uint32_t height, size_t stride,
                                   uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
     size_t bxc, bx, by, xx, yy;
@@ -80,7 +80,7 @@ tc_result tc_bc3_decompress_rgba8(const uint8_t *bc3, uint32_t width,
     size_t compressed_size = tc_bc3_compressed_size(width, height);
     if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *blocks = tc_input_span(bc3, compressed_size);
+    const uint8_t *blocks = bc3;
     bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {

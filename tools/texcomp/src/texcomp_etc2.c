@@ -457,7 +457,7 @@ static uint64_t tc_encode_etc2_rgb(const uint8_t block[16][4]) {
     return best;
 }
 
-tc_result tc_etc2_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_etc2_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba, uint32_t width,
                                  uint32_t height, size_t stride,
                                  const tc_etc2_options *opt,
                                  uint8_t *__counted_by_or_null(out_size) out_etc2, size_t out_size) {
@@ -473,7 +473,7 @@ tc_result tc_etc2_compress_rgba8(const uint8_t *rgba, uint32_t width,
     need = with_alpha ? tc_etc2_rgba_compressed_size(width, height)
                       : tc_etc2_rgb_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *pixels = tc_input_span(rgba, image_size);
+    const uint8_t *pixels = rgba;
 
     for (by = 0; by < height; by += 4u) {
         for (bx = 0; bx < width; bx += 4u) {

@@ -28,13 +28,6 @@ static void etc2_opts_init(tc_etc2_options *o) {
     tc_etc2_options_init(o);
 }
 
-/* Bounded view of a borrowed buffer whose size the caller has checked. */
-static const uint8_t *__counted_by(n) tc_span(const uint8_t *p, size_t n) {
-    (void)n;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(const uint8_t *, p, n);
-    }
-}
 
 const char *tc_result_string(tc_result r) {
     switch (r) {
@@ -92,7 +85,7 @@ static uint32_t tc_detect_cpu_caps(void) {
 }
 #endif
 
-__unsafe static uint32_t tc_backend_force = TC_BACKEND_ALL;
+static _Atomic uint32_t tc_backend_force = TC_BACKEND_ALL;
 
 uint32_t tc_backend_available_mask(void) {
     static _Atomic int ready = 0;
@@ -133,8 +126,7 @@ void tc_bc5_options_init(tc_bc5_options *opt) {
     *opt = (tc_bc5_options){0};
 }
 
-/* Safe C 0.5.14 has no ownership rule for assigning this compound literal
- * outside __unsafe. */
+/* Zero option struct via the audited compound-literal helper. */
 static void tc_astc_options_zero(tc_astc_options *opt) { tc_astc_options_zero_trust(opt); }
 
 void tc_astc_options_init(tc_astc_options *opt) {
@@ -252,16 +244,14 @@ uint8_t tc_clamp_u8_i32(int32_t v) {
     return (uint8_t)tc_clamp_i32(v, 0, 255);
 }
 
-void tc_set_bits(uint8_t *__unsafe_indexable dst, uint32_t *bitpos,
+void tc_set_bits(uint8_t *__counted_by(16) dst, uint32_t *bitpos,
                  uint32_t val, uint32_t nbits) {
     uint32_t n;
     while (nbits) {
         n = 8u - (*bitpos & 7u);
         if (n > nbits) n = nbits;
-        __unsafe {
-            dst[*bitpos >> 3] |=
-                (uint8_t)((val & ((1u << n) - 1u)) << (*bitpos & 7u));
-        }
+        dst[*bitpos >> 3] |=
+            (uint8_t)((val & ((1u << n) - 1u)) << (*bitpos & 7u));
         val >>= n;
         *bitpos += n;
         nbits -= n;
@@ -302,7 +292,8 @@ size_t tc_dds_bc6h_size(uint32_t width, uint32_t height) {
     return 148u + bc6h;
 }
 
-static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
+static tc_result tc_dds_write_bc_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * block_bytes) bc,
+                                        uint32_t width,
                                         uint32_t height, uint32_t dxgi_format,
                                         uint32_t block_bytes,
                                         uint8_t *__counted_by(out_size) out_dds,
@@ -322,7 +313,6 @@ static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
     pitch = (size_t)bx * block_bytes;
     if (pitch > UINT32_MAX) return TC_ERROR_INVALID_ARGUMENT;
 
-    const uint8_t *blocks = tc_span(bc, bc_size);
     memset(out_dds, 0, 148);
     memcpy(out_dds, "DDS ", 4);
     tc_wr_u32(out_dds + 4, 124);
@@ -338,11 +328,12 @@ static tc_result tc_dds_write_bc_memory(const uint8_t *bc, uint32_t width,
     tc_wr_u32(out_dds + 112, dxgi_format);
     tc_wr_u32(out_dds + 116, 3u);
     tc_wr_u32(out_dds + 124, 1u);
-    memcpy(out_dds + 148, blocks, bc_size);
+    memcpy(out_dds + 148, bc, bc_size);
     return TC_SUCCESS;
 }
 
-tc_result tc_dds_write_bc7_memory(const uint8_t *bc7, uint32_t width,
+tc_result tc_dds_write_bc7_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * 16u) bc7,
+                                  uint32_t width,
                                   uint32_t height, const tc_bc7_options *opt,
                                   uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
     tc_bc7_options o;
@@ -351,7 +342,8 @@ tc_result tc_dds_write_bc7_memory(const uint8_t *bc7, uint32_t width,
                                   16u, out_dds, out_size);
 }
 
-tc_result tc_dds_write_bc1_memory(const uint8_t *bc1, uint32_t width,
+tc_result tc_dds_write_bc1_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * 8u) bc1,
+                                  uint32_t width,
                                   uint32_t height, const tc_bc1_options *opt,
                                   uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
     tc_bc1_options o;
@@ -360,7 +352,8 @@ tc_result tc_dds_write_bc1_memory(const uint8_t *bc1, uint32_t width,
                                   8u, out_dds, out_size);
 }
 
-tc_result tc_dds_write_bc3_memory(const uint8_t *bc3, uint32_t width,
+tc_result tc_dds_write_bc3_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * 16u) bc3,
+                                  uint32_t width,
                                   uint32_t height, const tc_bc3_options *opt,
                                   uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
     tc_bc3_options o;
@@ -369,7 +362,8 @@ tc_result tc_dds_write_bc3_memory(const uint8_t *bc3, uint32_t width,
                                   16u, out_dds, out_size);
 }
 
-tc_result tc_dds_write_bc5_memory(const uint8_t *bc5, uint32_t width,
+tc_result tc_dds_write_bc5_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * 16u) bc5,
+                                  uint32_t width,
                                   uint32_t height, const tc_bc5_options *opt,
                                   uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
     tc_bc5_options o;
@@ -378,7 +372,8 @@ tc_result tc_dds_write_bc5_memory(const uint8_t *bc5, uint32_t width,
                                   16u, out_dds, out_size);
 }
 
-tc_result tc_dds_write_bc6h_memory(const uint8_t *bc6h, uint32_t width,
+tc_result tc_dds_write_bc6h_memory(const uint8_t *__counted_by((((size_t)width + 3u) >> 2) * (((size_t)height + 3u) >> 2) * 16u) bc6h,
+                                   uint32_t width,
                                    uint32_t height,
                                    const tc_bc6h_options *opt,
                                    uint8_t *__counted_by(out_size) out_dds, size_t out_size) {
@@ -399,7 +394,7 @@ size_t tc_ktx_etc2_size(uint32_t width, uint32_t height,
     return 68u + payload;
 }
 
-static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
+static tc_result tc_ktx_write_compressed_memory(const uint8_t *__counted_by(payload) payload_data,
                                                 uint32_t width, uint32_t height,
                                                 uint32_t internal_format,
                                                 uint32_t base_format,
@@ -415,7 +410,6 @@ static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
     need = 68u + payload;
     if (out_size < need) return TC_ERROR_INVALID_ARGUMENT;
 
-    const uint8_t *payload_span = tc_span(payload_data, payload);
     memset(out_ktx, 0, need);
     memcpy(out_ktx, ktx_id, sizeof(ktx_id));
     tc_wr_u32(out_ktx + 12, 0x04030201u);
@@ -427,11 +421,12 @@ static tc_result tc_ktx_write_compressed_memory(const uint8_t *payload_data,
     tc_wr_u32(out_ktx + 52, 1u);
     tc_wr_u32(out_ktx + 56, 1u);
     tc_wr_u32(out_ktx + 64, (uint32_t)payload);
-    memcpy(out_ktx + 68, payload_span, payload);
+    memcpy(out_ktx + 68, payload_data, payload);
     return TC_SUCCESS;
 }
 
-tc_result tc_ktx_write_etc2_memory(const uint8_t *etc2, uint32_t width,
+tc_result tc_ktx_write_etc2_memory(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) etc2,
+                                   uint32_t width,
                                    uint32_t height,
                                    const tc_etc2_options *opt,
                                    uint8_t *__counted_by(out_size) out_ktx, size_t out_size) {
@@ -447,7 +442,8 @@ tc_result tc_ktx_write_etc2_memory(const uint8_t *etc2, uint32_t width,
         o.alpha ? 0x1908u : 0x1907u, payload, out_ktx, out_size);
 }
 
-tc_result tc_ktx_write_eac_memory(const uint8_t *eac, uint32_t width,
+tc_result tc_ktx_write_eac_memory(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) eac,
+                                  uint32_t width,
                                   uint32_t height, int rg11,
                                   uint8_t *__counted_by(out_size) out_ktx, size_t out_size) {
     size_t payload = rg11 ? tc_eac_rg11_compressed_size(width, height)

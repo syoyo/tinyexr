@@ -780,7 +780,7 @@ static uint64_t tc_bc6h_mode9_selectors(const uint32_t q[16][3],
 
 static void tc_bc6h_w(uint8_t out[16], uint32_t *bp, uint32_t v,
                                uint32_t n) {
-    tc_set_bits_block(out, bp, v, n);
+    tc_set_bits(out, bp, v, n);
 }
 
 /* Per-texel 3-bit selectors for mode 0 (10-bit endpoints + w3 weight table).
@@ -3365,7 +3365,7 @@ static void tc_encode_bc6h_block_sf16(const float pix[16][3], uint8_t out[16]) {
     }
 }
 
-tc_result tc_bc6h_compress_rgb32f(const float *rgb, uint32_t width,
+tc_result tc_bc6h_compress_rgb32f(const float *__counted_by(((size_t)height * stride_bytes) / sizeof(float)) rgb, uint32_t width,
                                   uint32_t height, size_t stride_bytes,
                                   const tc_bc6h_options *opt,
                                   uint8_t *__counted_by(out_size) out_bc6h,
@@ -3381,7 +3381,7 @@ tc_result tc_bc6h_compress_rgb32f(const float *rgb, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc6h_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    ib = tc_input_span((const uint8_t *)rgb, image_size);
+    ib = (const uint8_t *)rgb;
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {

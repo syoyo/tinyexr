@@ -2078,8 +2078,10 @@ test-c: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_v3.c |
 # One translation unit per codec, plus texcomp.c for the shared core
 # (backend dispatch, options, sizes, DDS/KTX/ASTC containers).
 TEXCOMP_INC = -Itools/texcomp/include -Iinclude -Isrc -Iexamples/common -Ideps/math \
-              -isystem deps/zstd
+              -Itools/texcomp/src/safe_c_types -isystem deps/zstd
 TEXCOMP_SRC = tools/texcomp/src/texcomp.c \
+  tools/texcomp/src/texcomp_platform.c \
+  tools/texcomp/src/texcomp_neon_platform.c \
   tools/texcomp/src/texcomp_bc1.c tools/texcomp/src/texcomp_bc3.c \
   tools/texcomp/src/texcomp_bc5.c tools/texcomp/src/texcomp_bc6h.c \
   tools/texcomp/src/texcomp_bc7.c tools/texcomp/src/texcomp_etc2.c \

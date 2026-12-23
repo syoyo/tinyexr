@@ -76,10 +76,11 @@ static const uint8_t tacd_integer_of_trits[3][3][3][3][3] = {
       {{156, 157, 158}, {188, 189, 190}, {220, 221, 222}},
       {{31, 63, 127}, {159, 191, 255}, {252, 253, 254}}}}};
 
-/* Filled once by tacd_init_inverse_tables before any decode uses them. */
-__unsafe static uint8_t tacd_trits_of_integer[256][5];
-__unsafe static uint8_t tacd_quints_of_integer[128][3];
-__unsafe static int tacd_inverse_tables_ready = 0;
+/* Filled once per thread by tacd_init_inverse_tables before any decode uses
+ * them. Thread-local so concurrent decoders never share the mutable arrays. */
+static _Thread_local uint8_t tacd_trits_of_integer[256][5];
+static _Thread_local uint8_t tacd_quints_of_integer[128][3];
+static _Thread_local int tacd_inverse_tables_ready = 0;
 
 static void tacd_init_inverse_tables(void) {
     uint32_t i0, i1, i2, i3, i4;
@@ -124,16 +125,23 @@ static const uint8_t tacd_weight_unquant_q20[20] = {0, 64, 16, 48, 3, 61, 19, 45
 static const uint8_t tacd_weight_unquant_q24[24] = {0, 64, 8, 56, 16, 48, 24, 40, 2, 62, 11, 53, 19, 45, 27, 37, 5, 59, 13, 51, 22, 42, 30, 34};
 static const uint8_t tacd_weight_unquant_q32[32] = {0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64};
 
-static const uint8_t *__unsafe_indexable const tacd_weight_unquant[12] = {
-    tacd_weight_unquant_q2,  tacd_weight_unquant_q3,  tacd_weight_unquant_q4,
-    tacd_weight_unquant_q5,  tacd_weight_unquant_q6,  tacd_weight_unquant_q8,
-    tacd_weight_unquant_q10, tacd_weight_unquant_q12, tacd_weight_unquant_q16,
-    tacd_weight_unquant_q20, tacd_weight_unquant_q24, tacd_weight_unquant_q32};
-
-/* Each row has a different length; the caller bounds `idx` by the quant level. */
+/* Each table has a different length; one switch keeps every index a checked
+ * access into a fixed-size array. */
 static uint8_t tacd_weight_value(uint32_t q, uint32_t idx) {
-    __unsafe {
-        return tacd_weight_unquant[q][idx];
+    switch (q) {
+        case 0u:  return tacd_weight_unquant_q2[idx];
+        case 1u:  return tacd_weight_unquant_q3[idx];
+        case 2u:  return tacd_weight_unquant_q4[idx];
+        case 3u:  return tacd_weight_unquant_q5[idx];
+        case 4u:  return tacd_weight_unquant_q6[idx];
+        case 5u:  return tacd_weight_unquant_q8[idx];
+        case 6u:  return tacd_weight_unquant_q10[idx];
+        case 7u:  return tacd_weight_unquant_q12[idx];
+        case 8u:  return tacd_weight_unquant_q16[idx];
+        case 9u:  return tacd_weight_unquant_q20[idx];
+        case 10u: return tacd_weight_unquant_q24[idx];
+        case 11u: return tacd_weight_unquant_q32[idx];
+        default:  return 0u;
     }
 }
 
@@ -154,18 +162,25 @@ static const uint8_t tacd_color_unquant_q128[128] = {0, 2, 4, 6, 8, 10, 12, 14, 
 static const uint8_t tacd_color_unquant_q160[160] = {0, 255, 8, 247, 16, 239, 24, 231, 32, 223, 40, 215, 48, 207, 56, 199, 64, 191, 72, 183, 80, 175, 88, 167, 96, 159, 104, 151, 112, 143, 120, 135, 1, 254, 9, 246, 17, 238, 25, 230, 33, 222, 41, 214, 49, 206, 57, 198, 65, 190, 73, 182, 81, 174, 89, 166, 97, 158, 105, 150, 113, 142, 121, 134, 3, 252, 11, 244, 19, 236, 27, 228, 35, 220, 43, 212, 51, 204, 59, 196, 67, 188, 75, 180, 83, 172, 91, 164, 99, 156, 107, 148, 115, 140, 123, 132, 4, 251, 12, 243, 20, 235, 28, 227, 36, 219, 44, 211, 52, 203, 60, 195, 68, 187, 76, 179, 84, 171, 92, 163, 100, 155, 108, 147, 116, 139, 124, 131, 6, 249, 14, 241, 22, 233, 30, 225, 38, 217, 46, 209, 54, 201, 62, 193, 70, 185, 78, 177, 86, 169, 94, 161, 102, 153, 110, 145, 118, 137, 126, 129};
 static const uint8_t tacd_color_unquant_q192[192] = {0, 255, 4, 251, 8, 247, 12, 243, 16, 239, 20, 235, 24, 231, 28, 227, 32, 223, 36, 219, 40, 215, 44, 211, 48, 207, 52, 203, 56, 199, 60, 195, 64, 191, 68, 187, 72, 183, 76, 179, 80, 175, 84, 171, 88, 167, 92, 163, 96, 159, 100, 155, 104, 151, 108, 147, 112, 143, 116, 139, 120, 135, 124, 131, 1, 254, 5, 250, 9, 246, 13, 242, 17, 238, 21, 234, 25, 230, 29, 226, 33, 222, 37, 218, 41, 214, 45, 210, 49, 206, 53, 202, 57, 198, 61, 194, 65, 190, 69, 186, 73, 182, 77, 178, 81, 174, 85, 170, 89, 166, 93, 162, 97, 158, 101, 154, 105, 150, 109, 146, 113, 142, 117, 138, 121, 134, 125, 130, 2, 253, 6, 249, 10, 245, 14, 241, 18, 237, 22, 233, 26, 229, 30, 225, 34, 221, 38, 217, 42, 213, 46, 209, 50, 205, 54, 201, 58, 197, 62, 193, 66, 189, 70, 185, 74, 181, 78, 177, 82, 173, 86, 169, 90, 165, 94, 161, 98, 157, 102, 153, 106, 149, 110, 145, 114, 141, 118, 137, 122, 133, 126, 129};
 
-static const uint8_t *__unsafe_indexable const tacd_color_unquant[16] = {
-    tacd_color_unquant_q6,   tacd_color_unquant_q8,  tacd_color_unquant_q10,
-    tacd_color_unquant_q12,  tacd_color_unquant_q16, tacd_color_unquant_q20,
-    tacd_color_unquant_q24,  tacd_color_unquant_q32, tacd_color_unquant_q40,
-    tacd_color_unquant_q48,  tacd_color_unquant_q64, tacd_color_unquant_q80,
-    tacd_color_unquant_q96,  tacd_color_unquant_q128, tacd_color_unquant_q160,
-    tacd_color_unquant_q192};
-
-/* Each row has a different length; the caller bounds `idx` by the quant level. */
 static uint8_t tacd_color_value(uint32_t q, uint32_t idx) {
-    __unsafe {
-        return tacd_color_unquant[q - 4u][idx];
+    switch (q) {
+        case 4u:  return tacd_color_unquant_q6[idx];
+        case 5u:  return tacd_color_unquant_q8[idx];
+        case 6u:  return tacd_color_unquant_q10[idx];
+        case 7u:  return tacd_color_unquant_q12[idx];
+        case 8u:  return tacd_color_unquant_q16[idx];
+        case 9u:  return tacd_color_unquant_q20[idx];
+        case 10u: return tacd_color_unquant_q24[idx];
+        case 11u: return tacd_color_unquant_q32[idx];
+        case 12u: return tacd_color_unquant_q40[idx];
+        case 13u: return tacd_color_unquant_q48[idx];
+        case 14u: return tacd_color_unquant_q64[idx];
+        case 15u: return tacd_color_unquant_q80[idx];
+        case 16u: return tacd_color_unquant_q96[idx];
+        case 17u: return tacd_color_unquant_q128[idx];
+        case 18u: return tacd_color_unquant_q160[idx];
+        case 19u: return tacd_color_unquant_q192[idx];
+        default:  return 0u;
     }
 }
 
@@ -596,7 +611,8 @@ int tc_astc_decode_block_rgba8(const uint8_t block[16], uint32_t bx, uint32_t by
     return 1;
 }
 
-int tc_astc_decode_image_rgba8(const uint8_t *blocks, uint32_t width,
+int tc_astc_decode_image_rgba8(const uint8_t *__counted_by((size_t)((width + bx - 1u) / bx) * ((height + by - 1u) / by) * 16u) blocks,
+                               uint32_t width,
                                uint32_t height, uint32_t bx, uint32_t by,
                                uint8_t *__counted_by((size_t)width * height * 4u)
                                    out_rgba) {
@@ -606,7 +622,7 @@ int tc_astc_decode_image_rgba8(const uint8_t *blocks, uint32_t width,
     uint32_t i, j, x, y;
     uint64_t nblk = (uint64_t)bw * (uint64_t)bh;
     if (nblk > (uint64_t)SIZE_MAX / 16u) return 0;
-    const uint8_t *bl = tc_input_span(blocks, (size_t)nblk * 16u);
+    const uint8_t *bl = blocks;
     for (j = 0; j < bh; ++j) {
         for (i = 0; i < bw; ++i) {
             size_t blk_i = (size_t)j * (size_t)bw + i;
@@ -628,7 +644,8 @@ int tc_astc_decode_image_rgba8(const uint8_t *blocks, uint32_t width,
 
 /* Public API wrapper: validate arguments and decode a whole ASTC LDR surface
  * to RGBA8. See texcomp.h. */
-tc_result tc_astc_decompress_rgba8(const uint8_t *astc, uint32_t width,
+tc_result tc_astc_decompress_rgba8(const uint8_t *__counted_by((size_t)((width + block_x - 1u) / block_x) * ((height + block_y - 1u) / block_y) * 16u) astc,
+                                   uint32_t width,
                                    uint32_t height, uint32_t block_x,
                                    uint32_t block_y,
                                    uint8_t *__counted_by(out_size) out_rgba,
@@ -650,7 +667,7 @@ tc_result tc_astc_decompress_rgba8(const uint8_t *astc, uint32_t width,
     bw = ((uint64_t)width + block_x - 1u) / block_x;
     bh = ((uint64_t)height + block_y - 1u) / block_y;
     if (bw * bh > (uint64_t)SIZE_MAX / 16u) return TC_ERROR_UNSUPPORTED;
-    blocks = tc_input_span(astc, (size_t)(bw * bh) * 16u);
+    blocks = astc;
     if (!tc_astc_decode_image_rgba8(blocks, width, height, block_x, block_y,
                                     out_rgba))
         return TC_ERROR_CORRUPT;
@@ -947,27 +964,29 @@ int tc_astc_decode_block_hdr_rgbaf(const uint8_t block[16], uint32_t bx,
     return 1;
 }
 
-tc_result tc_astc_hdr_decompress_rgbaf(const uint8_t *astc, uint32_t width,
+tc_result tc_astc_hdr_decompress_rgbaf(const uint8_t *__counted_by((size_t)((width + block_x - 1u) / block_x) * ((height + block_y - 1u) / block_y) * 16u) astc,
+                                       uint32_t width,
                                        uint32_t height, uint32_t block_x,
                                        uint32_t block_y, size_t stride_bytes,
-                                       float *__counted_by(out_size) out_rgba,
+                                       float *__counted_by((size_t)out_size / sizeof(float)) out_rgba,
                                        size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
     size_t row = (size_t)width * 4u * sizeof(float);
     uint64_t bw, bh;
+    size_t row_floats;
     const uint8_t *blocks;
-    uint8_t *__unsafe_indexable ob;
     if (!astc || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
     if (block_x == 0u || block_y == 0u) return TC_ERROR_INVALID_ARGUMENT;
     if (block_x > 12u || block_y > 12u) return TC_ERROR_UNSUPPORTED;
+    if (stride_bytes % sizeof(float)) return TC_ERROR_INVALID_ARGUMENT;
     if (stride_bytes < row) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride_bytes + row)
         return TC_ERROR_INVALID_ARGUMENT;
     bw = ((uint64_t)width + block_x - 1u) / block_x;
     bh = ((uint64_t)height + block_y - 1u) / block_y;
     if (bw * bh > (uint64_t)SIZE_MAX / 16u) return TC_ERROR_UNSUPPORTED;
-    blocks = tc_input_span(astc, (size_t)(bw * bh) * 16u);
-    ob = (uint8_t *__unsafe_indexable)out_rgba;
+    blocks = astc;
+    row_floats = stride_bytes / sizeof(float);
     bxc = (width + block_x - 1u) / block_x;
     for (by = 0; by < height; by += block_y)
         for (bx = 0; bx < width; bx += block_x) {
@@ -977,14 +996,11 @@ tc_result tc_astc_hdr_decompress_rgbaf(const uint8_t *astc, uint32_t width,
                 return TC_ERROR_UNSUPPORTED;
             for (yy = 0; yy < block_y && by + yy < height; ++yy)
                 for (xx = 0; xx < block_x && bx + xx < width; ++xx) {
-                    uint8_t *__unsafe_indexable d =
-                        ob + (size_t)(by + yy) * stride_bytes +
-                        (size_t)(bx + xx) * 4u * sizeof(float);
                     const float *s = px + (size_t)(yy * block_x + xx) * 4u;
-                    float texel[4];
-                    texel[0] = s[0]; texel[1] = s[1];
-                    texel[2] = s[2]; texel[3] = s[3];
-                    tc_store_bytes(d, texel, sizeof(texel));
+                    float *dst = out_rgba + (size_t)(by + yy) * row_floats +
+                                  (size_t)(bx + xx) * 4u;
+                    dst[0] = s[0]; dst[1] = s[1];
+                    dst[2] = s[2]; dst[3] = s[3];
                 }
         }
     return TC_SUCCESS;

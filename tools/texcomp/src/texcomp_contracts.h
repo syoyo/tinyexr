@@ -1,7 +1,7 @@
 /*
  * TinyEXR texcomp - Safe C contracts for functions declared in the legacy
  * texcomp.h: the same functions, re-declared so strict files call them
- * without __unsafe wrappers. Annotations match the definitions exactly.
+ * through checked contracts. Annotations match the definitions exactly.
  *
  * Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: Apache-2.0
@@ -16,21 +16,18 @@
 #pragma clang safe_c types
 #endif
 
+/* Platform primitive (plain-C texcomp_platform.c): no pointers. */
+unsigned long long tc_xgetbv0_raw(void);
+
 /* Option initializers: no ownership is taken or returned. */
 void tc_astc_options_init(tc_astc_options *opt);
 void tc_bc7_options_init(tc_bc7_options *opt);
 void tc_bc1_options_init(tc_bc1_options *opt);
 void tc_etc2_options_init(tc_etc2_options *opt);
 
-void tc_set_bits(uint8_t *__unsafe_indexable dst, uint32_t *bitpos,
+void tc_set_bits(uint8_t *__counted_by(16) dst, uint32_t *bitpos,
                  uint32_t val, uint32_t nbits);
-/* Bit writer over a block buffer the caller sized for every field it packs
- * (ASTC/BC6H/BC7 blocks are 16 bytes): the one audited call that drops the
- * buffer's bounds into tc_set_bits. */
-static inline void tc_set_bits_block(uint8_t *dst, uint32_t *bitpos,
-                                     uint32_t val, uint32_t nbits) {
-    __unsafe { tc_set_bits(dst, bitpos, val, nbits); }
-}
+void tc_wr_u64(uint8_t *__counted_by(8) p, uint64_t v);
 void tc_encode_bc4_block(const uint8_t v[16], uint8_t out[8]);
 void tc_decode_bc4_block(const uint8_t in[8], uint8_t v[16]);
 void tc_encode_bc1_color_block(const uint8_t px[16][4], int dxt1,
@@ -59,5 +56,29 @@ uint64_t tc_encode_astc_hdr_cem11_block(const int lns[16][3], uint8_t out[16]);
 uint64_t tc_encode_astc_hdr_cem15_block(const int lns[16][4], uint8_t out[16]);
 uint64_t tc_encode_astc_hdr_cem11_2subset_block(const int lns[16][3], uint8_t out[16]);
 uint64_t tc_encode_astc_hdr_cem7_block(const int lns[16][3], uint8_t out[16]);
+
+tc_result tc_astc_compress_rgba8(
+    const uint8_t *__counted_by((size_t)height * stride) rgba,
+    uint32_t width, uint32_t height, size_t stride,
+    const tc_astc_options *opt,
+    uint8_t *__counted_by(out_size) out_astc, size_t out_size);
+tc_result tc_bc7_compress_rgba8(
+    const uint8_t *__counted_by((size_t)height * stride) rgba,
+    uint32_t width, uint32_t height, size_t stride,
+    const tc_bc7_options *opt,
+    uint8_t *__counted_by(out_size) out_bc7, size_t out_size);
+tc_result tc_bc1_compress_rgba8(
+    const uint8_t *__counted_by((size_t)height * stride) rgba,
+    uint32_t width, uint32_t height, size_t stride,
+    const tc_bc1_options *opt,
+    uint8_t *__counted_by_or_null(out_size) out_bc1, size_t out_size);
+tc_result tc_etc2_compress_rgba8(
+    const uint8_t *__counted_by((size_t)height * stride) rgba,
+    uint32_t width, uint32_t height, size_t stride,
+    const tc_etc2_options *opt,
+    uint8_t *__counted_by_or_null(out_size) out_etc2, size_t out_size);
+int tc_astc_decode_block_rgba8(const uint8_t block[16], uint32_t bx,
+                               uint32_t by,
+                               uint8_t *__counted_by(bx * by * 4u) out_rgba);
 
 #endif /* TINYEXR_TEXCOMP_CONTRACTS_H_ */

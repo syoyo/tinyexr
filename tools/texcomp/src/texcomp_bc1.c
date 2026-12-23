@@ -161,7 +161,7 @@ void tc_encode_bc1_color_block(const uint8_t px[16][4], int dxt1,
     }
 }
 
-tc_result tc_bc1_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_bc1_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba, uint32_t width,
                                 uint32_t height, size_t stride,
                                 const tc_bc1_options *opt, uint8_t *__counted_by_or_null(out_size) out_bc1,
                                 size_t out_size) {
@@ -175,7 +175,7 @@ tc_result tc_bc1_compress_rgba8(const uint8_t *rgba, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc1_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *pixels = tc_input_span(rgba, image_size);
+    const uint8_t *pixels = rgba;
 
     for (by = 0; by < height; by += 4) {
         for (bx = 0; bx < width; bx += 4) {
@@ -236,7 +236,7 @@ void tc_decode_bc1_color_block(const uint8_t in[8], int dxt1,
     }
 }
 
-tc_result tc_bc1_decompress_rgba8(const uint8_t *bc1, uint32_t width,
+tc_result tc_bc1_decompress_rgba8(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 8u) bc1, uint32_t width,
                                   uint32_t height, size_t stride,
                                   uint8_t *__counted_by_or_null(out_size) out_rgba, size_t out_size) {
     size_t bxc, bx, by, xx, yy;
@@ -245,7 +245,7 @@ tc_result tc_bc1_decompress_rgba8(const uint8_t *bc1, uint32_t width,
     size_t compressed_size = tc_bc1_compressed_size(width, height);
     if (!image_size || out_size < image_size || !compressed_size)
         return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *blocks = tc_input_span(bc1, compressed_size);
+    const uint8_t *blocks = bc1;
     bxc = (size_t)width / 4u + (width % 4u != 0);
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {

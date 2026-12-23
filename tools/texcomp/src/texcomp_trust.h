@@ -10,8 +10,12 @@
 #include "safec.h"
 #include <string.h>
 
+#if defined(TC_X86) && !defined(_MSC_VER)
+#include <cpuid.h>
+#endif
+
 #if defined(TC_X86)
-__unsafe static inline void tc_cpuidex_trust(int out[4], int leaf, int subleaf) {
+static inline void tc_cpuidex_trust(int out[4], int leaf, int subleaf) {
     unsigned int a, b, c, d;
     int ok = __get_cpuid_count((unsigned int)leaf, (unsigned int)subleaf, &a, &b,
                                &c, &d);
@@ -26,17 +30,15 @@ __unsafe static inline void tc_cpuidex_trust(int out[4], int leaf, int subleaf) 
 }
 #endif /* TC_X86 */
 
-__unsafe static inline void tc_bc7_options_zero_trust(tc_bc7_options *opt) {
-    memset(opt, 0, sizeof(*opt));
+static inline void tc_bc7_options_zero_trust(tc_bc7_options *opt) {
+    *opt = (tc_bc7_options){0};
 }
-__unsafe static inline void tc_astc_options_zero_trust(tc_astc_options *opt) {
-    memset(opt, 0, sizeof(*opt));
+static inline void tc_astc_options_zero_trust(tc_astc_options *opt) {
+    *opt = (tc_astc_options){0};
 }
 #if defined(TC_X86)
-__unsafe static inline unsigned long long tc_xgetbv0_trust(void) {
-    unsigned int eax, edx;
-    __asm__ volatile("xgetbv" : "=a"(eax), "=d"(edx) : "c"(0));
-    return ((unsigned long long)edx << 32) | eax;
+static inline unsigned long long tc_xgetbv0_trust(void) {
+    return tc_xgetbv0_raw();
 }
 #endif /* TC_X86 */
 

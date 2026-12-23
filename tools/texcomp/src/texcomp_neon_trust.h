@@ -20,28 +20,18 @@
 
 #include <arm_neon.h>
 
+#ifdef __SAFE_C__
+#pragma clang safe_c types
+#endif
+
 #if defined(__clang__)
 #pragma clang assume_nonnull begin
 #endif
 
-__unsafe _No_bounds_checks static inline int32x4_t tc_sc_ld_s32x4(const int32_t *__counted_by(4) p) {
-    int32x4_t v;
-    memcpy(&v, p, 16);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void tc_sc_st_u32x4(uint32_t *__counted_by(4) p, uint32x4_t v) {
-    memcpy(p, &v, 16);
-}
-__unsafe _No_bounds_checks static inline uint64x2_t tc_sc_ld_u64x2(const uint64_t *__counted_by(2) p) {
-    uint64x2_t v;
-    memcpy(&v, p, 16);
-    return v;
-}
-__unsafe _No_bounds_checks static inline uint8x8_t tc_sc_ld_u8x8(const uint8_t *__counted_by(8) p) {
-    uint8x8_t v;
-    memcpy(&v, p, 8);
-    return v;
-}
+int32x4_t tc_sc_ld_s32x4(const int32_t *__counted_by(4) p);
+void tc_sc_st_u32x4(uint32_t *__counted_by(4) p, uint32x4_t v);
+uint64x2_t tc_sc_ld_u64x2(const uint64_t *__counted_by(2) p);
+uint8x8_t tc_sc_ld_u8x8(const uint8_t *__counted_by(8) p);
 /* vld4q_u8: load 64 bytes and deinterleave into four vectors. */
 static inline uint8x16x4_t tc_sc_ld4_u8(const uint8_t *__counted_by(64) p) {
     uint8_t raw[64], de[4][16];
@@ -114,14 +104,14 @@ static inline uint8x16_t tc_sc_vcntq_u8(uint8x16_t v) {
     __builtin_memcpy(&r, t, 16);
     return r;
 }
-static inline uint16x8_t tc_sc_vshrq_n_u16_6(uint16x8_t v) {
-    __unsafe { return vshrq_n_u16(v, 6); }
-}
+
 static inline uint64_t tc_sc_vgetq_lane_u64(uint64x2_t v, int lane) {
     uint64_t t[2];
     __builtin_memcpy(t, &v, 16);
     return t[lane];
 }
+
+uint16x8_t tc_sc_vshrq_n_u16_6(uint16x8_t v);
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

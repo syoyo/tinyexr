@@ -56,9 +56,23 @@ static int w_cem7_unpack(const uint8_t v[4], int o0[3], int o1[3]) {
     return tc_astc_cem7_unpack(v, o0, o1);
 }
 
-static void astc_set_bits(uint8_t *dst, uint32_t *bitpos,
+static void astc_set_bits(uint8_t *__counted_by(16) dst, uint32_t *bitpos,
                                    uint32_t val, uint32_t nbits) {
-    tc_set_bits_block(dst, bitpos, val, nbits);
+    tc_set_bits(dst, bitpos, val, nbits);
+}
+
+static void astc_set_bits_dyn(uint8_t *__counted_by(n) dst, size_t n,
+                              uint32_t *bitpos, uint32_t val, uint32_t nbits) {
+    while (nbits) {
+        uint32_t take = 8u - (*bitpos & 7u);
+        if (take > nbits) take = nbits;
+        dst[*bitpos >> 3] |=
+            (uint8_t)((val & ((1u << take) - 1u)) << (*bitpos & 7u));
+        val >>= take;
+        *bitpos += take;
+        nbits -= take;
+    }
+    (void)n;
 }
 
 static void w_wr_u24(uint8_t p[3], uint32_t v) {
@@ -162,15 +176,15 @@ tc_result tc_astc_ise_encode_bits(unsigned int quant_level,
                                                  [values[i + 1u] >> nbits]
                                                  [values[i] >> nbits];
             uint32_t pack = (values[i++] & mask) | (((uint32_t)t & 0x3u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 2u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 2u);
             pack = (values[i++] & mask) | ((((uint32_t)t >> 2) & 0x3u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 2u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 2u);
             pack = (values[i++] & mask) | ((((uint32_t)t >> 4) & 0x1u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 1u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 1u);
             pack = (values[i++] & mask) | ((((uint32_t)t >> 5) & 0x3u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 2u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 2u);
             pack = (values[i++] & mask) | ((((uint32_t)t >> 7) & 0x1u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 1u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 1u);
         }
         if (i != value_count) {
             unsigned int i4 = 0;
@@ -187,7 +201,7 @@ tc_result tc_astc_ise_encode_bits(unsigned int quant_level,
                                 ((((uint32_t)t >> tshift[j]) &
                                   ((1u << tbits[j]) - 1u))
                                  << nbits);
-                astc_set_bits(out, &bit_offset, pack, nbits + tbits[j]);
+                astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + tbits[j]);
                 ++j;
             }
         }
@@ -201,11 +215,11 @@ tc_result tc_astc_ise_encode_bits(unsigned int quant_level,
                                                   [values[i + 1u] >> nbits]
                                                   [values[i] >> nbits];
             uint32_t pack = (values[i++] & mask) | (((uint32_t)q & 0x7u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 3u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 3u);
             pack = (values[i++] & mask) | ((((uint32_t)q >> 3) & 0x3u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 2u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 2u);
             pack = (values[i++] & mask) | ((((uint32_t)q >> 5) & 0x3u) << nbits);
-            astc_set_bits(out, &bit_offset, pack, nbits + 2u);
+            astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + 2u);
         }
         if (i != value_count) {
             unsigned int i2 = 0;
@@ -220,14 +234,14 @@ tc_result tc_astc_ise_encode_bits(unsigned int quant_level,
                                 ((((uint32_t)q >> tshift[j]) &
                                   ((1u << tbits[j]) - 1u))
                                  << nbits);
-                astc_set_bits(out, &bit_offset, pack, nbits + tbits[j]);
+                astc_set_bits_dyn(out, out_size, &bit_offset, pack, nbits + tbits[j]);
                 ++j;
             }
         }
         return TC_SUCCESS;
     }
     for (i = 0; i < value_count; ++i) {
-        astc_set_bits(out, &bit_offset, values[i], nbits);
+        astc_set_bits_dyn(out, out_size, &bit_offset, values[i], nbits);
     }
     return TC_SUCCESS;
 }
@@ -256,20 +270,8 @@ static uint8_t tc_bitrev8(uint8_t v) {
 #if defined(TC_X86)
 /* Byte view of a texel block (the parameter is 144 texels of four bytes). */
 static const uint8_t *__counted_by(144 * 4u)
-astc_bytes(const uint8_t (*p)[4]) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(const uint8_t *, p, 144u * 4u);
-    }
-}
-#endif
-
-#if defined(TC_ASTC_HAVE_THREADS)
-/* Bounded view of a caller buffer whose capacity the caller has checked. */
-static uint8_t *__counted_by(n) astc_out_span(uint8_t *p, size_t n) {
-    (void)n;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(uint8_t *, p, n);
-    }
+astc_bytes(const uint8_t (*__counted_by(144) p)[4]) {
+    return (const uint8_t *)p;
 }
 #endif
 
@@ -509,16 +511,27 @@ static const uint8_t tc_astc_color_pquant_to_uquant_q192[192] = {
     82u,  173u, 86u,  169u, 90u,  165u, 94u,  161u, 98u,  157u, 102u, 153u,
     106u, 149u, 110u, 145u, 114u, 141u, 118u, 137u, 122u, 133u, 126u, 129u};
 
-static const uint8_t *__unsafe_indexable const tc_astc_color_pquant_to_uquant[17] = {
-    tc_astc_color_pquant_to_uquant_q6,   tc_astc_color_pquant_to_uquant_q8,
-    tc_astc_color_pquant_to_uquant_q10,  tc_astc_color_pquant_to_uquant_q12,
-    tc_astc_color_pquant_to_uquant_q16,  tc_astc_color_pquant_to_uquant_q20,
-    tc_astc_color_pquant_to_uquant_q24,  tc_astc_color_pquant_to_uquant_q32,
-    tc_astc_color_pquant_to_uquant_q40,  tc_astc_color_pquant_to_uquant_q48,
-    tc_astc_color_pquant_to_uquant_q64,  tc_astc_color_pquant_to_uquant_q80,
-    tc_astc_color_pquant_to_uquant_q96,  tc_astc_color_pquant_to_uquant_q128,
-    tc_astc_color_pquant_to_uquant_q160, tc_astc_color_pquant_to_uquant_q192,
-    NULL};
+static uint8_t tc_astc_pq_to_uq(uint32_t quant_method, uint32_t idx) {
+    switch (quant_method) {
+        case 4u:  return tc_astc_color_pquant_to_uquant_q6[idx];
+        case 5u:  return tc_astc_color_pquant_to_uquant_q8[idx];
+        case 6u:  return tc_astc_color_pquant_to_uquant_q10[idx];
+        case 7u:  return tc_astc_color_pquant_to_uquant_q12[idx];
+        case 8u:  return tc_astc_color_pquant_to_uquant_q16[idx];
+        case 9u:  return tc_astc_color_pquant_to_uquant_q20[idx];
+        case 10u: return tc_astc_color_pquant_to_uquant_q24[idx];
+        case 11u: return tc_astc_color_pquant_to_uquant_q32[idx];
+        case 12u: return tc_astc_color_pquant_to_uquant_q40[idx];
+        case 13u: return tc_astc_color_pquant_to_uquant_q48[idx];
+        case 14u: return tc_astc_color_pquant_to_uquant_q64[idx];
+        case 15u: return tc_astc_color_pquant_to_uquant_q80[idx];
+        case 16u: return tc_astc_color_pquant_to_uquant_q96[idx];
+        case 17u: return tc_astc_color_pquant_to_uquant_q128[idx];
+        case 18u: return tc_astc_color_pquant_to_uquant_q160[idx];
+        case 19u: return tc_astc_color_pquant_to_uquant_q192[idx];
+        default:  return 0u;
+    }
+}
 
 typedef struct tc_astc_block_mode_info {
     uint16_t block_mode;
@@ -547,12 +560,6 @@ typedef struct tc_astc_candidate_cache_entry {
     uint32_t count;
     tc_astc_block_mode_info candidates[2048];
 } tc_astc_candidate_cache_entry;
-
-/* Borrowed candidate list returned by tc_astc_get_candidates. */
-typedef struct tc_astc_candidate_list {
-    uint32_t count;
-    const tc_astc_block_mode_info *__counted_by_or_null(count) _Nullable _Unchecked candidates;
-} tc_astc_candidate_list;
 
 #ifndef TC_ASTC_MEDIUM_SCAN_CAP
 #define TC_ASTC_MEDIUM_SCAN_CAP 20u
@@ -640,9 +647,10 @@ astc_ctx_alloc_n(size_t n) {
 #endif
 
 static void tc_astc_build_color_pquant_lut(tc_astc_encode_context *ctx);
-static void tc_astc_get_candidates(tc_astc_encode_context *ctx,
-                                   uint32_t endpoint_end_bit,
-                                   tc_astc_candidate_list *out);
+static const tc_astc_block_mode_info *_Nullable __counted_by_or_null(2048)
+tc_astc_get_candidates(tc_astc_encode_context *ctx,
+                       uint32_t endpoint_end_bit,
+                       uint32_t *out_count);
 static const tc_astc_decim_cache_entry *_Nullable tc_astc_get_decim_cache(
     tc_astc_encode_context *ctx, uint32_t weight_x, uint32_t weight_y);
 static uint32_t tc_astc_build_dual_block_mode_candidates(
@@ -1090,7 +1098,7 @@ static uint32_t tc_astc_bitmap_mismatch(const uint64_t bbits[3],
     return direct < inverse ? direct : inverse;
 }
 
-static void tc_astc_encode_context_init(tc_astc_encode_context *ctx,
+static void tc_astc_encode_context_init(tc_astc_encode_context *ctx _Noescape,
                                         uint32_t block_x, uint32_t block_y,
                                         int quality) {
     memset(ctx, 0, sizeof(*ctx));
@@ -1133,8 +1141,7 @@ static void tc_astc_encode_context_init(tc_astc_encode_context *ctx,
      * candidate lists for every endpoint-end-bit key the quality level
      * requests, and the dual-plane candidate list. */
     {
-        uint32_t wx, wy;
-        tc_astc_candidate_list cl;
+        uint32_t wx, wy, dc;
         for (wy = 2; wy <= block_y && wy <= 12u; ++wy) {
             for (wx = 2; wx <= block_x && wx <= 12u; ++wx) {
                 if (wx * wy > 64u) continue;
@@ -1142,43 +1149,42 @@ static void tc_astc_encode_context_init(tc_astc_encode_context *ctx,
             }
         }
         if (quality > 0) {
-            tc_astc_get_candidates(ctx, 17u, &cl);
+            (void)tc_astc_get_candidates(ctx, 17u, &dc);
         } else {
-            tc_astc_get_candidates(ctx, 33u, &cl); /* luminance */
-            tc_astc_get_candidates(ctx, 49u, &cl); /* lum+a / scale */
-            tc_astc_get_candidates(ctx, 65u, &cl); /* rgb / scale+a */
-            tc_astc_get_candidates(ctx, 81u, &cl); /* rgba */
+            (void)tc_astc_get_candidates(ctx, 33u, &dc); /* luminance */
+            (void)tc_astc_get_candidates(ctx, 49u, &dc); /* lum+a / scale */
+            (void)tc_astc_get_candidates(ctx, 65u, &dc); /* rgb / scale+a */
+            (void)tc_astc_get_candidates(ctx, 81u, &dc); /* rgba */
         }
         ctx->dual_count = tc_astc_build_dual_block_mode_candidates(
             block_x, block_y, 17u, quality, ctx->dual_candidates);
     }
 }
 
-static void tc_astc_get_candidates(tc_astc_encode_context *ctx,
-                                   uint32_t endpoint_end_bit,
-                                   tc_astc_candidate_list *out) {
+static const tc_astc_block_mode_info *_Nullable __counted_by_or_null(2048)
+tc_astc_get_candidates(tc_astc_encode_context *ctx,
+                       uint32_t endpoint_end_bit,
+                       uint32_t *out_count) {
     uint32_t i, empty = 4u;
     for (i = 0; i < 4u; ++i) {
         if (ctx->candidate_cache[i].valid &&
             ctx->candidate_cache[i].endpoint_end_bit == endpoint_end_bit) {
-            out->count = ctx->candidate_cache[i].count;
-            out->candidates = ctx->candidate_cache[i].candidates;
-            return;
+            *out_count = ctx->candidate_cache[i].count;
+            return ctx->candidate_cache[i].candidates;
         }
         if (!ctx->candidate_cache[i].valid && empty == 4u) empty = i;
     }
     if (empty == 4u) {
-        out->count = 0;
-        out->candidates = NULL;
-        return;
+        *out_count = 0;
+        return NULL;
     }
     ctx->candidate_cache[empty].endpoint_end_bit = (uint8_t)endpoint_end_bit;
     ctx->candidate_cache[empty].count = tc_astc_build_block_mode_candidates(
         ctx->block_x, ctx->block_y, endpoint_end_bit, ctx->quality,
         ctx->candidate_cache[empty].candidates);
     ctx->candidate_cache[empty].valid = 1u;
-    out->count = ctx->candidate_cache[empty].count;
-    out->candidates = ctx->candidate_cache[empty].candidates;
+    *out_count = ctx->candidate_cache[empty].count;
+    return ctx->candidate_cache[empty].candidates;
 }
 
 static uint32_t tc_astc_texel_weights_2d(uint32_t block_x, uint32_t block_y,
@@ -2174,13 +2180,13 @@ static int tc_astc_axis_line(const uint8_t block[144][4], uint32_t lo_i,
  * correct stride-256-separated rows (wa[ci][idx] not wa[0][idx+ci]).
  * Used only when the batch size is 2–4; for n=1 the caller inlines the
  * scalar loop directly. */
-static void tacd_accum4(const uint8_t *__unsafe_indexable ideal,
+static void tacd_accum4(const uint8_t *__counted_by(144) ideal,
                                  uint32_t i,
                                  const tc_astc_decim_cache_entry *decim,
                                  uint32_t wa[4][64]) {
     uint32_t n2 = decim->tw_count[i], j;
     uint32_t pv;
-    __unsafe { pv = (uint32_t)ideal[i]; }
+    pv = (uint32_t)ideal[i];
     for (j = 0; j < n2; ++j) {
         uint32_t idx = decim->tw_idx[i][j];
         uint32_t cb = decim->tw_contrib[i][j];
@@ -2192,32 +2198,29 @@ static void tacd_accum4(const uint8_t *__unsafe_indexable ideal,
 }
 
 static uint64_t tc_astc_infill_recon_scalar(
-    const uint8_t *__unsafe_indexable grid_wt,
+    const uint8_t *__counted_by(64) grid_wt,
     const tc_astc_decim_cache_entry *decim, uint32_t count,
-    const uint8_t *__unsafe_indexable ideal) {
+    const uint8_t *__counted_by(144) ideal) {
     uint64_t err = 0;
     uint32_t i;
-    __unsafe {
-        for (i = 0; i < count; ++i) {
-            const uint8_t *idx = decim->tw_idx[i];
-            const uint8_t *cbp = decim->tw_contrib[i];
-            uint32_t w = (8u + grid_wt[idx[0u]] * cbp[0u] +
-                          grid_wt[idx[1u]] * cbp[1u] +
-                          grid_wt[idx[2u]] * cbp[2u] +
-                          grid_wt[idx[3u]] * cbp[3u]) >> 4;
-            int32_t d = (int32_t)w - (int32_t)ideal[i];
-            err += (uint64_t)(d * d);
-        }
+    for (i = 0; i < count; ++i) {
+        const uint8_t *idx = decim->tw_idx[i];
+        const uint8_t *cbp = decim->tw_contrib[i];
+        uint32_t w = (8u + grid_wt[idx[0u]] * cbp[0u] +
+                      grid_wt[idx[1u]] * cbp[1u] +
+                      grid_wt[idx[2u]] * cbp[2u] +
+                      grid_wt[idx[3u]] * cbp[3u]) >> 4;
+        int32_t d = (int32_t)w - (int32_t)ideal[i];
+        err += (uint64_t)(d * d);
     }
     return err;
 }
 
 #if defined(TC_X86)
 static uint64_t tc_astc_infill_recon_sse2(
-    const uint8_t *__unsafe_indexable grid_wt,
+    const uint8_t *__counted_by(64) grid_wt,
     const tc_astc_decim_cache_entry *decim, uint32_t count,
-    const uint8_t *__unsafe_indexable ideal) {
-    __unsafe {
+    const uint8_t *__counted_by(144) ideal) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i v64_16 = _mm_set1_epi16(64);
     __m128i acc = zero;
@@ -2280,7 +2283,6 @@ static uint64_t tc_astc_infill_recon_sse2(
         }
         return err;
     }
-    }
 }
 #endif
 
@@ -2290,7 +2292,7 @@ static uint64_t tc_astc_infill_recon_sse2(
  * and writing back individually (AVX2 lacks scatter). */
 TC_TARGET("avx2")
 static void
-tacd_accum8_avx2(const uint8_t *__unsafe_indexable ideal, uint32_t i,
+tacd_accum8_avx2(const uint8_t *__counted_by(144) ideal, uint32_t i,
                 const tc_astc_decim_cache_entry *decim, uint32_t wa[8][64]) {
     uint32_t n2 = decim->tw_count[i], j;
     const int *base = (const int *)wa;
@@ -2328,16 +2330,13 @@ tacd_accum8_avx2(const uint8_t *__unsafe_indexable ideal, uint32_t i,
  * accumulations in a single texel pass (shared decim lookups, parallel adds). */
 static void tc_astc_score_batch(
     const tc_astc_encode_context *ctx, uint32_t count,
-    const uint8_t *__unsafe_indexable ideal, uint32_t n,
+    const uint8_t *__counted_by(144) ideal, uint32_t n,
     uint32_t quant_method, const tc_astc_decim_cache_entry *decim,
     uint32_t weight_count, uint64_t *__counted_by(n) out_errs) {
-    __unsafe {
-    const uint8_t *__unsafe_indexable lut_wt =
-        (const uint8_t *__unsafe_indexable)ctx->wq_wt[quant_method];
+    const uint8_t *lut_wt = ctx->wq_wt[quant_method];
     uint32_t bi;
     if (decim->direct) {
-        const uint16_t *__unsafe_indexable lut_err =
-            (const uint16_t *__unsafe_indexable)ctx->wq_err[quant_method];
+        const uint16_t *lut_err = ctx->wq_err[quant_method];
         for (bi = 0; bi < n; ++bi) {
             uint32_t i;
             uint64_t err = 0;
@@ -2413,7 +2412,6 @@ static void tc_astc_score_batch(
         err = tc_astc_infill_recon_scalar(grid_wt, decim, count, ideal);
         out_errs[bi] = err << 4;
     }
-    }
 }
 
 static uint64_t tc_astc_score_from_ideal_all(
@@ -2421,7 +2419,7 @@ static uint64_t tc_astc_score_from_ideal_all(
     const uint8_t ideal[144], uint32_t quant_method,
     const tc_astc_decim_cache_entry *decim, uint32_t weight_count) {
     uint64_t err;
-    tc_astc_score_batch(ctx, count, (const uint8_t *__unsafe_indexable)ideal, 1,
+    tc_astc_score_batch(ctx, count, ideal, 1,
                         quant_method, decim, weight_count, &err);
     return err;
 }
@@ -3341,17 +3339,9 @@ static uint64_t tc_astc_eval_dual_sse(const tc_astc_encode_context *ctx,
     return err;
 }
 
-/* Each row has a different length; callers bound `idx` by the quant levels. */
-static uint8_t tc_astc_pq_to_uq(uint32_t quant_method, uint32_t idx) {
-    __unsafe {
-        return tc_astc_color_pquant_to_uquant[quant_method - 4u][idx];
-    }
-}
-
 static int tc_astc_color_quant_supported(uint32_t quant_method) {
     if (quant_method == 20u) return 1;
-    return quant_method >= 4u && quant_method <= 19u &&
-           tc_astc_color_pquant_to_uquant[quant_method - 4u] != NULL;
+    return quant_method >= 4u && quant_method <= 19u;
 }
 
 static uint8_t tc_astc_quant_color_pquant_slow(uint32_t v, uint32_t quant_method) {
@@ -3473,7 +3463,7 @@ static int tc_astc_block_has_rgb_clusters(const uint8_t block[144][4],
 static int tc_astc_find_best_partition(
     const uint8_t block[144][4], const tc_astc_partition_info cache[1024],
     uint32_t cache_count, uint32_t partition_count,
-    const tc_astc_encode_context *ctx, uint32_t *out_index) {
+    const tc_astc_encode_context *ctx _Noescape, uint32_t *out_index) {
     uint32_t i, c, p;
     uint16_t shortlist[TC_ASTC_PART2_SHORTLIST_MAX];
     uint16_t shortlist_mm[TC_ASTC_PART2_SHORTLIST_MAX];
@@ -3915,7 +3905,6 @@ static int tc_encode_astc_partition_rgb_block(const uint8_t block[144][4],
                                               uint8_t out[16],
                                               uint64_t *out_err) {
     const tc_astc_block_mode_info *candidates;
-    tc_astc_candidate_list clist;
     const tc_astc_decim_cache_entry *decim;
     uint8_t weightbuf[16], weights[64], color_values[18];
     uint8_t best_wt[144];
@@ -3983,9 +3972,7 @@ static int tc_encode_astc_partition_rgb_block(const uint8_t block[144][4],
         part_hi, fit_ideal, fit_active,
         ctx->quality > 1 ? fit_e0t : NULL,
         ctx->quality > 1 ? fit_e1t : NULL);
-    tc_astc_get_candidates(ctx, 29u, &clist);
-    cand_count = clist.count;
-    __unsafe { candidates = clist.candidates; }
+    candidates = tc_astc_get_candidates(ctx, 29u, &cand_count);
     if (!candidates) return 0;
     scan_cap = ctx->quality > 1 ? cand_count : TC_ASTC_MEDIUM_PART_SCAN_CAP;
     /* Batch-scoring loop for quality<=1; quality>1 uses per-candidate exact fit. */
@@ -4044,8 +4031,7 @@ static int tc_encode_astc_partition_rgb_block(const uint8_t block[144][4],
             uint32_t wc;
             if (!batch_decim_p) return 0;
             wc = (uint32_t)batch_decim_p->weight_x * batch_decim_p->weight_y;
-            tc_astc_score_batch(ctx, count,
-                                (const uint8_t *__unsafe_indexable)fit_ideal,
+            tc_astc_score_batch(ctx, count, fit_ideal,
                                 batch_n_p, batch_qm_p, batch_decim_p, wc,
                                 batch_errs);
             for (bj = 0; bj < batch_n_p; ++bj) {
@@ -4488,7 +4474,6 @@ static void tc_encode_astc_ldr_block(const uint8_t block[144][4],
     uint32_t endpoint_end_bit = 17u + endpoint_value_count * 8u;
     uint32_t candidate_endpoint_end_bit = quality > 0 ? 17u : endpoint_end_bit;
     uint32_t color_quant_method = 20u;
-    tc_astc_candidate_list clist;
     const tc_astc_block_mode_info *candidates;
     uint32_t candidate_count;
     uint16_t selected_candidates[64];
@@ -4528,9 +4513,8 @@ static void tc_encode_astc_ldr_block(const uint8_t block[144][4],
                                       axis_lo[4], axis_hi[4], &axis_recip[4],
                                       NULL);
     axis_ready[4] = 1u;
-    tc_astc_get_candidates(ctx, candidate_endpoint_end_bit, &clist);
-    candidate_count = clist.count;
-    __unsafe { candidates = clist.candidates; }
+    candidates = tc_astc_get_candidates(ctx, candidate_endpoint_end_bit,
+                                        &candidate_count);
     if (!candidates) return;
     /* Reduced-effort levels only fit the top-ranked viable candidates
      * (candidates whose color budget cannot fit do not use up the cap). */
@@ -4616,8 +4600,7 @@ static void tc_encode_astc_ldr_block(const uint8_t block[144][4],
                     if (!batch_decim) return;
                     wc = (uint32_t)batch_decim->weight_x * batch_decim->weight_y;
                     tc_astc_score_batch(
-                        ctx, count,
-                        (const uint8_t *__unsafe_indexable)axis_ideal[4], batch_n,
+                        ctx, count, axis_ideal[4], batch_n,
                         batch_qm, batch_decim, wc, batch_errs);
                     for (bj = 0; bj < batch_n; ++bj) {
                         uint64_t err = batch_errs[bj];
@@ -4961,13 +4944,15 @@ static uint32_t tc_astc_hdr_find_block_mode_4x4(void) {
 }
 
 /* Shared read-only encode context for the HDR path (colour quant LUTs). */
-__unsafe static tc_astc_encode_context tc_hdr_ctx;
-__unsafe static int tc_hdr_ctx_ready = 0;
-static void tc_hdr_ctx_ensure(void) {
-    if (!tc_hdr_ctx_ready) {
-        tc_astc_encode_context_init(&tc_hdr_ctx, 4u, 4u, 0);
-        tc_hdr_ctx_ready = 1;
-    }
+#include "texcomp_astc_hdr_trust.h"
+
+static void tc_astc_hdr_ctx_init(tc_astc_encode_context *ctx) {
+    tc_astc_encode_context_init(ctx, 4u, 4u, 0);
+}
+
+static tc_astc_encode_context *_Static tc_hdr_ctx_get(void) {
+    return tc_astc_hdr_ctx_get(sizeof(tc_astc_encode_context),
+                               tc_astc_hdr_ctx_init);
 }
 
 /* quant_color equivalent: value as the decoder reconstructs it at a colour
@@ -4981,8 +4966,7 @@ int tc_astc_hdr_color_roundtrip(uint32_t level, int value) {
      * at level 4), so treat them as unquantised instead of indexing below the
      * table base (an out-of-bounds read found while validating the Lean model). */
     if (level < 4u) return value;
-    tc_hdr_ctx_ensure();
-    return (int)tc_astc_color_roundtrip(&tc_hdr_ctx, level, (uint32_t)value);
+    return (int)tc_astc_color_roundtrip(tc_hdr_ctx_get(), level, (uint32_t)value);
 }
 
 /* 4x4 single-plane grid at a given weight quant_method. */
@@ -5134,7 +5118,6 @@ uint64_t tc_encode_astc_hdr_cem11_block(const int lns[16][3], uint8_t out[16]) {
 
     if (bm_single == 0xffffffffu) bm_single = tc_astc_hdr_find_block_mode_4x4();
     if (bm_dual == 0xffffffffu) bm_dual = tc_astc_hdr_find_dual_block_mode();
-    tc_hdr_ctx_ensure();
 
     /* endpoints: per-channel LNS bounding box (min -> e0, max -> e1). */
     for (c = 0; c < 3; ++c) {
@@ -5268,7 +5251,7 @@ uint64_t tc_encode_astc_hdr_cem11_block(const int lns[16][3], uint8_t out[16]) {
         astc_set_bits(out, &bitpos, 11u, 4u);
         bitpos = 128u - wbits - 2u; /* colour component selector below weights */
         astc_set_bits(out, &bitpos, (uint32_t)best_ccs, 2u);
-        tc_astc_quantize_color_values(&tc_hdr_ctx, 20u, 6u, v, packed);
+        tc_astc_quantize_color_values(tc_hdr_ctx_get(), 20u, 6u, v, packed);
         (void)tc_astc_ise_encode_bits(20u, 6u, packed, out, 16u, 17u);
         return (uint64_t)best_dual_sse;
     }
@@ -5280,7 +5263,7 @@ uint64_t tc_encode_astc_hdr_cem11_block(const int lns[16][3], uint8_t out[16]) {
     astc_set_bits(out, &bitpos, bm_single, 11u);
     astc_set_bits(out, &bitpos, 0u, 2u);
     astc_set_bits(out, &bitpos, 11u, 4u);
-    tc_astc_quantize_color_values(&tc_hdr_ctx, 20u, 6u, v, packed);
+    tc_astc_quantize_color_values(tc_hdr_ctx_get(), 20u, 6u, v, packed);
     (void)tc_astc_ise_encode_bits(20u, 6u, packed, out, 16u, 17u);
     return (uint64_t)sse_single;
 }
@@ -5305,7 +5288,6 @@ uint64_t tc_encode_astc_hdr_cem15_block(const int lns[16][4], uint8_t out[16]) {
 
     if (bm == 0xffffffffu) bm = tc_astc_hdr_find_grid_mode(4u); /* QUANT_6 */
     if (dbm == 0xffffffffu) dbm = tc_astc_find_dual_grid_mode(1u); /* QUANT_3 trit */
-    tc_hdr_ctx_ensure();
 
     for (c = 0; c < 4; ++c) {
         e0[c] = lns[0][c];
@@ -5433,7 +5415,7 @@ uint64_t tc_encode_astc_hdr_cem15_block(const int lns[16][4], uint8_t out[16]) {
                 astc_set_bits(out, &bitpos, 15u, 4u); /* CEM 15 */
                 /* Same level the SSE above was measured at, and the same one the
                  * decoder will derive from the leftover space. */
-                tc_astc_quantize_color_values(&tc_hdr_ctx, dcq, 8u, v, dual_packed);
+                tc_astc_quantize_color_values(tc_hdr_ctx_get(), dcq, 8u, v, dual_packed);
                 (void)tc_astc_ise_encode_bits(dcq, 8u, dual_packed, out, 16u, 17u);
                 /* CCS sits directly below the weight data. */
                 bitpos = 128u - dwbits - 2u;
@@ -5466,7 +5448,7 @@ dual_done:
         for (cq = 20u; cq >= 4u; --cq)
             if (tc_astc_ise_sequence_bitcount(8u, cq) <= avail) break;
         if (cq < 4u) return (uint64_t)-1; /* cannot encode this block as CEM 15 */
-        tc_astc_quantize_color_values(&tc_hdr_ctx, cq, 8u, v, packed);
+        tc_astc_quantize_color_values(tc_hdr_ctx_get(), cq, 8u, v, packed);
         (void)tc_astc_ise_encode_bits(cq, 8u, packed, out, 16u, 17u);
     }
     return (uint64_t)best_sse;
@@ -5491,7 +5473,6 @@ uint64_t tc_encode_astc_hdr_cem7_block(const int lns[16][3], uint8_t out[16]) {
     if (bm_single == 0xffffffffu)
         bm_single = tc_astc_hdr_find_grid_mode(TC_HDR_CEM7_WQM);
     if (!bm_single) return (uint64_t)-1;
-    tc_hdr_ctx_ensure();
 
     for (c = 0; c < 3; ++c) {
         e0[c] = lns[0][c];
@@ -5552,7 +5533,7 @@ uint64_t tc_encode_astc_hdr_cem7_block(const int lns[16][3], uint8_t out[16]) {
     astc_set_bits(out, &bitpos, bm_single, 11u);
     astc_set_bits(out, &bitpos, 0u, 2u);
     astc_set_bits(out, &bitpos, 7u, 4u); /* CEM 7 */
-    tc_astc_quantize_color_values(&tc_hdr_ctx, 20u, 4u, v, packed);
+    tc_astc_quantize_color_values(tc_hdr_ctx_get(), 20u, 4u, v, packed);
     (void)tc_astc_ise_encode_bits(20u, 4u, packed, out, 16u, 17u);
     return (uint64_t)best_sse;
 }
@@ -5578,7 +5559,6 @@ uint64_t tc_encode_astc_hdr_cem11_2subset_block(const int lns[16][3],
      * are cheap and the freed bits buy higher-precision endpoints (12 values
      * fit at a better colour quant). */
     if (bm == 0xffffffffu) bm = tc_astc_hdr_find_grid_mode(2u);
-    tc_hdr_ctx_ensure();
 
     memset(proxy, 0, sizeof(proxy));
     for (i = 0; i < 16; ++i) {
@@ -5590,15 +5570,15 @@ uint64_t tc_encode_astc_hdr_cem11_2subset_block(const int lns[16][3],
     }
     {
         uint32_t pidx;
-        if (!tc_astc_find_best_partition(proxy, tc_hdr_ctx.part2_cache,
-                                         tc_hdr_ctx.part2_count, 2u,
-                                         &tc_hdr_ctx, &pidx))
+        if (!tc_astc_find_best_partition(proxy, tc_hdr_ctx_get()->part2_cache,
+                                         tc_hdr_ctx_get()->part2_count, 2u,
+                                         tc_hdr_ctx_get(), &pidx))
             return (uint64_t)-1;
-        pi = tc_hdr_ctx.part2_cache + pidx;
+        pi = tc_hdr_ctx_get()->part2_cache + pidx;
     }
     if (!pi) return (uint64_t)-1;
     /* colour quant for 12 endpoint values; weight_bits = 48 (4x4 range 8). */
-    if (!tc_astc_lut_color_quant(&tc_hdr_ctx, 12u, 99u - 32u, &clevel))
+    if (!tc_astc_lut_color_quant(tc_hdr_ctx_get(), 12u, 99u - 32u, &clevel))
         return (uint64_t)-1;
 
     /* Per-subset bbox endpoints, then per-subset LNS least-squares refinement
@@ -5685,7 +5665,7 @@ uint64_t tc_encode_astc_hdr_cem11_2subset_block(const int lns[16][3],
     astc_set_bits(out, &bitpos, (uint32_t)(pi->partition_index >> 6), 4u);
     bitpos = 23u;
     astc_set_bits(out, &bitpos, 11u << 2, 6u); /* multi-CEM: all-same, CEM 11 */
-    tc_astc_quantize_color_values(&tc_hdr_ctx, clevel, 12u, ev, packed);
+    tc_astc_quantize_color_values(tc_hdr_ctx_get(), clevel, 12u, ev, packed);
     (void)tc_astc_ise_encode_bits(clevel, 12u, packed, out, 16u, 29u);
     return sse;
 }
@@ -6623,7 +6603,7 @@ static void tc_encode_astc_const_block(const uint8_t block[144][4],
  * ranges of distinct bands are disjoint, so bands run in parallel without
  * synchronization and produce output byte-identical to the serial order. */
 static tc_result tc_astc_compress_band(
-    tc_astc_encode_context *astc_ctx, const uint8_t *rgba, uint32_t width,
+    tc_astc_encode_context *astc_ctx, const uint8_t *__counted_by((size_t)height * stride) rgba, uint32_t width,
     uint32_t height, size_t stride, const tc_astc_options *opt,
     uint8_t *__counted_by(out_size) out_astc, size_t out_size,
     uint32_t brow_begin, uint32_t brow_end) {
@@ -6634,7 +6614,7 @@ static tc_result tc_astc_compress_band(
     size_t image_size = tc_image_span(width, height, stride, 4u);
     const uint8_t *pixels;
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
-    pixels = tc_input_span(rgba, image_size);
+    pixels = rgba;
     if (blocks_x > 0 && (uint64_t)brow_begin >
         (uint64_t)(SIZE_MAX / ((size_t)blocks_x * 16u)))
         return TC_ERROR_INVALID_ARGUMENT;
@@ -6674,36 +6654,23 @@ static tc_result tc_astc_compress_band(
 
 #if defined(TC_ASTC_HAVE_THREADS)
 
-typedef struct tc_astc_thread_job {
-    tc_astc_encode_context *_Unchecked ctx; /* shared; strictly read-only here */
-    const uint8_t *_Unchecked rgba;
-    uint32_t width, height;
-    size_t stride;
-    const tc_astc_options *_Unchecked opt;
-    uint8_t *_Unchecked out_astc;
-    size_t out_size;
-    uint32_t brow_begin, brow_end;
-    tc_result result;
-} tc_astc_thread_job;
-
 #include "texcomp_astc_trust.h"
 
-static int tc_astc_thread_worker(tc_astc_thread_job *job) {
-    __unsafe {
-        uint8_t *out = astc_out_span(job->out_astc, job->out_size);
-        job->result = tc_astc_compress_band(job->ctx, job->rgba, job->width,
-                                            job->height, job->stride, job->opt,
-                                            out, job->out_size,
-                                            job->brow_begin, job->brow_end);
-    }
-    return 0;
+static int tc_astc_band_worker(
+    struct tc_astc_encode_context *ctx,
+    const uint8_t *__counted_by((size_t)height * stride) rgba,
+    uint32_t width, uint32_t height, size_t stride,
+    const struct tc_astc_options *opt,
+    uint8_t *__counted_by(out_size) out_astc, size_t out_size,
+    uint32_t brow_begin, uint32_t brow_end) {
+    return (int)tc_astc_compress_band(ctx, rgba, width, height, stride, opt,
+                                      out_astc, out_size, brow_begin, brow_end);
 }
 
-/* thrd_create's void * entry point; the cast is audited here. */
 #endif
 
-tc_result tc_astc_compress_rgba8(const uint8_t *rgba, uint32_t width,
-                                 uint32_t height, size_t stride,
+tc_result tc_astc_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba,
+                                 uint32_t width, uint32_t height, size_t stride,
                                  const tc_astc_options *opt,
                                  uint8_t *__counted_by(out_size) out_astc,
                                  size_t out_size) {
@@ -6732,49 +6699,19 @@ tc_result tc_astc_compress_rgba8(const uint8_t *rgba, uint32_t width,
      * byte-identical to the single-threaded path. */
 #if defined(TC_ASTC_HAVE_THREADS)
     if (nthreads > 1u) {
-        tc_astc_thread_job jobs[64];
-        thrd_t tids[64];
         tc_astc_encode_context *_Owned _Nullable ctx_mem = NULL;
-        uint32_t t, spawned = 0;
-        uint32_t base = blocks_y / nthreads, rem = blocks_y % nthreads;
-        uint32_t row = 0;
-        tc_result tr = TC_SUCCESS;
+        uint32_t t;
+        tc_result tr;
         ctx_mem = astc_ctx_alloc_n(nthreads);
         if (!ctx_mem) return TC_ERROR_OUT_OF_MEMORY;
         for (t = 0; t < nthreads; ++t) {
-            uint32_t rows = base + (t < rem ? 1u : 0u);
-            tc_astc_encode_context *c = ctx_mem + t;
-            tc_astc_encode_context_init(c, o.block_x, o.block_y,
+            tc_astc_encode_context_init(ctx_mem + t, o.block_x, o.block_y,
                                         o.quality);
-            jobs[t].ctx = c;
-            jobs[t].rgba = rgba;
-            jobs[t].width = width;
-            jobs[t].height = height;
-            jobs[t].stride = stride;
-            jobs[t].opt = &o;
-            jobs[t].out_astc = out_astc;
-            jobs[t].out_size = out_size;
-            jobs[t].brow_begin = row;
-            jobs[t].brow_end = row + rows;
-            jobs[t].result = TC_SUCCESS;
-            row += rows;
         }
-        for (t = 1; t < nthreads; ++t) {
-            if (tc_astc_start_thread(&tids[t], &jobs[t]) != thrd_success)
-                break;
-            ++spawned;
-        }
-        tc_astc_thread_worker(&jobs[0]);
-        /* Bands whose thread never launched run serially on this thread. */
-        for (t = spawned + 1u; t < nthreads; ++t)
-            tc_astc_thread_worker(&jobs[t]);
-        for (t = 1; t <= spawned; ++t) {
-            int rr;
-            tc_astc_join_thread(tids[t], &rr);
-        }
-        for (t = 0; t < nthreads; ++t) {
-            if (jobs[t].result != TC_SUCCESS) tr = jobs[t].result;
-        }
+        tr = (tc_result)tc_astc_run_bands(ctx_mem, sizeof(*ctx_mem),
+                                          rgba, width, height, stride, &o,
+                                          out_astc, out_size, blocks_y,
+                                          nthreads, tc_astc_band_worker);
         free(ctx_mem);
         return tr;
     }
@@ -6799,7 +6736,7 @@ size_t tc_astc_file_size(uint32_t width, uint32_t height,
     return 16u + payload;
 }
 
-tc_result tc_astc_write_file_memory(const uint8_t *astc_blocks, uint32_t width,
+tc_result tc_astc_write_file_memory(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) astc_blocks, uint32_t width,
                                     uint32_t height,
                                     const tc_astc_options *opt,
                                     uint8_t *__counted_by(out_size) out_astc_file,
@@ -6827,6 +6764,6 @@ tc_result tc_astc_write_file_memory(const uint8_t *astc_blocks, uint32_t width,
     w_wr_u24(out_astc_file + 7, width);
     w_wr_u24(out_astc_file + 10, height);
     w_wr_u24(out_astc_file + 13, 1u);
-    memcpy(out_astc_file + 16, tc_input_span(astc_blocks, payload), payload);
+    memcpy(out_astc_file + 16, astc_blocks, payload);
     return TC_SUCCESS;
 }

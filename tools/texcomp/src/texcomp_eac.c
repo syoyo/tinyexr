@@ -89,7 +89,7 @@ uint64_t tc_encode_eac_alpha(const uint8_t *__counted_by(16) alpha) {
     }
 }
 
-tc_result tc_eac_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_eac_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba, uint32_t width,
                                 uint32_t height, size_t stride,
                                 int rg11, uint8_t *__counted_by_or_null(out_size) out_eac, size_t out_size) {
     size_t bx, by, x, y, xx, yy;
@@ -102,7 +102,7 @@ tc_result tc_eac_compress_rgba8(const uint8_t *rgba, uint32_t width,
     need = rg11 ? tc_eac_rg11_compressed_size(width, height)
                 : tc_eac_r11_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    const uint8_t *pixels = tc_input_span(rgba, image_size);
+    const uint8_t *pixels = rgba;
 
     for (by = 0; by < height; by += 4u) {
         for (bx = 0; bx < width; bx += 4u) {

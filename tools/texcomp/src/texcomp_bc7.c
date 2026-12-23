@@ -81,13 +81,9 @@ static const uint8_t tc_bc7_alpha_part_lut[8][12] = {
 };
 
 static uint8_t *_Owned _Nullable __counted_by(n) bc7_alloc(size_t n) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(uint8_t *, malloc(n), n);
-    }
+    return malloc(n);
 }
 
-/* Safe C 0.5.14 has no ownership rule for assigning this compound literal
- * outside __unsafe. */
 static void tc_bc7_options_zero(tc_bc7_options *opt) { tc_bc7_options_zero_trust(opt); }
 
 void tc_bc7_options_init(tc_bc7_options *opt) {
@@ -104,9 +100,9 @@ static int bc7_mul_ovf(size_t a, size_t b, size_t *out) {
     return tc_mul_ovf_size(a, b, out);
 }
 
-static void bc7_set_bits(uint8_t *dst, uint32_t *bitpos,
+static void bc7_set_bits(uint8_t *__counted_by(16) dst, uint32_t *bitpos,
                                   uint32_t val, uint32_t nbits) {
-    tc_set_bits_block(dst, bitpos, val, nbits);
+    tc_set_bits(dst, bitpos, val, nbits);
 }
 
 size_t tc_bc7_compressed_size(uint32_t width, uint32_t height) {
@@ -172,7 +168,7 @@ static uint32_t tc_block_quick_mask(const uint8_t pix[16][4], uint32_t user_mask
  * sum of squares, so uniform weights change nothing. Set once by
  * tc_bc7_compress_rgba8 before any worker threads run (read-only thereafter);
  * not safe against concurrent compress calls using different weights. */
-__unsafe static uint32_t tc_bc7_cw[4] = {1u, 1u, 1u, 1u};
+static _Atomic uint32_t tc_bc7_cw[4] = {1u, 1u, 1u, 1u};
 
 static uint32_t tc_err4(const uint8_t a[4], uint8_t r, uint8_t g, uint8_t b,
                         uint8_t al, int has_alpha) {
@@ -1195,7 +1191,8 @@ static void tc_bc7_decode_block(const uint8_t blk[16], uint8_t out[16][4]) {
         }
 }
 
-tc_result tc_bc7_decompress_rgba8(const uint8_t *bc7, uint32_t width,
+tc_result tc_bc7_decompress_rgba8(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) bc7,
+                                  uint32_t width,
                                   uint32_t height, size_t stride,
                                   uint8_t *__counted_by(out_size) out_rgba,
                                   size_t out_size) {
@@ -1208,7 +1205,7 @@ tc_result tc_bc7_decompress_rgba8(const uint8_t *bc7, uint32_t width,
         return TC_ERROR_INVALID_ARGUMENT;
     compressed = tc_bc7_compressed_size(width, height);
     if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
-    blocks = tc_input_span(bc7, compressed);
+    blocks = bc7;
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
@@ -1229,17 +1226,18 @@ tc_result tc_bc7_decompress_rgba8(const uint8_t *bc7, uint32_t width,
     return TC_SUCCESS;
 }
 
-tc_result tc_bc7_decompress_rgbaf(const uint8_t *bc7, uint32_t width,
+tc_result tc_bc7_decompress_rgbaf(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) bc7,
+                                  uint32_t width,
                                   uint32_t height, size_t stride_bytes,
-                                  float *__counted_by(out_size) out_rgba,
+                                  float *__counted_by((size_t)out_size / sizeof(float)) out_rgba,
                                   size_t out_size) {
     uint32_t x, y;
     uint8_t *_Owned _Nullable u8;
-    uint8_t *__unsafe_indexable ob;
-    size_t need, row_bytes;
+    size_t need, row_bytes, row_floats;
     tc_result ret;
 
     if (!bc7 || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
+    if (stride_bytes % sizeof(float)) return TC_ERROR_INVALID_ARGUMENT;
     {
         unsigned long long px = (unsigned long long)width * (unsigned long long)height;
         if (px > (unsigned long long)SIZE_MAX / (4u * sizeof(float)))
@@ -1253,17 +1251,14 @@ tc_result tc_bc7_decompress_rgbaf(const uint8_t *bc7, uint32_t width,
     row_bytes = (size_t)width * 4u;
     ret = tc_bc7_decompress_rgba8(bc7, width, height, row_bytes, u8, need);
     if (ret != TC_SUCCESS) { free(u8); return ret; }
-    ob = (uint8_t *__unsafe_indexable)out_rgba;
+    row_floats = stride_bytes / sizeof(float);
     for (y = 0; y < height; ++y) {
         const uint8_t *src = u8 + (size_t)y * row_bytes;
-        uint8_t *__unsafe_indexable dst = ob + (size_t)y * stride_bytes;
         for (x = 0; x < width; ++x) {
             uint32_t c;
-            float texel[4];
             for (c = 0; c < 4u; ++c)
-                texel[c] = (float)src[x * 4u + c] / 255.0f;
-            tc_store_bytes(dst + (size_t)x * 4u * sizeof(float), texel,
-                           sizeof(texel));
+                out_rgba[(size_t)y * row_floats + (size_t)x * 4u + c] =
+                    (float)src[x * 4u + c] / 255.0f;
         }
     }
     free(u8);
@@ -1271,14 +1266,14 @@ tc_result tc_bc7_decompress_rgbaf(const uint8_t *bc7, uint32_t width,
 }
 
 /* Gather the 4x4 source block at (bx,by), clamping to the image edge. */
-static void tc_bc7_gather_block(const uint8_t *rgba, uint32_t width,
+static void tc_bc7_gather_block(const uint8_t *__counted_by((size_t)height * stride) rgba,
+                                uint32_t width,
                                 uint32_t height, size_t stride, uint32_t bx,
                                 uint32_t by, uint8_t out[16][4]) {
     uint32_t xx, yy, x, y;
     size_t image_size = tc_image_span(width, height, stride, 4u);
-    const uint8_t *pixels;
+    const uint8_t *pixels = rgba;
     if (!image_size) return;
-    pixels = tc_input_span(rgba, image_size);
     for (yy = 0; yy < 4u; ++yy) {
         y = by + yy;
         if (y >= height) y = height - 1u;
@@ -1310,7 +1305,8 @@ static int64_t tc_bc7_block_sse(const uint8_t a[16][4], const uint8_t b[16][4]) 
     }
     return sse;
 }
-static void tc_bc7_rdo_pass(const uint8_t *rgba, uint32_t width,
+static void tc_bc7_rdo_pass(const uint8_t *__counted_by((size_t)height * stride) rgba,
+                            uint32_t width,
                             uint32_t height, size_t stride, int rdo,
                             uint8_t *__counted_by(block_bytes) blocks,
                             size_t block_bytes) {
@@ -1352,7 +1348,8 @@ static void tc_bc7_rdo_pass(const uint8_t *rgba, uint32_t width,
     }
 }
 
-tc_result tc_bc7_compress_rgba8(const uint8_t *rgba, uint32_t width,
+tc_result tc_bc7_compress_rgba8(const uint8_t *__counted_by((size_t)height * stride) rgba,
+                                uint32_t width,
                                 uint32_t height, size_t stride,
                                 const tc_bc7_options *opt,
                                 uint8_t *__counted_by(out_size) out_bc7,
@@ -1368,7 +1365,7 @@ tc_result tc_bc7_compress_rgba8(const uint8_t *rgba, uint32_t width,
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
     need = tc_bc7_compressed_size(width, height);
     if (!need || out_size < need) return TC_ERROR_INVALID_ARGUMENT;
-    pixels = tc_input_span(rgba, image_size);
+    pixels = rgba;
     if (opt) o = *opt; else tc_bc7_options_init(&o);
 
     /* Resolve per-channel error weights: all-zero -> uniform (byte-identical to
@@ -1407,18 +1404,19 @@ tc_result tc_bc7_compress_rgba8(const uint8_t *rgba, uint32_t width,
     return TC_SUCCESS;
 }
 
-tc_result tc_bc7_compress_rgbaf(const float *rgba, uint32_t width,
+tc_result tc_bc7_compress_rgbaf(const float *__counted_by(((size_t)height * stride_bytes) / sizeof(float)) rgba,
+                                uint32_t width,
                                 uint32_t height, size_t stride_bytes,
                                 const tc_bc7_options *opt,
                                 uint8_t *__counted_by(out_size) out_bc7,
                                 size_t out_size) {
     uint32_t x, y;
     uint8_t *_Owned _Nullable u8;
-    size_t need, row_bytes, image_size;
-    const uint8_t *ib;
+    size_t need, row_bytes, image_size, row_floats;
     tc_result ret;
 
     if (!rgba || !out_bc7 || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
+    if (stride_bytes % sizeof(float)) return TC_ERROR_INVALID_ARGUMENT;
     {
         unsigned long long px = (unsigned long long)width * (unsigned long long)height;
         if (px > (unsigned long long)SIZE_MAX / (4u * sizeof(float)))
@@ -1428,21 +1426,17 @@ tc_result tc_bc7_compress_rgbaf(const float *rgba, uint32_t width,
     }
     image_size = tc_image_span(width, height, stride_bytes, 4u * sizeof(float));
     if (!image_size) return TC_ERROR_INVALID_ARGUMENT;
-    ib = tc_input_span((const uint8_t *)rgba, image_size);
     u8 = bc7_alloc(need ? need : 1);
     if (!u8) return TC_ERROR_OUT_OF_MEMORY;
 
     row_bytes = (size_t)width * 4u;
+    row_floats = stride_bytes / sizeof(float);
     for (y = 0; y < height; ++y) {
         uint8_t *dst = u8 + (size_t)y * row_bytes;
         for (x = 0; x < width; ++x) {
             uint32_t c;
-            float src[4];
-            tc_load_bytes(src, ib + (size_t)y * stride_bytes +
-                                   (size_t)x * 4u * sizeof(float),
-                          sizeof(src));
             for (c = 0; c < 4u; ++c) {
-                float v = src[c];
+                float v = rgba[(size_t)y * row_floats + (size_t)x * 4u + c];
                 if (v < 0.0f) v = 0.0f;
                 if (v > 1.0f) v = 1.0f;
                 dst[x * 4u + c] = (uint8_t)(v * 255.0f + 0.5f);

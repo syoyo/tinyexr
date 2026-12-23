@@ -9,6 +9,11 @@
 #include "safec.h"
 #include "texcomp_internal.h"
 
+#ifdef __SAFE_C__
+#pragma clang safe_c types
+#endif
+void tc_wr_u64(uint8_t *__counted_by(8) p, uint64_t v);
+
 #include <string.h>
 
 /* EAC alpha block shared by the EAC and ETC2 encoders. */
@@ -30,26 +35,9 @@ static inline size_t tc_image_span(uint32_t width, uint32_t height,
     return preceding + row;
 }
 
-/* Existing input APIs require a complete buffer for their dimensions. */
-static inline const uint8_t *__counted_by(size)
-tc_input_span(const uint8_t *input, size_t size) {
-    (void)size;
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, input, size); }
-}
-
-__unsafe static inline void tc_store_block_word(uint8_t *__counted_by(8) dst,
-                                                 uint64_t word) {
+static inline void tc_store_block_word(uint8_t *__counted_by(8) dst,
+                                        uint64_t word) {
     tc_wr_u64(dst, word);
-}
-
-/* Store a fixed-size value through a byte view whose capacity the caller has
- * already checked against the destination buffer. */
-__unsafe static inline void tc_store_bytes(uint8_t *__unsafe_indexable dst,
-                                            const void *__sized_by(n) src,
-                                            size_t n) {
-    uint8_t *__bidi_indexable d =
-        __unsafe_forge_bidi_indexable(uint8_t *, dst, n);
-    memcpy(d, src, n);
 }
 
 /* Load a fixed-size value from a bounded byte view (no type punning through a

@@ -522,23 +522,25 @@ static float tc_bc6h_h2f(uint16_t h) {
     return f;
 }
 
-tc_result tc_bc6h_decompress_rgb16f(const uint8_t *bc6h, uint32_t width,
+tc_result tc_bc6h_decompress_rgb16f(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) bc6h,
+                                    uint32_t width,
                                     uint32_t height, int is_signed,
-                                    size_t stride_bytes, uint16_t *out_rgb,
+                                    size_t stride_bytes,
+                                    uint16_t *__counted_by((size_t)out_size / sizeof(uint16_t)) out_rgb,
                                     size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
     size_t row = (size_t)width * 3u * sizeof(uint16_t);
-    size_t compressed;
+    size_t compressed, row_halves;
     const uint8_t *blocks;
-    uint8_t *__unsafe_indexable ob;
     if (!bc6h || !out_rgb || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
+    if (stride_bytes % sizeof(uint16_t)) return TC_ERROR_INVALID_ARGUMENT;
     if (stride_bytes < row) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride_bytes + row)
         return TC_ERROR_INVALID_ARGUMENT;
     compressed = tc_bc6h_compressed_size(width, height);
     if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
-    blocks = tc_input_span(bc6h, compressed);
-    ob = (uint8_t *__unsafe_indexable)out_rgb;
+    blocks = bc6h;
+    row_halves = stride_bytes / sizeof(uint16_t);
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
@@ -547,37 +549,36 @@ tc_result tc_bc6h_decompress_rgb16f(const uint8_t *bc6h, uint32_t width,
             tc_bc6h_decode_block_half(blocks + bi, is_signed, px);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {
-                    uint8_t *__unsafe_indexable d =
-                        ob + (size_t)(by + yy) * stride_bytes +
-                        (size_t)(bx + xx) * 3u * sizeof(uint16_t);
-                    uint16_t texel[3];
+                    uint16_t *d = out_rgb + (size_t)(by + yy) * row_halves +
+                                  (size_t)(bx + xx) * 3u;
                     const uint16_t *s = px[yy * 4u + xx];
-                    texel[0] = s[0];
-                    texel[1] = s[1];
-                    texel[2] = s[2];
-                    tc_store_bytes(d, texel, sizeof(texel));
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
                 }
         }
     return TC_SUCCESS;
 }
 
-tc_result tc_bc6h_decompress_rgbaf(const uint8_t *bc6h, uint32_t width,
+tc_result tc_bc6h_decompress_rgbaf(const uint8_t *__counted_by((((size_t)width + 3u) / 4u) * (((size_t)height + 3u) / 4u) * 16u) bc6h,
+                                   uint32_t width,
                                    uint32_t height, int is_signed,
-                                   size_t stride_bytes, float *out_rgba,
+                                   size_t stride_bytes,
+                                   float *__counted_by((size_t)out_size / sizeof(float)) out_rgba,
                                    size_t out_size) {
     uint32_t bxc, bx, by, xx, yy;
     size_t row = (size_t)width * 4u * sizeof(float);
-    size_t compressed;
+    size_t compressed, row_floats;
     const uint8_t *blocks;
-    uint8_t *__unsafe_indexable ob;
     if (!bc6h || !out_rgba || !width || !height) return TC_ERROR_INVALID_ARGUMENT;
+    if (stride_bytes % sizeof(float)) return TC_ERROR_INVALID_ARGUMENT;
     if (stride_bytes < row) return TC_ERROR_INVALID_ARGUMENT;
     if (out_size < (size_t)(height - 1u) * stride_bytes + row)
         return TC_ERROR_INVALID_ARGUMENT;
     compressed = tc_bc6h_compressed_size(width, height);
     if (!compressed) return TC_ERROR_INVALID_ARGUMENT;
-    blocks = tc_input_span(bc6h, compressed);
-    ob = (uint8_t *__unsafe_indexable)out_rgba;
+    blocks = bc6h;
+    row_floats = stride_bytes / sizeof(float);
     bxc = (width + 3u) / 4u;
     for (by = 0; by < height; by += 4u)
         for (bx = 0; bx < width; bx += 4u) {
@@ -586,16 +587,13 @@ tc_result tc_bc6h_decompress_rgbaf(const uint8_t *bc6h, uint32_t width,
             tc_bc6h_decode_block_half(blocks + bi, is_signed, px);
             for (yy = 0; yy < 4u && by + yy < height; ++yy)
                 for (xx = 0; xx < 4u && bx + xx < width; ++xx) {
-                    uint8_t *__unsafe_indexable d =
-                        ob + (size_t)(by + yy) * stride_bytes +
-                        (size_t)(bx + xx) * 4u * sizeof(float);
-                    float texel[4];
+                    float *d = out_rgba + (size_t)(by + yy) * row_floats +
+                                (size_t)(bx + xx) * 4u;
                     const uint16_t *s = px[yy * 4u + xx];
-                    texel[0] = tc_bc6h_h2f(s[0]);
-                    texel[1] = tc_bc6h_h2f(s[1]);
-                    texel[2] = tc_bc6h_h2f(s[2]);
-                    texel[3] = 1.0f; /* BC6H carries no alpha */
-                    tc_store_bytes(d, texel, sizeof(texel));
+                    d[0] = tc_bc6h_h2f(s[0]);
+                    d[1] = tc_bc6h_h2f(s[1]);
+                    d[2] = tc_bc6h_h2f(s[2]);
+                    d[3] = 1.0f; /* BC6H carries no alpha */
                 }
         }
     return TC_SUCCESS;
