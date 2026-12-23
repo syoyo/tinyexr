@@ -393,6 +393,11 @@ def walkMaxDepth : Nat := 64
 
 def procFuel : Nat := 100000
 
+/-- `is_null_node`: an empty scalar or YAML's null. -/
+def isNullNode : YTree → Bool
+  | .scalar _ s => s == "" || s == "~" || s == "null"
+  | _ => false
+
 mutual
 /-- `walk` with its depth cap and one fuel unit. -/
 def pWalk (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree) (invert : Bool) :
@@ -414,14 +419,15 @@ def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree)
       | some "inverse" => !invert
       | _ => invert
     match tagOf node with
-    | none => .ok []
+    | none => if isNullNode node then .ok [] else .error "PARSE"
     | some tag =>
       if tag = "GroupTransform" then
         match node.mapGet "children" with
         | some (.seq _ xs) =>
           if !dirInv then pWalkAll files root depth f xs false
           else pWalkAllRev files root depth f xs true
-        | _ => .ok []
+        | none => .ok []
+        | some ch => if isNullNode ch then .ok [] else .error "PARSE"
       else if tag = "ColorSpaceTransform" then
         match getScalar node "src", getScalar node "dst" with
         | some src, some dst =>

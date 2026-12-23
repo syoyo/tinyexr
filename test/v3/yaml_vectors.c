@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
         "!<A> {x: 1}\nb: 2\n",
         /* 26: value tag with a sibling line (empty tagged scalar) */
         "k: !<B>\nx: 1\n",
-        /* 27: nested tagged block under an untagged key -> tag cleared */
+        /* 27: nested tagged block under an untagged key keeps its tag */
         "k:\n  !<B> x: 1\n",
         /* 28: value tag wins over the nested block's own tag */
         "k: !<A>\n  !<B> x: 1\n",
@@ -181,10 +181,29 @@ int main(int argc, char **argv) {
         "k: !<a(b,c=d> v\n",
         /* 43: a second tag on the rewritten line is plain key text */
         "!<A> !<B> x: 1\n",
-        /* 44: tag-only line whose sibling block is tagged, then cleared */
+        /* 44: tag-only line under an untagged key, then its block */
         "a:\n  !<T>\n  b: 1\n",
         /* 45: tag-only line with a shallower following line */
         "a:\n  !<T>\nx: 1\n",
+        /* 46..: tags on flow values, nested, spaced, on every node kind */
+        "k: {c: [!<A> {x: 1}, !<B>[1, 2], !<C> v, w]}\n",
+        "k: !<G> {c: [ !<G>  {d: inverse, c: [!<A> {x: 1}]} , !<A>{} ], n: !<N> q}\n",
+        "k: [!<A>, !<B>]\n",
+        "k: {a: !<A>}\n",
+        "k: [!<A> !<B> x]\n",
+        "k: [!<a,b]c> x]\n",
+        "k: [!x, ! <y>, \"!<q>\"]\n",
+        /* unclosed tags, brackets and braces are parse errors */
+        "k: [!<A {x: 1}]\n",
+        "k: [!<",
+        "k: [1, 2\n",
+        "k: [\n",
+        "k: {\n",
+        "k: {a: 1\n",
+        "k: {a: [1, 2}\n",
+        "k: [\"a\"b]\n",
+        "k: [a: b]\n",
+        "!<G> {c: [!<A> {x: 1}}\n",
     };
 
     size_t ndocs = sizeof(docs) / sizeof(docs[0]);

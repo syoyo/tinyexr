@@ -240,25 +240,44 @@ def blockScalar (childIndent : Nat) (ls : List YL2) (tag : Option String)
       blockScalar childIndent rest tag (('\n' :: l.text.toList.reverse) ++ acc)
     else (YTree.scalar tag (String.ofList acc.reverse), l :: rest)
 
+/-- The optional `!<Tag>` before a flow value: the tag and the rest of the
+text, or `none` when the tag is not closed. -/
+def takeFlowTag (s : List Char) : Option (Option String × List Char) :=
+  match s with
+  | '!' :: '<' :: rest =>
+    let t := rest.takeWhile (fun c => c != '>')
+    match rest.drop t.length with
+    | [] => none
+    | _ :: r => some (some (String.ofList t), skipFlowWs r)
+  | _ => some (none, s)
+
+/-- Attach a flow value's own tag. -/
+def withFlowTag (t : Option String) (r : Option (YTree × List Char)) :
+    Option (YTree × List Char) :=
+  match t with
+  | none => r
+  | some _ => r.map (fun (v, rem) => (YTree.setTag v t, rem))
+
 mutual
-/-- A flow value parse (`parse_flow`): consumes one depth unit
-(exact `TOC_YAML_MAX_DEPTH` semantics) and one fuel unit. Flow nodes
-never carry tags (the C sets tags only on the node the enclosing
-context tags). -/
+/-- A flow value parse (`parse_flow`), with its own tag if it has one:
+consumes one depth unit (exact `TOC_YAML_MAX_DEPTH` semantics) and one fuel
+unit. An unclosed tag, bracket or brace is a parse error. -/
 def parseFlowInner (cap fuel : Nat) (s : List Char) :
     Option (YTree × List Char) :=
   match cap, fuel with
   | 0, _ => none
   | _, 0 => none
   | c + 1, f + 1 =>
-    let s1 := skipFlowWs s
-    match s1 with
-    | [] => some (YTree.scalar none "", [])
-    | '{' :: rest => parseFlowMapLoop c f (skipFlowWs rest) []
-    | '[' :: rest => parseFlowSeqLoop c f (skipFlowWs rest) []
-    | _ =>
-      let tok := flowScalarEnd s1
-      some (YTree.scalar none (unescape tok), s1.drop tok.length)
+    match takeFlowTag (skipFlowWs s) with
+    | none => none
+    | some (t, s1) =>
+      withFlowTag t (match s1 with
+        | [] => some (YTree.scalar none "", [])
+        | '{' :: rest => parseFlowMapLoop c f (skipFlowWs rest) []
+        | '[' :: rest => parseFlowSeqLoop c f (skipFlowWs rest) []
+        | _ =>
+          let tok := flowScalarEnd s1
+          some (YTree.scalar none (unescape tok), s1.drop tok.length))
 
 /-- Flow sequence loop (`[a, b, ...]`). -/
 def parseFlowSeqLoop (cap fuel : Nat) (s : List Char) (acc : List YTree) :
@@ -267,7 +286,7 @@ def parseFlowSeqLoop (cap fuel : Nat) (s : List Char) (acc : List YTree) :
   | 0 => none
   | f' + 1 =>
     match s with
-    | [] => some (YTree.seq none (YTree.scalar none "" :: acc).reverse, [])
+    | [] => none
     | ']' :: rest => some (YTree.seq none acc.reverse, rest)
     | _ =>
       let tok := flowScalarEnd s
@@ -279,7 +298,7 @@ def parseFlowSeqLoop (cap fuel : Nat) (s : List Char) (acc : List YTree) :
         match s5 with
         | ',' :: rest => parseFlowSeqLoop cap f' (skipFlowWs rest) (v :: acc)
         | ']' :: rest => some (YTree.seq none (v :: acc).reverse, rest)
-        | _ => some (YTree.seq none (v :: acc).reverse, s5)
+        | _ => none
 
 /-- Flow mapping loop (`{k: v, ...}`). -/
 def parseFlowMapLoop (cap fuel : Nat) (s : List Char)
@@ -288,7 +307,7 @@ def parseFlowMapLoop (cap fuel : Nat) (s : List Char)
   | 0 => none
   | f' + 1 =>
     match s with
-    | [] => some (YTree.map none [("", YTree.scalar none "")], [])
+    | [] => none
     | '}' :: rest => some (YTree.map none acc.reverse, rest)
     | _ =>
       let keyTok := flowScalarEnd s
@@ -303,7 +322,7 @@ def parseFlowMapLoop (cap fuel : Nat) (s : List Char)
         match s5 with
         | ',' :: rest => parseFlowMapLoop cap f' (skipFlowWs rest) ((key, v) :: acc)
         | '}' :: rest => some (YTree.map none ((key, v) :: acc).reverse, rest)
-        | _ => some (YTree.map none ((key, v) :: acc).reverse, s5)
+        | _ => none
 end
 
 /-! ## Block parser (`parse_block`) -/
@@ -458,9 +477,8 @@ def parseMapLoop (cap fuel indent : Nat) (ls : List YL2)
 
 /-- `parse_inline_or_block`: the value after `key:` — inline scalar,
 flow value, block scalar (`|` / `>`), or a deeper block. The value tag
-is applied to every kind; a nested block's own tag is overwritten
-unconditionally (the C assigns `child->tag = tag` even when the tag is
-NULL). -/
+is applied to every kind and wins over a nested block's own tag, which is
+kept when there is no value tag. -/
 def parseInlineOrBlock (cap fuel : Nat) (val : List Char) (tag : Option String)
     (childIndent : Nat) (ls : List YL2) : Option (YTree × List YL2) :=
   match fuel with
@@ -474,7 +492,8 @@ def parseInlineOrBlock (cap fuel : Nat) (val : List Char) (tag : Option String)
         if l2.indent >= childIndent then
           match parseBlock cap f' l2.indent ls with
           | none => none
-          | some (child, rem) => some (YTree.setTag child tag, rem)
+          | some (child, rem) =>
+            some (if tag.isSome then YTree.setTag child tag else child, rem)
         else some (YTree.scalar tag "", ls)
       | [] => some (YTree.scalar tag "", [])
     | '&' :: _ => none

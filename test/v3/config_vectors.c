@@ -22,6 +22,7 @@
 #include <string.h>
 #include "tocio.h"
 #include "toc_internal.h"
+#include "toc_config.h"
 
 static void print_hex(FILE *out, const char *p, size_t n) {
     for (size_t i = 0; i < n; i++) fprintf(out, "%02x", (unsigned char)p[i]);
@@ -365,16 +366,26 @@ int main(int argc, char **argv) {
                 for (int j = 0; j < nv; j++) {
                     const char *vn = toc_config_view_name(cfg, dn, j);
                     const toc_node *vnode = vseq->items[j];
-                    const char *lnames[32];
-                    int nl;
+                    const toc_node *lk = toc_node_map_get(vnode, "looks");
+                    const char *ls = lk ? toc_node_scalar(lk) : NULL;
+                    size_t sn = ls ? strlen(ls) : 0, pos = 0, st = 0, ln = 0;
+                    int nl = 0;
                     snprintf(kb, sizeof(kb), "view.%d.%d", i, j);
                     qent(&sb, kb, vn);
-                    nl = toc_cfg_view_looks(vnode, lnames, 32);
+                    while (sn && toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln)) nl++;
                     snprintf(kb, sizeof(kb), "nvl.%d.%d", i, j);
                     qent_num(&sb, kb, nl);
+                    pos = 0;
                     for (int k = 0; k < nl; k++) {
+                        char *nm;
+                        toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln);
+                        nm = (char *)malloc(ln + 1);
+                        if (!nm) return 1;
+                        memcpy(nm, ls + st, ln);
+                        nm[ln] = 0;
                         snprintf(kb, sizeof(kb), "vl.%d.%d.%d", i, j, k);
-                        qent(&sb, kb, lnames[k]);
+                        qent(&sb, kb, nm);
+                        free(nm);
                     }
                 }
             }
@@ -390,12 +401,15 @@ int main(int argc, char **argv) {
         /* looks */
         {
             int n = toc_config_num_looks(cfg);
+            const toc_node *lseq = toc_node_map_get(cfg->root, "looks");
             qent_num(&sb, "nlooks", n);
             for (int i = 0; i < n; i++) {
                 const char *ln = toc_config_look_name(cfg, i);
+                const toc_node *nn =
+                    ln ? toc_node_map_get(lseq->items[i], "name") : NULL;
                 qent_key(&sb, "look.", i, "", ln);
                 qent_key(&sb, "lkf.", i, "",
-                         ln ? node_name(toc_cfg_find_look(cfg, ln)) : NULL);
+                         nn ? node_name(toc_cfg_find_look(cfg, nn, 0, strlen(ln))) : NULL);
             }
         }
         /* active displays/views */

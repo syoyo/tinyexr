@@ -838,6 +838,36 @@ int main(int argc, char **argv) {
         "    name: b70\n"
         "    to_scene_reference: !<BuiltinTransform> {style: CURVE - HLG-OETF-INVERSE}\n"
         "  - !<ColorSpace>\n"
+        "    name: g0\n"
+        "    to_scene_reference: !<GroupTransform> {children: [!<BuiltinTransform> {style: ACEScg_to_ACES2065-1}, !<BuiltinTransform> {style: CURVE - HLG-OETF}]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g1\n"
+        "    to_scene_reference: !<GroupTransform> {children: [!<GroupTransform> {direction: inverse, children: [!<BuiltinTransform> {style: ACEScg_to_ACES2065-1}, !<BuiltinTransform> {style: CURVE - HLG-OETF}]}, !<BuiltinTransform> {style: ACEScg_to_ACES2065-1}]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g2\n"
+        "    to_scene_reference: !<GroupTransform> {children: []}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g3\n"
+        "    to_scene_reference: !<GroupTransform> {children: [{style: x}]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g4\n"
+        "    to_scene_reference: !<GroupTransform> {children: [text]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g5\n"
+        "    to_scene_reference: !<GroupTransform> {children: !<BuiltinTransform> {style: ACEScg_to_ACES2065-1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g6\n"
+        "    to_scene_reference: !<GroupTransform> {children: [!<BuiltinTransform> {style: NoSuch}]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g7\n"
+        "    to_scene_reference: ~\n"
+        "  - !<ColorSpace>\n"
+        "    name: g8\n"
+        "    to_scene_reference: {style: x}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g9\n"
+        "    to_scene_reference: !<GroupTransform> {children: null}\n"
+        "  - !<ColorSpace>\n"
         "    name: bbad\n"
         "    to_scene_reference: !<BuiltinTransform> {style: NoSuchBuiltin}\n"
         "  - !<ColorSpace>\n"
@@ -951,6 +981,27 @@ int main(int argc, char **argv) {
         {0, "b2", "b2", NULL},
         {0, "b4", "b0", NULL},
         {0, "b0", "b1", NULL},
+        /* Groups on one line, and values that are not transforms. */
+        {0, "g0", "plain", NULL},
+        {0, "plain", "g0", NULL},
+        {0, "g1", "plain", NULL},
+        {0, "plain", "g1", NULL},
+        {0, "g2", "plain", NULL},
+        {0, "plain", "g2", NULL},
+        {0, "g3", "plain", NULL},
+        {0, "plain", "g3", NULL},
+        {0, "g4", "plain", NULL},
+        {0, "plain", "g4", NULL},
+        {0, "g5", "plain", NULL},
+        {0, "plain", "g5", NULL},
+        {0, "g6", "plain", NULL},
+        {0, "plain", "g6", NULL},
+        {0, "g7", "plain", NULL},
+        {0, "plain", "g7", NULL},
+        {0, "g8", "plain", NULL},
+        {0, "plain", "g8", NULL},
+        {0, "g9", "plain", NULL},
+        {0, "plain", "g9", NULL},
         {0, "b0", "plain", NULL},
         {0, "b1", "plain", NULL},
         {0, "b2", "plain", NULL},

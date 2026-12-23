@@ -2072,6 +2072,60 @@ static void test_fixedfunc_emit_alone(void) {
     CHECK(ok, "each fixed function compiles on its own");
 }
 
+/* A group written on one line must act like the block form, and a transform
+ * tocio cannot read must be an error, never a silent identity. */
+static void test_flow_groups(void) {
+#define FG_AP "!<BuiltinTransform> {style: ACEScg_to_ACES2065-1}"
+#define FG_HLG "!<BuiltinTransform> {style: CURVE - HLG-OETF}"
+    static const char *const same[][2] = {
+        {"!<GroupTransform> {children: [" FG_AP ", " FG_HLG "]}",
+         "!<GroupTransform>\n      children:\n        - " FG_AP "\n        - " FG_HLG},
+        {"!<GroupTransform>\n      children: [" FG_AP ", " FG_HLG "]",
+         "!<GroupTransform>\n      children:\n        - " FG_AP "\n        - " FG_HLG},
+        {"!<GroupTransform> {children: [!<GroupTransform> {direction: inverse, "
+         "children: [ !<BuiltinTransform>{style: CURVE - HLG-OETF} ]}, " FG_AP "]}",
+         "!<GroupTransform>\n      children:\n"
+         "        - !<BuiltinTransform> {style: CURVE - HLG-OETF, direction: inverse}\n"
+         "        - " FG_AP}};
+    static const struct { const char *xf; toc_result rc; } t[] = {
+        {"!<GroupTransform> {children: []}", TOC_SUCCESS},
+        {"!<GroupTransform> {name: empty}", TOC_SUCCESS},
+        {"", TOC_SUCCESS},
+        {"~", TOC_SUCCESS},
+        {"!<GroupTransform> {children: [!<BuiltinTransform> {style: NoSuch}]}", TOC_ERROR_UNSUPPORTED},
+        {"!<GroupTransform> {children: [{style: CURVE - HLG-OETF}]}", TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: [text]}", TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: " FG_HLG "}", TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: [!<BuiltinTransform {style: x}]}", TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: [" FG_HLG "}", TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: [" FG_HLG, TOC_ERROR_PARSE},
+        {"!<GroupTransform>\n      children:\n        - {style: x}", TOC_ERROR_PARSE},
+        {"{style: CURVE - HLG-OETF}", TOC_ERROR_PARSE}};
+    size_t i;
+    for (i = 0; i < 2 * sizeof(same) / sizeof(same[0]); ++i) {
+        toc_result ra, rb;
+        toc_op_list *a = neg_lower(same[i / 2][0], (int)(i & 1), &ra);
+        toc_op_list *b = neg_lower(same[i / 2][1], (int)(i & 1), &rb);
+        float pa[3] = {0.3f, 0.2f, 0.1f}, pb[3] = {0.3f, 0.2f, 0.1f};
+        if (a) toc_apply(a, pa, 1, 3);
+        if (b) toc_apply(b, pb, 1, 3);
+        CHECK(a && b && a->count > 0 && a->count == b->count &&
+                  memcmp(pa, pb, sizeof(pa)) == 0,
+              "one-line group matches the block form");
+        if (a) toc_op_list_free(a);
+        if (b) toc_op_list_free(b);
+    }
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i) {
+        toc_result rc;
+        toc_op_list *l = neg_lower(t[i].xf, 0, &rc);
+        if (rc != t[i].rc) printf("  got %d want %d: %s\n", (int)rc, (int)t[i].rc, t[i].xf);
+        CHECK(rc == t[i].rc, "one-line transform result");
+        if (l) toc_op_list_free(l);
+    }
+#undef FG_AP
+#undef FG_HLG
+}
+
 /* HLG. Expected values are OpenColorIO's formulas in double precision: the
  * curve mirrored about zero with a peak of 3, its half-domain table ending at
  * 65504, and a luminance floor of 1e-4 in the system gamma. */
@@ -3298,6 +3352,7 @@ int main(void) {
     test_negative_styles();
     test_acescc_extended();
     test_fixedfunc_emit_alone();
+    test_flow_groups();
     test_hlg();
     test_codegen_exp_linear();
     test_codegen_aces();

@@ -768,6 +768,15 @@ static toc_result walk(const toc_config *cfg, toc_op_list *list,
     return rc;
 }
 
+/* No value: an empty scalar or YAML's null. */
+static int is_null_node(const toc_node *n) {
+    const char *_Nullable __null_terminated s;
+    if (n->kind != TOC_NODE_SCALAR) return 0;
+    s = pl_scalar(n);
+    return !s || toc_strcmp(s, "") == 0 || toc_strcmp(s, "~") == 0 ||
+           toc_strcmp(s, "null") == 0;
+}
+
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert) {
     const char *_Nullable __null_terminated tag;
@@ -781,12 +790,15 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         const char *_Nullable __null_terminated ds = pl_scalar(dir);
         if (ds && toc_strcmp(ds, "inverse") == 0) dir_inv = !dir_inv;
     }
-    if (!tag) return TOC_SUCCESS;
+    /* Anything else without a tag is not a transform: an error, as in OCIO,
+     * rather than a silent identity. */
+    if (!tag) return is_null_node(node) ? TOC_SUCCESS : TOC_ERROR_PARSE;
 
     if (toc_strcmp(tag, "GroupTransform") == 0) {
         const toc_node *ch = pl_map_get(node, "children");
         size_t i;
-        if (!ch || ch->kind != TOC_NODE_SEQ) return TOC_SUCCESS;
+        if (!ch || is_null_node(ch)) return TOC_SUCCESS;
+        if (ch->kind != TOC_NODE_SEQ) return TOC_ERROR_PARSE;
         if (!dir_inv) {
             for (i = 0; i < ch->n_items; ++i) {
                 rc = walk(cfg, list, toc_sc_node_item(ch, i), 0);

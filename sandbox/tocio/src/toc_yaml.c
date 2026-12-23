@@ -222,12 +222,29 @@ static size_t flow_scalar_end(const yparser *y, size_t p, size_t end) {
 static toc_node *_Nullable parse_flow_inner(const toc_arena *ar, yparser *y, size_t *pp,
                                             size_t end);
 
+/* A flow value, with its "!<Tag>" if it has one. NULL (a parse error) for an
+ * unclosed tag, bracket or brace: dropping part of a transform would silently
+ * give wrong colours. */
 static toc_node *_Nullable parse_flow(const toc_arena *ar, yparser *y, size_t *pp, size_t end) {
     toc_node *n;
+    size_t p = flow_skip_ws(y, *pp, end), gt = 0, k = 0;
+    int tagged = end - p >= 2 && y->text[p] == '!' && y->text[p + 1] == '<';
     if (y->depth >= TOC_YAML_MAX_DEPTH) return NULL;
+    if (tagged) {
+        gt = p + 2;
+        while (gt + k < end && y->text[gt + k] != '>') ++k;
+        if (gt + k >= end) return NULL;
+        p = gt + k + 1;
+    }
+    *pp = p;
     ++y->depth;
     n = parse_flow_inner(ar, y, pp, end);
     --y->depth;
+    if (n && tagged) {
+        const char *_Nullable __null_terminated tag = y_dup_text(ar, y, gt, k);
+        if (!tag) return NULL;
+        node_set_tag(n, tag);
+    }
     return n;
 }
 
@@ -250,8 +267,7 @@ static toc_node *_Nullable parse_flow_inner(const toc_arena *ar, yparser *y, siz
             p = flow_skip_ws(y, p, end);
             if (p < end && y->text[p] == ',') { ++p; continue; }
             if (p < end && y->text[p] == '}') { ++p; break; }
-            if (p >= end) break;
-            break; /* unexpected char: stop rather than spin (no forward progress) */
+            return NULL; /* unclosed, or an unexpected char */
         }
         *pp = p;
         return m;
@@ -266,8 +282,7 @@ static toc_node *_Nullable parse_flow_inner(const toc_arena *ar, yparser *y, siz
             p = flow_skip_ws(y, p, end);
             if (p < end && y->text[p] == ',') { ++p; continue; }
             if (p < end && y->text[p] == ']') { ++p; break; }
-            if (p >= end) break;
-            break; /* unexpected char: stop rather than spin (no forward progress) */
+            return NULL; /* unclosed, or an unexpected char */
         }
         *pp = p;
         return s;
