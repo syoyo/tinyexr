@@ -26,9 +26,12 @@
 #define TOC_FS_WEAK
 #endif
 
-/* The return value preserves the address even for a zero-byte span. */
-TOC_FS_WEAK void *memcpy(void *__sized_by(n) dst,
+/* A zero-byte call returns before its pointers are used: under Safe C an empty
+ * span traps when it becomes a plain pointer, and so would the result without
+ * its size. Callers do pass n == 0, often with a one-past-the-end address. */
+TOC_FS_WEAK void *__sized_by(n) memcpy(void *__sized_by(n) dst,
                                   const void *__sized_by(n) src, size_t n) {
+    if (n == 0) return dst;
     size_t nd = n;
     uint8_t *__counted_by(nd) d;
     size_t ns = n;
@@ -47,8 +50,9 @@ TOC_FS_WEAK void *memcpy(void *__sized_by(n) dst,
     return dst;
 }
 
-TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
+TOC_FS_WEAK void *__sized_by(n) memmove(void *__sized_by(n) dst,
                                    const void *__sized_by(n) src, size_t n) {
+    if (n == 0) return dst;
     size_t nd = n;
     uint8_t *__counted_by(nd) d;
     size_t ns = n;
@@ -63,7 +67,7 @@ TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
         s = toc_sc_span_u8_c(src, ns);
         ns = tmp;
     }
-    if (d == s || n == 0) {
+    if (d == s) {
         return dst;
     }
     if ((uintptr_t)dst < (uintptr_t)src) {
@@ -74,7 +78,8 @@ TOC_FS_WEAK void *memmove(void *__sized_by(n) dst,
     return dst;
 }
 
-TOC_FS_WEAK void *memset(void *__sized_by(n) dst, int c, size_t n) {
+TOC_FS_WEAK void *__sized_by(n) memset(void *__sized_by(n) dst, int c, size_t n) {
+    if (n == 0) return dst;
     size_t nd = n;
     uint8_t *__counted_by(nd) d;
     {
@@ -99,6 +104,7 @@ TOC_FS_WEAK void bzero(void *__sized_by(n) dst, size_t n) {
 }
 TOC_FS_WEAK int memcmp(const void *__sized_by(n) a,
                                 const void *__sized_by(n) b, size_t n) {
+    if (n == 0) return 0;
     size_t na = n;
     const uint8_t *__counted_by(na) x;
     size_t nb = n;

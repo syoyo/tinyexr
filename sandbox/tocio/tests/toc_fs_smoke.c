@@ -29,6 +29,20 @@ static void pool_free(void *user, void *ptr) {
     (void)ptr;
 }
 
+/* Zero-byte mem* calls on one-past-the-end addresses. The volatile pointers
+ * keep the compiler from folding the calls away. */
+static int mem_zero_bytes(void) {
+    void *(*volatile cpy)(void *, const void *, size_t) = memcpy;
+    void *(*volatile mov)(void *, const void *, size_t) = memmove;
+    void *(*volatile set)(void *, int, size_t) = memset;
+    int (*volatile cmp)(const void *, const void *, size_t) = memcmp;
+    char a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
+    int ok = cpy(a + 4, b + 4, 0) == a + 4 && mov(a + 4, b + 4, 0) == a + 4 &&
+             set(a + 4, 9, 0) == a + 4 && cmp(a + 4, b + 4, 0) == 0;
+    if (!ok) printf("FAIL: zero-byte mem* call\n");
+    return ok;
+}
+
 int main(void) {
     toc_allocator alloc;
     toc_sb sb;
@@ -57,5 +71,6 @@ int main(void) {
         return 1;
     }
     printf("ok: tocio freestanding core (\"%s\", pool=%zu B)\n", s, g_used);
+    if (!mem_zero_bytes()) return 1;
     return 0;
 }

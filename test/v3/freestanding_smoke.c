@@ -216,6 +216,20 @@ static int jph_plan_roundtrip(const exr_allocator *alloc) {
     return ok;
 }
 
+/* Zero-byte mem* calls on one-past-the-end addresses. The volatile pointers
+ * keep the compiler from folding the calls away. */
+static int mem_zero_bytes(void) {
+    void *(*volatile cpy)(void *, const void *, size_t) = memcpy;
+    void *(*volatile mov)(void *, const void *, size_t) = memmove;
+    void *(*volatile set)(void *, int, size_t) = memset;
+    int (*volatile cmp)(const void *, const void *, size_t) = memcmp;
+    char a[4] = {1, 2, 3, 4}, b[4] = {5, 6, 7, 8};
+    int ok = cpy(a + 4, b + 4, 0) == a + 4 && mov(a + 4, b + 4, 0) == a + 4 &&
+             set(a + 4, 9, 0) == a + 4 && cmp(a + 4, b + 4, 0) == 0;
+    if (!ok) printf("FAIL: zero-byte mem* call\n");
+    return ok;
+}
+
 int main(void) {
     exr_allocator al = {NULL, a_alloc, a_free};
     enum { W = 4, H = 4 };
@@ -225,7 +239,7 @@ int main(void) {
     exr_image img, back;
     void *buf = NULL;
     size_t sz = 0, i;
-    int ok = 1, c;
+    int ok = mem_zero_bytes(), c;
 
     for (i = 0; i < (size_t)(W * H); ++i) {
         r[i] = (float)i;
@@ -305,7 +319,7 @@ int main(void) {
     }
     al.free(NULL, buf);
 
-    ok = back.num_parts == 1 && back.parts[0].width == W &&
+    ok = ok && back.num_parts == 1 && back.parts[0].width == W &&
          back.parts[0].height == H && back.parts[0].header.num_channels == 3;
     /* spot-check a channel round-trips (find R) */
     if (ok) {
