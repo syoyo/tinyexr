@@ -74,11 +74,11 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
       if !(← cmp4 (applyRange scale off vmin vmax clo chi px) op_ "range" n k) then ok := false
   else if kind == "exponent" then
     let e := (List.range 4).map (fun i => f32 (hp.getD (i + 1) ""))
-    let mirror := (hp.getD 5 "") == "1"
+    let neg := (hp.getD 5 "").toNat!
     for k in List.range 4 do
       let px := (f32 (ip.getD (k * 4 + 0) ""), f32 (ip.getD (k * 4 + 1) ""),
                  f32 (ip.getD (k * 4 + 2) ""), f32 (ip.getD (k * 4 + 3) ""))
-      if !(← cmp4 (applyExponent e mirror 4 px) op_ "exponent" n k) then ok := false
+      if !(← cmp4 (applyExponent e neg 4 px) op_ "exponent" n k) then ok := false
   else if kind == "log" then
     let base := f32 (hp.getD 1 "")
     let logS := (List.range 3).map (fun i => f32 (hp.getD (i + 2) ""))

@@ -133,17 +133,28 @@ def lowerMatrix (node : YTree) (invert : Bool) : Except String (List COp) :=
       let tmp := matvec4 inv off
       .ok [.matrix (transpose4 inv) (tmp.map fneg)]
 
+/-- `read_negative_style`: the C `mirror` value for an exponent transform. -/
+def negativeStyle (node : YTree) (moncurve : Bool) : Except String Nat :=
+  match (getScalar node "style").map String.toLower with
+  | none => .ok 0
+  | some s =>
+    if s == (if moncurve then "linear" else "clamp") then .ok 0
+    else if s == "mirror" then .ok 1
+    else if !moncurve && s == "pass_thru" then .ok 2
+    else .error "UNSUPPORTED"
+
 def lowerExponent (node : YTree) (invert : Bool) : Except String (List COp) :=
   let (e, _) := readVec node "value" 4 [fconst 1, fconst 1, fconst 1, fconst 1]
   let e' := if invert then e.map finv else e
-  .ok [.exponent e' false]
+  (negativeStyle node false).map (fun neg => [.exponent e' neg])
 
 def lowerExpLinear (node : YTree) (invert : Bool) : Except String (List COp) :=
   let (gamma, _) := readVec node "gamma" 4 [fconst 1, fconst 1, fconst 1, fconst 1]
   let (offset, _) := readVec node "offset" 4 (zeros 4)
   let mc := (List.range 4).map (fun i => moncurve (fuget gamma i) (fuget offset i))
   let col (j : Nat) : List FB := mc.map (fun l => fuget l j)
-  .ok [.expLinear (col 0) (col 1) (col 2) (col 3) (col 4) invert false]
+  (negativeStyle node true).map (fun neg =>
+    [.expLinear (col 0) (col 1) (col 2) (col 3) (col 4) invert (neg == 1)])
 
 def lowerLog (node : YTree) (invert : Bool) : Except String (List COp) :=
   let base := readScalarD node "base" (fconst 2)
@@ -200,7 +211,7 @@ def lowerCdl (node : YTree) (invert : Bool) : Except String (List COp) :=
     let rscale := (List.range 4).map (fun i => if i < 3 then finv (fuget sl i) else fconst 1)
     let roff := (List.range 4).map (fun i =>
       if i < 3 then fmul (fneg (fuget of i)) (fuget rscale i) else 0)
-    .ok [.matrix m (zeros 4), .exponent e false,
+    .ok [.matrix m (zeros 4), .exponent e 0,
       .range rscale roff (zeros 4) [fconst 1, fconst 1, fconst 1, fconst 1] clampv clampv]
 
 /-- `toc_push_range` plus the in-place inverse (`toc_invert_op`). -/
@@ -675,7 +686,7 @@ def copRecipe : COp → String
   | .matrix m off => "matrix" ++ fmtBits (m ++ off)
   | .range scale offset lo hi cl hi' =>
     "range" ++ fmtBits (scale ++ offset ++ lo ++ hi) ++ " " ++ flag cl ++ " " ++ flag hi'
-  | .exponent e mir => "exponent" ++ fmtBits e ++ " " ++ flag mir
+  | .exponent e neg => "exponent" ++ fmtBits e ++ " " ++ toString neg
   | .expLinear sc of gm bk sl inv mir =>
     "explinear" ++ fmtBits (sc ++ of ++ gm ++ bk ++ sl) ++ " " ++ bitStr inv ++ " " ++ flag mir
   | .log ls lo ns no base inv =>

@@ -421,16 +421,33 @@ static void emit_helper_call_arm(toc_jit_code *c, const toc_op *op, int ch,
     emit_blr(c, 9);
 }
 
+/* Ops compiled to an inline pow. Exponents and MonCurves that treat negative
+ * values specially call the kernel instead. */
+static int jit_inline_pow(const toc_op *op, int channels) {
+    if (channels != 4) return 0;
+    switch (op->kind) {
+        case TOC_OP_EXPONENT: return !op->u.exponent.mirror;
+        case TOC_OP_EXP_LINEAR: return !op->u.exp_linear.mirror;
+        case TOC_OP_CDL: return !op->u.cdl.inverse;
+        case TOC_OP_LOG: return 1;
+        default: return 0;
+    }
+}
+
 static void emit_op_arm(toc_jit_code *c, const toc_op *op, int channels,
-                        uint64_t helper) {
+                        uint64_t helper, int has_pow) {
+    int pow_op = jit_inline_pow(op, channels);
     if (channels == 4 && op->kind == TOC_OP_MATRIX) emit_matrix_arm(c, op);
     else if (channels == 4 && op->kind == TOC_OP_RANGE) emit_range_arm(c, op);
-    else if (channels == 4 && op->kind == TOC_OP_EXPONENT) emit_exponent_arm(c, op);
-    else if (channels == 4 && op->kind == TOC_OP_LOG) emit_log_arm(c, op);
-    else if (channels == 4 && op->kind == TOC_OP_EXP_LINEAR) emit_explin_arm(c, op);
-    else if (channels == 4 && op->kind == TOC_OP_CDL && !op->u.cdl.inverse)
-        emit_cdl_arm(c, op); /* inverse CDL falls back to the kernel call */
-    else if (op->kind != TOC_OP_NOOP) emit_helper_call_arm(c, op, channels, helper);
+    else if (pow_op && op->kind == TOC_OP_EXPONENT) emit_exponent_arm(c, op);
+    else if (pow_op && op->kind == TOC_OP_LOG) emit_log_arm(c, op);
+    else if (pow_op && op->kind == TOC_OP_EXP_LINEAR) emit_explin_arm(c, op);
+    else if (pow_op && op->kind == TOC_OP_CDL) emit_cdl_arm(c, op);
+    else if (op->kind != TOC_OP_NOOP) {
+        emit_helper_call_arm(c, op, channels, helper);
+        /* the callee may clobber v16..v28 and the top half of v8..v15 */
+        if (has_pow) emit_pow_consts(c);
+    }
 }
 
 void toc_jit_emit(const toc_op_list *ops, int channels, int host_avx,
@@ -445,10 +462,7 @@ void toc_jit_emit(const toc_op_list *ops, int channels, int host_avx,
      * constants into v8..v28 before the loop; v8..v15 are callee-saved (d8..d15)
      * so that path uses a larger frame and saves/restores them. */
     for (k = 0; k < n; ++k) {
-        toc_op_kind kk = list[k].kind;
-        if (channels == 4 && (kk == TOC_OP_EXPONENT || kk == TOC_OP_LOG ||
-                              kk == TOC_OP_EXP_LINEAR || kk == TOC_OP_CDL))
-            has_pow = 1;
+        if (jit_inline_pow(&list[k], channels)) has_pow = 1;
     }
 
     if (has_pow) {
@@ -474,7 +488,7 @@ void toc_jit_emit(const toc_op_list *ops, int channels, int host_avx,
     loop_pos = c->len;
     cbz_at = c->len;
     e32(c, 0xB4000000u | 20u);    /* cbz x20, done  (imm19 patched below) */
-    for (k = 0; k < n; ++k) emit_op_arm(c, &list[k], channels, helper);
+    for (k = 0; k < n; ++k) emit_op_arm(c, &list[k], channels, helper, has_pow);
     emit_add_imm(c, 19, 19, (unsigned)(channels * 4));
     emit_sub_imm(c, 20, 20, 1);
     {

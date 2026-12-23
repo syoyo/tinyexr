@@ -350,12 +350,16 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                 break;
             }
             case TOC_OP_EXPONENT:
-                cg_sb_puts(&sb, op->u.exponent.mirror
+                cg_sb_puts(&sb, op->u.exponent.mirror == 2
+                                     ? "  v.rgb = mix(v.rgb, pow(max(v.rgb, vec3(0.0)), "
+                                 : op->u.exponent.mirror
                                      ? "  v.rgb = sign(v.rgb) * pow(abs(v.rgb), "
                                      : "  v.rgb = pow(max(v.rgb, vec3(0.0)), ");
                 emit_vec3(&sb, op->u.exponent.e[0], op->u.exponent.e[1],
                           op->u.exponent.e[2]);
-                cg_sb_puts(&sb, ");\n");
+                cg_sb_puts(&sb, op->u.exponent.mirror == 2
+                                     ? "), greaterThan(v.rgb, vec3(0.0)));\n"
+                                     : ");\n");
                 break;
             case TOC_OP_LOG:
                 if (!op->u.log.inverse) {

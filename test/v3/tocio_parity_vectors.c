@@ -39,10 +39,16 @@ static void build_ops(toc_op_list *l) {
         o->u.exponent.mirror = 1;
         for (c = 0; c < 4; ++c) o->u.exponent.e[c] = 1.0f + (float)c * 0.05f;
     }
+    o = toc_op_list_push(l, TOC_OP_EXPONENT);
+    if (o) {
+        o->u.exponent.mirror = 2;
+        for (c = 0; c < 4; ++c) o->u.exponent.e[c] = 0.9f + (float)c * 0.05f;
+    }
+    /* lift the negatives clear of the clamp, or it hides how they were handled */
     o = toc_op_list_push(l, TOC_OP_RANGE);
     if (o) {
         for (c = 0; c < 4; ++c) {
-            o->u.range.scale[c] = 1.2f; o->u.range.offset[c] = -0.1f;
+            o->u.range.scale[c] = 1.2f; o->u.range.offset[c] = 0.9f;
             o->u.range.min[c] = 0.0f; o->u.range.max[c] = 4.0f;
         }
         o->u.range.clamp_lo = 1; o->u.range.clamp_hi = 1;

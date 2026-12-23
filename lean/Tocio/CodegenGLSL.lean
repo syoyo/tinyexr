@@ -156,11 +156,13 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       .ok (s ++ "  v = clamp(v, vec4(" ++ emitF mn ++ "), vec4(" ++ emitF mx ++ "));\n",
         texIdx)
     else .ok (s, texIdx)
-  | .exponent e mirror =>
+  | .exponent e neg =>
     .ok ("  v.rgb = " ++
-      (if mirror then "sign(v.rgb) * pow(abs(v.rgb), "
+      (if neg = 2 then "mix(v.rgb, pow(max(v.rgb, vec3(0.0)), "
+       else if neg = 1 then "sign(v.rgb) * pow(abs(v.rgb), "
        else "pow(max(v.rgb, vec3(0.0)), ") ++
-      emitVec3 (fget e 0) (fget e 1) (fget e 2) ++ ");\n", texIdx)
+      emitVec3 (fget e 0) (fget e 1) (fget e 2) ++
+      (if neg = 2 then "), greaterThan(v.rgb, vec3(0.0)));\n" else ");\n"), texIdx)
   | .log ls lo ns no base inv =>
     if !inv then
       .ok ("  v.rgb = " ++ emitVec3 (fget ls 0) (fget ls 1) (fget ls 2) ++

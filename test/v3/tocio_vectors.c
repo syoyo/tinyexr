@@ -136,7 +136,7 @@ int main(int argc, char **argv) {
     /* Exponent vectors (mirror + non-mirror). */
     for (int s = 0; s < 512; s++) {
         op.kind = TOC_OP_EXPONENT;
-        int mirror = (int)(splitmix64() & 1u);
+        int mirror = (int)(splitmix64() % 3u); /* clamp, mirror, pass-through */
         for (int i = 0; i < 4; i++) op.u.exponent.e[i] = 0.5f + randf();
         op.u.exponent.mirror = mirror;
         for (int i = 0; i < 16; i++) img[i] = randf();

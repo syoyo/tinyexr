@@ -463,8 +463,8 @@ static void clf_read_params(xr *r, const char *__counted_by(tn) tag, size_t tn,
 }
 
 /* --- <Exponent> ------------------------------------------------------------ */
-/* CLF v3 / OCIO GammaOpData styles: basic{,Mirror}{Fwd,Rev} and
- * monCurve{,Mirror}{Fwd,Rev}. basicPassThru* has no tocio op: UNSUPPORTED.
+/* CLF v3 / OCIO GammaOpData styles: basic{,Mirror,PassThru}{Fwd,Rev} and
+ * monCurve{,Mirror}{Fwd,Rev}.
  * style is the string in style[0..sn). */
 static toc_result clf_exponent(toc_op_list *list, xr *r,
                                const char *__counted_by(sn) style, size_t sn) {
@@ -476,6 +476,7 @@ static toc_result clf_exponent(toc_op_list *list, xr *r,
     else if (clf_prefix(style, sn, so, "basic")) so += 5;
     else return TOC_ERROR_UNSUPPORTED;
     if (clf_prefix(style, sn, so, "Mirror")) { mirror = 1; so += 6; }
+    else if (!mon && clf_prefix(style, sn, so, "PassThru")) { mirror = 2; so += 8; }
     if (xeq_at(style, sn, so, "Rev")) rev = 1;
     else if (!xeq_at(style, sn, so, "Fwd")) return TOC_ERROR_UNSUPPORTED;
     while (xtag(r, tag, sizeof(tag))) {

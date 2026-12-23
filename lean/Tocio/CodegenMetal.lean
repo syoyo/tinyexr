@@ -98,9 +98,13 @@ where
         .ok (s ++ "  v = clamp(v, float4(" ++ emitF mn ++ "), float4(" ++ emitF mx ++ "));\n",
           texIdx)
       else .ok (s, texIdx)
-    | .exponent e _ =>
-      .ok ("  v.rgb = pow(max(v.rgb, float3(0.0)), " ++
-        emitF3 (fget e 0) (fget e 1) (fget e 2) ++ ");\n", texIdx)
+    | .exponent e neg =>
+      .ok ("  v.rgb = " ++
+        (if neg = 2 then "select(v.rgb, pow(max(v.rgb, float3(0.0)), "
+         else if neg = 1 then "sign(v.rgb) * pow(abs(v.rgb), "
+         else "pow(max(v.rgb, float3(0.0)), ") ++
+        emitF3 (fget e 0) (fget e 1) (fget e 2) ++
+        (if neg = 2 then "), v.rgb > float3(0.0));\n" else ");\n"), texIdx)
     | .log ls lo ns no base inv =>
       if !inv then
         .ok ("  v.rgb = " ++ emitF3 (fget ls 0) (fget ls 1) (fget ls 2) ++
@@ -114,13 +118,15 @@ where
           emitF3 (fget ls 0) (fget ls 1) (fget ls 2) ++ ") - " ++
           emitF3 (fget no 0) (fget no 1) (fget no 2) ++ ") / " ++
           emitF3 (fget ns 0) (fget ns 1) (fget ns 2) ++ ";\n", texIdx)
-    | .expLinear sc of gm bk sl inv _ =>
+    | .expLinear sc of gm bk sl inv mir =>
+      let pre := if mir then "  { float3 _s = sign(v.rgb); v.rgb = abs(v.rgb);\n" else ""
+      let post := if mir then "  v.rgb *= _s; }\n" else ""
       if !inv then
-        .ok ("  v.rgb = select(v.rgb * " ++ emitF3 (fget sl 0) (fget sl 1) (fget sl 2) ++
+        .ok (pre ++ "  v.rgb = select(v.rgb * " ++ emitF3 (fget sl 0) (fget sl 1) (fget sl 2) ++
           ", pow(v.rgb * " ++ emitF3 (fget sc 0) (fget sc 1) (fget sc 2) ++
           " + " ++ emitF3 (fget of 0) (fget of 1) (fget of 2) ++ ", " ++
           emitF3 (fget gm 0) (fget gm 1) (fget gm 2) ++ "), v.rgb > " ++
-          emitF3 (fget bk 0) (fget bk 1) (fget bk 2) ++ ");\n", texIdx)
+          emitF3 (fget bk 0) (fget bk 1) (fget bk 2) ++ ");\n" ++ post, texIdx)
       else
         let g0 := fbits ((1.0 : Float32) / f32of (fget gm 0))
         let g1 := fbits ((1.0 : Float32) / f32of (fget gm 1))
@@ -128,11 +134,11 @@ where
         let b0 := fbits (f32of (fget bk 0) * f32of (fget sl 0))
         let b1 := fbits (f32of (fget bk 1) * f32of (fget sl 1))
         let b2 := fbits (f32of (fget bk 2) * f32of (fget sl 2))
-        .ok ("  v.rgb = select(v.rgb / " ++ emitF3 (fget sl 0) (fget sl 1) (fget sl 2) ++
+        .ok (pre ++ "  v.rgb = select(v.rgb / " ++ emitF3 (fget sl 0) (fget sl 1) (fget sl 2) ++
           ", (pow(v.rgb, " ++ emitF3 g0 g1 g2 ++ ") - " ++
           emitF3 (fget of 0) (fget of 1) (fget of 2) ++ ") / " ++
           emitF3 (fget sc 0) (fget sc 1) (fget sc 2) ++ ", v.rgb > " ++
-          emitF3 b0 b1 b2 ++ ");\n", texIdx)
+          emitF3 b0 b1 b2 ++ ");\n" ++ post, texIdx)
     | .cdl slope off power sat luma clamp inv =>
       let zeroLuma := isZero (fget luma 0) && isZero (fget luma 1) && isZero (fget luma 2)
       let lr := if zeroLuma then fbits (0.2126 : Float32) else fget luma 0

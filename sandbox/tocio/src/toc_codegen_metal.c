@@ -197,10 +197,16 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                 break;
             }
             case TOC_OP_EXPONENT:
-                cg_sb_puts(&sb, "  v.rgb = pow(max(v.rgb, float3(0.0)), ");
+                cg_sb_puts(&sb, op->u.exponent.mirror == 2
+                                     ? "  v.rgb = select(v.rgb, pow(max(v.rgb, float3(0.0)), "
+                                 : op->u.exponent.mirror
+                                     ? "  v.rgb = sign(v.rgb) * pow(abs(v.rgb), "
+                                     : "  v.rgb = pow(max(v.rgb, float3(0.0)), ");
                 emit_f3(&sb, op->u.exponent.e[0], op->u.exponent.e[1],
                         op->u.exponent.e[2]);
-                cg_sb_puts(&sb, ");\n");
+                cg_sb_puts(&sb, op->u.exponent.mirror == 2
+                                     ? "), v.rgb > float3(0.0));\n"
+                                     : ");\n");
                 break;
             case TOC_OP_LOG:
                 if (!op->u.log.inverse) {
@@ -242,6 +248,8 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                 const float *sc = op->u.exp_linear.scale, *of = op->u.exp_linear.offset;
                 const float *gm = op->u.exp_linear.gamma, *bk = op->u.exp_linear.breakpoint;
                 const float *sl = op->u.exp_linear.slope;
+                int mir = op->u.exp_linear.mirror;
+                if (mir) cg_sb_puts(&sb, "  { float3 _s = sign(v.rgb); v.rgb = abs(v.rgb);\n");
                 if (!op->u.exp_linear.inverse) {
                     cg_sb_puts(&sb, "  v.rgb = select(v.rgb * ");
                     emit_f3(&sb, sl[0], sl[1], sl[2]);
@@ -267,6 +275,7 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                     emit_f3(&sb, bk[0] * sl[0], bk[1] * sl[1], bk[2] * sl[2]);
                     cg_sb_puts(&sb, ");\n");
                 }
+                if (mir) cg_sb_puts(&sb, "  v.rgb *= _s; }\n");
                 break;
             }
             case TOC_OP_CDL: {

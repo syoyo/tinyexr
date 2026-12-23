@@ -81,14 +81,14 @@ def checkRange (f : List String) : Bool :=
   eqs (pxList (Tocio.applyRange sc of lo hi cl ch p)) want
 
 def checkExp (f : List String) : Bool :=
-  let mirror := (f.getD 1 "0") == "1"
+  let neg := (f.getD 1 "0").toNat!
   let ch := (f.getD 2 "0").toNat!
   let xs := f32s (f.drop 3)
   let e := xs.take 4
   let px := (xs.drop 4).take 4
   let want := (xs.drop 8).take 4
   let p : Tocio.Pixel := (px.getD 0 0, px.getD 1 0, px.getD 2 0, px.getD 3 0)
-  eqs (pxList (Tocio.applyExponent e mirror ch p)) want
+  eqs (pxList (Tocio.applyExponent e neg ch p)) want
 
 def checkExpLin (f : List String) : Bool :=
   let inv := (f.getD 1 "0") == "1"

@@ -225,7 +225,7 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
               if Float32.toBits (en.getD k 0.0) != Float32.toBits v then
                 IO.eprintln s!"line {n} op {i} exponent e[{k}] got {en.getD k 0.0}, want {v}"
                 ok := false
-            if mir != (fl1 == 1) then
+            if mir != fl1 then
               IO.eprintln s!"line {n} op {i} exponent mirror"
               ok := false
           | _ => pure ()

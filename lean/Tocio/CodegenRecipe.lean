@@ -63,7 +63,7 @@ def parseOp (ts : List String) : Option COp :=
   | "range", _ =>
     some (.range (bitsAt ts 1 4) (bitsAt ts 5 4) (bitsAt ts 9 4) (bitsAt ts 13 4)
       (natAt ts 17 != 0) (natAt ts 18 != 0))
-  | "exponent", _ => some (.exponent (bitsAt ts 1 4) (natAt ts 5 != 0))
+  | "exponent", _ => some (.exponent (bitsAt ts 1 4) (natAt ts 5))
   | "explinear", _ =>
     some (.expLinear (bitsAt ts 1 4) (bitsAt ts 5 4) (bitsAt ts 9 4)
       (bitsAt ts 13 4) (bitsAt ts 17 4) (natAt ts 21 != 0) (natAt ts 22 != 0))

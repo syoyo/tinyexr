@@ -56,12 +56,14 @@ def applyRange (scale offset vmin vmax : List Float32) (clampLo clampHi : Bool)
 
 
 
-/-- `k_exponent` kernel over the first `ch` lanes. -/
-def applyExponent (e : List Float32) (mirror : Bool) (ch : Nat) (px : Pixel) :
+/-- `k_exponent` kernel over the first `ch` lanes. `neg` is the C `mirror`
+field: 0 clamps negatives, 1 mirrors the curve, 2 passes them through. -/
+def applyExponent (e : List Float32) (neg : Nat) (ch : Nat) (px : Pixel) :
     Pixel :=
   let step := fun (i : Nat) (v : Float32) =>
     if i >= ch then v
-    else if mirror then
+    else if neg = 2 then (if v > 0.0 then powf v (e.getD i 0.0) else v)
+    else if neg = 1 then
       let s : Float32 := if v < 0.0 then -1.0 else 1.0
       s * powf (if v < 0.0 then -v else v) (e.getD i 0.0)
     else powf (if v > 0.0 then v else 0.0) (e.getD i 0.0)

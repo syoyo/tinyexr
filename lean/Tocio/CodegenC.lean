@@ -68,7 +68,7 @@ def fbits (f : Float32) : FB := Float32.toBits f
 inductive COp where
   | matrix (m : List FB) (off : List FB)
   | range (scale offset lo hi : List FB) (clampLo clampHi : Bool)
-  | exponent (e : List FB) (mirror : Bool)
+  | exponent (e : List FB) (neg : Nat)
   | expLinear (scale offset gamma brk slope : List FB) (inverse mirror : Bool)
   | cdl (slope offset power : List FB) (sat : FB) (luma : List FB)
         (clamp inverse : Bool)
@@ -118,11 +118,15 @@ def emitRange (scale offset lo hi : List FB) (clampLo clampHi : Bool) : String :
        else "") ++ "\n"
   String.join ((List.range 4).map one)
 
-def emitExponent (e : List FB) (mirror : Bool) : String :=
+def emitExponent (e : List FB) (neg : Nat) : String :=
   let one (c : Nat) : String :=
     let v := chanName c
+    if neg = 2 then
+      "  " ++ v ++ " = " ++ v ++ ">0.0f?tc_powf(" ++ v ++ ", " ++
+        hexFloat (fget e c) ++ "):" ++ v ++ ";\n"
+    else
     "  " ++ v ++ " = " ++
-      (if mirror then
+      (if neg = 1 then
         "(" ++ v ++ "<0.0f?-1.0f:1.0f)*tc_powf(" ++ v ++ "<0.0f?-" ++ v ++
           ":" ++ v ++ ", "
        else
@@ -389,7 +393,7 @@ def emitOp (k : Nat) (op : COp) : Except String String :=
   match op with
   | .matrix m off => .ok (emitMatrix m off)
   | .range scale offset lo hi cl hi' => .ok (emitRange scale offset lo hi cl hi')
-  | .exponent e mirror => .ok (emitExponent e mirror)
+  | .exponent e neg => .ok (emitExponent e neg)
   | .expLinear scale offset gamma brk slope inv mirror =>
     .ok (emitExpLinear scale offset gamma brk slope inv mirror)
   | .log ls lo ns no base inv => .ok (emitLog ls lo ns no base inv)

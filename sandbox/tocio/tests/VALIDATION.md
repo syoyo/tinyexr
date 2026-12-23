@@ -91,10 +91,10 @@ of a silently-wrong matrix.
 - **ACES 2.0 output transforms** and other OCIO `BuiltinTransform` styles tocio
   doesn't implement → reported as UNSUPPORTED/NOT-FOUND. This is the bulk of the
   coverage gap on the v4 configs (which are built around ACES 2.0).
-- **Negative-input handling**: tocio clamps negative inputs to 0 in the
-  exponent/MonCurve ops, while OCIO mirror-extends (signed power). Surfaces as
-  extended-domain differences on negative samples.
-  PQ (ST 2084) does mirror, in every backend, and decoding saturates at 65504,
+- **Negative-input handling**: the exponent transforms follow OCIO's `style`
+  (`clamp`, `mirror`, `pass_thru`; `linear` or `mirror` for MonCurve) in every
+  backend, and a style OCIO rejects is UNSUPPORTED. HLG still clamps negatives.
+  PQ (ST 2084) mirrors in every backend, and decoding saturates at 65504,
   the end of OCIO's half-domain PQ display tables.
 - **Out-of-[0,1] extrapolation** of inverse-log curves (feeding code values past
   the curve domain) diverges from OCIO; both extrapolate, differently.

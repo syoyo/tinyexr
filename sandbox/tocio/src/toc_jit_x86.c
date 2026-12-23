@@ -262,7 +262,8 @@ static void emit_op_sse(toc_jit_code *c, const toc_op *op, int channels,
                         uint64_t helper) {
     if (channels == 4 && op->kind == TOC_OP_MATRIX) emit_matrix(c, op);
     else if (channels == 4 && op->kind == TOC_OP_RANGE) emit_range(c, op);
-    else if (channels == 4 && op->kind == TOC_OP_EXPONENT) emit_exponent(c, op);
+    else if (channels == 4 && op->kind == TOC_OP_EXPONENT && !op->u.exponent.mirror)
+        emit_exponent(c, op); /* clamp style only; the others call the kernel */
     else if (op->kind != TOC_OP_NOOP) emit_helper_call(c, op, channels, helper);
 }
 

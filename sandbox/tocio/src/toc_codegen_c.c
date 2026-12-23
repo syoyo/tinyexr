@@ -78,6 +78,14 @@ static void op_exponent(toc_sb *sb, const toc_op *op) {
     for (c = 0; c < 4; ++c) {
         const char *v = cn[c];
         cg_sb_puts(sb, "  "); cg_sb_puts(sb, v); cg_sb_puts(sb, " = ");
+        if (mir == 2) {
+            /* negatives pass through: v>0 ? tc_powf(v, e) : v */
+            cg_sb_puts(sb, v); cg_sb_puts(sb, ">0.0f?tc_powf(");
+            cg_sb_puts(sb, v); cg_sb_puts(sb, ", ");
+            emit_hf(sb, op->u.exponent.e[c]);
+            cg_sb_puts(sb, "):"); cg_sb_puts(sb, v); cg_sb_puts(sb, ";\n");
+            continue;
+        }
         if (mir) {
             /* sign(v)*tc_powf(|v|, e) */
             cg_sb_puts(sb, "("); cg_sb_puts(sb, v);

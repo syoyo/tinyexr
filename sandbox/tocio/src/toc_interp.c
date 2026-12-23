@@ -54,7 +54,9 @@ static void k_exponent(const toc_op *op, float *__counted_by(ch) px, int ch) {
     int c, mir = op->u.exponent.mirror;
     for (c = 0; c < ch; ++c) {
         float x = px[c];
-        if (mir) {
+        if (mir == 2) { /* negatives pass through */
+            if (x > 0.0f) px[c] = toc_powf(x, op->u.exponent.e[c]);
+        } else if (mir) {
             float s = x < 0.0f ? -1.0f : 1.0f;
             px[c] = s * toc_powf(x < 0.0f ? -x : x, op->u.exponent.e[c]);
         } else {
@@ -283,7 +285,7 @@ static void batch_op(const toc_op *op, float *__counted_by(npix * (size_t)ch) rg
     switch (op->kind) {
         case TOC_OP_MATRIX: simd_matrix(op, rgba, npix, ch); return;
         case TOC_OP_RANGE: simd_range(op, rgba, npix, ch); return;
-        /* mirror (odd-extension) exponent/MonCurve isn't in the SIMD kernels;
+        /* mirror/pass-through exponent and mirror MonCurve aren't in the SIMD kernels;
          * fall through to the per-pixel scalar path below. */
         case TOC_OP_EXPONENT:
             if (op->u.exponent.mirror) break;

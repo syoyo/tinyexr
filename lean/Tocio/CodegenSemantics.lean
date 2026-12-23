@@ -251,10 +251,12 @@ theorem eval_compile_lut1d (n ch : Nat) (dmin dmax : FB) (data : List FB) (px : 
   unfold compileLut1d
   simp [evalStmts, evalCExpr, pxList]
 
-def compileExponent (e : List FB) (mirror : Bool) (ch : Nat) : List CStmt :=
+def compileExponent (e : List FB) (neg : Nat) (ch : Nat) : List CStmt :=
   let one (i : Nat) : CExpr :=
     if i >= ch then .var i else
-    if mirror then
+    if neg = 2 then
+      .ifGtE (.var i) (.lit 0) (.powE (.var i) (.lit (e.getD i 0))) (.var i)
+    else if neg = 1 then
       let sgn : CExpr := .ifLtE (.var i) (.lit 0) (.lit (Float32.toBits (-1.0))) (.lit (Float32.toBits 1.0))
       let v : CExpr := .ifLtE (.var i) (.lit 0) (.neg (.var i)) (.var i)
       .mul sgn (.powE v (.lit (e.getD i 0)))
@@ -263,23 +265,28 @@ def compileExponent (e : List FB) (mirror : Bool) (ch : Nat) : List CStmt :=
       .powE v (.lit (e.getD i 0))
   [.setAll ([one 0, one 1, one 2, one 3])]
 
-theorem eval_compile_exponent (e : List FB) (mirror : Bool) (ch : Nat) (px : Pixel) :
-    listPx (evalStmts (compileExponent e mirror ch) (pxList px)) =
-      applyExponent (e.map Float32.ofBits) mirror ch px := by
+theorem eval_compile_exponent (e : List FB) (neg : Nat) (ch : Nat) (px : Pixel) :
+    listPx (evalStmts (compileExponent e neg ch) (pxList px)) =
+      applyExponent (e.map Float32.ofBits) neg ch px := by
   have hmap0 : ∀ (o : Option FB),
       (Option.map Float32.ofBits o).getD (0.0 : Float32) = Float32.ofBits (o.getD 0) := by
     intro o; cases o <;> rfl
   have hb0 : Float32.ofBits (0 : FB) = 0.0 := rfl
   have hbm1 : Float32.ofBits (Float32.toBits (-1.0 : Float32)) = -1.0 := by native_decide
   have hb1 : Float32.ofBits (Float32.toBits (1.0 : Float32)) = 1.0 := by native_decide
-  by_cases hm : mirror
+  by_cases hp : neg = 2
+  · by_cases h0 : ch ≤ 0 <;> by_cases h1 : ch ≤ 1 <;> by_cases h2 : ch ≤ 2 <;>
+      by_cases h3 : ch ≤ 3 <;>
+      ext <;> simp [hp, h0, h1, h2, h3, compileExponent, evalStmts, evalCExpr,
+        listPx, pxList, applyExponent, hmap0, hb0]
+  by_cases hm : neg = 1
   · by_cases h0 : ch ≤ 0 <;> by_cases h1 : ch ≤ 1 <;> by_cases h2 : ch ≤ 2 <;>
       by_cases h3 : ch ≤ 3 <;>
       ext <;> simp [hm, h0, h1, h2, h3, compileExponent, evalStmts, evalCExpr,
         listPx, pxList, applyExponent, hmap0, hb0, hbm1, hb1]
   · by_cases h0 : ch ≤ 0 <;> by_cases h1 : ch ≤ 1 <;> by_cases h2 : ch ≤ 2 <;>
       by_cases h3 : ch ≤ 3 <;>
-      ext <;> simp [hm, h0, h1, h2, h3, compileExponent, evalStmts, evalCExpr,
+      ext <;> simp [hp, hm, h0, h1, h2, h3, compileExponent, evalStmts, evalCExpr,
         listPx, pxList, applyExponent, hmap0, hb0, hbm1, hb1]
 
 

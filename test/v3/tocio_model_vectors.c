@@ -63,7 +63,7 @@ int main(void) {
     for (int k = 0; k < 120; ++k) {
         toc_op op;
         float px[4];
-        int mirror = k & 1, ch = 1 + (k % 4);
+        int mirror = k % 3, ch = 1 + (k % 4);
         memset(&op, 0, sizeof(op));
         op.kind = TOC_OP_EXPONENT;
         op.u.exponent.mirror = mirror;

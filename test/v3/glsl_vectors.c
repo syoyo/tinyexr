@@ -224,6 +224,8 @@ int main(int argc, char **argv) {
         { float e[4] = {2.2f, 0.5f, 1.0f, 1.0f}; setf(c->f, 4, e); c->i[0] = 0; }
         c = add(0, TOC_OP_EXPONENT);
         { float e[4] = {2.2f, 2.2f, 2.2f, 1.0f}; setf(c->f, 4, e); c->i[0] = 1; }
+        c = add(0, TOC_OP_EXPONENT);
+        { float e[4] = {2.4f, 1.8f, 0.5f, 1.0f}; setf(c->f, 4, e); c->i[0] = 2; }
         doc_target[0] = "es30";
     }
     /* 1: log forward/inverse + exp-linear mirrored/inverse, GLSL 330 */

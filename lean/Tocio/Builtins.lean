@@ -229,7 +229,7 @@ def pushMoncurve (gamma offset : FB) (encode mirror : Bool) : COp :=
 /-- `push_gamma`: a pure-power EOTF. -/
 def pushGamma (g : FB) (encode mirror : Bool) : COp :=
   let e := if encode then fdiv (fconst 1) g else g
-  .exponent [e, e, e, fconst 1] mirror
+  .exponent [e, e, e, fconst 1] (if mirror then 1 else 0)
 
 /-- `push_ff_style`: a fixed-function op with no params. -/
 def pushFfStyle (style : Nat) : COp := .fixed style 0 (List.replicate 8 0)

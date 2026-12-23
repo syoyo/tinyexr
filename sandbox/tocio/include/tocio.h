@@ -139,7 +139,9 @@ typedef struct toc_op {
             float scale[4], offset[4], min[4], max[4];
             int clamp_lo, clamp_hi;
         } range;
-        struct { float e[4]; int mirror; } exponent; /* mirror: sign(x)*pow(|x|,e) */
+        /* mirror selects what happens to negative x: 0 clamps it to zero,
+         * 1 mirrors the curve (sign(x)*pow(|x|,e)), 2 passes x through. */
+        struct { float e[4]; int mirror; } exponent;
         /* MonCurve (ExponentWithLinear): forward is
          *   y = (x > breakpoint) ? pow(x*scale + offset, gamma) : x*slope
          * with all five params precomputed per channel from (gamma,offset).

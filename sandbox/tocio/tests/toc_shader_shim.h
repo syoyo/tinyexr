@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 Syoyo Fujita and TinyEXR contributors.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Just enough of the GLSL / Metal vector types to compile the emitted PQ
- * FixedFunction bodies as C++, so toc_test.c can check their results without a
+ * Just enough of the GLSL / Metal vector types to compile the emitted per-channel
+ * math as C++, so toc_test.c can check their results without a
  * GPU. Test-only. */
 #ifndef TOC_SHADER_SHIM_H
 #define TOC_SHADER_SHIM_H
@@ -20,6 +20,9 @@ struct float4 {
     float3 rgb;
     float a;
 };
+struct bool3 {
+    bool r, g, b;
+};
 typedef float3 vec3;
 typedef float4 vec4;
 
@@ -32,6 +35,18 @@ TOC_SHIM_OP(-)
 TOC_SHIM_OP(*)
 TOC_SHIM_OP(/)
 #undef TOC_SHIM_OP
+
+static inline float3 &operator*=(float3 &x, float3 y) { return x = x * y; }
+static inline bool3 operator>(float3 x, float3 y) {
+    bool3 q = {x.r > y.r, x.g > y.g, x.b > y.b};
+    return q;
+}
+static inline bool3 greaterThan(float3 x, float3 y) { return x > y; }
+/* GLSL mix(x, y, bvec) and Metal select(x, y, bool3): y where true. */
+static inline float3 select(float3 x, float3 y, bool3 q) {
+    return float3(q.r ? y.r : x.r, q.g ? y.g : x.g, q.b ? y.b : x.b);
+}
+static inline float3 mix(float3 x, float3 y, bool3 q) { return select(x, y, q); }
 
 static inline float shim_sign(float x) {
     return x > 0.0f ? 1.0f : x < 0.0f ? -1.0f : 0.0f;

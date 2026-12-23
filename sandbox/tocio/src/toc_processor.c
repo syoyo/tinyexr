@@ -113,6 +113,30 @@ static int read_vec2(const toc_node *parent, const char *__null_terminated snake
     return n ? n : read_vec(parent, camel, out, maxn);
 }
 
+/* ASCII case-insensitive compare of a YAML scalar with a lowercase word. */
+static int style_is(const char *__null_terminated s,
+                    const char *__null_terminated word) {
+    for (; *s && *word; ++s, ++word) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != *word) return 0;
+    }
+    return *s == *word;
+}
+
+/* `style` of the exponent transforms: how negative values are handled, as the
+ * op's mirror value. As in OCIO, a basic exponent clamps by default and has no
+ * "linear"; a MonCurve extends linearly by default and only adds "mirror". */
+static toc_result read_negative_style(const toc_node *node, int moncurve,
+                                      int *out) {
+    const char *s = pl_scalar(pl_map_get(node, "style"));
+    *out = 0;
+    if (!s || style_is(s, moncurve ? "linear" : "clamp")) return TOC_SUCCESS;
+    if (style_is(s, "mirror")) { *out = 1; return TOC_SUCCESS; }
+    if (!moncurve && style_is(s, "pass_thru")) { *out = 2; return TOC_SUCCESS; }
+    return TOC_ERROR_UNSUPPORTED;
+}
+
 static void matvec4(const float m[16] /*row-major*/, const float v[4], float out[4]) {
     int r;
     for (r = 0; r < 4; ++r)
@@ -318,21 +342,27 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
 
     if (toc_strcmp(tag, "ExponentTransform") == 0) {
         float e[4] = {1, 1, 1, 1};
-        int i;
+        int i, neg;
+        toc_result rc = read_negative_style(node, 0, &neg);
+        if (!TOC_OK(rc)) return rc;
         read_vec(node, "value", e, 4);
         op = pl_push(list, TOC_OP_EXPONENT);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         for (i = 0; i < 4; ++i)
             op->u.exponent.e[i] = invert ? (e[i] != 0.0f ? 1.0f / e[i] : 1.0f)
                                          : e[i];
+        op->u.exponent.mirror = neg;
         return TOC_SUCCESS;
     }
 
     if (toc_strcmp(tag, "ExponentWithLinearTransform") == 0) {
         float gamma[4] = {1, 1, 1, 1}, offset[4] = {0, 0, 0, 0};
+        int neg;
+        toc_result rc = read_negative_style(node, 1, &neg);
+        if (!TOC_OK(rc)) return rc;
         read_vec(node, "gamma", gamma, 4);
         read_vec(node, "offset", offset, 4);
-        return toc_push_exp_linear(list, gamma, offset, invert, 0);
+        return toc_push_exp_linear(list, gamma, offset, invert, neg);
     }
 
     if (toc_strcmp(tag, "LogTransform") == 0 ||

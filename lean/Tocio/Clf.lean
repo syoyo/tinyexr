@@ -39,7 +39,7 @@ instance : ToString ClfError where
 inductive ClfOp where
   | matrix (m off : List Float32)
   | range (scale offset mn mx : List Float32) (clampLo clampHi : Bool)
-  | exponent (e : List Float32) (mirror : Bool)
+  | exponent (e : List Float32) (neg : Nat)
   | expLinear (scale offset gamma brk slope : List Float32) (inverse mirror : Bool)
   | log (base : Float32) (inverse : Bool)
         (logSlope logOffset linSlope linOffset : List Float32)
@@ -345,7 +345,7 @@ def pushExpLinear (gamma offset : List Float32) (inverse mirror : Bool) :
     (List.range 4 |>.map (fun i => (ch i).2.2.2.2))
     inverse mirror
 
-/-- `clf_exponent`: Exponent styles (basic/monCurve, Mirror, Fwd/Rev). -/
+/-- `clf_exponent`: Exponent styles (basic/monCurve, Mirror/PassThru, Fwd/Rev). -/
 def clfExponent (cs0 : List Char) (style0 : String) :
     Except ClfError (List ClfOp × List Char) :=
   let (mon, rest0) :=
@@ -355,9 +355,11 @@ def clfExponent (cs0 : List Char) (style0 : String) :
   if !(clfPrefix style0 "monCurve") && !(clfPrefix style0 "basic") then
     Except.error .unsupported
   else
-    let (mirror, rest1) :=
-      if clfPrefix rest0 "Mirror" then (true, String.ofList (rest0.toList.drop 6))
-      else (false, rest0)
+    let (neg, rest1) : Nat × String :=
+      if clfPrefix rest0 "Mirror" then (1, String.ofList (rest0.toList.drop 6))
+      else if !mon && clfPrefix rest0 "PassThru" then
+        (2, String.ofList (rest0.toList.drop 8))
+      else (0, rest0)
     let rev := rest1 == "Rev"
     if rest1 != "Fwd" && !rev then Except.error .unsupported
     else
@@ -386,11 +388,11 @@ def clfExponent (cs0 : List Char) (style0 : String) :
           if !o1.set then Except.error .parse
           else
             Except.ok ([pushExpLinear [e0.v0, e0.v1, e0.v2, 1.0] [o1.v0, o1.v1, o1.v2, 0.0]
-              rev mirror], rest)
+              rev (neg == 1)], rest)
         else
           let e := [e0.v0, e0.v1, e0.v2, 1.0].map (fun v =>
             if rev then (if v != 0.0 then 1.0 / v else 1.0) else v)
-          Except.ok ([.exponent e mirror], rest)
+          Except.ok ([.exponent e neg], rest)
 
 /-- `toc_push_logcam` per-channel linear-segment computation:
   returns `(linear_slope, linear_offset)` — with an explicit
@@ -507,7 +509,7 @@ def pushCdl (sl of pw : List Float32) (sat : Float32) (clampVal inverse : Bool) 
       if i < 3 && sl.getD i 0.0 != 0.0 then 1.0 / sl.getD i 0.0 else 1.0)
     let offset : List Float32 := (List.range 4).map (fun i =>
       if i < 3 then -of.getD i 0.0 * scale.getD i 1.0 else 0.0)
-    [.matrix m [0.0, 0.0, 0.0, 0.0], .exponent e false,
+    [.matrix m [0.0, 0.0, 0.0, 0.0], .exponent e 0,
      .range scale offset [0.0, 0.0, 0.0, 0.0] [1.0, 1.0, 1.0, 1.0] clampVal clampVal]
   else [.cdl sl of pw sat clampVal]
 

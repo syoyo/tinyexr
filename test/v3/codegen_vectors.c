@@ -282,6 +282,12 @@ int main(int argc, char **argv) {
             setf(c->f, 4, e);
             c->i[0] = 1;
         }
+        c = add(0, TOC_OP_EXPONENT);
+        {
+            float e[4] = {2.4f, 1.8f, 0.5f, 1.0f};
+            setf(c->f, 4, e);
+            c->i[0] = 2;
+        }
         c = add(0, TOC_OP_EXP_LINEAR);
         {
             float sc[4] = {0.9f, 0.9f, 0.9f, 1.0f};

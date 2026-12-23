@@ -73,7 +73,7 @@ def checkLutAst (f : List String) : Bool :=
     out.length >= 3
 
 def checkExp (f : List String) : Bool :=
-  let mirror := (f.getD 1 "0") == "1"
+  let neg := (f.getD 1 "0").toNat!
   let ch := (f.getD 2 "0").toNat!
   let xs := f32s (f.drop 3)
   let e := xs.take 4
@@ -81,9 +81,9 @@ def checkExp (f : List String) : Bool :=
   let want := (xs.drop 8).take 4
   let p : Tocio.Pixel := (px.getD 0 0, px.getD 1 0, px.getD 2 0, px.getD 3 0)
   let out := Tocio.evalStmts
-    (Tocio.compileExponent (e.map Float32.toBits) mirror ch) (Tocio.pxList p)
+    (Tocio.compileExponent (e.map Float32.toBits) neg ch) (Tocio.pxList p)
   eqs out want &&
-  Tocio.listPx out == Tocio.applyExponent e mirror ch p
+  Tocio.listPx out == Tocio.applyExponent e neg ch p
 
 def checkExpLin (f : List String) : Bool :=
   let inv := (f.getD 1 "0") == "1"

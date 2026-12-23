@@ -1298,7 +1298,12 @@ static void test_clf_conformance(void) {
         toc_op_list_free(l);
         l = clf_load("<Exponent style=\"basicPassThruFwd\"><ExponentParams exponent=\"2\"/>"
                      "</Exponent>\n", &rc);
-        CHECK(rc == TOC_ERROR_UNSUPPORTED, "clf Exponent passThru unsupported");
+        CHECK(TOC_OK(rc) && l && l->count == 1 && l->ops[0].u.exponent.mirror == 2,
+              "clf Exponent passThru");
+        toc_op_list_free(l);
+        l = clf_load("<Exponent style=\"monCurvePassThruFwd\"><ExponentParams "
+                     "exponent=\"2\" offset=\"0.1\"/></Exponent>\n", &rc);
+        CHECK(rc == TOC_ERROR_UNSUPPORTED, "clf monCurve passThru unsupported");
         toc_op_list_free(l);
     }
     /* FileTransform interpolation overrides the file default. */
@@ -1775,66 +1780,42 @@ static void test_codegen_metal(void) {
     toc_op_list_free(l);
 }
 
-/* ---- PQ outside [0,1], in every backend ---------------------------------- */
-/* Expected values are OpenColorIO's ST 2084 curve in double precision: mirrored
- * about zero, and decoding saturates at the largest half (65504) the way its
- * PQ display tables do. */
-typedef struct pq_case { int style; float in, want; } pq_case;
-static const pq_case k_pq_cases[] = {
-    {TOC_FF_LIN_TO_PQ, 0.0f, 0.0f},
-    {TOC_FF_LIN_TO_PQ, 0.05f, 0.24784770f},
-    {TOC_FF_LIN_TO_PQ, 1.0f, 0.50807842f},
-    {TOC_FF_LIN_TO_PQ, 100.0f, 1.0f},
-    {TOC_FF_LIN_TO_PQ, 1000.0f, 1.22712711f},
-    {TOC_FF_LIN_TO_PQ, -0.05f, -0.24784770f},
-    {TOC_FF_LIN_TO_PQ, -1.0f, -0.50807842f},
-    {TOC_FF_PQ_TO_LIN, 0.0f, 0.0f},
-    {TOC_FF_PQ_TO_LIN, 0.1f, 0.0032456559f},
-    {TOC_FF_PQ_TO_LIN, 0.5f, 0.92245709f},
-    {TOC_FF_PQ_TO_LIN, 1.0f, 100.0f},
-    {TOC_FF_PQ_TO_LIN, 1.09f, 240.328574f},
-    {TOC_FF_PQ_TO_LIN, 1.5f, 31407.9591f},
-    {TOC_FF_PQ_TO_LIN, -0.1f, -0.0032456559f},
-    {TOC_FF_PQ_TO_LIN, -0.5f, -0.92245709f},
-    {TOC_FF_PQ_TO_LIN, 1.59f, 65504.0f},
-    {TOC_FF_PQ_TO_LIN, 1.7f, 65504.0f},
-    {TOC_FF_PQ_TO_LIN, 2.0f, 65504.0f},
-    {TOC_FF_PQ_TO_LIN, 4.0f, 65504.0f},
-    {TOC_FF_PQ_TO_LIN, -4.0f, -65504.0f}};
-#define PQ_NCASES ((int)(sizeof(k_pq_cases) / sizeof(k_pq_cases[0])))
+/* ---- values outside [0,1], in every backend ------------------------------ */
+typedef struct ext_case { float in, want; } ext_case;
 
-/* 1% relative: the approximate pow is amplified by the 78.8 exponent. */
-static int pq_close(float got, float want) {
-    float mag = want < 0 ? -want : want;
-    return approx(got, want, 0.01f * mag + 1e-6f);
-}
-static int pq_check_fn(apply_fn fn, int style, const char *name) {
+/* 1% relative: the approximate pow is amplified by PQ's 78.8 exponent. */
+static int ext_check_fn(apply_fn fn, const ext_case *cs, int n,
+                        const char *tag, const char *name) {
     int i, ok = 1;
-    for (i = 0; i < PQ_NCASES; ++i) {
-        float px[4];
-        if (k_pq_cases[i].style != style) continue;
-        px[0] = px[1] = px[2] = k_pq_cases[i].in;
-        px[3] = 0.25f;
-        fn(px, 1);
-        if (!pq_close(px[0], k_pq_cases[i].want) || px[1] != px[0] ||
-            px[2] != px[0] || px[3] != 0.25f) {
-            printf("  %s style %d in %g: got %g want %g\n", name, style,
-                   (double)k_pq_cases[i].in, (double)px[0],
-                   (double)k_pq_cases[i].want);
-            ok = 0;
+    for (i = 0; i < n; ++i) {
+        /* two pixels, so state a JIT keeps across its loop is exercised */
+        float px[8], mag = cs[i].want < 0 ? -cs[i].want : cs[i].want;
+        int k;
+        for (k = 0; k < 8; ++k) px[k] = (k & 3) == 3 ? 1.0f : cs[i].in;
+        fn(px, 2);
+        for (k = 0; k < 8; ++k) {
+            float want = (k & 3) == 3 ? 1.0f : cs[i].want;
+            float eps = (k & 3) == 3 ? 1e-5f : 0.01f * mag + 1e-6f;
+            if (!approx(px[k], want, eps)) {
+                printf("  %s %s in %g: px[%d] got %g want %g\n", tag, name,
+                       (double)cs[i].in, k, (double)px[k], (double)want);
+                ok = 0;
+                break;
+            }
         }
     }
     return ok;
 }
 /* Compile `path` into a shared object and check its tocio_apply. */
-static int pq_check_source(const char *cc, const char *path, int style,
-                           const char *name) {
+static int ext_check_source(const char *cc, const char *path,
+                            const ext_case *cs, int n, const char *tag,
+                            const char *name) {
     char cmd[512], so[128];
     void *h;
     apply_fn fn;
     int ok;
     /* A distinct name each time: dlopen may reuse an object by path. */
-    snprintf(so, sizeof(so), "./build/toc_gen_pq_%s_%d.so", name, style);
+    snprintf(so, sizeof(so), "./build/toc_gen_ext_%s_%s.so", tag, name);
     snprintf(cmd, sizeof(cmd),
              "%s -w -O2 -ffp-contract=off -fPIC -shared -Isandbox/tocio/tests "
              "%s -o %s -lm", cc, path, so);
@@ -1842,12 +1823,12 @@ static int pq_check_source(const char *cc, const char *path, int style,
     h = dlopen(so, RTLD_NOW);
     if (!h) return 0;
     fn = (apply_fn)dlsym(h, "tocio_apply");
-    ok = fn && pq_check_fn(fn, style, name);
+    ok = fn && ext_check_fn(fn, cs, n, tag, name);
     dlclose(h);
     return ok;
 }
 /* Wrap an emitted shader as C++; '#' lines (version, includes) are dropped. */
-static int pq_write_shader(const char *src, const char *path) {
+static int ext_write_shader(const char *src, const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return 0;
     fprintf(f, "#include <stddef.h>\n#include \"toc_shader_shim.h\"\n");
@@ -1865,54 +1846,198 @@ static int pq_write_shader(const char *src, const char *path) {
                "  }\n}\n");
     return fclose(f) == 0;
 }
-static const toc_op_list *g_pq_list;
-static void pq_interp(float *px, size_t n) { toc_apply(g_pq_list, px, n, 4); }
+static const toc_op_list *g_ext_list;
+static void ext_interp(float *px, size_t n) { toc_apply(g_ext_list, px, n, 4); }
+static void ext_interp_pixel(float *px, size_t n) {
+    for (; n; --n, px += 4) toc_apply(g_ext_list, px, 1, 4);
+}
 
+/* Check one op list against expected values in every backend. */
+static void ext_check_all(const toc_op_list *l, const ext_case *cs, int n,
+                          const char *tag) {
+    static int have_cxx = -1;
+    char *src = NULL;
+    size_t len = 0;
+    toc_shader sh;
+    toc_jit *jit = NULL;
+
+    printf("  %s\n", tag);
+    g_ext_list = l;
+    CHECK(ext_check_fn(ext_interp, cs, n, tag, "interp") &&
+              ext_check_fn(ext_interp_pixel, cs, n, tag, "interp1"),
+          "extended range: interpreter");
+
+    if (TOC_OK(toc_jit_compile(l, 4, NULL, &jit)) && jit) {
+        toc_jit_fn fn = toc_jit_func(jit);
+        CHECK(fn && ext_check_fn((apply_fn)fn, cs, n, tag, "jit"),
+              "extended range: JIT");
+        toc_jit_destroy(jit);
+    } else {
+        printf("  note: no JIT on this target\n");
+    }
+
+    if (TOC_OK(toc_emit_c(l, NULL, NULL, &src, &len)) && src) {
+        FILE *f = fopen("build/toc_gen_ext.c", "w");
+        if (f) { fwrite(src, 1, len, f); fclose(f); }
+        CHECK(f && ext_check_source("cc", "build/toc_gen_ext.c", cs, n, tag, "C"),
+              "extended range: emitted C");
+    } else {
+        CHECK(0, "extended range: emit C");
+    }
+    free(src);
+
+    if (have_cxx < 0) have_cxx = system("c++ --version >/dev/null 2>&1") == 0;
+    if (!have_cxx) {
+        printf("  note: no C++ compiler, shader results not checked\n");
+        return;
+    }
+    if (TOC_OK(toc_emit_glsl(l, TOC_GLSL_330, NULL, &sh))) {
+        CHECK(ext_write_shader(sh.source, "build/toc_gen_ext.cpp") &&
+                  ext_check_source("c++", "build/toc_gen_ext.cpp", cs, n, tag,
+                                   "GLSL"),
+              "extended range: GLSL");
+        if (glsl_validate(sh.source, "330", 0) == 0)
+            CHECK(1, "glslangValidator accepts extended-range shader");
+        else
+            printf("  note: glslangValidator skipped/failed for %s\n", tag);
+        toc_shader_free(&sh);
+    } else {
+        CHECK(0, "extended range: emit GLSL");
+    }
+    if (TOC_OK(toc_emit_metal(l, NULL, &sh))) {
+        CHECK(ext_write_shader(sh.source, "build/toc_gen_ext.cpp") &&
+                  ext_check_source("c++", "build/toc_gen_ext.cpp", cs, n, tag,
+                                   "Metal"),
+              "extended range: Metal");
+        toc_shader_free(&sh);
+    } else {
+        CHECK(0, "extended range: emit Metal");
+    }
+}
+#define EXT_CHECK(l, cs, tag) \
+    ext_check_all(l, cs, (int)(sizeof(cs) / sizeof((cs)[0])), tag)
+
+/* Expected values are OpenColorIO's ST 2084 curve in double precision: mirrored
+ * about zero, and decoding saturates at the largest half (65504) the way its
+ * PQ display tables do. */
 static void test_pq_extended(void) {
-    int style, have_cxx = system("c++ --version >/dev/null 2>&1") == 0;
-    for (style = TOC_FF_LIN_TO_PQ; style <= TOC_FF_PQ_TO_LIN; ++style) {
+    static const ext_case enc[] = {
+        {0.0f, 0.0f},          {0.05f, 0.24784770f},   {1.0f, 0.50807842f},
+        {100.0f, 1.0f},        {1000.0f, 1.22712711f}, {-0.05f, -0.24784770f},
+        {-1.0f, -0.50807842f}};
+    static const ext_case dec[] = {
+        {0.0f, 0.0f},          {0.1f, 0.0032456559f}, {0.5f, 0.92245709f},
+        {1.0f, 100.0f},        {1.09f, 240.328574f},  {1.5f, 31407.9591f},
+        {-0.1f, -0.0032456559f}, {-0.5f, -0.92245709f}, {1.59f, 65504.0f},
+        {1.7f, 65504.0f},      {2.0f, 65504.0f},      {4.0f, 65504.0f},
+        {-4.0f, -65504.0f}};
+    toc_op_list *l = newlist();
+    push_ff_raw(l, TOC_FF_LIN_TO_PQ);
+    EXT_CHECK(l, enc, "pq_enc");
+    toc_op_list_free(l);
+    l = newlist();
+    push_ff_raw(l, TOC_FF_PQ_TO_LIN);
+    EXT_CHECK(l, dec, "pq_dec");
+    toc_op_list_free(l);
+}
+
+/* Lower one transform through a config; returns NULL if that fails. */
+static toc_op_list *neg_lower(const char *transform, int inverse,
+                              toc_result *rc) {
+    char yaml[512];
+    toc_config *cfg = NULL;
+    toc_op_list *ops = NULL;
+    snprintf(yaml, sizeof(yaml),
+             "ocio_profile_version: 2\n"
+             "colorspaces:\n"
+             "  - !<ColorSpace>\n"
+             "    name: ref\n"
+             "  - !<ColorSpace>\n"
+             "    name: enc\n"
+             "    to_scene_reference: %s\n", transform);
+    *rc = toc_config_parse(yaml, strlen(yaml), NULL, &cfg);
+    if (!TOC_OK(*rc)) return NULL;
+    *rc = toc_processor_from_colorspaces(cfg, inverse ? "ref" : "enc",
+                                         inverse ? "enc" : "ref", NULL, &ops);
+    toc_config_free(cfg);
+    return TOC_OK(*rc) ? ops : NULL;
+}
+
+/* ExponentTransform / ExponentWithLinearTransform `style`: what OpenColorIO
+ * does with negative values. */
+static void test_negative_styles(void) {
+    /* 0.25^2 = 0.0625, 2^2 = 4; the inverse is a square root */
+    static const ext_case clampf[] = {
+        {0.25f, 0.0625f}, {2.0f, 4.0f}, {0.0f, 0.0f}, {-0.25f, 0.0f}, {-2.0f, 0.0f}};
+    static const ext_case mirrorf[] = {
+        {0.25f, 0.0625f}, {2.0f, 4.0f}, {0.0f, 0.0f}, {-0.25f, -0.0625f}, {-2.0f, -4.0f}};
+    static const ext_case passf[] = {
+        {0.25f, 0.0625f}, {2.0f, 4.0f}, {0.0f, 0.0f}, {-0.25f, -0.25f}, {-2.0f, -2.0f}};
+    static const ext_case passr[] = {
+        {0.0625f, 0.25f}, {4.0f, 2.0f}, {0.0f, 0.0f}, {-0.25f, -0.25f}, {-2.0f, -2.0f}};
+    /* sRGB: ((x + 0.055) / 1.055)^2.4, x / 12.92 below the break */
+    static const ext_case monl[] = {
+        {0.5f, 0.21404114f}, {0.02f, 0.0015474f}, {-0.02f, -0.0015474f},
+        {-0.5f, -0.038685f}};
+    static const ext_case monm[] = {
+        {0.5f, 0.21404114f}, {0.02f, 0.0015474f}, {-0.02f, -0.0015474f},
+        {-0.5f, -0.21404114f}};
+    static const ext_case monmr[] = {
+        {0.21404114f, 0.5f}, {-0.21404114f, -0.5f}, {-0.001f, -0.0129232f}};
+    static const struct {
+        const char *tag, *xf;
+        int inverse;
+        const ext_case *cs;
+        int n;
+    } t[] = {
+#define NC(a) a, (int)(sizeof(a) / sizeof(a[0]))
+        {"exp_default", "!<ExponentTransform> {value: [2, 2, 2, 1]}", 0, NC(clampf)},
+        {"exp_clamp", "!<ExponentTransform> {value: [2, 2, 2, 1], style: clamp}", 0, NC(clampf)},
+        {"exp_mirror", "!<ExponentTransform> {value: [2, 2, 2, 1], style: mirror}", 0, NC(mirrorf)},
+        {"exp_pass", "!<ExponentTransform> {value: [2, 2, 2, 1], style: pass_thru}", 0, NC(passf)},
+        {"exp_pass_case", "!<ExponentTransform> {value: [2, 2, 2, 1], style: Pass_Thru}", 0, NC(passf)},
+        {"exp_pass_inv", "!<ExponentTransform> {value: [2, 2, 2, 1], style: pass_thru, direction: inverse}", 0, NC(passr)},
+        {"exp_pass_rev", "!<ExponentTransform> {value: [2, 2, 2, 1], style: pass_thru}", 1, NC(passr)},
+        {"mon_default", "!<ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4, 1], offset: [0.055, 0.055, 0.055, 0]}", 0, NC(monl)},
+        {"mon_linear", "!<ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4, 1], offset: [0.055, 0.055, 0.055, 0], style: linear}", 0, NC(monl)},
+        {"mon_mirror", "!<ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4, 1], offset: [0.055, 0.055, 0.055, 0], style: mirror}", 0, NC(monm)},
+        {"mon_mirror_rev", "!<ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4, 1], offset: [0.055, 0.055, 0.055, 0], style: mirror}", 1, NC(monmr)}
+#undef NC
+    };
+    /* OpenColorIO refuses these; they must not be silently approximated. */
+    static const char *const bad[] = {
+        "!<ExponentTransform> {value: 2, style: linear}",
+        "!<ExponentTransform> {value: 2, style: bogus}",
+        "!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055, style: clamp}",
+        "!<ExponentWithLinearTransform> {gamma: 2.4, offset: 0.055, style: pass_thru}"};
+    size_t i;
+    toc_result rc;
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i) {
+        toc_op_list *l = neg_lower(t[i].xf, t[i].inverse, &rc);
+        CHECK(l != NULL, t[i].tag);
+        if (!l) continue;
+        ext_check_all(l, t[i].cs, t[i].n, t[i].tag);
+        toc_op_list_free(l);
+    }
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        toc_op_list *l = neg_lower(bad[i], 0, &rc);
+        CHECK(!l && rc == TOC_ERROR_UNSUPPORTED, bad[i]);
+        if (l) toc_op_list_free(l);
+    }
+    /* A helper-called op between two inline pows: the JIT must not lose the
+     * constants it keeps in registers. */
+    {
+        static const ext_case mixed[] = {{0.25f, 0.00390625f}, {-0.25f, 0.0f},
+                                         {2.0f, 16.0f}};
         toc_op_list *l = newlist();
-        char *src = NULL;
-        size_t len = 0;
-        toc_shader sh;
-        push_ff_raw(l, style);
-
-        g_pq_list = l;
-        CHECK(pq_check_fn(pq_interp, style, "interp"),
-              "PQ extended range: interpreter");
-
-        if (TOC_OK(toc_emit_c(l, NULL, NULL, &src, &len)) && src) {
-            FILE *f = fopen("build/toc_gen_pq.c", "w");
-            if (f) { fwrite(src, 1, len, f); fclose(f); }
-            CHECK(f && pq_check_source("cc", "build/toc_gen_pq.c", style, "C"),
-                  "PQ extended range: emitted C");
-        } else {
-            CHECK(0, "PQ extended range: emit C");
+        int k, c;
+        for (k = 0; k < 3; ++k) {
+            toc_op *o = toc_op_list_push(l, TOC_OP_EXPONENT);
+            for (c = 0; c < 4; ++c)
+                o->u.exponent.e[c] = (k == 1 || c == 3) ? 1.0f : 2.0f;
+            o->u.exponent.mirror = k == 1 ? 2 : 0;
         }
-        free(src);
-
-        if (!have_cxx) {
-            printf("  note: no C++ compiler, PQ shader results not checked\n");
-        } else {
-            if (TOC_OK(toc_emit_glsl(l, TOC_GLSL_330, NULL, &sh))) {
-                CHECK(pq_write_shader(sh.source, "build/toc_gen_pq.cpp") &&
-                          pq_check_source("c++", "build/toc_gen_pq.cpp", style,
-                                          "GLSL"),
-                      "PQ extended range: GLSL");
-                toc_shader_free(&sh);
-            } else {
-                CHECK(0, "PQ extended range: emit GLSL");
-            }
-            if (TOC_OK(toc_emit_metal(l, NULL, &sh))) {
-                CHECK(pq_write_shader(sh.source, "build/toc_gen_pq.cpp") &&
-                          pq_check_source("c++", "build/toc_gen_pq.cpp", style,
-                                          "Metal"),
-                      "PQ extended range: Metal");
-                toc_shader_free(&sh);
-            } else {
-                CHECK(0, "PQ extended range: emit Metal");
-            }
-        }
+        EXT_CHECK(l, mixed, "exp_mixed");
         toc_op_list_free(l);
     }
 }
@@ -2939,6 +3064,7 @@ int main(void) {
     test_codegen_glsl_aces2();
     test_codegen_metal();
     test_pq_extended();
+    test_negative_styles();
     test_codegen_exp_linear();
     test_codegen_aces();
     test_cdl_op_inverse();
