@@ -94,5 +94,7 @@ of a silently-wrong matrix.
 - **Negative-input handling**: tocio clamps negative inputs to 0 in the
   exponent/MonCurve ops, while OCIO mirror-extends (signed power). Surfaces as
   extended-domain differences on negative samples.
+  PQ (ST 2084) does mirror, in every backend, and decoding saturates at 65504,
+  the end of OCIO's half-domain PQ display tables.
 - **Out-of-[0,1] extrapolation** of inverse-log curves (feeding code values past
   the curve domain) diverges from OCIO; both extrapolate, differently.

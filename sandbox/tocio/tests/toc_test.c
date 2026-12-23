@@ -1775,6 +1775,148 @@ static void test_codegen_metal(void) {
     toc_op_list_free(l);
 }
 
+/* ---- PQ outside [0,1], in every backend ---------------------------------- */
+/* Expected values are OpenColorIO's ST 2084 curve in double precision: mirrored
+ * about zero, and decoding saturates at the largest half (65504) the way its
+ * PQ display tables do. */
+typedef struct pq_case { int style; float in, want; } pq_case;
+static const pq_case k_pq_cases[] = {
+    {TOC_FF_LIN_TO_PQ, 0.0f, 0.0f},
+    {TOC_FF_LIN_TO_PQ, 0.05f, 0.24784770f},
+    {TOC_FF_LIN_TO_PQ, 1.0f, 0.50807842f},
+    {TOC_FF_LIN_TO_PQ, 100.0f, 1.0f},
+    {TOC_FF_LIN_TO_PQ, 1000.0f, 1.22712711f},
+    {TOC_FF_LIN_TO_PQ, -0.05f, -0.24784770f},
+    {TOC_FF_LIN_TO_PQ, -1.0f, -0.50807842f},
+    {TOC_FF_PQ_TO_LIN, 0.0f, 0.0f},
+    {TOC_FF_PQ_TO_LIN, 0.1f, 0.0032456559f},
+    {TOC_FF_PQ_TO_LIN, 0.5f, 0.92245709f},
+    {TOC_FF_PQ_TO_LIN, 1.0f, 100.0f},
+    {TOC_FF_PQ_TO_LIN, 1.09f, 240.328574f},
+    {TOC_FF_PQ_TO_LIN, 1.5f, 31407.9591f},
+    {TOC_FF_PQ_TO_LIN, -0.1f, -0.0032456559f},
+    {TOC_FF_PQ_TO_LIN, -0.5f, -0.92245709f},
+    {TOC_FF_PQ_TO_LIN, 1.59f, 65504.0f},
+    {TOC_FF_PQ_TO_LIN, 1.7f, 65504.0f},
+    {TOC_FF_PQ_TO_LIN, 2.0f, 65504.0f},
+    {TOC_FF_PQ_TO_LIN, 4.0f, 65504.0f},
+    {TOC_FF_PQ_TO_LIN, -4.0f, -65504.0f}};
+#define PQ_NCASES ((int)(sizeof(k_pq_cases) / sizeof(k_pq_cases[0])))
+
+/* 1% relative: the approximate pow is amplified by the 78.8 exponent. */
+static int pq_close(float got, float want) {
+    float mag = want < 0 ? -want : want;
+    return approx(got, want, 0.01f * mag + 1e-6f);
+}
+static int pq_check_fn(apply_fn fn, int style, const char *name) {
+    int i, ok = 1;
+    for (i = 0; i < PQ_NCASES; ++i) {
+        float px[4];
+        if (k_pq_cases[i].style != style) continue;
+        px[0] = px[1] = px[2] = k_pq_cases[i].in;
+        px[3] = 0.25f;
+        fn(px, 1);
+        if (!pq_close(px[0], k_pq_cases[i].want) || px[1] != px[0] ||
+            px[2] != px[0] || px[3] != 0.25f) {
+            printf("  %s style %d in %g: got %g want %g\n", name, style,
+                   (double)k_pq_cases[i].in, (double)px[0],
+                   (double)k_pq_cases[i].want);
+            ok = 0;
+        }
+    }
+    return ok;
+}
+/* Compile `path` into a shared object and check its tocio_apply. */
+static int pq_check_source(const char *cc, const char *path, int style,
+                           const char *name) {
+    char cmd[512], so[128];
+    void *h;
+    apply_fn fn;
+    int ok;
+    /* A distinct name each time: dlopen may reuse an object by path. */
+    snprintf(so, sizeof(so), "./build/toc_gen_pq_%s_%d.so", name, style);
+    snprintf(cmd, sizeof(cmd),
+             "%s -w -O2 -ffp-contract=off -fPIC -shared -Isandbox/tocio/tests "
+             "%s -o %s -lm", cc, path, so);
+    if (system(cmd) != 0) return 0;
+    h = dlopen(so, RTLD_NOW);
+    if (!h) return 0;
+    fn = (apply_fn)dlsym(h, "tocio_apply");
+    ok = fn && pq_check_fn(fn, style, name);
+    dlclose(h);
+    return ok;
+}
+/* Wrap an emitted shader as C++; '#' lines (version, includes) are dropped. */
+static int pq_write_shader(const char *src, const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    fprintf(f, "#include <stddef.h>\n#include \"toc_shader_shim.h\"\n");
+    while (*src) {
+        const char *e = strchr(src, '\n');
+        size_t n = e ? (size_t)(e - src) + 1 : strlen(src);
+        if (*src != '#') fwrite(src, 1, n, f);
+        src += n;
+    }
+    fprintf(f, "\nextern \"C\" void tocio_apply(float *p, size_t n) {\n"
+               "  for (; n; --n, p += 4) {\n"
+               "    float4 v; v.rgb = float3(p[0], p[1], p[2]); v.a = p[3];\n"
+               "    v = OCIOMain(v);\n"
+               "    p[0] = v.rgb.r; p[1] = v.rgb.g; p[2] = v.rgb.b; p[3] = v.a;\n"
+               "  }\n}\n");
+    return fclose(f) == 0;
+}
+static const toc_op_list *g_pq_list;
+static void pq_interp(float *px, size_t n) { toc_apply(g_pq_list, px, n, 4); }
+
+static void test_pq_extended(void) {
+    int style, have_cxx = system("c++ --version >/dev/null 2>&1") == 0;
+    for (style = TOC_FF_LIN_TO_PQ; style <= TOC_FF_PQ_TO_LIN; ++style) {
+        toc_op_list *l = newlist();
+        char *src = NULL;
+        size_t len = 0;
+        toc_shader sh;
+        push_ff_raw(l, style);
+
+        g_pq_list = l;
+        CHECK(pq_check_fn(pq_interp, style, "interp"),
+              "PQ extended range: interpreter");
+
+        if (TOC_OK(toc_emit_c(l, NULL, NULL, &src, &len)) && src) {
+            FILE *f = fopen("build/toc_gen_pq.c", "w");
+            if (f) { fwrite(src, 1, len, f); fclose(f); }
+            CHECK(f && pq_check_source("cc", "build/toc_gen_pq.c", style, "C"),
+                  "PQ extended range: emitted C");
+        } else {
+            CHECK(0, "PQ extended range: emit C");
+        }
+        free(src);
+
+        if (!have_cxx) {
+            printf("  note: no C++ compiler, PQ shader results not checked\n");
+        } else {
+            if (TOC_OK(toc_emit_glsl(l, TOC_GLSL_330, NULL, &sh))) {
+                CHECK(pq_write_shader(sh.source, "build/toc_gen_pq.cpp") &&
+                          pq_check_source("c++", "build/toc_gen_pq.cpp", style,
+                                          "GLSL"),
+                      "PQ extended range: GLSL");
+                toc_shader_free(&sh);
+            } else {
+                CHECK(0, "PQ extended range: emit GLSL");
+            }
+            if (TOC_OK(toc_emit_metal(l, NULL, &sh))) {
+                CHECK(pq_write_shader(sh.source, "build/toc_gen_pq.cpp") &&
+                          pq_check_source("c++", "build/toc_gen_pq.cpp", style,
+                                          "Metal"),
+                      "PQ extended range: Metal");
+                toc_shader_free(&sh);
+            } else {
+                CHECK(0, "PQ extended range: emit Metal");
+            }
+        }
+        toc_op_list_free(l);
+    }
+}
+
 /* ExponentWithLinear (sRGB-style MonCurve) must be emitted by all backends. */
 static void test_codegen_exp_linear(void) {
     toc_op_list *l = newlist();
@@ -2796,6 +2938,7 @@ int main(void) {
     test_codegen_glsl_hdr();
     test_codegen_glsl_aces2();
     test_codegen_metal();
+    test_pq_extended();
     test_codegen_exp_linear();
     test_codegen_aces();
     test_cdl_op_inverse();

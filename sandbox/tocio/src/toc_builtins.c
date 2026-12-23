@@ -1400,26 +1400,35 @@ static void apply_luv_to_xyz(float px[3]) {
 #define TOC_LOG2E 1.4426950408889634f
 
 /* SMPTE ST 2084 (PQ). Input is in nits/100 (1.0 == 100 cd/m^2, the OCIO/ACES
- * convention); internally scaled by 0.01 so 1.0 PQ == 10000 cd/m^2. */
+ * convention); internally scaled by 0.01 so 1.0 PQ == 10000 cd/m^2. Like OCIO,
+ * both directions mirror negative values about zero. Decoding saturates at the
+ * largest half, where OCIO's PQ display tables end: that is code value ~1.547,
+ * and the curve itself has a pole at ~1.992. */
+#define TOC_PQ_LIN_MAX 65504.0f
 static float pq_encode(float L) {
     float m1 = 0.1593017578125f, m2 = 78.84375f;
     float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-    float Lm;
-    if (L <= 0.0f) return 0.0f;
-    Lm = toc_powf(L * 0.01f, m1);
-    return toc_powf((c1 + c2 * Lm) / (1.0f + c3 * Lm), m2);
+    float a = L < 0.0f ? -L : L, Lm, r;
+    if (a == 0.0f) return 0.0f;
+    Lm = toc_powf(a * 0.01f, m1);
+    r = toc_powf((c1 + c2 * Lm) / (1.0f + c3 * Lm), m2);
+    return L < 0.0f ? -r : r;
 }
 static float pq_decode(float N) {
     float m1 = 0.1593017578125f, m2 = 78.84375f;
     float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
-    float Np, num, den;
-    if (N <= 0.0f) return 0.0f;
-    Np = toc_powf(N, 1.0f / m2);
-    num = Np - c1;
-    if (num < 0.0f) num = 0.0f;
-    den = c2 - c3 * Np;
-    if (den <= 0.0f) return 0.0f;
-    return toc_powf(num / den, 1.0f / m1) * 100.0f;
+    float a = N < 0.0f ? -N : N, Np, num, r;
+    if (a == 0.0f) return 0.0f;
+    if (a >= 1.6f) {
+        r = TOC_PQ_LIN_MAX; /* keeps the denominator below away from its pole */
+    } else {
+        Np = toc_powf(a, 1.0f / m2);
+        num = Np - c1;
+        if (num < 0.0f) num = 0.0f;
+        r = toc_powf(num / (c2 - c3 * Np), 1.0f / m1) * 100.0f;
+        if (r > TOC_PQ_LIN_MAX) r = TOC_PQ_LIN_MAX;
+    }
+    return N < 0.0f ? -r : r;
 }
 /* Rec.2100 HLG OETF (per-channel; the OOTF/system-gamma is not applied here). */
 static float hlg_encode(float E) {

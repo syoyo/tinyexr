@@ -347,12 +347,12 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         "  float dd=0.25/max(vv,1e-10);\n" ++
         "  v=vec4(9.0*Y*u*dd,Y,Y*(12.0-3.0*u-20.0*vv)*dd,v.a);}\n")
     else if style == 22 then
-      h ("  { vec3 Lm=pow(max(v.rgb,0.0)*0.01,vec3(0.1593017578125));\n" ++
-        "  v.rgb=pow((0.8359375+18.8515625*Lm)/(1.0+18.6875*Lm),vec3(78.84375)); }\n")
+      h ("  { vec3 Lm=pow(abs(v.rgb)*0.01,vec3(0.1593017578125));\n" ++
+        "  v.rgb=sign(v.rgb)*pow((0.8359375+18.8515625*Lm)/(1.0+18.6875*Lm),vec3(78.84375)); }\n")
     else if style == 23 then
-      h ("  { vec3 Np=pow(max(v.rgb,0.0),vec3(0.012683313));\n" ++
-        "  vec3 nu=max(Np-0.8359375,0.0),de=max(18.8515625-18.6875*Np,1e-10);\n" ++
-        "  v.rgb=pow(nu/de,vec3(6.2773438))*100.0; }\n")
+      h ("  { vec3 Np=pow(min(abs(v.rgb),vec3(1.6)),vec3(0.012683313));\n" ++
+        "  vec3 nu=max(Np-0.8359375,vec3(0.0)),de=18.8515625-18.6875*Np;\n" ++
+        "  v.rgb=sign(v.rgb)*min(pow(nu/de,vec3(6.2773946))*100.0,vec3(65504.0)); }\n")
     else if style == 24 then
       h ("  { vec3 e=max(v.rgb,0.0);\n" ++
         "  v.rgb=mix(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n" ++

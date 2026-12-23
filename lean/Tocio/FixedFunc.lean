@@ -362,40 +362,45 @@ def luvToXyz (lstar ustar vstar : Float32) : Float32 × Float32 × Float32 :=
   let t2 : Float32 := yy * w
   (t1 * dd, yy, t2 * dd)
 
-/-- PQ (ST 2084) encode. -/
+/-- PQ (ST 2084) encode, mirrored about zero. -/
 def pqEncode (l : Float32) : Float32 :=
   let m1 : Float32 := 0.1593017578125
   let m2 : Float32 := 78.84375
   let c1 : Float32 := 0.8359375
   let c2 : Float32 := 18.8515625
   let c3 : Float32 := 18.6875
-  if l <= 0.0 then 0.0
+  let a : Float32 := if l < 0.0 then -l else l
+  if a == 0.0 then 0.0
   else
-    let t0 : Float32 := l * 0.01
+    let t0 : Float32 := a * 0.01
     let lm : Float32 := powf t0 m1
     let t1 : Float32 := c2 * lm
     let t2 : Float32 := c1 + t1
     let t3 : Float32 := c3 * lm
     let t4 : Float32 := 1.0 + t3
     let t5 : Float32 := t2 / t4
-    powf t5 m2
+    let r : Float32 := powf t5 m2
+    if l < 0.0 then -r else r
 
-/-- PQ decode. -/
+/-- PQ decode, mirrored about zero and saturating at the largest half. -/
 def pqDecode (n : Float32) : Float32 :=
   let m1 : Float32 := 0.1593017578125
   let m2 : Float32 := 78.84375
   let c1 : Float32 := 0.8359375
   let c2 : Float32 := 18.8515625
   let c3 : Float32 := 18.6875
-  if n <= 0.0 then 0.0
+  let a : Float32 := if n < 0.0 then -n else n
+  if a == 0.0 then 0.0
   else
-    let np : Float32 := powf n (1.0 / m2)
-    let num : Float32 := if np - c1 < 0.0 then 0.0 else np - c1
-    let den : Float32 := c2 - c3 * np
-    if den <= 0.0 then 0.0
-    else
-      let t : Float32 := num / den
-      powf t (1.0 / m1) * 100.0
+    let r : Float32 :=
+      if a >= 1.6 then 65504.0
+      else
+        let np : Float32 := powf a (1.0 / m2)
+        let num : Float32 := if np - c1 < 0.0 then 0.0 else np - c1
+        let t : Float32 := num / (c2 - c3 * np)
+        let v : Float32 := powf t (1.0 / m1) * 100.0
+        if v > 65504.0 then 65504.0 else v
+    if n < 0.0 then -r else r
 
 /-- HLG OETF encode. -/
 def hlgEncode (e : Float32) : Float32 :=

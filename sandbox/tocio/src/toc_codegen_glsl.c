@@ -649,13 +649,13 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                                      "  v=vec4(9.0*Y*u*dd,Y,Y*(12.0-3.0*u-20.0*vv)*dd,v.a);}\n");
                 } else if (s == TOC_FF_LIN_TO_PQ) {
                     cg_sb_puts(&sb,
-                        "  { vec3 Lm=pow(max(v.rgb,0.0)*0.01,vec3(0.1593017578125));\n"
-                        "  v.rgb=pow((0.8359375+18.8515625*Lm)/(1.0+18.6875*Lm),vec3(78.84375)); }\n");
+                        "  { vec3 Lm=pow(abs(v.rgb)*0.01,vec3(0.1593017578125));\n"
+                        "  v.rgb=sign(v.rgb)*pow((0.8359375+18.8515625*Lm)/(1.0+18.6875*Lm),vec3(78.84375)); }\n");
                 } else if (s == TOC_FF_PQ_TO_LIN) {
                     cg_sb_puts(&sb,
-                        "  { vec3 Np=pow(max(v.rgb,0.0),vec3(0.012683313));\n"
-                        "  vec3 nu=max(Np-0.8359375,0.0),de=max(18.8515625-18.6875*Np,1e-10);\n"
-                        "  v.rgb=pow(nu/de,vec3(6.2773438))*100.0; }\n");
+                        "  { vec3 Np=pow(min(abs(v.rgb),vec3(1.6)),vec3(0.012683313));\n"
+                        "  vec3 nu=max(Np-0.8359375,vec3(0.0)),de=18.8515625-18.6875*Np;\n"
+                        "  v.rgb=sign(v.rgb)*min(pow(nu/de,vec3(6.2773946))*100.0,vec3(65504.0)); }\n");
                 } else if (s == TOC_FF_LIN_TO_HLG) {
                     cg_sb_puts(&sb,
                         "  { vec3 e=max(v.rgb,0.0);\n"
