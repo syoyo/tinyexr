@@ -341,10 +341,17 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                 emit_f(&sb, o[2]); cg_sb_putc(&sb, ',');
                 emit_f(&sb, o[3]); cg_sb_puts(&sb, ");\n");
                 if (op->u.range.clamp_lo || op->u.range.clamp_hi) {
+                    int c;
                     cg_sb_puts(&sb, "  v = clamp(v, vec4(");
-                    emit_f(&sb, op->u.range.clamp_lo ? op->u.range.min[0] : -1e30f);
+                    for (c = 0; c < 4; ++c) {
+                        if (c) cg_sb_putc(&sb, ',');
+                        emit_f(&sb, op->u.range.clamp_lo ? op->u.range.min[c] : -1e30f);
+                    }
                     cg_sb_puts(&sb, "), vec4(");
-                    emit_f(&sb, op->u.range.clamp_hi ? op->u.range.max[0] : 1e30f);
+                    for (c = 0; c < 4; ++c) {
+                        if (c) cg_sb_putc(&sb, ',');
+                        emit_f(&sb, op->u.range.clamp_hi ? op->u.range.max[c] : 1e30f);
+                    }
                     cg_sb_puts(&sb, "));\n");
                 }
                 break;

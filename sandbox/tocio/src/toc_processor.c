@@ -935,6 +935,45 @@ static const toc_node *_Nullable proc_cfg_root(const toc_config *cfg) {
     return toc_sc_cfg_root(cfg);
 }
 
+/* Whether matrix op b undoes matrix op a, to within float rounding. Pairs with
+ * offsets are left alone. */
+static int matrices_cancel(const toc_op *a, const toc_op *b) {
+    int r, c, k;
+    for (k = 0; k < 4; ++k)
+        if (a->u.matrix.off[k] != 0.0f || b->u.matrix.off[k] != 0.0f) return 0;
+    for (c = 0; c < 4; ++c)
+        for (r = 0; r < 4; ++r) {
+            double d = r == c ? -1.0 : 0.0;
+            for (k = 0; k < 4; ++k)
+                d += (double)b->u.matrix.m[k * 4 + r] *
+                     (double)a->u.matrix.m[c * 4 + k];
+            if (!(d <= 1e-6 && d >= -1e-6)) return 0;
+        }
+    return 1;
+}
+
+/* Drop neighbouring matrices that undo each other, as OCIO's optimizer does.
+ * Every conversion goes through the reference space, so X -> ref -> X is common;
+ * applying both rounds twice, and with channels many orders of magnitude apart
+ * (ACEScct above 1) that error swamps the smaller ones. */
+static void cancel_matrix_pairs(toc_op_list *list) {
+    size_t i, w = 0, n = toc_sc_op_count(list);
+    toc_op *ops;
+    if (n < 2) return;
+    ops = toc_sc_ops(list, n);
+    for (i = 0; i < n; ++i) {
+        if (w > 0 && ops[i].kind == TOC_OP_MATRIX &&
+            ops[w - 1].kind == TOC_OP_MATRIX &&
+            matrices_cancel(&ops[w - 1], &ops[i])) {
+            --w;
+            continue;
+        }
+        if (w != i) ops[w] = ops[i];
+        ++w;
+    }
+    toc_sc_op_list_set_count(list, w);
+}
+
 toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(
     const toc_config *cfg, const char *__null_terminated src,
     const char *__null_terminated dst, const toc_allocator *_Nullable a,
@@ -972,6 +1011,7 @@ toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(
         proc_list_free(list);
         return NULL;
     }
+    cancel_matrix_pairs(list);
     return list;
 }
 
@@ -1112,6 +1152,7 @@ toc_op_list *_Owned _Nullable toc_processor_display_view_new(
             if (!TOC_OK(rc)) goto fail;
         }
     }
+    cancel_matrix_pairs(list);
     *out_rc = TOC_SUCCESS;
     return list;
 fail:

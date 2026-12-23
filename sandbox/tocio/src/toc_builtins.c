@@ -578,8 +578,8 @@ static toc_op *_Nullable push_range_clamp(toc_op_list *list, float lo, float hi)
     for (c = 0; c < 4; ++c) {
         op->u.range.scale[c] = 1.0f;
         op->u.range.offset[c] = 0.0f;
-        op->u.range.min[c] = lo;
-        op->u.range.max[c] = hi;
+        op->u.range.min[c] = c < 3 ? lo : -3.4e38f; /* alpha is not clamped */
+        op->u.range.max[c] = c < 3 ? hi : 3.4e38f;
     }
     op->u.range.clamp_lo = op->u.range.clamp_hi = 1;
     return op;
@@ -740,6 +740,8 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
     return 0;
 }
 
+/* Largest ACEScc code value, the end of OCIO's table for the curve. */
+#define ACESCC_MAX 1.5f
 /* ACEScc is a pure affine log2 (no linear toe; the 2^-16 toe only affects
  * lin < 2^-15, treated as extended-domain). Same slope/offset as ACEScct but
  * with no linear-segment break, so a plain LOG op suffices and inverts by flag.
@@ -896,13 +898,14 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
          * 17.52. Forward this is a no-op for valid codes; when this builtin is
          * inverted (lin->ACEScc, the config's ACEScg->ACEScc path) the clamp
          * reverses to floor the encode output, matching OCIO for black/negatives.
-         * Exact for lin >= 2^-15; only the tiny toe (lin < 2^-15) differs. */
-        if (!push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, 1e30f) ||
+         * Exact for lin >= 2^-15; only the tiny toe (lin < 2^-15) differs.
+         * The top is where OCIO's ACEScc table ends (1.5 -> 96618). */
+        if (!push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, ACESCC_MAX) ||
             !push_acescc_log(list, 1) || !push_mat3(list, AP1_TO_AP0))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "ACES2065-1_to_ACEScc") == 0) {
         if (!push_mat3(list, AP0_TO_AP1) || !push_acescc_log(list, 0) ||
-            !push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, 1e30f))
+            !push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, ACESCC_MAX))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD") == 0) {
         /* AP0 (D60) -> CIE-XYZ with Bradford adaptation to D65. */

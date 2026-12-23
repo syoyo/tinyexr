@@ -935,6 +935,13 @@ int main(int argc, char **argv) {
     static const pquery q9[] = {{0, "selfref", "other", NULL}};
     static const pquery q10[] = {{0, "ca", "cb", NULL}};
     static const pquery q13[] = {
+        /* Neighbouring matrices that undo each other are dropped. */
+        {0, "b0", "b0", NULL},
+        {0, "b2", "b0", NULL},
+        {0, "b0", "b2", NULL},
+        {0, "b2", "b2", NULL},
+        {0, "b4", "b0", NULL},
+        {0, "b0", "b1", NULL},
         {0, "b0", "plain", NULL},
         {0, "b1", "plain", NULL},
         {0, "b2", "plain", NULL},

@@ -96,5 +96,7 @@ of a silently-wrong matrix.
   backend, and a style OCIO rejects is UNSUPPORTED. HLG still clamps negatives.
   PQ (ST 2084) mirrors in every backend, and decoding saturates at 65504,
   the end of OCIO's half-domain PQ display tables.
-- **Out-of-[0,1] extrapolation** of inverse-log curves (feeding code values past
-  the curve domain) diverges from OCIO; both extrapolate, differently.
+- **ACEScc above 1.5** saturates (96618 linear), where OCIO's table for the curve
+  ends; ACEScct has no upper limit in either. Neighbouring matrices that undo
+  each other are dropped when a processor is built, as OCIO's optimizer does, so
+  channels far apart in magnitude do not leak rounding error into each other.

@@ -1791,11 +1791,13 @@ static int ext_check_fn(apply_fn fn, const ext_case *cs, int n,
         /* two pixels, so state a JIT keeps across its loop is exercised */
         float px[8], mag = cs[i].want < 0 ? -cs[i].want : cs[i].want;
         int k;
-        for (k = 0; k < 8; ++k) px[k] = (k & 3) == 3 ? 1.0f : cs[i].in;
+        /* ... and alpha above 1 must pass through untouched */
+        for (k = 0; k < 8; ++k)
+            px[k] = k == 3 ? 1.0f : k == 7 ? 4.0f : cs[i].in;
         fn(px, 2);
         for (k = 0; k < 8; ++k) {
-            float want = (k & 3) == 3 ? 1.0f : cs[i].want;
-            float eps = (k & 3) == 3 ? 1e-5f : 0.01f * mag + 1e-6f;
+            float want = k == 3 ? 1.0f : k == 7 ? 4.0f : cs[i].want;
+            float eps = (k & 3) == 3 ? 4e-5f : 0.01f * mag + 1e-6f;
             if (!approx(px[k], want, eps)) {
                 printf("  %s %s in %g: px[%d] got %g want %g\n", tag, name,
                        (double)cs[i].in, k, (double)px[k], (double)want);
@@ -2040,6 +2042,97 @@ static void test_negative_styles(void) {
         EXT_CHECK(l, mixed, "exp_mixed");
         toc_op_list_free(l);
     }
+}
+
+/* ACEScc / ACEScct above 1. Expected values: 2^(x*17.52 - 9.72), and OCIO's
+ * ACEScc curve ends at a code value of 1.5. */
+static void test_acescc_extended(void) {
+    static const char yaml[] =
+        "ocio_profile_version: 2\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: ap0\n"
+        "  - !<ColorSpace>\n"
+        "    name: cc\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: ACEScc_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: cct\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: ACEScct_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: cg\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: ACEScg_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: nearly\n"
+        "    to_scene_reference: !<MatrixTransform> {matrix: [1, 0.001, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: offs\n"
+        "    to_scene_reference: !<MatrixTransform> {offset: [0.1, 0.2, 0.3, 0]}\n";
+    static const ext_case cc_dec[] = {{1.0f, 222.86094f}, {1.4f, 28684.8f},
+                                      {1.5f, 96617.8f}, {2.0f, 96617.8f},
+                                      {4.0f, 96617.8f}};
+    static const ext_case cc_enc[] = {{222.86094f, 1.0f}, {96617.8f, 1.5f},
+                                      {1e6f, 1.5f}, {1e9f, 1.5f}};
+    toc_config *cfg = NULL;
+    toc_op_list *l = NULL;
+    size_t i;
+    CHECK(TOC_OK(toc_config_parse(yaml, sizeof(yaml) - 1, NULL, &cfg)),
+          "ACEScc config");
+    if (!cfg) return;
+    if (TOC_OK(toc_processor_from_colorspaces(cfg, "cc", "cg", NULL, &l))) {
+        EXT_CHECK(l, cc_dec, "acescc_dec");
+        toc_op_list_free(l);
+    } else {
+        CHECK(0, "ACEScc -> ACEScg");
+    }
+    l = NULL;
+    if (TOC_OK(toc_processor_from_colorspaces(cfg, "cg", "cc", NULL, &l))) {
+        EXT_CHECK(l, cc_enc, "acescc_enc");
+        toc_op_list_free(l);
+    } else {
+        CHECK(0, "ACEScg -> ACEScc");
+    }
+    /* Channels far apart: AP1->AP0->AP1 must not leak rounding error between
+     * them. Values are the ones OCIO gives in tests/golden. */
+    {
+        static const struct { const char *src; float want[3]; } t[] = {
+            {"cc", {96617.7109f, 96617.7031f, 222.861542f}},
+            {"cct", {1.47974e18f, 4.18867e7f, 222.861542f}}};
+        for (i = 0; i < 2; ++i) {
+            float px[3] = {4.0f, 2.0f, 1.0f};
+            int c, ok = 1;
+            l = NULL;
+            if (!TOC_OK(toc_processor_from_colorspaces(cfg, t[i].src, "cg", NULL, &l))) {
+                CHECK(0, "ACEScc[t] -> ACEScg");
+                continue;
+            }
+            toc_apply(l, px, 1, 3);
+            for (c = 0; c < 3; ++c)
+                if (!approx(px[c], t[i].want[c], 1e-3f * t[i].want[c])) {
+                    printf("  %s px[%d] got %g want %g\n", t[i].src, c,
+                           (double)px[c], (double)t[i].want[c]);
+                    ok = 0;
+                }
+            CHECK(ok, "ACEScc[t] -> ACEScg with channels far apart");
+            toc_op_list_free(l);
+        }
+    }
+    /* Only pairs that undo each other go away. */
+    {
+        static const struct { const char *src, *dst; size_t n; } t[] = {
+            {"cg", "cg", 0}, {"nearly", "nearly", 0}, {"nearly", "ap0", 1},
+            {"cg", "nearly", 2}, {"offs", "offs", 2}, {"cct", "cg", 1},
+            {"cct", "nearly", 3}};
+        for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i) {
+            l = NULL;
+            CHECK(TOC_OK(toc_processor_from_colorspaces(cfg, t[i].src, t[i].dst,
+                                                        NULL, &l)) &&
+                      l && l->count == t[i].n, "matrix pair cancellation");
+            if (l && l->count != t[i].n)
+                printf("  %s -> %s: %d ops\n", t[i].src, t[i].dst, (int)l->count);
+            if (l) toc_op_list_free(l);
+        }
+    }
+    toc_config_free(cfg);
 }
 
 /* ExponentWithLinear (sRGB-style MonCurve) must be emitted by all backends. */
@@ -3065,6 +3158,7 @@ int main(void) {
     test_codegen_metal();
     test_pq_extended();
     test_negative_styles();
+    test_acescc_extended();
     test_codegen_exp_linear();
     test_codegen_aces();
     test_cdl_op_inverse();

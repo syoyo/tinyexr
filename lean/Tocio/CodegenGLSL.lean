@@ -151,9 +151,11 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       String.intercalate "," ((List.range 4).map (fun i => emitF (fget offset i))) ++
       ");\n"
     if cl || hi' then
-      let mn := if cl then fget lo 0 else fbits (1.0e30 : Float32)
-      let mx := if hi' then fget hi 0 else fbits (1.0e30 : Float32)
-      .ok (s ++ "  v = clamp(v, vec4(" ++ emitF mn ++ "), vec4(" ++ emitF mx ++ "));\n",
+      let mn := String.intercalate "," ((List.range 4).map (fun i =>
+        emitF (if cl then fget lo i else fbits (-1.0e30 : Float32))))
+      let mx := String.intercalate "," ((List.range 4).map (fun i =>
+        emitF (if hi' then fget hi i else fbits (1.0e30 : Float32))))
+      .ok (s ++ "  v = clamp(v, vec4(" ++ mn ++ "), vec4(" ++ mx ++ "));\n",
         texIdx)
     else .ok (s, texIdx)
   | .exponent e neg =>

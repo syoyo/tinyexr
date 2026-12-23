@@ -526,6 +526,24 @@ end
 
 /-! ## Public builders -/
 
+/-- `matrices_cancel`: `b` undoes `a` to within float rounding, no offsets. -/
+def matricesCancel (ma oa mb ob : List FB) : Bool :=
+  let isz (b : FB) : Bool := f32of b == 0.0
+  let d (l : List FB) (i : Nat) : Float := (f32of (fget l i)).toFloat
+  (List.range 4).all (fun k => isz (fget oa k) && isz (fget ob k)) &&
+  (List.range 4).all (fun c => (List.range 4).all (fun r =>
+    let e := (List.range 4).foldl (fun (acc : Float) k =>
+      acc + d mb (k * 4 + r) * d ma (c * 4 + k)) (if r == c then -1.0 else 0.0)
+    e <= 1e-6 && e >= -1e-6))
+
+/-- `cancel_matrix_pairs`: drop neighbouring matrices that undo each other. -/
+def cancelMatrixPairs (ops : List COp) : List COp :=
+  (ops.foldl (fun (acc : List COp) op =>
+    match acc, op with
+    | .matrix ma oa :: rest, .matrix mb ob =>
+      if matricesCancel ma oa mb ob then rest else op :: acc
+    | _, _ => op :: acc) []).reverse
+
 /-- `toc_processor_from_colorspaces`. -/
 def pFromColorspaces (files : FileMap) (root : YTree) (src dst : String) :
     Except String (List COp) :=
@@ -554,7 +572,7 @@ def pFromColorspaces (files : FileMap) (root : YTree) (src dst : String) :
           | some (tf, inv) => pWalk files root 0 procFuel tf inv
         else .ok []
       bridge.bind (fun b =>
-        (pEmitFromRef files root 0 procFuel dst false).map (fun c => a ++ b ++ c)))
+        (pEmitFromRef files root 0 procFuel dst false).map (fun c => cancelMatrixPairs (a ++ b ++ c))))
 
 /-- The views of a display, or `none` when the mapping/sequence is absent. -/
 def displayViews (root : YTree) (display : String) : Option (List YTree) :=
@@ -646,9 +664,9 @@ def pFromDisplayView (files : FileMap) (root : YTree) (srcCs display view : Stri
                 | some c => if c = "<USE_DISPLAY_NAME>" then some display else some c
                 | none => none
               match dc with
-              | none => .ok (ops0 ++ ops1 ++ ops2)
+              | none => .ok (cancelMatrixPairs (ops0 ++ ops1 ++ ops2))
               | some c => (pEmitFromRef files root 0 procFuel c false).map
-                  (fun ops3 => ops0 ++ ops1 ++ ops2 ++ ops3))))
+                  (fun ops3 => cancelMatrixPairs (ops0 ++ ops1 ++ ops2 ++ ops3)))))
 
 /-! ## Rendering -/
 

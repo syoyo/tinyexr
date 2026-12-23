@@ -19,12 +19,26 @@ struct float3 {
 struct float4 {
     float3 rgb;
     float a;
+    float4() = default;
+    float4(float s) : rgb(s), a(s) {}
+    float4(float x, float y, float z, float w) : rgb(x, y, z), a(w) {}
 };
 struct bool3 {
     bool r, g, b;
 };
 typedef float3 vec3;
 typedef float4 vec4;
+/* Column-major, built from 16 scalars (GLSL) or 4 columns (Metal). */
+struct float4x4 {
+    float4 c[4];
+    float4x4(float4 c0, float4 c1, float4 c2, float4 c3) : c{c0, c1, c2, c3} {}
+    float4x4(float a0, float a1, float a2, float a3, float b0, float b1,
+             float b2, float b3, float c0, float c1, float c2, float c3,
+             float d0, float d1, float d2, float d3)
+        : c{float4(a0, a1, a2, a3), float4(b0, b1, b2, b3),
+            float4(c0, c1, c2, c3), float4(d0, d1, d2, d3)} {}
+};
+typedef float4x4 mat4;
 
 #define TOC_SHIM_OP(op)                                          \
     static inline float3 operator op(float3 x, float3 y) {       \
@@ -35,6 +49,31 @@ TOC_SHIM_OP(-)
 TOC_SHIM_OP(*)
 TOC_SHIM_OP(/)
 #undef TOC_SHIM_OP
+static inline float4 operator+(float4 x, float4 y) {
+    float4 r;
+    r.rgb = x.rgb + y.rgb;
+    r.a = x.a + y.a;
+    return r;
+}
+static inline float4 operator*(float4 x, float4 y) {
+    float4 r;
+    r.rgb = x.rgb * y.rgb;
+    r.a = x.a * y.a;
+    return r;
+}
+static inline float4 operator*(const float4x4 &m, float4 v) {
+    return m.c[0] * float4(v.rgb.r) + m.c[1] * float4(v.rgb.g) +
+           m.c[2] * float4(v.rgb.b) + m.c[3] * float4(v.a);
+}
+static inline float3 log2(float3 x) {
+    return float3(log2f(x.r), log2f(x.g), log2f(x.b));
+}
+static inline float4 clamp(float4 x, float4 lo, float4 hi) {
+    return float4(fminf(fmaxf(x.rgb.r, lo.rgb.r), hi.rgb.r),
+                  fminf(fmaxf(x.rgb.g, lo.rgb.g), hi.rgb.g),
+                  fminf(fmaxf(x.rgb.b, lo.rgb.b), hi.rgb.b),
+                  fminf(fmaxf(x.a, lo.a), hi.a));
+}
 
 static inline float3 &operator*=(float3 &x, float3 y) { return x = x * y; }
 static inline bool3 operator>(float3 x, float3 y) {

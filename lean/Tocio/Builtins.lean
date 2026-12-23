@@ -209,10 +209,11 @@ def pushAcesccLog (logToLin : Bool) : COp :=
   .log (List.replicate 3 ls) (List.replicate 3 lo)
     (List.replicate 3 (fconst 1)) (List.replicate 3 0) (fconst 2) logToLin
 
-/-- `push_range_clamp`. -/
+/-- `push_range_clamp`: alpha is not clamped. -/
 def pushRangeClamp (lo hi : FB) : COp :=
   .range (List.replicate 4 (fconst 1)) (List.replicate 4 0)
-    (List.replicate 4 lo) (List.replicate 4 hi) true true
+    (List.replicate 3 lo ++ [fconst (-3.4e38)])
+    (List.replicate 3 hi ++ [fconst 3.4e38]) true true
 
 /-- `push_scale3`: an unclamped RGB scale. -/
 def pushScale3 (s : FB) : COp :=
@@ -868,12 +869,12 @@ def explicitBuiltin (style : String) : Option (Except String (List COp)) :=
   else if style == "ACES2065-1_to_ACEScct" then
     ok [pushMat3 ap0ToAp1, pushAcescctLog false]
   else if style == "ACEScc_to_ACES2065-1" then
-    -- Clamp the ACEScc input to its minimum ACEScc(0) (a no-op for valid codes).
-    ok [pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1e30),
+    -- Clamp the ACEScc input to [ACEScc(0), 1.5], the extent of OCIO's table.
+    ok [pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1.5),
         pushAcesccLog true, pushMat3 ap1ToAp0]
   else if style == "ACES2065-1_to_ACEScc" then
     ok [pushMat3 ap0ToAp1, pushAcesccLog false,
-        pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1e30)]
+        pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1.5)]
   else if style == "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD" then
     -- AP0 (D60) -> CIE-XYZ with Bradford adaptation to D65.
     some (pushCspaceNamed "Linear-AP0" "CIE-XYZ-D65")
