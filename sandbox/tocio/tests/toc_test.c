@@ -1946,7 +1946,7 @@ static void test_pq_extended(void) {
 /* Lower one transform through a config; returns NULL if that fails. */
 static toc_op_list *neg_lower(const char *transform, int inverse,
                               toc_result *rc) {
-    char yaml[512];
+    char yaml[1024];
     toc_config *cfg = NULL;
     toc_op_list *ops = NULL;
     snprintf(yaml, sizeof(yaml),
@@ -2040,6 +2040,144 @@ static void test_negative_styles(void) {
             o->u.exponent.mirror = k == 1 ? 2 : 0;
         }
         EXT_CHECK(l, mixed, "exp_mixed");
+        toc_op_list_free(l);
+    }
+}
+
+/* Each fixed function on its own must emit C that compiles: the helpers it
+ * calls must come with it. */
+static void test_fixedfunc_emit_alone(void) {
+    int s, ok = 1;
+    for (s = 0; s <= TOC_FF_HLG_TO_LIN; ++s) {
+        toc_op_list *l = newlist();
+        toc_op *o = toc_op_list_push(l, TOC_OP_FIXEDFUNC);
+        char *src = NULL;
+        size_t len = 0;
+        FILE *f;
+        int k;
+        o->u.fixedfunc.style = s;
+        o->u.fixedfunc.nparams = 7;
+        for (k = 0; k < 7; ++k) o->u.fixedfunc.params[k] = k < 3 || k == 6 ? 1.2f : 0.8f;
+        f = TOC_OK(toc_emit_c(l, NULL, NULL, &src, &len)) && src
+                ? fopen("build/toc_gen_alone.c", "w") : NULL;
+        if (f) { fwrite(src, 1, len, f); fclose(f); }
+        if (!f || system("cc -w -Werror=implicit-function-declaration "
+                         "-fsyntax-only build/toc_gen_alone.c") != 0) {
+            printf("  fixed function style %d does not compile alone\n", s);
+            ok = 0;
+        }
+        free(src);
+        toc_op_list_free(l);
+    }
+    CHECK(ok, "each fixed function compiles on its own");
+}
+
+/* HLG. Expected values are OpenColorIO's formulas in double precision: the
+ * curve mirrored about zero with a peak of 3, its half-domain table ending at
+ * 65504, and a luminance floor of 1e-4 in the system gamma. */
+static void test_hlg(void) {
+    static const ext_case enc[] = {
+        {0.0f, 0.0f},
+        {0.01f, 0.1f},
+        {0.2f, 0.447213595f},
+        {0.25f, 0.5f},
+        {0.3f, 0.544089494f},
+        {1.0f, 0.794622981f},
+        {3.0f, 0.999999995f},
+        {100.0f, 1.63125362f},
+        {1000000.0f, 2.79105694f},
+        {-0.01f, -0.1f},
+        {-1.0f, -0.794622981f},
+    };
+    static const ext_case dec[] = {
+        {0.0f, 0.0f},
+        {0.1f, 0.01f},
+        {0.5f, 0.25f},
+        {0.7f, 0.61836724f},
+        {1.0f, 3.00000008f},
+        {1.5f, 48.0381135f},
+        {-0.1f, -0.01f},
+        {-0.7f, -0.61836724f},
+    };
+    static const ext_case inv[] = {
+        {0.0f, 0.0f},
+        {0.1f, 0.01f},
+        {0.5f, 0.25f},
+        {0.7f, 0.61836724f},
+        {1.0f, 3.00000008f},
+        {1.5f, 48.0381135f},
+        {-0.1f, -0.01f},
+        {-0.7f, -0.61836724f},
+        {4.0f, 65504.0f},
+        {-4.0f, -65504.0f},
+    };
+    static const ext_case denc[] = {
+        {0.0f, 0.0f},
+        {1e-05f, 0.00416491446f},
+        {0.001f, 0.0373159034f},
+        {0.18f, 0.324781167f},
+        {1.0f, 0.629620321f},
+        {10.0f, 0.999999995f},
+        {100.0f, 1.34681775f},
+        {-1e-05f, -0.00416491446f},
+        {-0.18f, -0.324781167f},
+        {-1.0f, -0.629620321f},
+    };
+    static const ext_case ddec[] = {
+        {0.0f, 0.0f},
+        {0.01f, 5.76484756e-05f},
+        {0.1f, 0.0106525724f},
+        {0.5f, 0.506970285f},
+        {0.75f, 2.03152146f},
+        {1.0f, 10.0000003f},
+        {4.0f, 1610556.18f},
+        {-0.01f, -5.76484756e-05f},
+        {-0.5f, -0.506970285f},
+    };
+    static const ext_case sf[] = {
+        {0.0f, 0.0f},
+        {1e-06f, 7.58577575e-06f},
+        {0.18f, 0.262489874f},
+        {2.0f, 1.71713087f},
+        {-1e-06f, -7.58577575e-06f},
+        {-0.18f, -0.262489874f},
+    };
+    static const ext_case si[] = {
+        {0.0f, 0.0f},
+        {1e-06f, 1.31825674e-07f},
+        {0.18f, 0.11097398f},
+        {2.0f, 2.43184501f},
+        {-1e-06f, -1.31825674e-07f},
+        {-0.18f, -0.11097398f},
+    };
+    static const struct {
+        const char *tag, *xf;
+        int inv;
+        const ext_case *cs;
+        size_t n;
+    } t[] = {
+#define disp "!<GroupTransform>\n      children:\n" \
+             "        - !<BuiltinTransform> {style: Linear-Rec2020_to_CIE-XYZ-D65}\n" \
+             "        - !<BuiltinTransform> {style: DISPLAY - CIE-XYZ-D65_to_REC.2100-HLG-1000nit}"
+#define HLG_CASE(tag, xf, inv, cs) {tag, xf, inv, cs, sizeof(cs) / sizeof((cs)[0])}
+        HLG_CASE("hlg_enc", "!<BuiltinTransform> {style: CURVE - HLG-OETF}", 0, enc),
+        HLG_CASE("hlg_dec", "!<BuiltinTransform> {style: CURVE - HLG-OETF-INVERSE}", 0, dec),
+        HLG_CASE("hlg_enc_inv", "!<BuiltinTransform> {style: CURVE - HLG-OETF}", 1, inv),
+        HLG_CASE("surround", "!<FixedFunctionTransform> {style: REC2100_SURROUND, params: [0.78]}", 0, sf),
+        HLG_CASE("surround_inv", "!<FixedFunctionTransform> {style: REC2100_SURROUND, params: [0.78]}", 1, si),
+        /* XYZ of a Rec.2020 grey, so the display matrix gives equal channels */
+        HLG_CASE("hlg_disp", disp, 0, denc),
+        HLG_CASE("hlg_disp_inv", disp, 1, ddec),
+#undef HLG_CASE
+#undef disp
+    };
+    size_t i;
+    for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i) {
+        toc_result rc;
+        toc_op_list *l = neg_lower(t[i].xf, t[i].inv, &rc);
+        CHECK(TOC_OK(rc) && l, t[i].tag);
+        if (!l) continue;
+        ext_check_all(l, t[i].cs, (int)t[i].n, t[i].tag);
         toc_op_list_free(l);
     }
 }
@@ -3159,6 +3297,8 @@ int main(void) {
     test_pq_extended();
     test_negative_styles();
     test_acescc_extended();
+    test_fixedfunc_emit_alone();
+    test_hlg();
     test_codegen_exp_linear();
     test_codegen_aces();
     test_cdl_op_inverse();

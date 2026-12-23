@@ -19,6 +19,8 @@
 float toc_log2f(float x);
 float toc_exp2f(float x);
 float toc_powf(float x, float y);
+/* Luminance floor of the Rec.2100 surround (OCIO's value). */
+#define TOC_SURROUND_MIN_LUM 1e-4f
 float toc_sqrtf(float x);
 /* Correctly-rounded (libm/hardware-identical) square root. */
 float toc_sqrtf_exact(float x);

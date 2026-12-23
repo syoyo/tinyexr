@@ -282,10 +282,11 @@ def emitFixed (style : Nat) (nparams : Nat) (p : List FB) :
     let g := f32of (fget p 0)
     let inv := style == 7
     let e := if inv then fbits (1.0 / g - 1.0) else fbits (g - 1.0)
+    let mn := fbits (if inv then powf 1.0e-4 g else 1.0e-4)
     .ok ("  { float Y=" ++ hexFloat (fget ffYc 0) ++ "*r+" ++
       hexFloat (fget ffYc 1) ++ "*g+" ++ hexFloat (fget ffYc 2) ++ "*b;" ++
-      "if(Y>0.0f){float s=tc_powf(Y," ++ hexFloat e ++
-      ");r*=s;g*=s;b*=s;}}\n")
+      "float s;if(Y<0.0f)Y=-Y;if(Y<" ++ hexFloat mn ++ ")Y=" ++ hexFloat mn ++
+      ";s=tc_powf(Y," ++ hexFloat e ++ ");r*=s;g*=s;b*=s;}\n")
   else if nparams >= 2 && (style == 8 || style == 9 || style == 0 || style == 1) then
     let inv := style == 9 || style == 1
     .ok ("  { float c[3]={r,g,b};tc_glow(c," ++ hexFloat (fget p 0) ++ "," ++
@@ -374,12 +375,13 @@ def Needs.forOp (n : Needs) (op : COp) : Needs :=
   | .fixed style .. =>
     let n :=
       if style == 0 || style == 1 || style == 8 || style == 9 then
-        { n with glow := true } else n
-    let n := if style == 2 || style == 3 then { n with darktodim := true } else n
+        { n with math := true, glow := true } else n
+    let n := if style == 2 || style == 3 then { n with math := true, darktodim := true } else n
     let n := if style == 4 || style == 5 then { n with math := true, aces := true } else n
     let n := if style >= 10 && style <= 13 then { n with math := true, aces := true } else n
+    let n := if style == 6 || style == 7 then { n with math := true } else n
     let n := if style == 14 || style == 15 then { n with rgbhsv := true } else n
-    let n := if style >= 16 && style <= 21 then { n with xyz := true } else n
+    let n := if style >= 16 && style <= 21 then { n with math := true, xyz := true } else n
     let n := if style >= 22 && style <= 25 then { n with hdr := true, math := true } else n
     n
   | _ => n

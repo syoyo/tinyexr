@@ -402,31 +402,37 @@ def pqDecode (n : Float32) : Float32 :=
         if v > 65504.0 then 65504.0 else v
     if n < 0.0 then -r else r
 
-/-- HLG OETF encode. -/
+/-- HLG OETF encode, mirrored about zero. -/
 def hlgEncode (e : Float32) : Float32 :=
   let a : Float32 := 0.17883277
   let b : Float32 := 0.28466892
   let c : Float32 := 0.55991073
-  if e <= 0.0 then 0.0
-  else if e <= 1.0 / 12.0 then sqrtf (3.0 * e)
+  let x : Float32 := if e < 0.0 then -e else e
+  if x == 0.0 then 0.0
   else
-    let t : Float32 := 12.0 * e - b
-    let l : Float32 := log2f t
-    let u : Float32 := l * 0.6931471805599453
-    a * u + c
+    let r : Float32 :=
+      if x <= 1.0 / 12.0 then sqrtf (3.0 * x)
+      else
+        let t : Float32 := 12.0 * x - b
+        let l : Float32 := log2f t
+        let u : Float32 := l * 0.6931471805599453
+        a * u + c
+    if e < 0.0 then -r else r
 
-/-- HLG decode. -/
+/-- HLG decode, mirrored about zero. -/
 def hlgDecode (ep : Float32) : Float32 :=
   let a : Float32 := 0.17883277
   let b : Float32 := 0.28466892
   let c : Float32 := 0.55991073
-  if ep <= 0.0 then 0.0
-  else if ep <= 0.5 then ep * ep / 3.0
-  else
-    let t : Float32 := (ep - c) / a
-    let u : Float32 := t * 1.4426950408889634
-    let v : Float32 := exp2f u
-    (v + b) / 12.0
+  let x : Float32 := if ep < 0.0 then -ep else ep
+  let r : Float32 :=
+    if x <= 0.5 then x * x / 3.0
+    else
+      let t : Float32 := (x - c) / a
+      let u : Float32 := t * 1.4426950408889634
+      let v : Float32 := exp2f u
+      (v + b) / 12.0
+  if ep < 0.0 then -r else r
 
 /-- Per-channel transfer dispatch. -/
 def applyTransfer (style : FfStyle) (px : Float32 × Float32 × Float32) :
@@ -442,7 +448,11 @@ def applyTransfer (style : FfStyle) (px : Float32 × Float32 × Float32) :
                 (hlgDecode r, hlgDecode g, hlgDecode b)
   | _ => px
 
-/-- Rec.2100 surround matrix application (scale luminance by g^e). -/
+/-- `TOC_SURROUND_MIN_LUM`, carried through the forward power for the inverse. -/
+def surroundMinLum (g : Float32) (invert : Bool) : Float32 :=
+  if invert then powf 1.0e-4 g else 1.0e-4
+
+/-- Rec.2100 surround (scale RGB by |Y|^e, with a floor under |Y|). -/
 def applySurround (px : Float32 × Float32 × Float32) (g : Float32) (invert : Bool) :
     Float32 × Float32 × Float32 :=
   let (r, gg, b) := px
@@ -450,11 +460,12 @@ def applySurround (px : Float32 × Float32 × Float32) (g : Float32) (invert : B
   let t1 : Float32 := 0.6780 * gg
   let t2 : Float32 := 0.0593 * b
   let y : Float32 := t0 + t1 + t2
-  if y <= 0.0 then px
-  else
-    let e : Float32 := if invert then 1.0 / g - 1.0 else g - 1.0
-    let yy : Float32 := powf y e
-    (r * yy, gg * yy, b * yy)
+  let e : Float32 := if invert then 1.0 / g - 1.0 else g - 1.0
+  let mn : Float32 := surroundMinLum g invert
+  let ya : Float32 := if y < 0.0 then -y else y
+  let yy : Float32 := powf (if ya < mn then mn else ya) e
+  (r * yy, gg * yy, b * yy)
+
 /-- Gamut compression over RGB with achromatic point = pixel max. -/
 def gamutComp (limC limM limY thrC thrM thrY power : Float32) (invert : Bool)
     (px : Float32 × Float32 × Float32) : Float32 × Float32 × Float32 :=

@@ -457,12 +457,36 @@ static int ends_with(const char *__counted_by(ls) s, size_t ls, const char *suf)
 }
 
 static toc_op *_Nullable push_scale3(toc_op_list *list, float s); /* defined below */
+static toc_op *_Nullable push_range_clamp(toc_op_list *list, float lo, float hi);
+
+/* OCIO's HLG OETF: peak at 3 where TOC_FF_LIN_TO_HLG has it at 1, and a
+ * half-domain table, so linear values end at +-65504 in both directions. */
+static int push_hlg_oetf(toc_op_list *list) {
+    toc_op *_Nullable op = push_range_clamp(list, -65504.0f / 3.0f, 65504.0f / 3.0f);
+    int c;
+    if (!op) return 0;
+    for (c = 0; c < 3; ++c) op->u.range.scale[c] = 1.0f / 3.0f;
+    return push_ff_style(list, TOC_FF_LIN_TO_HLG) != NULL;
+}
+
+/* XYZ-D65 display light in Rec.2020 primaries (1.0 = 100 nits) -> HLG signal of
+ * a 1000 nit display: normalize, undo the 1.2 system gamma, encode. */
+static int push_hlg_1000nit(toc_op_list *list) {
+    toc_op *_Nullable op;
+    if (!push_scale3(list, 0.37371928188f)) return 0; /* 100 * 3^1.2 / 1000 */
+    op = push_ff_style(list, TOC_FF_REC2100_SURROUND);
+    if (!op) return 0;
+    op->u.fixedfunc.params[0] = 1.0f / 1.2f;
+    op->u.fixedfunc.nparams = 1;
+    return push_hlg_oetf(list);
+}
 
 /* Try a composed display output transform. Accepts the OCIO v2 builtin names
  * ("DISPLAY - CIE-XYZ-D65_to_<display>[ - MIRROR NEGS]") and the bare
  * "CIE-XYZ-D65_to_<display>" form: a primaries matrix then the display transfer
  * function encode (MonCurve / pure gamma / PQ / HLG). Returns 1 if handled.
- * kind: 0=MonCurve(g,off), 1=pure gamma(g), 2=PQ, 3=HLG. */
+ * kind: 0=MonCurve(g,off), 1=pure gamma(g), 2=PQ, 3=HLG curve alone,
+ * 6=HLG for a 1000 nit display (system gamma included). */
 static int push_display_xform(toc_op_list *list, const char *style,
                               toc_result *rc) {
     /* amir=1: OCIO encodes this display with MONCURVE_MIRROR even without the
@@ -485,6 +509,7 @@ static int push_display_xform(toc_op_list *list, const char *style,
         {"CIE-XYZ-D65_to_Rec.2100-PQ",       "Linear-Rec2020",    2, 0.0f, 0.0f, 0},
         {"CIE-XYZ-D65_to_ST2084-P3-D65",     "Linear-P3-D65",     2, 0.0f, 0.0f, 0},
         {"CIE-XYZ-D65_to_Rec.2100-HLG",      "Linear-Rec2020",    3, 0.0f, 0.0f, 0},
+        {"CIE-XYZ-D65_to_REC.2100-HLG-1000nit", "Linear-Rec2020", 6, 0.0f, 0.0f, 0},
         {"CIE-XYZ-D65_to_DCDM-D65",          "CIE-XYZ-D65",       4, 2.6f, 0.0f, 0},
         {"CIE-XYZ-D65_to_ST2084-DCDM-D65",   "CIE-XYZ-D65",       5, 0.0f, 0.0f, 0},
     };
@@ -519,6 +544,8 @@ static int push_display_xform(toc_op_list *list, const char *style,
                 *rc = TOC_ERROR_OUT_OF_MEMORY;
         } else if (d[i].kind == 5 && !push_ff_style(list, TOC_FF_LIN_TO_PQ)) {
             *rc = TOC_ERROR_OUT_OF_MEMORY; /* ST2084-DCDM: PQ over XYZ */
+        } else if (d[i].kind == 6 && !push_hlg_1000nit(list)) {
+            *rc = TOC_ERROR_OUT_OF_MEMORY;
         }
         return 1;
     }
@@ -906,6 +933,11 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
     } else if (toc_strcmp(style, "ACES2065-1_to_ACEScc") == 0) {
         if (!push_mat3(list, AP0_TO_AP1) || !push_acescc_log(list, 0) ||
             !push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, ACESCC_MAX))
+            rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "CURVE - HLG-OETF") == 0) {
+        if (!push_hlg_oetf(list)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "CURVE - HLG-OETF-INVERSE") == 0) {
+        if (!push_ff_style(list, TOC_FF_HLG_TO_LIN) || !push_scale3(list, 3.0f))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD") == 0) {
         /* AP0 (D60) -> CIE-XYZ with Bradford adaptation to D65. */
@@ -1433,18 +1465,22 @@ static float pq_decode(float N) {
     }
     return N < 0.0f ? -r : r;
 }
-/* Rec.2100 HLG OETF (per-channel; the OOTF/system-gamma is not applied here). */
+/* Rec.2100 HLG OETF (per-channel; the OOTF/system-gamma is not applied here).
+ * Both directions mirror negative values about zero, like OCIO. */
 static float hlg_encode(float E) {
     float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;
-    if (E <= 0.0f) return 0.0f;
-    if (E <= 1.0f / 12.0f) return toc_sqrtf(3.0f * E);
-    return a * (toc_log2f(12.0f * E - b) * TOC_LN2) + c;
+    float x = E < 0.0f ? -E : E, r;
+    if (x == 0.0f) return 0.0f;
+    if (x <= 1.0f / 12.0f) r = toc_sqrtf(3.0f * x);
+    else r = a * (toc_log2f(12.0f * x - b) * TOC_LN2) + c;
+    return E < 0.0f ? -r : r;
 }
 static float hlg_decode(float Ep) {
     float a = 0.17883277f, b = 0.28466892f, c = 0.55991073f;
-    if (Ep <= 0.0f) return 0.0f;
-    if (Ep <= 0.5f) return Ep * Ep / 3.0f;
-    return (toc_exp2f(((Ep - c) / a) * TOC_LOG2E) + b) / 12.0f;
+    float x = Ep < 0.0f ? -Ep : Ep, r;
+    if (x <= 0.5f) r = x * x / 3.0f;
+    else r = (toc_exp2f(((x - c) / a) * TOC_LOG2E) + b) / 12.0f;
+    return Ep < 0.0f ? -r : r;
 }
 
 void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
@@ -1469,7 +1505,13 @@ void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int
             float e = (op->u.fixedfunc.style == TOC_FF_REC2100_SURROUND)
                           ? (g - 1.0f)
                           : (1.0f / g - 1.0f);
-            if (Y <= 0.0f) return;
+            /* Mirrored, with OCIO's floor so that dark colours are not gained
+             * up without limit. */
+            float mn = (op->u.fixedfunc.style == TOC_FF_REC2100_SURROUND)
+                           ? TOC_SURROUND_MIN_LUM
+                           : toc_powf(TOC_SURROUND_MIN_LUM, g);
+            if (Y < 0.0f) Y = -Y;
+            if (Y < mn) Y = mn;
             Y = toc_powf(Y, e);
             px[0] *= Y; px[1] *= Y; px[2] *= Y;
             return;

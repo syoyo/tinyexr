@@ -17,7 +17,10 @@ struct float3 {
     float3(float x, float y, float z) : r(x), g(y), b(z) {}
 };
 struct float4 {
-    float3 rgb;
+    union {
+        float3 rgb;
+        struct { float r, g, b; };
+    };
     float a;
     float4() = default;
     float4(float s) : rgb(s), a(s) {}
@@ -65,6 +68,16 @@ static inline float4 operator*(const float4x4 &m, float4 v) {
     return m.c[0] * float4(v.rgb.r) + m.c[1] * float4(v.rgb.g) +
            m.c[2] * float4(v.rgb.b) + m.c[3] * float4(v.a);
 }
+static inline float3 log(float3 x) {
+    return float3(logf(x.r), logf(x.g), logf(x.b));
+}
+static inline float3 exp(float3 x) {
+    return float3(expf(x.r), expf(x.g), expf(x.b));
+}
+static inline float3 sqrt(float3 x) {
+    return float3(sqrtf(x.r), sqrtf(x.g), sqrtf(x.b));
+}
+static inline float max(float x, float y) { return fmaxf(x, y); }
 static inline float3 log2(float3 x) {
     return float3(log2f(x.r), log2f(x.g), log2f(x.b));
 }
@@ -87,6 +100,11 @@ static inline float3 select(float3 x, float3 y, bool3 q) {
 }
 static inline float3 mix(float3 x, float3 y, bool3 q) { return select(x, y, q); }
 
+static inline bool3 operator<=(float3 x, float3 y) {
+    bool3 q = {x.r <= y.r, x.g <= y.g, x.b <= y.b};
+    return q;
+}
+static inline bool3 lessThanEqual(float3 x, float3 y) { return x <= y; }
 static inline float shim_sign(float x) {
     return x > 0.0f ? 1.0f : x < 0.0f ? -1.0f : 0.0f;
 }

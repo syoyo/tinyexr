@@ -198,8 +198,9 @@ where
       if style == 6 || style == 7 then
         let g := f32of (fget p 0)
         let e := if style == 6 then fbits (g - 1.0) else fbits ((1.0 / g) - 1.0)
-        h ("  { float Y = 0.2627*v.r+0.6780*v.g+0.0593*v.b;\n  float s = Y>0.0?pow(Y," ++
-          emitF e ++ "):0.0;\n  v.rgb *= s; }\n")
+        let mn := fbits (if style == 6 then 1.0e-4 else powf 1.0e-4 g)
+        h ("  { float Y = max(abs(0.2627*v.r+0.6780*v.g+0.0593*v.b)," ++ emitF mn ++
+          ");\n  v.rgb *= pow(Y," ++ emitF e ++ "); }\n")
       else if style == 8 || style == 0 || style == 9 || style == 1 then
         let inv := style == 9 || style == 1
         let gg := fget p 0
@@ -292,12 +293,13 @@ where
           "  float3 nu=max(Np-0.8359375,float3(0.0)),de=18.8515625-18.6875*Np;\n" ++
           "  v.rgb=sign(v.rgb)*min(pow(nu/de,float3(6.2773946))*100.0,float3(65504.0)); }\n")
       else if style == 24 then
-        h ("  { float3 e=max(v.rgb,0.0);\n" ++
-          "  v.rgb=select(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n" ++
+        h ("  { float3 e=abs(v.rgb);\n" ++
+          "  v.rgb=sign(v.rgb)*select(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n" ++
           "               sqrt(3.0*e), e<=float3(0.083333333)); }\n")
       else if style == 25 then
-        h ("  { v.rgb=select((exp((v.rgb-0.55991073)/0.17883277)+0.28466892)/12.0,\n" ++
-          "               v.rgb*v.rgb/3.0, v.rgb<=float3(0.5)); }\n")
+        h ("  { float3 e=abs(v.rgb);\n" ++
+          "  v.rgb=sign(v.rgb)*select((exp((e-0.55991073)/0.17883277)+0.28466892)/12.0,\n" ++
+          "               e*e/3.0, e<=float3(0.5)); }\n")
       else h ""
     | .logCamera .. | .aces2 .. => .ok ("", texIdx)
 

@@ -391,10 +391,14 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                     float g = op->u.fixedfunc.params[0];
                     float e = (s == TOC_FF_REC2100_SURROUND) ? (g - 1.0f)
                                                              : (1.0f / g - 1.0f);
-                    cg_sb_puts(&sb, "  { float Y = 0.2627*v.r+0.6780*v.g+0.0593*v.b;\n"
-                                     "  float s = Y>0.0?pow(Y,");
+                    float mn = (s == TOC_FF_REC2100_SURROUND)
+                                   ? TOC_SURROUND_MIN_LUM
+                                   : toc_powf(TOC_SURROUND_MIN_LUM, g);
+                    cg_sb_puts(&sb, "  { float Y = max(abs(0.2627*v.r+0.6780*v.g+0.0593*v.b),");
+                    emit_f(&sb, mn);
+                    cg_sb_puts(&sb, ");\n  v.rgb *= pow(Y,");
                     emit_f(&sb, e);
-                    cg_sb_puts(&sb, "):0.0;\n  v.rgb *= s; }\n");
+                    cg_sb_puts(&sb, "); }\n");
                 } else if (s == TOC_FF_ACES_GLOW03 || s == TOC_FF_ACES_GLOW10 ||
                            s == TOC_FF_ACES_GLOW03_INV ||
                            s == TOC_FF_ACES_GLOW10_INV) {
@@ -507,13 +511,14 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                         "  v.rgb=sign(v.rgb)*min(pow(nu/de,float3(6.2773946))*100.0,float3(65504.0)); }\n");
                 } else if (s == TOC_FF_LIN_TO_HLG) {
                     cg_sb_puts(&sb,
-                        "  { float3 e=max(v.rgb,0.0);\n"
-                        "  v.rgb=select(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n"
+                        "  { float3 e=abs(v.rgb);\n"
+                        "  v.rgb=sign(v.rgb)*select(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n"
                         "               sqrt(3.0*e), e<=float3(0.083333333)); }\n");
                 } else if (s == TOC_FF_HLG_TO_LIN) {
                     cg_sb_puts(&sb,
-                        "  { v.rgb=select((exp((v.rgb-0.55991073)/0.17883277)+0.28466892)/12.0,\n"
-                        "               v.rgb*v.rgb/3.0, v.rgb<=float3(0.5)); }\n");
+                        "  { float3 e=abs(v.rgb);\n"
+                        "  v.rgb=sign(v.rgb)*select((exp((e-0.55991073)/0.17883277)+0.28466892)/12.0,\n"
+                        "               e*e/3.0, e<=float3(0.5)); }\n");
                 }
                 break;
             }

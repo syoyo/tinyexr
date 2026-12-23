@@ -235,6 +235,15 @@ def pushGamma (g : FB) (encode mirror : Bool) : COp :=
 /-- `push_ff_style`: a fixed-function op with no params. -/
 def pushFfStyle (style : Nat) : COp := .fixed style 0 (List.replicate 8 0)
 
+/-- `push_hlg_oetf`: OCIO's HLG curve (peak at 3, linear ends at 65504). -/
+def pushHlgOetf : List COp :=
+  let s := fdiv (fconst 1) (fconst 3)
+  let hi := fdiv (fconst 65504) (fconst 3)
+  [.range [s, s, s, fconst 1] (List.replicate 4 0)
+    (List.replicate 3 (fdiv (fconst (-65504)) (fconst 3)) ++ [fconst (-3.4e38)])
+    (List.replicate 3 hi ++ [fconst 3.4e38]) true true,
+   pushFfStyle 24]
+
 /-- `push_cspace_named`. -/
 def pushCspaceNamed (src dst : String) : Except String (List COp) :=
   match cspaceLookup src, cspaceLookup dst with
@@ -274,7 +283,8 @@ structure DispX where
   name : String
   prim : String
   /-- 0 = MonCurve(gamma, offset), 1 = pure gamma, 2 = PQ, 3 = HLG,
-  4 = DCDM (scale 48/52.37 + gamma over XYZ), 5 = PQ over XYZ. -/
+  4 = DCDM (scale 48/52.37 + gamma over XYZ), 5 = PQ over XYZ,
+  6 = HLG for a 1000 nit display (system gamma included). -/
   kind : Nat
   g : FB
   off : FB
@@ -297,6 +307,7 @@ def dispXforms : List DispX :=
     ⟨"CIE-XYZ-D65_to_Rec.2100-PQ", "Linear-Rec2020", 2, 0, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_ST2084-P3-D65", "Linear-P3-D65", 2, 0, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_Rec.2100-HLG", "Linear-Rec2020", 3, 0, 0, false⟩,
+    ⟨"CIE-XYZ-D65_to_REC.2100-HLG-1000nit", "Linear-Rec2020", 6, 0, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_DCDM-D65", "CIE-XYZ-D65", 4, fconst 2.6, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_ST2084-DCDM-D65", "CIE-XYZ-D65", 5, 0, 0, false⟩]
 
@@ -324,6 +335,9 @@ def pushDisplayXform (style : String) : Option (Except String (List COp)) :=
         else if d.kind == 4 then
           .ok [pushScale3 (fdiv (fconst 48) (fconst 52.37)), pushGamma d.g true false]
         else if d.kind == 5 then .ok [pushFfStyle 22]
+        else if d.kind == 6 then
+          .ok ([pushScale3 (fconst 0.37371928188),
+            .fixed 6 1 (fdiv (fconst 1) (fconst 1.2) :: List.replicate 7 0)] ++ pushHlgOetf)
         else .ok []
       tail.map (fun t => base ++ t))
 
@@ -875,6 +889,9 @@ def explicitBuiltin (style : String) : Option (Except String (List COp)) :=
   else if style == "ACES2065-1_to_ACEScc" then
     ok [pushMat3 ap0ToAp1, pushAcesccLog false,
         pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1.5)]
+  else if style == "CURVE - HLG-OETF" then ok pushHlgOetf
+  else if style == "CURVE - HLG-OETF-INVERSE" then
+    ok [pushFfStyle 25, pushScale3 (fconst 3)]
   else if style == "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD" then
     -- AP0 (D60) -> CIE-XYZ with Bradford adaptation to D65.
     some (pushCspaceNamed "Linear-AP0" "CIE-XYZ-D65")

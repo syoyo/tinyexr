@@ -352,7 +352,8 @@ static const char *const LUT1D_SRC =
 /* FixedFunction helpers (toc_fixedfunc_apply_pixel inlined for freestanding) */
 static const char *const FIXEDFUNC_SRC_GLOW =
     "static float tc_glow_yc(float r,float g,float b){"
-    "float c=b*(b-g)+g*(g-r)+r*(r-b);float ch=c>0?sqrtf(c):0;"
+    "float c=b*(b-g)+g*(g-r)+r*(r-b);"
+    "float ch=c>0?tc_exp2f(0.5f*tc_log2f(c)):0;"
     "return(b+g+r+1.75f*ch)/3.0f;}\n"
     "static float tc_glow_sat(float r,float g,float b){"
     "float mn,rng;"
@@ -448,12 +449,14 @@ static const char *const FIXEDFUNC_SRC_HDR =
     "r=tc_powf(nu/(c2-c3*Np),1.0f/m1)*100.0f;if(r>65504.0f)r=65504.0f;}"
     "return N<0.0f?-r:r;}\n"
     "static float tc_hlg_enc(float E){float a=0.17883277f,b=0.28466892f,"
-    "c=0.55991073f;if(E<=0.0f)return 0.0f;if(E<=1.0f/12.0f)return "
-    "tc_exp2f(0.5f*tc_log2f(3.0f*E));return a*(tc_log2f(12.0f*E-b)*"
-    "0.6931471805599453f)+c;}\n"
+    "c=0.55991073f,x=E<0.0f?-E:E,r;if(x==0.0f)return 0.0f;"
+    "if(x<=1.0f/12.0f)r=tc_exp2f(0.5f*tc_log2f(3.0f*x));else "
+    "r=a*(tc_log2f(12.0f*x-b)*0.6931471805599453f)+c;"
+    "return E<0.0f?-r:r;}\n"
     "static float tc_hlg_dec(float E){float a=0.17883277f,b=0.28466892f,"
-    "c=0.55991073f;if(E<=0.0f)return 0.0f;if(E<=0.5f)return E*E/3.0f;"
-    "return (tc_exp2f(((E-c)/a)*1.4426950408889634f)+b)/12.0f;}\n";
+    "c=0.55991073f,x=E<0.0f?-E:E,r;if(x<=0.5f)r=x*x/3.0f;else "
+    "r=(tc_exp2f(((x-c)/a)*1.4426950408889634f)+b)/12.0f;"
+    "return E<0.0f?-r:r;}\n";
 
 static const char *const LUT3D_SRC =
     "static void tc_lut3d(const float*d,int N,const float*dn,const float*dx,int"
@@ -585,9 +588,9 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 int s = opv[k].u.fixedfunc.style;
                 if (s == TOC_FF_ACES_GLOW03 || s == TOC_FF_ACES_GLOW03_INV ||
                     s == TOC_FF_ACES_GLOW10 || s == TOC_FF_ACES_GLOW10_INV)
-                    need_glow = 1;
+                    need_math = need_glow = 1;
                 if (s == TOC_FF_ACES_DARKTODIM10 || s == TOC_FF_ACES_DARKTODIM10_INV)
-                    need_darktodim = 1;
+                    need_math = need_darktodim = 1;
                 if (s == TOC_FF_ACES_GAMUTCOMP13 || s == TOC_FF_ACES_GAMUTCOMP13_INV)
                     need_math = need_aces = 1;
                 if (s == TOC_FF_ACES_RED_MOD_03 || s == TOC_FF_ACES_RED_MOD_03_INV ||
@@ -596,10 +599,13 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 if (s == TOC_FF_RGB_TO_HSV || s == TOC_FF_HSV_TO_RGB)
                     need_rgbhsv = 1;
                 if (s >= TOC_FF_XYZ_TO_xyY && s <= TOC_FF_LUV_TO_XYZ)
-                    need_xyz = 1;
+                    need_math = need_xyz = 1;
                 if (s >= TOC_FF_LIN_TO_PQ && s <= TOC_FF_HLG_TO_LIN) {
                     need_hdr = 1; need_math = 1;
                 }
+                if (s == TOC_FF_REC2100_SURROUND ||
+                    s == TOC_FF_REC2100_SURROUND_INV)
+                    need_math = 1;
                 break;
             }
             default: break;
@@ -692,13 +698,19 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                     float Yc[3] = {0.2627f, 0.6780f, 0.0593f};
                     int inv = (s == TOC_FF_REC2100_SURROUND_INV);
                     float e = inv ? (1.0f / g - 1.0f) : (g - 1.0f);
+                    float mn = inv ? toc_powf(TOC_SURROUND_MIN_LUM, g)
+                                   : TOC_SURROUND_MIN_LUM;
                     cg_sb_puts(&sb, "  { float Y=");
                     emit_hf(&sb, Yc[0]); cg_sb_puts(&sb, "*r+");
                     emit_hf(&sb, Yc[1]); cg_sb_puts(&sb, "*g+");
                     emit_hf(&sb, Yc[2]); cg_sb_puts(&sb, "*b;");
-                    cg_sb_puts(&sb, "if(Y>0.0f){float s=tc_powf(Y,");
+                    cg_sb_puts(&sb, "float s;if(Y<0.0f)Y=-Y;if(Y<");
+                    emit_hf(&sb, mn);
+                    cg_sb_puts(&sb, ")Y=");
+                    emit_hf(&sb, mn);
+                    cg_sb_puts(&sb, ";s=tc_powf(Y,");
                     emit_hf(&sb, e);
-                    cg_sb_puts(&sb, ");r*=s;g*=s;b*=s;}}\n");
+                    cg_sb_puts(&sb, ");r*=s;g*=s;b*=s;}\n");
                 } else if (n >= 2 &&
                     (s == TOC_FF_ACES_GLOW03 ||
                      s == TOC_FF_ACES_GLOW03_INV ||

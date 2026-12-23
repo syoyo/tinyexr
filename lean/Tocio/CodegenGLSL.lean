@@ -258,8 +258,9 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
     if style == 6 || style == 7 then
       let g := f32of (fget p 0)
       let e := if style == 6 then fbits (g - 1.0) else fbits ((1.0 / g) - 1.0)
-      h ("  { float Y = 0.2627*v.r+0.6780*v.g+0.0593*v.b;\n  float s = Y>0.0?pow(Y," ++
-        emitF e ++ "):0.0;\n  v.rgb *= s; }\n")
+      let mn := fbits (if style == 6 then 1.0e-4 else powf 1.0e-4 g)
+      h ("  { float Y = max(abs(0.2627*v.r+0.6780*v.g+0.0593*v.b)," ++ emitF mn ++
+        ");\n  v.rgb *= pow(Y," ++ emitF e ++ "); }\n")
     else if style == 8 || style == 0 then
       let gg := fget p 0
       let gm := fget p 1
@@ -358,12 +359,13 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         "  vec3 nu=max(Np-0.8359375,vec3(0.0)),de=18.8515625-18.6875*Np;\n" ++
         "  v.rgb=sign(v.rgb)*min(pow(nu/de,vec3(6.2773946))*100.0,vec3(65504.0)); }\n")
     else if style == 24 then
-      h ("  { vec3 e=max(v.rgb,0.0);\n" ++
-        "  v.rgb=mix(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n" ++
+      h ("  { vec3 e=abs(v.rgb);\n" ++
+        "  v.rgb=sign(v.rgb)*mix(0.17883277*log(max(12.0*e-0.28466892,1e-10))+0.55991073,\n" ++
         "            sqrt(3.0*e), lessThanEqual(e,vec3(0.083333333))); }\n")
     else if style == 25 then
-      h ("  { v.rgb=mix((exp((v.rgb-0.55991073)/0.17883277)+0.28466892)/12.0,\n" ++
-        "            v.rgb*v.rgb/3.0, lessThanEqual(v.rgb,vec3(0.5))); }\n")
+      h ("  { vec3 e=abs(v.rgb);\n" ++
+        "  v.rgb=sign(v.rgb)*mix((exp((e-0.55991073)/0.17883277)+0.28466892)/12.0,\n" ++
+        "            e*e/3.0, lessThanEqual(e,vec3(0.5))); }\n")
     else h ""
   | .logCamera .. | .aces2 .. => .ok ("", texIdx)
 

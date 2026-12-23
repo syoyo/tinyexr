@@ -93,7 +93,8 @@ of a silently-wrong matrix.
   coverage gap on the v4 configs (which are built around ACES 2.0).
 - **Negative-input handling**: the exponent transforms follow OCIO's `style`
   (`clamp`, `mirror`, `pass_thru`; `linear` or `mirror` for MonCurve) in every
-  backend, and a style OCIO rejects is UNSUPPORTED. HLG still clamps negatives.
+  backend, and a style OCIO rejects is UNSUPPORTED. HLG mirrors
+  in every backend, and its display transform ends at 65504 like OCIO's table.
   PQ (ST 2084) mirrors in every backend, and decoding saturates at 65504,
   the end of OCIO's half-domain PQ display tables.
 - **ACEScc above 1.5** saturates (96618 linear), where OCIO's table for the curve

@@ -829,6 +829,15 @@ int main(int argc, char **argv) {
         "    name: b67\n"
         "    to_scene_reference: !<BuiltinTransform> {style: ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - HDR-4000nit-REC2020-D60-in-REC2020-D65_2.0}\n"
         "  - !<ColorSpace>\n"
+        "    name: b68\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: DISPLAY - CIE-XYZ-D65_to_REC.2100-HLG-1000nit}\n"
+        "  - !<ColorSpace>\n"
+        "    name: b69\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CURVE - HLG-OETF}\n"
+        "  - !<ColorSpace>\n"
+        "    name: b70\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CURVE - HLG-OETF-INVERSE}\n"
+        "  - !<ColorSpace>\n"
         "    name: bbad\n"
         "    to_scene_reference: !<BuiltinTransform> {style: NoSuchBuiltin}\n"
         "  - !<ColorSpace>\n"
@@ -1010,6 +1019,12 @@ int main(int argc, char **argv) {
         {0, "b65", "plain", NULL},
         {0, "b66", "plain", NULL},
         {0, "b67", "plain", NULL},
+        {0, "b68", "plain", NULL},
+        {0, "plain", "b68", NULL},
+        {0, "b69", "plain", NULL},
+        {0, "plain", "b69", NULL},
+        {0, "b70", "plain", NULL},
+        {0, "plain", "b70", NULL},
         {0, "plain", "b0", NULL},
         {0, "plain", "b1", NULL},
         {0, "plain", "b2", NULL},
