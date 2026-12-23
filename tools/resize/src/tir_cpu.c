@@ -14,28 +14,17 @@
 
 #include "../../../src/safec.h"
 #include "tir_internal.h"
-#include "tir_safec.h"
+#include "tir_contracts.h"
 
 #if defined(TIR_X86)
-#if defined(_MSC_VER)
-#include <intrin.h>
-static void cpuidex_(int out[4], int leaf, int subleaf) {
-    __cpuidex(out, leaf, subleaf);
-}
-static unsigned long long xgetbv0_(void) { return _xgetbv(0); }
-#else
-#include <cpuid.h>
-#include "tir_cpu_trust.h"
-#endif
-
 static uint32_t detect_x86(void) {
     uint32_t caps = 1u << TIR_SIMD_SCALAR;
     int r[4];
     int max_leaf;
-    cpuidex_(r, 0, 0);
+    tir__cpuid(r, 0, 0);
     max_leaf = r[0];
     if (max_leaf < 1) return caps;
-    cpuidex_(r, 1, 0);
+    tir__cpuid(r, 1, 0);
     if (r[3] & (1 << 26)) caps |= 1u << TIR_SIMD_SSE2;  /* EDX.26 */
     if (r[2] & (1 << 19)) caps |= 1u << TIR_SIMD_SSE41; /* ECX.19 */
     {
@@ -44,9 +33,9 @@ static uint32_t detect_x86(void) {
         int have_f16c = (r[2] & (1 << 29)) != 0;
         int have_fma = (r[2] & (1 << 12)) != 0;
         int os_ymm = 0;
-        if (have_osxsave) os_ymm = (xgetbv0_() & 0x6) == 0x6;
+        if (have_osxsave) os_ymm = (tir__xgetbv0() & 0x6) == 0x6;
         if (have_avx && os_ymm && have_f16c && have_fma && max_leaf >= 7) {
-            cpuidex_(r, 7, 0);
+            tir__cpuid(r, 7, 0);
             if (r[1] & (1 << 5)) caps |= 1u << TIR_SIMD_AVX2; /* EBX.5 */
         }
     }
@@ -95,29 +84,10 @@ static uint32_t caps_cached(void) {
 uint32_t tir_simd_available(void) { return caps_cached(); }
 
 /* Active table + the level it was built for (for tir_simd_info). */
-__unsafe tir_kernels tir__k;
 static _Atomic int g_level = -1; /* -1 = not initialized */
 
 static void build_table(int level) {
-    tir__kernels_set_scalar(&tir__k);
-#if defined(TIR_X86)
-    {
-        uint32_t caps = caps_cached();
-        if (level >= TIR_SIMD_SSE2 && (caps & (1u << TIR_SIMD_SSE2)))
-            tir__kernels_set_sse2(&tir__k);
-        if (level >= TIR_SIMD_SSE41 && (caps & (1u << TIR_SIMD_SSE41)))
-            tir__kernels_set_sse41(&tir__k);
-        if (level >= TIR_SIMD_AVX2 && (caps & (1u << TIR_SIMD_AVX2)))
-            tir__kernels_set_avx2(&tir__k);
-    }
-#elif defined(TIR_NEON)
-    {
-        uint32_t caps = caps_cached();
-        if (level >= TIR_SIMD_NEON) tir__kernels_set_neon(&tir__k);
-        if (level >= TIR_SIMD_SVE && (caps & (1u << TIR_SIMD_SVE)))
-            tir__kernels_set_sve(&tir__k);
-    }
-#endif
+    tir__build_table(level, caps_cached());
     atomic_store_explicit(&g_level, level, memory_order_relaxed);
 }
 

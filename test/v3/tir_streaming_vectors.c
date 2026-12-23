@@ -30,12 +30,12 @@ static tir_result push_draining(tir_sampler *s, int y, const void *src,
     int tries = 0;
     tir_result rc;
     do {
-        rc = tir__push_row(s, y, src);
+        rc = tir__push_row(s, y, src, 4u * 4u);
         if (pattern) trace("P", y, rc, s);
         if (rc == TIR_WOULD_BLOCK) {
             int oy = -1;
             tir_result pr = tir__pull_row(s, &oy,
-                out + (size_t)(*total) * 4u * 4u);
+                out + (size_t)(*total) * 4u * 4u, 4u * 4u);
             if (pattern) trace("Y", oy, pr, s);
             if (pr != TIR_SUCCESS) return pr;
             if (oy >= 0) (*total)++;
@@ -76,7 +76,7 @@ static void emit_case(int sh, int dh, int pattern) {
     }
     while (total < dh) {
         int oy = -1;
-        rc = tir__pull_row(s, &oy, out1 + (size_t)total * rowbytes);
+        rc = tir__pull_row(s, &oy, out1 + (size_t)total * rowbytes, rowbytes);
         if (rc != TIR_SUCCESS) break;
         if (oy >= 0) total++;
     }
@@ -90,7 +90,7 @@ static void emit_case(int sh, int dh, int pattern) {
     }
     while (total < dh) {
         int oy = -1;
-        rc = tir__pull_row(s, &oy, out2 + (size_t)total * rowbytes);
+        rc = tir__pull_row(s, &oy, out2 + (size_t)total * rowbytes, rowbytes);
         if (pattern) trace("Y", oy, rc, s);
         if (rc != TIR_SUCCESS) break;
         if (oy >= 0) total++;

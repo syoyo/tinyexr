@@ -30,43 +30,6 @@
 #pragma clang assume_nonnull begin
 #endif
 
-/* A row of `count` floats starting `off` floats into the plane whose runs the
- * caller's coefficient table describes, plus the 4 floats of slack that every
- * decoded row, ring slot and staging row carries at its end (see the arena
- * push sites in tir_core.c). The kernels' vector loads may touch up to one
- * vector past the window's last tap; that overread stays inside the row, so
- * the slack is part of the documented span. */
-static inline const float *__counted_by(count + 4)
-tir_sc_row_span(const float *__unsafe_indexable p, size_t off, size_t count) {
-    (void)count; /* no-op without Safe C */
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(const float *, p + off,
-                                            count * sizeof(float) + 4 * sizeof(float));
-    }
-}
-
-/* Mutable twin of tir_sc_row_span for the 3-channel stores: the declared
- * row is x1*3 floats, but the vector store writes a 4th float into the +4
- * slack the arena guarantees (ring_stride includes it, staging adds it --
- * see tir_core.c), so the last pixel's store stays in bounds. */
-static inline float *__counted_by(count + 4)
-tir_sc_dst_span(float *__unsafe_indexable p, size_t count) {
-    (void)count; /* no-op without Safe C */
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(float *, p,
-                                             count * sizeof(float) + 4 * sizeof(float));
-    }
-}
-
-/* The movdqu helpers below are constant-size byte copies of an audited access:
- * a kernel reads a whole vector from its tap window (the row carries `padded`
- * zeroed slack pixels) and writes a whole vector into a row with 4 floats of
- * write slack, so a load may touch the pixel after the window's last tap while
- * the row itself stays in bounds. The window's extent is bounded once by
- * tir_sc_row_span, and each call site passes a span that already includes the
- * slack, so the copies are checked: the constant-size memcpy stays inside the
- * counted span. */
-
 /* SSE: 4 floats. */
 static inline __m128 tir_sc_loadu_ps(const float *__counted_by(4) p) {
     __m128 v;
@@ -100,12 +63,6 @@ static inline __m256 tir_sc_loadu2_m128(const float *__counted_by(4) hi,
     v = _mm256_castps128_ps256(l);
     v = _mm256_insertf128_ps(v, h, 1);
     return v;
-}
-
-/* F16C float->half. Audited __unsafe: the builtin takes no pointer operands,
- * so the marker only covers the intrinsic's missing ownership rule. */
-__unsafe static inline __m128i tir_sc_cvtps_ph8(__m256 f) {
-    return _mm256_cvtps_ph(f, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
 }
 
 /* 64-bit half-row moves (2 floats / 4 uint16 / 8 bytes). */

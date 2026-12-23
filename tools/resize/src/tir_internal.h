@@ -134,6 +134,8 @@ typedef struct tir__axis {
     int32_t *ar_count; /* [d] */
     int ar_taps;
     int is_down;
+    /* element counts of the owned tables (checked by Safe C) */
+    size_t start_n, count_n, w_n, exc_idx_n, exc_w_n, ar_start_n, ar_count_n;
 } tir__axis;
 
 /* Sizes needed to carve a tir__axis (+ build scratch) out of the arena. */
@@ -160,10 +162,10 @@ tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out);
 /* Fill pass: arrays already carved into `ax`; scratch holds 2 * win_max
  * doubles. Must be called with the same params as the measure pass. */
 void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
-                    tir__axis *ax, double *scratch);
+                    tir__axis *ax, double *scratch, size_t scratch_n);
 /* Differential-gate hook (see tir_table.c). */
 tir_result tir__axis_classify(const tir__axis_params *p, unsigned char *out,
-                              tir__axis_dims *dims);
+                              size_t out_n, tir__axis_dims *dims);
 
 /* ===========================================================================
  * Sampler
@@ -171,7 +173,6 @@ tir_result tir__axis_classify(const tir__axis_params *p, unsigned char *out,
 
 struct tir_sampler {
     tir_allocator alloc;
-    size_t arena_size;
     tir_options opt; /* resolved: no AUTO/negative-auto values remain */
     int sw, sh, dw, dh;
     int ch; /* io channels (1..4) */
@@ -219,23 +220,31 @@ struct tir_sampler {
     float clamp_lo, clamp_hi;
     int do_clamp;
     float *nlen_out;
+    /* element counts of the owned buffers (checked by Safe C) */
+    size_t ring_n, ring_mn_n, ring_mx_n, srcy_n, decode_n, staging_n;
+    size_t stage_mn_n, stage_mx_n, vstaging_n, vs_mn_n, vs_mx_n, stage_tmp_n;
+    size_t repwin_n;
 };
 
 /* pipeline.c */
-tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row);
-tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, void *dst_row);
+tir_result tir__push_row(tir_sampler *s, int src_y, const uint8_t *src_row,
+                        size_t src_row_bytes);
+tir_result tir__pull_row(tir_sampler *s, int *out_dst_y, uint8_t *dst_row,
+                         size_t dst_row_bytes);
 void tir__reset(tir_sampler *s);
 
 /* core.c: run destination rows [y0, y1) through a private sampler (used by
  * the whole-image path and by each worker band). */
-tir_result tir__run_range(tir_sampler *s, const void *src,
-                          size_t src_row_stride_bytes, void *dst,
+tir_result tir__run_range(tir_sampler *s, const uint8_t *src,
+                          size_t src_bytes, size_t src_row_stride_bytes,
+                          uint8_t *dst, size_t dst_bytes,
                           size_t dst_row_stride_bytes, int y0, int y1);
 
 #if defined(TIR_ENABLE_THREADS)
 /* thread.c: band-parallel whole-image run (one clone sampler per worker). */
-tir_result tir__run_threads(tir_sampler *s, const void *src,
-                            size_t src_row_stride_bytes, void *dst,
+tir_result tir__run_threads(tir_sampler *s, const uint8_t *src,
+                            size_t src_bytes, size_t src_row_stride_bytes,
+                            uint8_t *dst, size_t dst_bytes,
                             size_t dst_row_stride_bytes, int nthreads);
 #endif
 
@@ -250,8 +259,10 @@ void tir__nonfinite_zero(float *row, size_t n);
 int tir__row_has_nonfinite(const float *row, size_t n);
 void tir__nonfinite_repair(float *dst, const float *prev, const float *cur,
                            const float *next, int w, int ch);
-void tir__normal_decode_row(tir_sampler *s, float *row);
-void tir__normal_encode_row(tir_sampler *s, float *row);
+void tir__normal_decode_row(int encoding, float a, float b, int sw, int wc,
+                            float *row, size_t row_n);
+void tir__normal_encode_row(int encoding, float a, float b, int dw, int wc,
+                            float *row, size_t row_n);
 
 /* Kernel function declarations (with their bounds) live in tir_kernels.h,
  * included above before the legacy pragma. */

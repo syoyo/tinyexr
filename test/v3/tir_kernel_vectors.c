@@ -39,10 +39,10 @@ int main(void) {
         for (t = 0; t < (start + nblk + 2) * wc; ++t) src[t] = finite_f32();
         for (t = 0; t < 8; ++t) w[t] = (t < count) ? finite_f32() : 0.0f;
         memset(out, 0, sizeof(out));
-        if (wc == 1) tir__h_dot1_sc(out, src, &start, &count, w, 8, 0, 1, wc);
-        if (wc == 2) tir__h_dot2_sc(out, src, &start, &count, w, 8, 0, 1, wc);
-        if (wc == 3) tir__h_dot3_sc(out, src, &start, &count, w, 8, 0, 1, wc);
-        if (wc == 4) tir__h_dot4_sc(out, src, &start, &count, w, 8, 0, 1, wc);
+        if (wc == 1) tir__h_dot1_sc(out, 4, src, 64, &start, &count, w, 8, 8, 0, 1, wc);
+        if (wc == 2) tir__h_dot2_sc(out, 4, src, 64, &start, &count, w, 8, 8, 0, 1, wc);
+        if (wc == 3) tir__h_dot3_sc(out, 4, src, 64, &start, &count, w, 8, 8, 0, 1, wc);
+        if (wc == 4) tir__h_dot4_sc(out, 4, src, 64, &start, &count, w, 8, 8, 0, 1, wc);
         printf("hdot %d %d %d ", wc, start, count);
         for (t = 0; t < (start + nblk + 2) * wc; ++t) pf(src[t]);
         for (t = 0; t < 8; ++t) pf(w[t]);
@@ -67,7 +67,7 @@ int main(void) {
             float src[8], mn, mx;
             int32_t start = (int)(rnd() % 3), count = 1 + (int)(rnd() % 5);
             for (k = 0; k < count + 2; ++k) src[k] = finite_f32();
-            tir__h_minmax_sc(&mn, &mx, src, &start, &count, 0, 1, 1);
+            tir__h_minmax_sc(&mn, 1, &mx, 1, src, 8, &start, &count, 0, 1, 1);
             printf("minmax %d %d ", start, count);
             for (k = 0; k < count + 2; ++k) pf(src[k]);
             pf(mn); pf(mx); putchar('\n');
@@ -90,7 +90,7 @@ int main(void) {
 
         /* normal renormalisation */
         {
-            float xyz[3], in[3];
+            float xyz[3 + 4], in[3]; /* 4 floats of kernel slack */
             for (k = 0; k < 3; ++k) xyz[k] = in[k] = finite_f32();
             tir__normalize3_sc(xyz, NULL, 1);
             printf("norm3 ");

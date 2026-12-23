@@ -52,7 +52,7 @@ int main(void) {
                             p.gaussian_sigma = sigmas[gi];
                             bits = (unsigned char *)malloc((size_t)d);
                             if (!bits) return 1;
-                            rc = tir__axis_classify(&p, bits, &out);
+                            rc = tir__axis_classify(&p, bits, (size_t)d, &out);
                             if (rc != TIR_SUCCESS) {
                                 free(bits);
                                 continue; /* size overflow / OOM: not a model case */

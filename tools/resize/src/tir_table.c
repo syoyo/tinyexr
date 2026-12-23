@@ -16,7 +16,7 @@
 
 #include "../../../src/safec.h"
 #include "tir_internal.h"
-#include "tir_safec.h"
+#include "tir_contracts.h"
 
 #define TIR_PI 3.14159265358979323846
 
@@ -304,8 +304,7 @@ tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out) {
      * coefficient scratch tir_sampler_create allocates anyway. */
     {
         size_t wmax = (size_t)out->win_max;
-        ws = tir_sc_f64_alloc(wmax);
-        (void)wmax;
+        ws = calloc(wmax, sizeof(double));
     }
     if (!ws) return TIR_ERROR_OUT_OF_MEMORY;
 
@@ -318,7 +317,7 @@ tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out) {
             if (cnt > taps) taps = cnt;
             seen_fast = 1;
             if (i >= fast_hi) { /* fast after a suffix exception: unsupported */
-                tir_sc_free_f64(ws);
+                free(ws);
                 return TIR_ERROR_INVALID_ARGUMENT;
             }
         } else {
@@ -335,7 +334,7 @@ tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out) {
             if (acnt > ar_taps) ar_taps = acnt;
         }
     }
-    tir_sc_free_f64(ws);
+    free(ws);
     if (!seen_fast) fast_hi = fast_lo; /* everything exceptional (tiny wrap) */
     out->taps = taps;
     out->padded = (int)tir__align_up((size_t)taps, TIR_PAD);
@@ -349,19 +348,25 @@ tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out) {
 /* ---- fill ------------------------------------------------------------------ */
 
 void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
-                    tir__axis *ax, double *scratch) {
+                    tir__axis *ax,
+                    double *__counted_by(scratch_n) scratch,
+                    size_t scratch_n) {
     axis_geom g;
-    double *raw = tir_sc_f64_span(scratch, (size_t)dims->win_max); /* [win_max] */
-    double *fold =
-        tir_sc_f64_span_at(scratch, (size_t)dims->win_max, (size_t)dims->win_max); /* [win_max] */
     int i;
-    int32_t *ax_start;
-    int32_t *ax_count;
-    float *ax_wtab;
-    int32_t *ax_exc_idx;
-    float *ax_exc_w;
-    int32_t *ax_ar_start;
-    int32_t *ax_ar_count;
+    int32_t *__bidi_indexable ax_start;
+    int32_t *__bidi_indexable ax_count;
+    float *__bidi_indexable ax_wtab;
+    int32_t *__bidi_indexable _Nullable ax_exc_idx = NULL;
+    float *__bidi_indexable _Nullable ax_exc_w = NULL;
+    int32_t *__bidi_indexable ax_ar_start;
+    int32_t *__bidi_indexable ax_ar_count;
+    _Slice(double, raw, scratch, 0, (size_t)dims->win_max);
+    _Slice(double, fold, scratch, (size_t)dims->win_max, (size_t)dims->win_max);
+    (void)scratch_n;
+    (void)raw_n;
+    (void)fold_n;
+    if (!ax->start || !ax->count || !ax->w || !ax->ar_start || !ax->ar_count)
+        return;
     axis_geom_init(p, &g);
     ax->taps = dims->taps;
     ax->padded = dims->padded;
@@ -370,13 +375,13 @@ void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
     ax->n_exc = dims->n_exc;
     ax->ar_taps = dims->ar_taps;
     ax->is_down = g.is_down;
-    ax_start = tir_sc_axis_start(ax, (size_t)p->d);
-    ax_count = tir_sc_axis_count(ax, (size_t)p->d);
-    ax_wtab = tir_sc_axis_w(ax, (size_t)p->d * (size_t)ax->padded);
-    ax_exc_idx = tir_sc_axis_exc_idx(ax, (size_t)ax->n_exc * (size_t)ax->taps);
-    ax_exc_w = tir_sc_axis_exc_w(ax, (size_t)ax->n_exc * (size_t)ax->taps);
-    ax_ar_start = tir_sc_axis_ar_start(ax, (size_t)p->d);
-    ax_ar_count = tir_sc_axis_ar_count(ax, (size_t)p->d);
+    ax_start = ax->start;
+    ax_count = ax->count;
+    ax_wtab = ax->w;
+    ax_exc_idx = ax->exc_idx;
+    ax_exc_w = ax->exc_w;
+    ax_ar_start = ax->ar_start;
+    ax_ar_count = ax->ar_count;
 
     for (i = 0; i < p->d; ++i) {
         int lo, n, run_lo, run_hi, t;
@@ -398,8 +403,11 @@ void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
         } else {
             /* wrap-border exception: explicit gather entry */
             int e = (i < ax->fast_lo) ? i : ax->fast_lo + (i - ax->fast_hi);
-            int32_t *idx = ax_exc_idx + (size_t)e * (size_t)ax->taps;
-            float *ew = ax_exc_w + (size_t)e * (size_t)ax->taps;
+            int32_t *idx;
+            float *ew;
+            if (!ax_exc_idx || !ax_exc_w) continue;
+            idx = ax_exc_idx + (size_t)e * (size_t)ax->taps;
+            ew = ax_exc_w + (size_t)e * (size_t)ax->taps;
             ax_start[i] = 0;
             ax_count[i] = n;
             for (t = 0; t < n; ++t) {
@@ -436,24 +444,24 @@ void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
  * alongside the dims computed by tir__axis_measure. The fill pass consumes
  * exactly this classification, so the gate can check the Lean measure model
  * against the C primitives without duplicating their libm arithmetic. */
-tir_result tir__axis_classify(const tir__axis_params *p, unsigned char *out,
-                              tir__axis_dims *dims) {
+tir_result tir__axis_classify(const tir__axis_params *p,
+                              unsigned char *__counted_by(out_n) out,
+                              size_t out_n, tir__axis_dims *dims) {
     axis_geom g;
     double *_Owned _Nullable ws;
     int i;
     tir_result rc = tir__axis_measure(p, dims);
     if (rc != TIR_SUCCESS) return rc;
     axis_geom_init(p, &g);
-    ws = tir_sc_f64_alloc((size_t)dims->win_max);
+    ws = calloc((size_t)dims->win_max, sizeof(double));
     if (!ws) return TIR_ERROR_OUT_OF_MEMORY;
     {
-        unsigned char *oc = tir_sc_u8_span(out, (size_t)p->d);
-        for (i = 0; i < p->d; ++i) {
+        for (i = 0; i < p->d && (size_t)i < out_n; ++i) {
             int lo = 0, n = 0, run_lo = 0, run_hi = 0;
             n = window_weights(p, &g, i, &lo, ws, dims->win_max);
-            oc[i] = (unsigned char)(window_fold(p, lo, n, &run_lo, &run_hi) ? 1 : 0);
+            out[i] = (unsigned char)(window_fold(p, lo, n, &run_lo, &run_hi) ? 1 : 0);
         }
     }
-    tir_sc_free_f64(ws);
+    free(ws);
     return TIR_SUCCESS;
 }

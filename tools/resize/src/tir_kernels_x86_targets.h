@@ -35,32 +35,32 @@ static void v_fma4_sse2(float *__counted_by(n) dst, const float *__counted_by(n)
                         const float *__counted_by(n) r3, float wa,
                         float wb, float wc, float wd, size_t n);
 TIR_TGT("sse2")
-static void h_dot1_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot1_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT("sse2")
-static void h_dot4_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot4_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT("sse2")
-static void h_dot2_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot2_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT("sse2")
-static void h_dot3_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot3_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT("sse2")
 static void minmax_combine_sse2(float *__counted_by(n) mn, float *__counted_by(n) mx,
@@ -73,7 +73,7 @@ static void antiring_apply_sse2(float *__counted_by(n) dst, const float *__count
 TIR_TGT("sse2")
 static void clamp_range_sse2(float *__counted_by(n) dst, float lo, float hi, size_t n);
 TIR_TGT("sse2")
-static void normalize3_sse2(float *__counted_by(3 * npix) xyz,
+static void normalize3_sse2(float *__counted_by(3 * npix + 4) xyz,
                            float *_Nullable __counted_by(npix) len_out_or_null,
                            size_t npix);
 TIR_TGT("sse2")
@@ -81,9 +81,9 @@ static void premult4_sse2(float *__counted_by(4 * npix) rgba, size_t npix);
 TIR_TGT("sse2")
 static void unpremult4_sse2(float *__counted_by(4 * npix) rgba, size_t npix);
 TIR_TGT("sse2")
-static void h_minmax_sse2(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                          float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                          const float *__unsafe_indexable src,
+static void h_minmax_sse2(float *__counted_by(mn_n) mn, size_t mn_n,
+                          float *__counted_by(mx_n) mx, size_t mx_n,
+                          const float *__counted_by(src_n) src, size_t src_n,
                           const int32_t *__counted_by(x1) start,
                           const int32_t *__counted_by(x1) count, int x0,
                           int x1, int ch);
@@ -112,32 +112,32 @@ static void v_fma4_avx2(float *__counted_by(n) dst, const float *__counted_by(n)
                         const float *__counted_by(n) r3, float wa,
                         float wb, float wc, float wd, size_t n);
 TIR_TGT(TIR_AVX2)
-static void h_dot1_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot1_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT(TIR_AVX2)
-static void h_dot2_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot2_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT(TIR_AVX2)
-static void h_dot3_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot3_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT(TIR_AVX2)
-static void h_dot4_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot4_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch);
 TIR_TGT(TIR_AVX2)
 static void minmax_combine_avx2(float *__counted_by(n) mn, float *__counted_by(n) mx,
@@ -181,7 +181,7 @@ tir_sc_load16_u8(const uint8_t *__counted_by(16) p);
 TIR_TGT("avx2") static inline __m256
 tir_sc_loadu2_m128(const float *__counted_by(4) hi,
                    const float *__counted_by(4) lo);
-TIR_TGT("avx2,f16c") static inline __m128i tir_sc_cvtps_ph8(__m256 f);
+TIR_TGT("avx2,f16c") __m128i tir_sc_cvtps_ph8(__m256 f);
 TIR_TGT("sse2") static inline __m128i
 tir_sc_load16_u16(const uint16_t *__counted_by(8) p);
 TIR_TGT("sse2") static inline void

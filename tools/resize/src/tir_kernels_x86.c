@@ -89,12 +89,13 @@ static void v_fma4_sse2(float *__counted_by(n) dst, const float *__counted_by(n)
  * reduce them with one 4x4 transpose instead of four per-output horizontal
  * sums. The source row carries `padded` zeroed slack, so the shared inner
  * loop can run to the batch's rounded max tap count. */
-static void h_dot1_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot1_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x = x0;
     (void)count;
@@ -103,10 +104,10 @@ static void h_dot1_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
         const float *w1 = w + (size_t)(x + 1) * (size_t)padded;
         const float *w2 = w + (size_t)(x + 2) * (size_t)padded;
         const float *w3 = w + (size_t)(x + 3) * (size_t)padded;
-        const float *__bidi_indexable s0 = tir_sc_row_span(src, (size_t)start[x + 0], (size_t)padded);
-        const float *__bidi_indexable s1 = tir_sc_row_span(src, (size_t)start[x + 1], (size_t)padded);
-        const float *__bidi_indexable s2 = tir_sc_row_span(src, (size_t)start[x + 2], (size_t)padded);
-        const float *__bidi_indexable s3 = tir_sc_row_span(src, (size_t)start[x + 3], (size_t)padded);
+        const float *__bidi_indexable s0 = src + (size_t)start[x + 0];
+        const float *__bidi_indexable s1 = src + (size_t)start[x + 1];
+        const float *__bidi_indexable s2 = src + (size_t)start[x + 2];
+        const float *__bidi_indexable s3 = src + (size_t)start[x + 3];
         __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
         __m128 a2 = _mm_setzero_ps(), a3 = _mm_setzero_ps();
         int t;
@@ -126,7 +127,7 @@ static void h_dot1_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
     for (; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x], (size_t)padded);
+        const float *__bidi_indexable sp = src + (size_t)start[x];
         __m128 acc = _mm_setzero_ps();
         int t;
         for (t = 0; t < padded; t += 4)
@@ -138,18 +139,18 @@ static void h_dot1_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot4_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot4_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x;
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 4,
-                                 (size_t)padded * 4);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 4;
         int nblk = (count[x] + 1) & ~1;
         int t;
         __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
@@ -164,18 +165,18 @@ static void h_dot4_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot2_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot2_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x;
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 2,
-                                 (size_t)padded * 2);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 2;
         int nblk = (count[x] + 3) & ~3;
         int t;
         __m128 acc0 = _mm_setzero_ps(), acc1 = _mm_setzero_ps();
@@ -196,20 +197,18 @@ static void h_dot2_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot3_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot3_sse2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x;
-    float *__bidi_indexable dp = tir_sc_dst_span((float *__unsafe_indexable)dst,
-                                   (size_t)x1 * (size_t)ch);
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 3,
-                                 (size_t)padded * 3);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 3;
         int nblk = (count[x] + 1) & ~1;
         int t;
         __m128 acc0 = _mm_setzero_ps(), acc1 = _mm_setzero_ps();
@@ -220,7 +219,7 @@ static void h_dot3_sse2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
                                                _mm_set1_ps(wr[t + 1])));
         }
         /* writes 4 floats: +4 slack on staging/ring rows makes this safe */
-        tir_sc_storeu_ps(dp + (size_t)x * 3, _mm_add_ps(acc0, acc1));
+        tir_sc_storeu_ps(dst + (size_t)x * 3, _mm_add_ps(acc0, acc1));
     }
 }
 
@@ -274,7 +273,7 @@ static void clamp_range_sse2(float *__counted_by(n) dst, float lo, float hi, siz
     }
 }
 
-static void normalize3_sse2(float *__counted_by(3 * npix) xyz,
+static void normalize3_sse2(float *__counted_by(3 * npix + 4) xyz,
                            float *_Nullable __counted_by(npix) len_out_or_null,
                            size_t npix) {
     size_t i;
@@ -335,20 +334,21 @@ static void unpremult4_sse2(float *__counted_by(4 * npix) rgba, size_t npix) {
  * are not 16-byte aligned per lane, and a wide load would over-read the last
  * tap). min/max are exact, so this is within the ULP budget. This slot was
  * scalar on every ISA before -- the antiring HDR/RGBA path now vectorizes. */
-static void h_minmax_sse2(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                          float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                          const float *__unsafe_indexable src,
+static void h_minmax_sse2(float *__counted_by(mn_n) mn, size_t mn_n,
+                          float *__counted_by(mx_n) mx, size_t mx_n,
+                          const float *__counted_by(src_n) src, size_t src_n,
                           const int32_t *__counted_by(x1) start,
                           const int32_t *__counted_by(x1) count, int x0,
                           int x1, int ch) {
     int x;
+    (void)mn_n; (void)mx_n; (void)src_n;
     if (ch != 4) {
-        tir__h_minmax_sc(mn, mx, src, start, count, x0, x1, ch);
+        tir__h_minmax_sc(mn, mn_n, mx, mx_n, src, src_n, start, count,
+                         x0, x1, ch);
         return;
     }
     for (x = x0; x < x1; ++x) {
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 4,
-                                 (size_t)count[x] * 4);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 4;
         int n = count[x], t;
         __m128 lo = tir_sc_loadu_ps(sp);
         __m128 hi = lo;
@@ -524,12 +524,13 @@ static void v_fma4_avx2(float *__counted_by(n) dst, const float *__counted_by(n)
  * cross-lane transpose they need to reduce, so 4-wide is the sweet spot.
  * Weight rows are zero-padded to `padded` (a multiple of 4) so the loop runs
  * a fixed count with no per-output tap-count bookkeeping. */
-static void h_dot1_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot1_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x = x0;
     (void)count;
@@ -538,10 +539,10 @@ static void h_dot1_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
         const float *w1 = w + (size_t)(x + 1) * (size_t)padded;
         const float *w2 = w + (size_t)(x + 2) * (size_t)padded;
         const float *w3 = w + (size_t)(x + 3) * (size_t)padded;
-        const float *__bidi_indexable s0 = tir_sc_row_span(src, (size_t)start[x + 0], (size_t)padded);
-        const float *__bidi_indexable s1 = tir_sc_row_span(src, (size_t)start[x + 1], (size_t)padded);
-        const float *__bidi_indexable s2 = tir_sc_row_span(src, (size_t)start[x + 2], (size_t)padded);
-        const float *__bidi_indexable s3 = tir_sc_row_span(src, (size_t)start[x + 3], (size_t)padded);
+        const float *__bidi_indexable s0 = src + (size_t)start[x + 0];
+        const float *__bidi_indexable s1 = src + (size_t)start[x + 1];
+        const float *__bidi_indexable s2 = src + (size_t)start[x + 2];
+        const float *__bidi_indexable s3 = src + (size_t)start[x + 3];
         __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
         __m128 a2 = _mm_setzero_ps(), a3 = _mm_setzero_ps();
         int t;
@@ -557,7 +558,7 @@ static void h_dot1_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
     for (; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x], (size_t)padded);
+        const float *__bidi_indexable sp = src + (size_t)start[x];
         __m128 acc = _mm_setzero_ps();
         int t;
         for (t = 0; t < padded; t += 4)
@@ -569,19 +570,19 @@ static void h_dot1_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot2_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot2_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     const __m256i dup = _mm256_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3);
     int x;
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 2,
-                                 (size_t)padded * 2);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 2;
         int nblk = (count[x] + 3) & ~3;
         int t;
         __m256 acc = _mm256_setzero_ps();
@@ -600,20 +601,18 @@ static void h_dot2_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot3_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot3_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x;
-    float *__bidi_indexable dp = tir_sc_dst_span((float *__unsafe_indexable)dst,
-                                   (size_t)x1 * (size_t)ch);
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 3,
-                                 (size_t)padded * 3);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 3;
         int nblk = (count[x] + 1) & ~1;
         int t;
         __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
@@ -625,7 +624,7 @@ static void h_dot3_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
         }
         a0 = _mm_add_ps(a0, a1);
         /* writes 4 floats: +4 slack on staging/ring rows makes this safe */
-        tir_sc_storeu_ps(dp + (size_t)x * 3, a0);
+        tir_sc_storeu_ps(dst + (size_t)x * 3, a0);
     }
 }
 
@@ -636,12 +635,13 @@ static void h_dot3_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
  * tap pairs hide FMA latency. The per-tap coefficient insertf128 only pays
  * off for narrow windows (up/mild-down); wide downscale windows keep the
  * single-pixel kernel whose coefficient broadcast is a plain set1. */
-static void h_dot4_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot4_avx2(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     int x = x0;
     (void)count;
@@ -649,10 +649,8 @@ static void h_dot4_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     for (; x + 2 <= x1; x += 2) {
         const float *w0 = w + (size_t)(x + 0) * (size_t)padded;
         const float *w1 = w + (size_t)(x + 1) * (size_t)padded;
-        const float *__bidi_indexable s0 = tir_sc_row_span(src, (size_t)start[x + 0] * 4,
-                                 (size_t)padded * 4);
-        const float *__bidi_indexable s1 = tir_sc_row_span(src, (size_t)start[x + 1] * 4,
-                                 (size_t)padded * 4);
+        const float *__bidi_indexable s0 = src + (size_t)start[x + 0] * 4;
+        const float *__bidi_indexable s1 = src + (size_t)start[x + 1] * 4;
         __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
         int t;
         for (t = 0; t < padded; t += 2) {
@@ -677,8 +675,7 @@ static void h_dot4_avx2(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
     for (; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 4,
-                                 (size_t)padded * 4);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 4;
         __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
         int t;
         for (t = 0; t < padded; t += 2) {

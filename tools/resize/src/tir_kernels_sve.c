@@ -9,7 +9,7 @@
  * The signatures carry the counted spans from tir_kernels.h so ARM
  * builds type-check against the kernel table. The bodies themselves
  * are not strict-checked: Safe C 0.5.14's ClangIR ownership pass has
- * no support for SVE builtins at all (even inside __unsafe), unlike
+ * no support for SVE builtins at all (in checked code or plain helpers), unlike
  * NEON where only a few builtins needed audited helpers.
  *
  * Loop shape: bulk whole-vector iterations under an all-true predicate,
@@ -86,12 +86,13 @@ static void v_fma4_sve(float *__counted_by(n) dst,
     }
 }
 
-static void h_dot1_sve(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                       const float *__unsafe_indexable src,
+static void h_dot1_sve(float *__counted_by(dst_n) dst, size_t dst_n,
+                       const float *__counted_by(src_n) src, size_t src_n,
                        const int32_t *__counted_by(x1) start,
                        const int32_t *__counted_by(x1) count,
-                       const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                       const float *__counted_by(w_n) w, size_t w_n,
                        int padded, int x0, int x1, int ch) {
+    (void)dst_n; (void)src_n; (void)w_n; (void)padded;
     (void)ch; /* bound only under Safe C */
     size_t vl = svcntw();
     svbool_t pg = svptrue_b32();

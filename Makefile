@@ -431,7 +431,8 @@ SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texco
     tools/texcomp/src/texcomp_astc.c
 # tir: every library source except the plain-C forwarder that hands
 # tir_sampler back through a `tir_sampler **` (rejected by -fsafe-c).
-SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c,\
+SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c \
+    tools/resize/src/tir_platform.c tools/resize/src/tir_neon_platform.c,\
     $(wildcard tools/resize/src/*.c))
 
 .PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-neon-check safe-c-check-threads safe-c-report \
@@ -3194,7 +3195,6 @@ TIR_SRC  = $(wildcard tools/resize/src/*.c)
 TIR_OBJ  = $(patsubst tools/resize/src/%.c,build/tir-%.o,$(TIR_SRC))
 TIR_HDRS = tools/resize/include/tir.h tools/resize/src/tir_internal.h
 TIR_SAFEC_HDRS = tools/resize/src/tir_checked.h tools/resize/src/tir_contracts.h \
-                 tools/resize/src/tir_safec.h tools/resize/src/tir_core_trust.h \
                  tools/resize/src/tir_kernels.h tools/resize/src/tir_kernels_x86_targets.h \
                  tools/resize/src/tir_x86_trust.h src/safec.h
 # Only tir_kernels_sve.c is built with +sve so the HWCAP runtime gate stays

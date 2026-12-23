@@ -11,7 +11,7 @@
 
 #include "../../../src/safec.h"
 #include "tir_internal.h"
-#include "tir_safec.h"
+#include "tir_contracts.h"
 
 /* ---- highlight compression -------------------------------------------------
  * Identity below the knee, logarithmic above; sign-preserving; exact inverse.
@@ -113,45 +113,45 @@ void tir__nonfinite_repair(float *__counted_by((size_t)w * (size_t)ch) dst,
  * RG input (ch == 2) is expanded in place to 3 work channels with
  * z = sqrt(max(0, 1 - x^2 - y^2)) reconstructed per input texel. */
 
-void tir__normal_decode_row(tir_sampler *s, float *row) {
-    const float a = s->n_dec_a, b = s->n_dec_b;
-    size_t x, w = (size_t)s->sw;
-    if (s->opt.normal_encoding == TIR_NORMAL_RG) {
+void tir__normal_decode_row(int encoding, float a, float b, int sw, int wc,
+                            float *__counted_by(row_n) row, size_t row_n) {
+    size_t x, w = (size_t)sw;
+    if (encoding == TIR_NORMAL_RG) {
         /* backward in-place 2ch -> 3ch expansion */
         size_t n3 = 3 * w;
-        float *rc = tir_sc_f32_span(row, n3);
+        if (n3 > row_n) return;
         for (x = w; x-- > 0;) {
-            float nx = a * rc[x * 2 + 0] + b;
-            float ny = a * rc[x * 2 + 1] + b;
+            float nx = a * row[x * 2 + 0] + b;
+            float ny = a * row[x * 2 + 1] + b;
             float t = 1.0f - nx * nx - ny * ny;
-            rc[x * 3 + 0] = nx;
-            rc[x * 3 + 1] = ny;
-            rc[x * 3 + 2] = t > 0.0f ? tir_math_sqrtf_exact(t) : 0.0f;
+            row[x * 3 + 0] = nx;
+            row[x * 3 + 1] = ny;
+            row[x * 3 + 2] = t > 0.0f ? tir_math_sqrtf_exact(t) : 0.0f;
         }
     } else if (a != 1.0f || b != 0.0f) {
         size_t i;
-        size_t n = w * (size_t)s->wc;
-        float *rc = tir_sc_f32_span(row, n);
-        for (i = 0; i < n; ++i) rc[i] = a * rc[i] + b;
+        size_t n = w * (size_t)wc;
+        if (n > row_n) return;
+        for (i = 0; i < n; ++i) row[i] = a * row[i] + b;
     }
 }
 
 /* Encode runs on the staging row AFTER renormalization; RG output packs
  * x,y forward in place (3ch -> 2ch), dropping the reconstructed z. */
-void tir__normal_encode_row(tir_sampler *s, float *row) {
-    const float a = s->n_enc_a, b = s->n_enc_b;
-    size_t x, w = (size_t)s->dw;
-    if (s->opt.normal_encoding == TIR_NORMAL_RG) {
+void tir__normal_encode_row(int encoding, float a, float b, int dw, int wc,
+                            float *__counted_by(row_n) row, size_t row_n) {
+    size_t x, w = (size_t)dw;
+    if (encoding == TIR_NORMAL_RG) {
         size_t n3 = 3 * w;
-        float *rc = tir_sc_f32_span(row, n3);
+        if (n3 > row_n) return;
         for (x = 0; x < w; ++x) {
-            rc[x * 2 + 0] = (rc[x * 3 + 0] - b) / a;
-            rc[x * 2 + 1] = (rc[x * 3 + 1] - b) / a;
+            row[x * 2 + 0] = (row[x * 3 + 0] - b) / a;
+            row[x * 2 + 1] = (row[x * 3 + 1] - b) / a;
         }
     } else if (a != 1.0f || b != 0.0f) {
         size_t i;
-        size_t n = w * (size_t)s->wc;
-        float *rc = tir_sc_f32_span(row, n);
-        for (i = 0; i < n; ++i) rc[i] = (rc[i] - b) / a;
+        size_t n = w * (size_t)wc;
+        if (n > row_n) return;
+        for (i = 0; i < n; ++i) row[i] = (row[i] - b) / a;
     }
 }

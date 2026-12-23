@@ -66,11 +66,11 @@ static void v_fma4_neon(float *__counted_by(n) dst,
 
 /* 1-channel horizontal: batch 4 outputs, four independent FMA chains, one
  * 4x4 transpose to reduce (instead of four vaddvq horizontal sums). */
-static void h_dot1_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot1_neon(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
     int x = x0;
     (void)count; /* bound only under Safe C */
@@ -80,10 +80,10 @@ static void h_dot1_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
         const float *w1 = w + (size_t)(x + 1) * (size_t)padded;
         const float *w2 = w + (size_t)(x + 2) * (size_t)padded;
         const float *w3 = w + (size_t)(x + 3) * (size_t)padded;
-        const float *__bidi_indexable s0 = tir_sc_row_span(src, (size_t)start[x + 0], (size_t)padded);
-        const float *__bidi_indexable s1 = tir_sc_row_span(src, (size_t)start[x + 1], (size_t)padded);
-        const float *__bidi_indexable s2 = tir_sc_row_span(src, (size_t)start[x + 2], (size_t)padded);
-        const float *__bidi_indexable s3 = tir_sc_row_span(src, (size_t)start[x + 3], (size_t)padded);
+        const float *__bidi_indexable s0 = src + (size_t)start[x + 0];
+        const float *__bidi_indexable s1 = src + (size_t)start[x + 1];
+        const float *__bidi_indexable s2 = src + (size_t)start[x + 2];
+        const float *__bidi_indexable s3 = src + (size_t)start[x + 3];
         float32x4_t a0 = vdupq_n_f32(0.0f), a1 = vdupq_n_f32(0.0f);
         float32x4_t a2 = vdupq_n_f32(0.0f), a3 = vdupq_n_f32(0.0f);
         float32x4x2_t p01, p23;
@@ -105,7 +105,7 @@ static void h_dot1_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
     for (; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x], (size_t)padded);
+        const float *__bidi_indexable sp = src + (size_t)start[x];
         float32x4_t acc = vdupq_n_f32(0.0f);
         int t;
         for (t = 0; t < padded; t += 4)
@@ -114,18 +114,18 @@ static void h_dot1_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot2_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot2_neon(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
     int x;
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 2,
-                                 (size_t)padded * 2);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 2;
         int nblk = (count[x] + 1) & ~1;
         int t;
         float32x2_t a0 = vdup_n_f32(0.0f), a1 = vdup_n_f32(0.0f);
@@ -138,20 +138,18 @@ static void h_dot2_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
     }
 }
 
-static void h_dot3_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot3_neon(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
     int x;
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
-    float *__bidi_indexable dp = tir_sc_dst_span((float *__unsafe_indexable)dst,
-                                   (size_t)x1 * (size_t)ch);
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 3,
-                                 (size_t)padded * 3);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 3;
         int nblk = (count[x] + 1) & ~1;
         int t;
         float32x4_t a0 = vdupq_n_f32(0.0f), a1 = vdupq_n_f32(0.0f);
@@ -161,22 +159,22 @@ static void h_dot3_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
                              wr[t + 1]);
         }
         /* writes 4 floats: +4 slack on staging/ring rows makes this safe */
-        tir_sc_vst1q_f32(dp + (size_t)x * 3, vaddq_f32(a0, a1));
+        tir_sc_vst1q_f32(dst + (size_t)x * 3, vaddq_f32(a0, a1));
     }
 }
 
-static void h_dot4_neon(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                        const float *__unsafe_indexable src,
+static void h_dot4_neon(float *__counted_by(dst_n) dst, size_t dst_n,
+                        const float *__counted_by(src_n) src, size_t src_n,
                         const int32_t *__counted_by(x1) start,
                         const int32_t *__counted_by(x1) count,
-                        const float *__counted_by((size_t)x1 * (size_t)padded) w,
+                        const float *__counted_by(w_n) w, size_t w_n,
                         int padded, int x0, int x1, int ch) {
     int x;
+    (void)dst_n; (void)src_n; (void)w_n;
     (void)ch; /* bound only under Safe C */
     for (x = x0; x < x1; ++x) {
         const float *wr = w + (size_t)x * (size_t)padded;
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 4,
-                                 (size_t)padded * 4);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 4;
         int nblk = (count[x] + 3) & ~3;
         int t;
         float32x4_t a0 = vdupq_n_f32(0.0f), a1 = vdupq_n_f32(0.0f);
@@ -339,20 +337,21 @@ static void f32_to_f16_neon(uint16_t *__counted_by(n) dst,
 /* Anti-ringing per-tap min/max, RGBA (ch==4) vectorized (exact); other channel
  * counts stay scalar to avoid over-reading the last tap. Scalar on every ISA
  * before this. */
-static void h_minmax_neon(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                          float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                          const float *__unsafe_indexable src,
+static void h_minmax_neon(float *__counted_by(mn_n) mn, size_t mn_n,
+                          float *__counted_by(mx_n) mx, size_t mx_n,
+                          const float *__counted_by(src_n) src, size_t src_n,
                           const int32_t *__counted_by(x1) start,
                           const int32_t *__counted_by(x1) count, int x0,
                           int x1, int ch) {
     int x;
+    (void)mn_n; (void)mx_n; (void)src_n;
     if (ch != 4) {
-        tir__h_minmax_sc(mn, mx, src, start, count, x0, x1, ch);
+        tir__h_minmax_sc(mn, mn_n, mx, mx_n, src, src_n, start, count,
+                         x0, x1, ch);
         return;
     }
     for (x = x0; x < x1; ++x) {
-        const float *__bidi_indexable sp = tir_sc_row_span(src, (size_t)start[x] * 4,
-                                 (size_t)count[x] * 4);
+        const float *__bidi_indexable sp = src + (size_t)start[x] * 4;
         int n = count[x], t;
         float32x4_t lo = tir_sc_vld1q_f32(sp), hi = lo;
         for (t = 1; t < n; ++t) {
@@ -365,15 +364,14 @@ static void h_minmax_neon(float *__counted_by((size_t)x1 * (size_t)ch) mn,
     }
 }
 
-static void normalize3_neon(float *__counted_by(3 * npix) xyz,
+static void normalize3_neon(float *__counted_by(3 * npix + 4) xyz,
                             float *_Nullable __counted_by(npix) len_out_or_null,
                             size_t npix) {
     size_t i;
     for (i = 0; i < npix; ++i) {
         size_t off = (size_t)i * 3;
         /* the 4-wide load reads one past the pixel: arena slack covers it */
-        const float *__bidi_indexable vp = tir_sc_row_span(
-            (const float *__unsafe_indexable)xyz, off, 3);
+        const float *__bidi_indexable vp = xyz + off;
         float32x4_t v = tir_sc_vld1q_f32(vp);
         float32x4_t sq = vmulq_f32(v, v);
         float l2 = tir_sc_vgetq_lane_f32(sq, 0) + tir_sc_vgetq_lane_f32(sq, 1) + tir_sc_vgetq_lane_f32(sq, 2);

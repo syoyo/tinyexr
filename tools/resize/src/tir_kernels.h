@@ -6,11 +6,9 @@
  * their annotations in checked translation units.
  *
  * The vertical/domain kernels take explicit element counts. The horizontal
- * kernels are table-driven: `dst`/`mn`/`mx` are indexed at x*ch for
- * x in [x0, x1), and `w` is indexed at x*padded + t, so those spans follow
- * from the parameters. `src` is read through start[] (a data-dependent run
- * offset), so the kernels carry only the caller-documented row contract and
- * do those gathers in an `__unsafe { }` block.
+ * kernels take explicit counted spans for their source and destination rows;
+ * every gather through the coefficient table is bounds-checked against the
+ * row span, so no unchecked pointer reaches a vector load.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
@@ -38,12 +36,12 @@ typedef void (*tir__v_bin_fn)(float *__counted_by(n) dst,
  * (and multiply by zero) up to `padded` taps, so the source row carries
  * `padded` zeroed slack pixels at its end. */
 typedef void (*tir__h_dot_fn)(
-    float *__counted_by((size_t)x1 * (size_t)ch) dst,
-    const float *__unsafe_indexable src,
+    float *__counted_by(dst_n) dst, size_t dst_n,
+    const float *__counted_by(src_n) src, size_t src_n,
     const int32_t *__counted_by(x1) start,
     const int32_t *__counted_by(x1) count,
-    const float *__counted_by((size_t)x1 * (size_t)padded) w, int padded,
-    int x0, int x1, int ch);
+    const float *__counted_by(w_n) w, size_t w_n, int padded, int x0,
+    int x1, int ch);
 
 typedef struct tir_kernels {
     /* vertical pass over n contiguous floats */
@@ -57,9 +55,9 @@ typedef struct tir_kernels {
     /* horizontal pass, index = channels-1 */
     tir__h_dot_fn _Nonnull h_dot[4];
     /* anti-ringing */
-    void (*h_minmax)(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                     float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                     const float *__unsafe_indexable src,
+    void (*h_minmax)(float *__counted_by(mn_n) mn, size_t mn_n,
+                     float *__counted_by(mx_n) mx, size_t mx_n,
+                     const float *__counted_by(src_n) src, size_t src_n,
                      const int32_t *__counted_by(x1) start,
                      const int32_t *__counted_by(x1) count, int x0, int x1,
                      int ch);
@@ -84,8 +82,8 @@ typedef struct tir_kernels {
                        const float *__counted_by(n) src, size_t n);
     void (*f32_to_f16)(uint16_t *__counted_by(n) dst,
                        const float *__counted_by(n) src, size_t n);
-    /* domain kernels */
-    void (*normalize3)(float *__counted_by(3 * npix) xyz,
+    /* domain kernels (xyz rows carry 4 floats of write/read slack) */
+    void (*normalize3)(float *__counted_by(3 * npix + 4) xyz,
                        float *_Nullable __counted_by(npix) len_out_or_null,
                        size_t npix);
     void (*premult4)(float *__counted_by(4 * npix) rgba, size_t npix);
@@ -107,35 +105,35 @@ void tir__v_fma4_sc(float *__counted_by(n) dst, const float *__counted_by(n) r0,
                     float wc, float wd, size_t n);
 
 /* horizontal dot, one entry per channel count */
-void tir__h_dot1_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot1_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot2_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot2_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot3_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot3_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot4_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot4_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
 
 /* anti-ringing + domain kernels */
-void tir__h_minmax_sc(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                      float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                      const float *__unsafe_indexable src,
+void tir__h_minmax_sc(float *__counted_by(mn_n) mn, size_t mn_n,
+                      float *__counted_by(mx_n) mx, size_t mx_n,
+                      const float *__counted_by(src_n) src, size_t src_n,
                       const int32_t *__counted_by(x1) start,
                       const int32_t *__counted_by(x1) count, int x0, int x1,
                       int ch);
@@ -148,7 +146,7 @@ void tir__antiring_apply_sc(float *__counted_by(n) dst,
                             size_t n);
 void tir__clamp_range_sc(float *__counted_by(n) dst, float lo, float hi,
                          size_t n);
-void tir__normalize3_sc(float *__counted_by(3 * npix) xyz,
+void tir__normalize3_sc(float *__counted_by(3 * npix + 4) xyz,
                         float *_Nullable __counted_by(npix) len_out_or_null,
                         size_t npix);
 void tir__premult4_sc(float *__counted_by(4 * npix) rgba, size_t npix);

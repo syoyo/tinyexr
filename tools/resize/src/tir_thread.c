@@ -47,9 +47,11 @@ static void tir_thread_join(tir_thread_t t) { thrd_join(t, NULL); }
 
 typedef struct tir__job {
     const tir_sampler *proto;
-    const void *src;
+    const uint8_t *__counted_by(sb) src;
+    size_t sb;
     size_t ss;
-    void *dst;
+    uint8_t *__counted_by(db) dst;
+    size_t db;
     size_t ds;
     int y0, y1;
     tir_result rc;
@@ -63,15 +65,17 @@ static tir_thread_ret tir__worker(void *arg) {
         tir_sampler_create(&p->alloc, p->sw, p->sh, p->dw, p->dh, p->ch,
                            p->st, p->dt, &p->opt, &s);
     if (TIR_OK(rc)) {
-        rc = tir__run_range(s, j->src, j->ss, j->dst, j->ds, j->y0, j->y1);
+        rc = tir__run_range(s, j->src, j->sb, j->ss, j->dst, j->db, j->ds,
+                            j->y0, j->y1);
         tir_sampler_destroy(s);
     }
     j->rc = rc;
     return TIR_THREAD_RET_OK;
 }
 
-tir_result tir__run_threads(tir_sampler *s, const void *src,
-                            size_t src_row_stride_bytes, void *dst,
+tir_result tir__run_threads(tir_sampler *s, const uint8_t *src,
+                            size_t src_bytes, size_t src_row_stride_bytes,
+                            uint8_t *dst, size_t dst_bytes,
                             size_t dst_row_stride_bytes, int nthreads) {
     tir__job jobs[64];
     tir_thread_t tids[64];
@@ -81,14 +85,16 @@ tir_result tir__run_threads(tir_sampler *s, const void *src,
     if (n > 64) n = 64;
     if (n > s->dh / TIR_MIN_BAND_ROWS) n = s->dh / TIR_MIN_BAND_ROWS;
     if (n <= 1)
-        return tir__run_range(s, src, src_row_stride_bytes, dst,
-                              dst_row_stride_bytes, 0, s->dh);
+        return tir__run_range(s, src, src_bytes, src_row_stride_bytes, dst,
+                              dst_bytes, dst_row_stride_bytes, 0, s->dh);
 
     for (i = 0; i < n; ++i) {
         jobs[i].proto = s;
         jobs[i].src = src;
+        jobs[i].sb = src_bytes;
         jobs[i].ss = src_row_stride_bytes;
         jobs[i].dst = dst;
+        jobs[i].db = dst_bytes;
         jobs[i].ds = dst_row_stride_bytes;
         jobs[i].y0 = (int)((long long)s->dh * i / n);
         jobs[i].y1 = (int)((long long)s->dh * (i + 1) / n);
@@ -99,8 +105,9 @@ tir_result tir__run_threads(tir_sampler *s, const void *src,
         if (!tir_thread_spawn(&tids[i], tir__worker, &jobs[i])) break;
         spawned = i;
     }
-    rc = tir__run_range(s, src, src_row_stride_bytes, dst,
-                        dst_row_stride_bytes, jobs[0].y0, jobs[0].y1);
+    rc = tir__run_range(s, src, src_bytes, src_row_stride_bytes, dst,
+                        dst_bytes, dst_row_stride_bytes, jobs[0].y0,
+                        jobs[0].y1);
     for (i = 1; i <= spawned; ++i) {
         tir_thread_join(tids[i]);
         if (TIR_OK(rc) && !TIR_OK(jobs[i].rc)) rc = jobs[i].rc;
@@ -108,8 +115,9 @@ tir_result tir__run_threads(tir_sampler *s, const void *src,
     /* bands whose worker failed to spawn run serially here */
     for (i = spawned + 1; i < n; ++i) {
         if (!TIR_OK(rc)) break;
-        rc = tir__run_range(s, src, src_row_stride_bytes, dst,
-                            dst_row_stride_bytes, jobs[i].y0, jobs[i].y1);
+        rc = tir__run_range(s, src, src_bytes, src_row_stride_bytes, dst,
+                            dst_bytes, dst_row_stride_bytes, jobs[i].y0,
+                            jobs[i].y1);
     }
     return rc;
 }

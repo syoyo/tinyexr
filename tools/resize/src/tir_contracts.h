@@ -1,7 +1,7 @@
 /*
  * tir - Safe C contracts for functions declared in the legacy
  * tir_internal.h: the same functions, re-declared with their bounds
- * so strict files call them without __unsafe wrappers. Annotations
+ * so strict files call them directly. Annotations
  * match the definitions exactly.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
@@ -29,23 +29,23 @@
  * reads themselves checked. Layout unchanged. Guarded by __SAFE_C__. */
 #ifdef __SAFE_C__
 struct tir__axis {
-    int32_t *_Nullable start;
-    int32_t *_Nullable count;
-    float *_Nullable w;
+    int32_t *_Owned _Nullable __counted_by(start_n) start;
+    int32_t *_Owned _Nullable __counted_by(count_n) count;
+    float *_Owned _Nullable __counted_by(w_n) w;
     int taps;
     int padded;
     int fast_lo, fast_hi;
-    int32_t *_Nullable exc_idx;
-    float *_Nullable exc_w;
+    int32_t *_Owned _Nullable __counted_by(exc_idx_n) exc_idx;
+    float *_Owned _Nullable __counted_by(exc_w_n) exc_w;
     int n_exc;
-    int32_t *_Nullable ar_start;
-    int32_t *_Nullable ar_count;
+    int32_t *_Owned _Nullable __counted_by(ar_start_n) ar_start;
+    int32_t *_Owned _Nullable __counted_by(ar_count_n) ar_count;
     int ar_taps;
     int is_down;
+    size_t start_n, count_n, w_n, exc_idx_n, exc_w_n, ar_start_n, ar_count_n;
 };
 struct tir_sampler {
     tir_allocator alloc;
-    size_t arena_size;
     tir_options opt;
     int sw, sh, dw, dh;
     int ch;
@@ -56,19 +56,19 @@ struct tir_sampler {
     int v_first;
     int ring_cap;
     size_t ring_stride;
-    float *_Nullable ring;
-    float *_Nullable ring_mn;
-    float *_Nullable ring_mx;
-    int32_t *_Nullable ring_srcy;
-    float *_Nullable decode_row;
-    float *_Nullable staging;
-    float *_Nullable stage_mn;
-    float *_Nullable stage_mx;
-    float *_Nullable vstaging;
-    float *_Nullable vs_mn;
-    float *_Nullable vs_mx;
-    float *_Nullable stage_tmp;
-    float *_Nullable repwin;
+    float *_Owned _Nullable __counted_by(ring_n) ring;
+    float *_Owned _Nullable __counted_by(ring_mn_n) ring_mn;
+    float *_Owned _Nullable __counted_by(ring_mx_n) ring_mx;
+    int32_t *_Owned _Nullable __counted_by(srcy_n) ring_srcy;
+    float *_Owned _Nullable __counted_by(decode_n) decode_row;
+    float *_Owned _Nullable __counted_by(staging_n) staging;
+    float *_Owned _Nullable __counted_by(stage_mn_n) stage_mn;
+    float *_Owned _Nullable __counted_by(stage_mx_n) stage_mx;
+    float *_Owned _Nullable __counted_by(vstaging_n) vstaging;
+    float *_Owned _Nullable __counted_by(vs_mn_n) vs_mn;
+    float *_Owned _Nullable __counted_by(vs_mx_n) vs_mx;
+    float *_Owned _Nullable __counted_by(stage_tmp_n) stage_tmp;
+    float *_Owned _Nullable __counted_by(repwin_n) repwin;
     int rows_pushed;
     int push_base;
     int cur_dst;
@@ -82,7 +82,10 @@ struct tir_sampler {
     float ar_strength;
     float clamp_lo, clamp_hi;
     int do_clamp;
-    float *_Nullable nlen_out;
+    float *_Unchecked _Nullable nlen_out;
+    size_t ring_n, ring_mn_n, ring_mx_n, srcy_n, decode_n, staging_n;
+    size_t stage_mn_n, stage_mx_n, vstaging_n, vs_mn_n, vs_mx_n, stage_tmp_n;
+    size_t repwin_n;
 };
 #endif /* __SAFE_C__ */
 
@@ -90,17 +93,51 @@ struct tir_sampler {
  * struct (a plain-C forwarder, tir_core_api.c, fills the public
  * tir_sampler **out). */
 typedef struct tir_sampler_out {
-    tir_sampler *_Unchecked _Nullable p; /* borrowed from the arena */
+    tir_sampler *_Owned _Nullable p; /* transfers ownership to the caller */
 } tir_sampler_out;
+
+/* ---- plain-C platform helpers (tir_platform.c) --------------------------- */
+float *_Owned _Nullable __counted_by(n) tir__alloc_f32(const tir_allocator *a,
+                                                       size_t n);
+int32_t *_Owned _Nullable __counted_by(n) tir__alloc_i32(const tir_allocator *a,
+                                                         size_t n);
+double *_Owned _Nullable __counted_by(n) tir__alloc_f64(const tir_allocator *a,
+                                                        size_t n);
+tir_sampler *_Owned _Nullable tir__alloc_sampler(const tir_allocator *a);
+void tir__free_f32(const tir_allocator *a, float *_Owned _Nullable p);
+void tir__free_i32(const tir_allocator *a, int32_t *_Owned _Nullable p);
+void tir__free_f64(const tir_allocator *a, double *_Owned _Nullable p);
+void tir__discard_sampler(tir_sampler *_Owned _Nullable p);
+void tir__free_sampler(const tir_allocator *a,
+                       tir_sampler *_Owned _Nullable s);
+void tir__zero_options(tir_options *opt);
+void tir__set_nlen(tir_sampler *s, const tir_options *o);
+float *_Nullable __counted_by(dw) tir__nlen_row(const tir_sampler *s, int oy,
+                                                int dw);
+void tir__row_in(const tir_sampler *s, float *__counted_by(n) dst,
+                 const uint8_t *_Nullable __counted_by(src_bytes) src,
+                 size_t n, size_t src_bytes);
+void tir__row_out(const tir_sampler *s, uint8_t *__counted_by(dst_bytes) dst,
+                  size_t dst_bytes, const float *__counted_by(n) src,
+                  size_t n);
+void tir__build_table(int level, uint32_t caps);
+void tir__kernel_copy(tir_kernels *dst);
+#if defined(TIR_X86)
+void tir__cpuid(int *__counted_by(4) out, int leaf, int subleaf);
+unsigned long long tir__xgetbv0(void);
+#endif
 
 tir_result tir__sampler_create(const tir_allocator *a, int src_w, int src_h,
                                int dst_w, int dst_h, int channels,
                                tir_pixel_type src_type, tir_pixel_type dst_type,
                                const tir_options *opt, tir_sampler_out *out);
 
-tir_result tir__push_row(tir_sampler *s, int src_y, const void *src_row);
+tir_result tir__push_row(tir_sampler *s, int src_y,
+                         const uint8_t *__counted_by(src_row_bytes) src_row,
+                         size_t src_row_bytes);
 tir_result tir__pull_row(tir_sampler *s, int *__single out_dst_y,
-                         void *dst_row);
+                         uint8_t *__counted_by(dst_row_bytes) dst_row,
+                         size_t dst_row_bytes);
 void tir__reset(tir_sampler *s);
 
 const tir_allocator *_Static tir__default_allocator(void);
@@ -110,6 +147,15 @@ const tir_allocator *_Static tir__default_allocator(void);
 tir_result tir_sampler_run(tir_sampler *s, const void *_Nullable src,
                            size_t src_row_stride_bytes, void *_Nullable dst,
                            size_t dst_row_stride_bytes);
+
+/* core.c whole-image range runner: byte spans include every row
+ * (row stride * row count, last row complete). */
+tir_result tir__run_range(tir_sampler *s,
+                          const uint8_t *__counted_by(src_bytes) src,
+                          size_t src_bytes, size_t src_row_stride_bytes,
+                          uint8_t *__counted_by(dst_bytes) dst,
+                          size_t dst_bytes, size_t dst_row_stride_bytes,
+                          int y0, int y1);
 
 /* convert.c scalar reference converters */
 void tir__u8_to_f32_sc(float *__counted_by(n) dst, const uint8_t *__counted_by(n) src, size_t n);
@@ -145,20 +191,23 @@ void tir__nonfinite_repair(float *__counted_by((size_t)w * (size_t)ch) dst,
                            const float *__counted_by((size_t)w * (size_t)ch) cur,
                            const float *__counted_by((size_t)w * (size_t)ch) next,
                            int w, int ch);
-void tir__normal_decode_row(tir_sampler *s, float *row);
-void tir__normal_encode_row(tir_sampler *s, float *row);
+void tir__normal_decode_row(int encoding, float a, float b, int sw, int wc,
+                            float *__counted_by(row_n) row, size_t row_n);
+void tir__normal_encode_row(int encoding, float a, float b, int dw, int wc,
+                            float *__counted_by(row_n) row, size_t row_n);
 
 /* table.c */
 tir_result tir__axis_measure(const tir__axis_params *p, tir__axis_dims *out);
 void tir__axis_fill(const tir__axis_params *p, const tir__axis_dims *dims,
-                    tir__axis *ax, double *scratch);
-tir_result tir__axis_classify(const tir__axis_params *p, unsigned char *out,
-                              tir__axis_dims *dims);
+                    tir__axis *ax,
+                    double *__counted_by(scratch_n) scratch, size_t scratch_n);
+tir_result tir__axis_classify(const tir__axis_params *p,
+                              unsigned char *__counted_by(out_n) out,
+                              size_t out_n, tir__axis_dims *dims);
 
 /* kernels_scalar.c: dst/mn/mx are indexed at x*ch for x in [x0,x1), w at
- * x*padded+t, so those spans follow from the parameters; src/start/count are
- * `__unsafe_indexable` (the run offsets are data) and gather inside an
- * `__unsafe { }` block. */
+ * x*padded+t, so those spans follow from the parameters; run offsets are
+ * plain data. */
 void tir__v_mul_sc(float *__counted_by(n) dst, const float *__counted_by(n) src,
                    float w, size_t n);
 void tir__v_fma_sc(float *__counted_by(n) dst, const float *__counted_by(n) src,
@@ -168,33 +217,33 @@ void tir__v_fma4_sc(float *__counted_by(n) dst, const float *__counted_by(n) r0,
                     const float *__counted_by(n) r2,
                     const float *__counted_by(n) r3, float wa, float wb,
                     float wc, float wd, size_t n);
-void tir__h_dot1_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot1_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot2_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot2_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot3_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot3_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_dot4_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_dot4_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch);
-void tir__h_minmax_sc(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                      float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                      const float *__unsafe_indexable src,
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch);
+void tir__h_minmax_sc(float *__counted_by(mn_n) mn, size_t mn_n,
+                      float *__counted_by(mx_n) mx, size_t mx_n,
+                      const float *__counted_by(src_n) src, size_t src_n,
                       const int32_t *__counted_by(x1) start,
                       const int32_t *__counted_by(x1) count, int x0, int x1,
                       int ch);
@@ -207,7 +256,7 @@ void tir__antiring_apply_sc(float *__counted_by(n) dst,
                             size_t n);
 void tir__clamp_range_sc(float *__counted_by(n) dst, float lo, float hi,
                          size_t n);
-void tir__normalize3_sc(float *__counted_by(3 * npix) xyz,
+void tir__normalize3_sc(float *__counted_by(3 * npix + 4) xyz,
                         float *_Nullable __counted_by(npix) len_out_or_null,
                         size_t npix);
 void tir__premult4_sc(float *__counted_by(4 * npix) rgba, size_t npix);

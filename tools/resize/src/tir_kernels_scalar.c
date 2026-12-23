@@ -49,82 +49,75 @@ void tir__v_fma4_sc(float *__counted_by(n) dst, const float *__counted_by(n) r0,
 #define TIR__H_DOT_BODY(CH)                                              \
     int x;                                                               \
     (void)ch; /* bound only under Safe C */                              \
+    (void)dst_n; (void)src_n; (void)w_n;                                 \
     for (x = x0; x < x1; ++x) {                                          \
         const float *wr = w + (size_t)x * (size_t)padded;                \
+        const float *sp = src + (size_t)start[x] * (CH);                 \
         int t, c;                                                        \
+        int nblk = (count[x] + 3) & ~3;                                  \
         float acc[CH];                                                   \
-        /* start[]/count[] are the caller's per-output run table; the     \
-         * reads land inside the source row the caller sized. */         \
-        __unsafe {                                                       \
-            const float *__unsafe_indexable sp =                          \
-                src + (size_t)start[x] * (CH);                            \
-            int nblk = (count[x] + 3) & ~3;                               \
-            for (c = 0; c < (CH); ++c) acc[c] = 0.0f;                    \
-            for (t = 0; t < nblk; ++t)                                   \
-                for (c = 0; c < (CH); ++c)                               \
-                    acc[c] += wr[t] * sp[(size_t)t * (CH) + c];          \
-        }                                                                \
+        for (c = 0; c < (CH); ++c) acc[c] = 0.0f;                        \
+        for (t = 0; t < nblk; ++t)                                       \
+            for (c = 0; c < (CH); ++c)                                   \
+                acc[c] += wr[t] * sp[(size_t)t * (CH) + c];              \
         for (c = 0; c < (CH); ++c) dst[(size_t)x * (CH) + c] = acc[c];   \
     }
 
-void tir__h_dot1_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot1_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch) {
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch) {
     TIR__H_DOT_BODY(1)
 }
-void tir__h_dot2_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot2_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch) {
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch) {
     TIR__H_DOT_BODY(2)
 }
-void tir__h_dot3_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot3_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch) {
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch) {
     TIR__H_DOT_BODY(3)
 }
-void tir__h_dot4_sc(float *__counted_by((size_t)x1 * (size_t)ch) dst,
-                    const float *__unsafe_indexable src,
+void tir__h_dot4_sc(float *__counted_by(dst_n) dst, size_t dst_n,
+                    const float *__counted_by(src_n) src, size_t src_n,
                     const int32_t *__counted_by(x1) start,
                     const int32_t *__counted_by(x1) count,
-                    const float *__counted_by((size_t)x1 * (size_t)padded) w,
-                    int padded, int x0, int x1, int ch) {
+                    const float *__counted_by(w_n) w, size_t w_n, int padded,
+                    int x0, int x1, int ch) {
     TIR__H_DOT_BODY(4)
 }
 
 /* ---- anti-ringing --------------------------------------------------------- */
 
-void tir__h_minmax_sc(float *__counted_by((size_t)x1 * (size_t)ch) mn,
-                      float *__counted_by((size_t)x1 * (size_t)ch) mx,
-                      const float *__unsafe_indexable src,
+void tir__h_minmax_sc(float *__counted_by(mn_n) mn, size_t mn_n,
+                      float *__counted_by(mx_n) mx, size_t mx_n,
+                      const float *__counted_by(src_n) src, size_t src_n,
                       const int32_t *__counted_by(x1) start,
                       const int32_t *__counted_by(x1) count, int x0, int x1,
                       int ch) {
     int x, t, c;
+    (void)mn_n; (void)mx_n; (void)src_n;
     for (x = x0; x < x1; ++x) {
         float *lo_out = mn + (size_t)x * (size_t)ch;
         float *hi_out = mx + (size_t)x * (size_t)ch;
+        const float *sp = src + (size_t)start[x] * (size_t)ch;
+        int nrun = count[x];
         for (c = 0; c < ch; ++c) {
-            float lo, hi;
-            __unsafe { /* start[] is a data-dependent run offset into src */
-                const float *__unsafe_indexable sp =
-                    src + (size_t)start[x] * (size_t)ch;
-                int nrun = count[x];
-                lo = sp[c];
-                hi = sp[c];
-                for (t = 1; t < nrun; ++t) {
-                    float v = sp[(size_t)t * (size_t)ch + c];
-                    if (v < lo) lo = v;
-                    if (v > hi) hi = v;
-                }
+            float lo = sp[c];
+            float hi = lo;
+            for (t = 1; t < nrun; ++t) {
+                float v = sp[(size_t)t * (size_t)ch + c];
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
             }
             lo_out[c] = lo;
             hi_out[c] = hi;
@@ -167,7 +160,7 @@ void tir__clamp_range_sc(float *__counted_by(n) dst, float lo, float hi,
 
 /* ---- domain kernels -------------------------------------------------------- */
 
-void tir__normalize3_sc(float *__counted_by(3 * npix) xyz,
+void tir__normalize3_sc(float *__counted_by(3 * npix + 4) xyz,
                         float *_Nullable __counted_by(npix) len_out_or_null,
                         size_t npix) {
     size_t i;
