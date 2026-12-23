@@ -18,7 +18,6 @@
 #pragma clang safe_c legacy
 #endif
 
-
 #include "exr.h"
 
 #include <stddef.h>
@@ -1093,7 +1092,11 @@ exr_result exr_reader_block_raw(exr_reader *r, int32_t part, uint32_t idx,
 exr_result exr_writer_write_scanline_block_canon(exr_writer *w, int32_t part,
                                                  int32_t y0, const uint8_t *block,
                                                  size_t block_size);
+#ifdef __SAFE_C__
+const int *_Nullable exr_writer_sorted_order(exr_writer *w, int32_t part);
+#else
 const int *exr_writer_sorted_order(exr_writer *w, int32_t part);
+#endif
 
 /* Install a GPU HTJ2K block-encode hook; exr_writer_write_scanline_block_canon
  * then routes HTJ2K parts through it (falling back to the CPU coder per-chunk
@@ -1188,9 +1191,9 @@ typedef struct exr_zstd_layout {
     const exr_channel *__counted_by_or_null(num_channels) channels;
     int32_t num_channels;
     int32_t x, y, width, num_lines;
-    const int32_t *__unsafe_indexable counts;
+    const int32_t *counts;
     size_t first, stride; /* counts[first + line * stride + x] */
-    const uint8_t *__unsafe_indexable cum;
+    const uint8_t *cum;
 } exr_zstd_layout;
 exr_result exr_zstd_exr_compress(const exr_allocator *a, const exr_zstd_layout *l,
                                  const uint8_t *__counted_by(n) src, size_t n, exr_out_buf *out);

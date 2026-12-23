@@ -4,7 +4,7 @@
  * exr_simd_init() / exr_simd_force() in exr_cpu.c upgrade the entries. The
  * static initializer of kernel addresses stays plain C11: strict Safe C
  * (-fsafe-c) checks a kernel only when it is called by name, so exr_cpu.c
- * stores addresses only from audited __unsafe functions.
+ * stores addresses only from audited trusted functions.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause

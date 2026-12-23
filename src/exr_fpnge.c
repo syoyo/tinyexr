@@ -19,19 +19,17 @@
 #include "exr_out_buf.h" /* before exr_internal.h (legacy): keep _Owned visible */
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
 
 /* ---- audited Safe C boundary helpers ------------------------------------ */
 /* Owned typed scratch; the allocator promises suitably aligned storage. */
-#define FPNGE_ALLOCATOR(type, name) \
-    __unsafe static type *_Owned _Nullable __counted_by(n) \
+#define FPNGE_ALLOCATOR(type, name, fn) \
+    static type *_Owned _Nullable __counted_by(n) \
     fpnge_alloc_##name(const exr_allocator *a, size_t n) { \
-        size_t bytes; \
-        if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
-        type *p = (type *)exr_malloc(a, bytes ? bytes : 1); \
-        return __unsafe_forge_bidi_indexable(type *, p, p ? bytes : 0); \
+        return fn(a, n); \
     }
-FPNGE_ALLOCATOR(uint64_t, u64)
-FPNGE_ALLOCATOR(uint32_t, u32)
+FPNGE_ALLOCATOR(uint64_t, u64, exr_sc_malloc_u64)
+FPNGE_ALLOCATOR(uint32_t, u32, exr_sc_malloc_u32)
 #undef FPNGE_ALLOCATOR
 
 static int fpnge_add_ovf(size_t a, size_t b, size_t *out) { return exr_add_ovf(a, b, out); }

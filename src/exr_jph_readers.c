@@ -7,6 +7,7 @@
 #include "exr_jph_readers.h"
 #include "exr_jph_entropy_reader.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_platform.h"
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 static inline int jph_word_has_ff(uint64_t v) {
@@ -448,7 +449,7 @@ static JphTagNode *_Owned _Nullable __counted_by(count)
 jph_alloc_tag_nodes(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphTagNode), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(JphTagNode *, exr_calloc(a, count ? count : 1, sizeof(JphTagNode)), bytes); }
+    return jph_trust_alloc_tag_nodes(a, count);
 }
 
 static const exr_allocator *jph_tag_allocator(const exr_allocator *a) {

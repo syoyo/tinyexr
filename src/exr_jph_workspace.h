@@ -111,12 +111,29 @@ exr_result jph_buffer_append_i32(const exr_allocator *a,
     JphBuffer_i32 *buffer, size_t used, size_t needed);
 
 /* The requested prefix was initialized by append before transferring ownership. */
-__unsafe exr_jph_cb_record *_Owned _Nullable __counted_by(count)
+exr_jph_cb_record *_Owned _Nullable __counted_by(count)
 jph_buffer_take_decode_record(JphBuffer_decode_record *_Empties buffer, size_t count);
-__unsafe exr_jph_enc_record *_Owned _Nullable __counted_by(count)
+exr_jph_enc_record *_Owned _Nullable __counted_by(count)
 jph_buffer_take_encode_record(JphBuffer_encode_record *_Empties buffer, size_t count);
-__unsafe int32_t *_Owned _Nullable __counted_by(count)
+int32_t *_Owned _Nullable __counted_by(count)
 jph_buffer_take_i32(JphBuffer_i32 *_Empties buffer, size_t count);
+
+#define JPH_BUFFER_TRUST_DECL(type, kind) \
+    type *_Owned _Nullable __counted_by(count) \
+    jph_trust_alloc_##kind(const exr_allocator *a, size_t count, size_t bytes); \
+    type *_Owned _Nullable __counted_by(count) \
+    jph_trust_take_##kind(JphBuffer_##kind *_Empties buffer, size_t count);
+JPH_BUFFER_TRUST_DECL(uint8_t, u8)
+JPH_BUFFER_TRUST_DECL(uint16_t, u16)
+JPH_BUFFER_TRUST_DECL(uint32_t, u32)
+JPH_BUFFER_TRUST_DECL(uint64_t, u64)
+JPH_BUFFER_TRUST_DECL(int32_t, i32)
+JPH_BUFFER_TRUST_DECL(int64_t, i64)
+JPH_BUFFER_TRUST_DECL(JphPrecinctState, precinct)
+JPH_BUFFER_TRUST_DECL(size_t, offset)
+JPH_BUFFER_TRUST_DECL(exr_jph_cb_record, decode_record)
+JPH_BUFFER_TRUST_DECL(exr_jph_enc_record, encode_record)
+#undef JPH_BUFFER_TRUST_DECL
 
 typedef struct {
     JphBuffer_u16 scratch;
@@ -135,14 +152,12 @@ typedef struct {
     JphBuffer_u64 signmag64;
 } JphDecodeWorkspace;
 
+void jph_decode_workspace_init(JphDecodeWorkspace *ws);
 void jph_decode_workspace_free(const exr_allocator *a, JphDecodeWorkspace *_Empties ws);
 
 /* Make *ws an empty workspace. Safe C 0.5.14 gives `= {0}` on this nested
  * owning aggregate no ownership rule, and an owning struct cannot be
  * returned by value, so it is filled through the pointer. */
-__unsafe static inline void jph_decode_workspace_init(JphDecodeWorkspace *ws) {
-    *ws = (JphDecodeWorkspace){0};
-}
 exr_result jph_prepare_codeblock64(const exr_allocator *a, JphDecodeWorkspace *ws,
     size_t scratch_count, size_t v_n_count, size_t sample_count);
 exr_result jph_prepare_codeblock32(const exr_allocator *a, JphDecodeWorkspace *ws,

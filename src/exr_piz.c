@@ -14,12 +14,7 @@
 #include "exr_safec_helpers.h"
 #include <limits.h>
 
-#define PIZ_BITMAP_SIZE 8192
-#define PIZ_USHORT_RANGE 65536
-#define PIZ_HUF_ENCSIZE (PIZ_USHORT_RANGE + 1) /* 65537 */
 
-#define HUF_DECBITS 14
-#define HUF_DECSIZE (1 << HUF_DECBITS)
 #define HUF_DECMASK (HUF_DECSIZE - 1)
 #if defined(__GNUC__) && !defined(__clang__)
 #define PIZ_OPT_O3 __attribute__((optimize("O3")))
@@ -30,58 +25,8 @@
 #define LONG_ZEROCODE_RUN 63
 #define SHORTEST_LONG_RUN (2 + LONG_ZEROCODE_RUN - SHORT_ZEROCODE_RUN)
 
-typedef struct {
-    uint32_t offset, count; /* range in long_storage */
-} HufDec;
+#include "exr_piz_types.h"
 
-typedef struct {
-    size_t offset, width, height, lanes, row_samples, samples, emitted;
-    int sampling;
-} PizChan;
-
-typedef struct {
-    int64_t *_Owned _Nullable __bidi_indexable hcode;
-    uint8_t *_Owned _Nullable __bidi_indexable lengths;
-    uint32_t *_Owned _Nullable __bidi_indexable symbols;
-    size_t symbols_capacity;
-    uint32_t *_Owned _Nullable __bidi_indexable fast;
-    HufDec *_Owned _Nullable __bidi_indexable longdec;
-    uint32_t *_Owned _Nullable __bidi_indexable counts;
-    uint32_t *_Owned _Nullable __bidi_indexable long_storage;
-    size_t long_capacity;
-    uint32_t *_Owned _Nullable __bidi_indexable ids;
-    size_t ids_capacity;
-} PizHuffman;
-
-typedef struct exr_piz_workspace {
-    PizHuffman huffman;
-    uint16_t *_Owned _Nullable __bidi_indexable rev_lut;
-    uint16_t *_Owned _Nullable __bidi_indexable tmp;
-    size_t tmp_capacity;
-    PizChan *_Owned _Nullable __bidi_indexable channels;
-    size_t channels_capacity;
-    uint8_t *_Owned _Nullable __bidi_indexable bitmap;
-    uint16_t bitmap_max;
-    int bitmap_valid;
-} PizHufWorkspace;
-
-/* The allocator promises suitably aligned storage. Keep byte-to-element
- * conversions here and expose the checked element count to the caller. */
-#define PIZ_ALLOCATOR(type, name) \
-    __unsafe static type *_Owned _Nullable __counted_by(n) \
-    piz_alloc_##name(const exr_allocator *a, size_t n, int clear) { \
-        size_t bytes; \
-        if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
-        type *p = (type *)(clear ? exr_calloc(a, n, sizeof(type)) : exr_malloc(a, bytes)); \
-        return __unsafe_forge_bidi_indexable(type *, p, bytes); \
-    }
-PIZ_ALLOCATOR(uint16_t, u16)
-PIZ_ALLOCATOR(uint32_t, u32)
-PIZ_ALLOCATOR(int64_t, i64)
-PIZ_ALLOCATOR(int, int)
-PIZ_ALLOCATOR(HufDec, dec)
-PIZ_ALLOCATOR(PizChan, chan)
-#undef PIZ_ALLOCATOR
 
 #include "exr_piz_trust.h"
 
@@ -399,8 +344,7 @@ static int build_dec_table(const exr_allocator *a, PizHuffman *w, size_t symbol_
         uint32_t *_Owned _Nullable storage = piz_alloc_u32(a, total_long, 0);
         if (!storage) return -1;
         exr_safec_free(a, _Take(w->long_storage));
-        w->long_storage = storage;
-        w->long_capacity = total_long;
+        _Set(w->long_storage, w->long_capacity, storage, total_long);
     }
     uint32_t *storage = w->long_storage;
     if (!storage) return 0;
@@ -622,8 +566,7 @@ static PIZ_OPT_O3 int huf_uncompress(
         uint32_t *_Owned _Nullable p = piz_alloc_u32(a, symbol_capacity, 0);
         if (!p) return -1;
         exr_safec_free(a, _Take(w->symbols));
-        w->symbols = p;
-        w->symbols_capacity = symbol_capacity;
+        _Set(w->symbols, w->symbols_capacity, p, symbol_capacity);
     }
     if (!w->fast)
         w->fast = piz_alloc_u32(a, HUF_DECSIZE, 0);
@@ -644,8 +587,7 @@ static PIZ_OPT_O3 int huf_uncompress(
         uint32_t *_Owned _Nullable p = piz_alloc_u32(a, symbol_capacity, 0);
         if (!p) return -1;
         exr_safec_free(a, _Take(w->ids));
-        w->ids = p;
-        w->ids_capacity = symbol_capacity;
+        _Set(w->ids, w->ids_capacity, p, symbol_capacity);
     }
 
     memset(code_count, 0, sizeof(code_count));
@@ -841,7 +783,7 @@ static exr_result piz_reorder(const exr_codec_ctx *ctx,
     return pos == bytes ? EXR_SUCCESS : EXR_ERROR_CORRUPT;
 }
 
-static exr_result piz_decompress_with_workspace(const exr_codec_ctx *ctx,
+exr_result piz_decompress_with_workspace(const exr_codec_ctx *ctx,
     const exr_allocator *a, PizHufWorkspace *scratch,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
@@ -877,8 +819,7 @@ static exr_result piz_decompress_with_workspace(const exr_codec_ctx *ctx,
         PizChan *_Owned _Nullable channels = piz_alloc_chan(a, count, 0);
         if (!channels) goto done;
         exr_safec_free(a, _Take(scratch->channels));
-        scratch->channels = channels;
-        scratch->channels_capacity = count;
+        _Set(scratch->channels, scratch->channels_capacity, channels, count);
     }
     PizChan *layout = scratch->channels;
     if (!layout) goto done;
@@ -890,8 +831,7 @@ static exr_result piz_decompress_with_workspace(const exr_codec_ctx *ctx,
         uint16_t *_Owned _Nullable samples = piz_alloc_u16(a, total, 0);
         if (!samples) goto done;
         exr_safec_free(a, _Take(scratch->tmp));
-        scratch->tmp = samples;
-        scratch->tmp_capacity = total;
+        _Set(scratch->tmp, scratch->tmp_capacity, samples, total);
     }
     if (!scratch->rev_lut) scratch->rev_lut = piz_alloc_u16(a, PIZ_USHORT_RANGE, 0);
     if (!scratch->bitmap) scratch->bitmap = exr_safec_malloc_u8(a, PIZ_BITMAP_SIZE);
@@ -928,19 +868,6 @@ done:
 
 /* The codec context provides geometry only during decode. Its public
  * context is the single owner of this cached workspace. */
-__unsafe static exr_result piz_decode_cached(const exr_codec_ctx *ctx,
-    const uint8_t *__counted_by(src_size) src, size_t src_size,
-    uint8_t *__counted_by(dst_size) dst, size_t dst_size) {
-    exr_context *context = (exr_context *)ctx->context;
-    exr_allocator ac;
-    PizHufWorkspace *scratch;
-    ac = *piz_trust_context_allocator(context);
-    scratch = piz_trust_cached_workspace(context);
-    if (!scratch) return EXR_ERROR_OUT_OF_MEMORY;
-    return piz_decompress_with_workspace(ctx, &ac, scratch,
-                                         src, src_size, dst, dst_size);
-}
-
 exr_result exr_piz_decompress(const exr_codec_ctx *ctx,
     const uint8_t *__counted_by(src_size) src, size_t src_size,
     uint8_t *__counted_by(dst_size) dst, size_t dst_size) {

@@ -18,9 +18,6 @@ static void sp_free_any(const exr_allocator *a, void *_Owned _Nullable p) {
 }
 
 
-static exr_wait_queue *sp_op_queue(const source_operation *op) {
-    __unsafe { return op->queue; }
-}
 void exr_source_operation_free(exr_reader *r) {
     const exr_allocator *a = exr_sc_reader_alloc(r);
     source_operation *op = sp_op(r);
@@ -43,7 +40,8 @@ void exr_source_operation_free(exr_reader *r) {
     }
     {
         const exr_allocator *a2 = exr_sc_reader_alloc(r);
-        exr_wait_queue_free(a2, sp_op_queue(op));
+        exr_wait_queue *q = sp_op_queue(op);
+        if (q) exr_wait_queue_free(a2, q);
     }
     {
         exr_context *_Owned _Nullable cc = sp_op_take_codec_context(op);
@@ -96,32 +94,20 @@ static void sp_job_scratch_release(const exr_allocator *a, source_job *j) {
     sp_free_any(a, _Take(j->scratch));
 }
 static int32_t *_Owned _Nullable __counted_by(n) sp_alloc_i32(const exr_allocator *a, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, exr_calloc(a, n, sizeof(int32_t)), n * sizeof(int32_t)); }
+    return exr_sc_alloc_i32(a, n);
 }
 static uint8_t *_Owned _Nullable __counted_by(nbytes)
 sp_alloc_planes(const exr_allocator *a, size_t nbytes) {
-    (void)nbytes; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, exr_calloc(a, nbytes ? nbytes : 1, 1), nbytes); }
+    return exr_sc_alloc_bytes_calloc(a, nbytes);
 }
 static int32_t *__counted_by(n) op_counts(const source_operation *op, size_t n) {
     return exr_sc_dp_counts_mut_c(&op->output, n);
-}
-static uint64_t *sp_op_prefix_ptr(const source_operation *op) {
-    __unsafe { return op->prefix; }
-}
-static uint64_t *__counted_by(n) op_prefix(const source_operation *op, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, sp_op_prefix_ptr(op), n * sizeof(uint64_t)); }
 }
 static uint8_t *__counted_by(n) op_flat_plane(source_operation *op, int c, size_t n) {
     return exr_sc_flat_plane_mut(&op->output, c, n);
 }
 static uint8_t *__counted_by(n) op_deep_plane(source_operation *op, int c, size_t n) {
     return exr_sc_dp_plane(&op->output, c, n);
-}
-static exr_reader *sp_op_reader(const source_operation *op) {
-    __unsafe { return op->reader; }
 }
 static exr_result op_alloc_deep_plane(source_operation *op, int c, size_t bytes) {
     exr_allocator ac = *exr_sc_reader_alloc(sp_op_reader(op));
@@ -131,8 +117,7 @@ static exr_result op_alloc_deep_plane(source_operation *op, int c, size_t bytes)
 }
 static uint64_t *_Owned _Nullable __counted_by(n)
 sp_alloc_u64(const exr_allocator *a, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, exr_malloc(a, n * sizeof(uint64_t)), n * sizeof(uint64_t)); }
+    return exr_sc_malloc_u64(a, n);
 }
 
 
@@ -151,30 +136,14 @@ static exr_result op_alloc_prefix(source_operation *op, size_t bytes) {
 static const uint8_t *__counted_by(n) buf_bytes(const exr_buffer *b, size_t n) {
     return exr_sc_buffer_bytes(b, n);
 }
-static uint64_t op_image_limit(const source_operation *op) {
-    uint64_t v;
-    __unsafe { v = exr_reader_image_limit(op->reader); }
-    return v;
-}
 static void job_recycle(source_operation *op, int i) {
     sp_job_recycle(op, i);
 }
 /* The wait queue lives for the operation; the reader frees nothing here. */
-void op_lock(source_operation *op) { exr_wait_queue_lock(sp_op_queue(op)); }
-void op_unlock(source_operation *op) { exr_wait_queue_unlock(sp_op_queue(op)); }
-void op_notify(source_operation *op) { exr_wait_queue_notify(sp_op_queue(op)); }
-void op_wait(source_operation *op) { exr_wait_queue_wait(sp_op_queue(op)); }
-static exr_result op_block_info(source_operation *op, uint32_t index, exr_block_info *bi) {
-    __unsafe {
-    return exr_reader_block_info_core(op->reader, op->part, index, bi);
-    }
-}
-static exr_result op_chunk(source_operation *op, uint32_t index, int counts_only,
-                           exr_out_buf *chunk) {
-    exr_result rc;
-    __unsafe { rc = exr_source_chunk(op->reader, op->part, index, counts_only, chunk); }
-    return rc;
-}
+void op_lock(source_operation *op) { exr_wait_queue *q = sp_op_queue(op); if (q) exr_wait_queue_lock(q); }
+void op_unlock(source_operation *op) { exr_wait_queue *q = sp_op_queue(op); if (q) exr_wait_queue_unlock(q); }
+void op_notify(source_operation *op) { exr_wait_queue *q = sp_op_queue(op); if (q) exr_wait_queue_notify(q); }
+void op_wait(source_operation *op) { exr_wait_queue *q = sp_op_queue(op); if (q) exr_wait_queue_wait(q); }
 
 static exr_result source_owned(source_operation *op, size_t bytes) {
     size_t next;

@@ -45,8 +45,7 @@ static uint64_t *__counted_by(n) rd_offsets(const exr_int_part *p, size_t n) {
 }
 /* Memory path: r->mem holds r->mem_size bytes (or is NULL with size 0). */
 static const uint8_t *__counted_by(n) rd_mem(const exr_reader *r, size_t n) {
-    (void)n; /* bound only under Safe C: n == r->mem_size */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, exr_sc_reader_mem(r), exr_sc_reader_mem(r) ? n : 0); }
+    return exr_sc_reader_mem_span(r, n);
 }
 static void rd_free_mem(const exr_allocator *a, exr_reader *r) {
     exr_sc_reader_free_mem(a, r);
@@ -62,7 +61,7 @@ rd_fetch(exr_reader *r, uint64_t off, size_t n, exr_result *rc) {
         if (*rc == EXR_SUCCESS) *rc = EXR_ERROR_CORRUPT;
         return NULL;
     }
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range.data, n); }
+    return exr_sc_range_data(&range, n);
 }
 /* l->items holds l->capacity slots, the first l->count in use. */
 static exr_attr *__counted_by(n) rd_items(const exr_attr_list *l, size_t n) {
@@ -153,11 +152,11 @@ static int rd_inner_threads(uint32_t n) {
 #endif
 /* Owned int / exr_result scratch arrays (zeroed). */
 static int *_Owned _Nullable __counted_by(n) rd_alloc_int(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(int *, exr_calloc(a, n ? n : 1, sizeof(int)), n * sizeof(int)); }
+    return exr_sc_alloc_int(a, n);
 }
 #if defined(EXR_USE_THREADS)
 static exr_result *_Owned _Nullable __counted_by(n) rd_alloc_rc(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
+    return exr_sc_alloc_results(a, n);
 }
 #endif
 

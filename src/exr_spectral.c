@@ -56,12 +56,10 @@ spec_alloc_f32(const exr_allocator *a, size_t n) {
 
 /* Caller-supplied output arrays of n floats (documented API contract). */
 static float *__counted_by(n) spec_out_floats(float *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
+    return exr_sc_cast_f32(p, n);
 }
 static const float *__counted_by(n) spec_in_floats(const float *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
+    return exr_sc_cast_cf32(p, n);
 }
 
 /* Allocate the spectral image's owned arrays into the legacy struct. */

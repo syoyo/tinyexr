@@ -54,7 +54,7 @@ const exr_allocator *_Static _Nullable exr_default_allocator(void) { return NULL
 
 
 /* Safe C trust views: the audited pointer-forging helpers are checked
- * functions with small __unsafe forge blocks; callers see their contracts. */
+ * functions with small raw trust helpers; callers see their contracts. */
 /* Audited views: each forge's length is the allocation size the caller
  * established (attribute size, checked plane size, part/channel count). */
 static uint8_t *__counted_by(n) core_bytes(void *p, size_t n) {
@@ -64,8 +64,7 @@ static const uint8_t *__counted_by(n) core_cbytes(const void *p, size_t n) {
     return exr_sc_raw_cbytes(p, n);
 }
 static const uint8_t *__counted_by(n) core_str_bytes(const char *s, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, s, n); }
+    return exr_sc_str_bytes(s, n);
 }
 static exr_attr *__counted_by(n) core_items(const exr_attr_list *l, size_t n) {
     return exr_sc_attr_items(l, n);
@@ -73,10 +72,6 @@ static exr_attr *__counted_by(n) core_items(const exr_attr_list *l, size_t n) {
 static exr_part *__counted_by(n) core_parts(exr_image *img, size_t n) {
     return exr_sc_image_parts_span(img, n);
 }
-/* Pointer-array view of a legacy void ** field (a T ** return is rejected,
- * so this is a macro over an audited forge). */
-#define core_ptrs(pp, n) \
-    __unsafe_forge_bidi_indexable(void **, (pp), (n) * sizeof(void *))
 /* Attribute name/type fields are NUL-terminated by construction (strdup /
  * reader parse); a and s are taken as raw pointers and re-typed as strings. */
 static const uint8_t *__counted_by(n) core_attr_bytes(const exr_attribute *a, size_t n) {
@@ -98,41 +93,6 @@ static exr_int_part *__counted_by(n) core_rparts(const exr_reader *r, size_t n) 
     return exr_sc_reader_parts(r, n);
 }
 
-size_t exr_strlen(const char *__null_terminated _Noescape s) {
-    size_t n = 0;
-    const char *__unsafe_indexable p = (const char *__unsafe_indexable)s;
-    if (!s) return 0;
-    __unsafe {
-        while (p[n]) ++n;
-    }
-    return n;
-}
-
-int exr_strcmp(const char *__null_terminated _Noescape a, const char *__null_terminated _Noescape b) {
-    const char *__unsafe_indexable x = (const char *__unsafe_indexable)a;
-    const char *__unsafe_indexable y = (const char *__unsafe_indexable)b;
-    size_t i = 0;
-    if (!a) return b ? -1 : 0;
-    if (!b) return 1;
-    __unsafe {
-        while (x[i] && x[i] == y[i]) ++i;
-        return (int)(unsigned char)x[i] - (int)(unsigned char)y[i];
-    }
-}
-
-int exr_streq_counted(const char *__counted_by(n) s, size_t n,
-                      const char *__null_terminated lit) {
-    const char *__unsafe_indexable y = (const char *__unsafe_indexable)lit;
-    size_t i = 0;
-    if (!lit) return 0;
-    __unsafe {
-        while (i < n && y[i]) {
-            if (s[i] != y[i]) return 0;
-            ++i;
-        }
-        return i == n && y[i] == '\0';
-    }
-}
 
 
 /* Zeroing a large block is mostly page faults: spread it over the workers. */
@@ -780,10 +740,8 @@ exr_result exr_flat_planes_alloc(const exr_allocator *a, const exr_header *h,
                 exr_part_free(aa, out);
                 return EXR_ERROR_OUT_OF_MEMORY;
             }
-            __unsafe {
             exr_sc_img_set(exr_sc_part_images_cptr(out), (size_t)h->num_channels,
                            (size_t)c, exr_sc_unown_void(_Take(plane)));
-            }
         }
     }
     return EXR_SUCCESS;

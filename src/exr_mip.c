@@ -95,7 +95,7 @@ void downsample_rows(const uint8_t *__counted_by(sbytes) src, size_t sbytes,
 
 /* Row-range job for the parallel downsample. The worker callback passes this
  * through exr_parallel_for's void *, so it is handled only by the audited
- * __unsafe functions below; the row kernel itself is checked. */
+ * raw trust helpers below; the row kernel itself is checked. */
 
 /* Box downsample one channel; rows are split across worker threads when the
  * caller has enabled them and the output is tall enough to be worth it. */

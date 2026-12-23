@@ -9,6 +9,7 @@
 #include "exr_jph_workspace.h"
 #include "exr_safec_helpers.h"
 #include "exr_jph_wavelet_trust.h"
+#include "exr_jph_platform.h"
 
 static int jph_wavelet_simd_available(void) {
 #if defined(EXR_X86)
@@ -20,7 +21,7 @@ static int jph_wavelet_simd_available(void) {
 #endif
 }
 
-static const exr_allocator *jph_wavelet_allocator(const exr_allocator *_Nullable a) {
+const exr_allocator *jph_wavelet_allocator(const exr_allocator *_Nullable a) {
     static const exr_allocator empty = {0};
     const exr_allocator *d;
     if (a) return a;
@@ -637,10 +638,6 @@ exr_result jph_postprocess_component_planes(const exr_allocator *a, const JphPro
 
 /* int32 entries a band's rows take: four rows per component, then the
  * horizontal step's even/odd scratch. */
-static int jph_fused_band_size(size_t count, size_t w, size_t *rows,
-                                        size_t *total) {
-    return exr_mul_ovf(count * 4u, w, rows) || exr_add_ovf(*rows, w + 16u, total);
-}
 
 /* Output rows 2*i0 .. 2*i1 - 1 (clipped to h), with buf of `total` entries
  * from jph_fused_band_size. Slots per component: the even row E[i] and
@@ -739,7 +736,7 @@ static exr_result *_Owned _Nullable __counted_by(count)
 jph_forward_alloc_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
+    return jph_trust_alloc_results(a, count);
 }
 
 static void jph_forward_free_results(const exr_allocator *a,

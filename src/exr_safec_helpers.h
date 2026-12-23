@@ -17,6 +17,9 @@
 /* Stock clang with -Wnullability-completeness wants every pointer in a header
  * that mentions _Nullable marked; Safe C assumes non-null by default, so this
  * pragma matches (and Safe C accepts it). */
+#ifdef __SAFE_C__
+#pragma clang safe_c types /* defined in plain C: see safe-c-abi-check */
+#endif
 #if defined(__clang__)
 #pragma clang assume_nonnull begin
 #endif
@@ -52,20 +55,20 @@ static inline void exr_safec_wr_u32(uint8_t *__counted_by(4) p, uint32_t v) {
 /* Audited raw byte views: the caller has established that p addresses at
  * least n bytes (an attribute size, a checked plane size, a buffer it sized).
  * The single forge behind the per-module *_bytes / *_cbytes accessors. */
-static inline uint8_t *__counted_by(n) exr_sc_raw_bytes(void *_Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n); }
-}
-static inline const uint8_t *__counted_by(n) exr_sc_raw_cbytes(const void *_Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, p, n); }
-}
+uint8_t *__counted_by(n) exr_sc_raw_bytes(void *_Nullable p, size_t n);
+
+const uint8_t *__counted_by(n) exr_sc_raw_cbytes(const void *_Nullable p, size_t n);
+
 
 /* Typed owning allocation with a `__counted_by(n)` span (void* cast audited). */
-static inline uint8_t *_Owned _Nullable __counted_by(n)
-exr_safec_malloc_u8(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, exr_malloc(a, n), n); }
-}
+uint8_t *_Owned _Nullable __counted_by(n)
+exr_safec_malloc_u8(const exr_allocator *a, size_t n);
+#if defined(EXR_FREESTANDING) && defined(EXR_FREESTANDING_ZSTD)
+size_t exr_zstd_fs_decompress(const exr_allocator *a,
+    const uint8_t *__counted_by(src_size) src, size_t src_size,
+    uint8_t *__counted_by(dst_size) dst, size_t dst_size);
+#endif
+
 
 /* Free an owned pointer (exr_free contract consumes the owner). */
 static inline void exr_safec_free(const exr_allocator *a, void *_Owned _Nullable p) {

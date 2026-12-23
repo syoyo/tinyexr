@@ -39,25 +39,15 @@
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include "exr_safec_part.h"
+#include "exr_jxl_trust.h"
 
 #define JX_MAGIC 0x4C584A54u /* "TJXL" */
 #define JX_HEADER 8u
-#define JX_GROUPS 3
 #define JX_LOSSY 3u
 #define JX_STREAM_PIXELS ((size_t)1 << 22)
 /* Padding can inflate the images of a strongly subsampled chunk. Both sides
  * refuse more than this, so a small chunk cannot demand a huge buffer. */
 #define JX_PAD_SLACK ((size_t)1 << 20)
-
-typedef struct {
-    uint8_t *_Owned _Nullable __unsafe_indexable px; /* the images */
-    size_t *_Owned _Nullable __unsafe_indexable planes; /* per channel: first row,
-                                                         row count, filled */
-    size_t width;
-    size_t rows[JX_GROUPS];   /* of each image */
-    size_t offset[JX_GROUPS]; /* of each image in px, in bytes */
-    uint32_t version;
-} jx_image;
 
 /* The channels coded as one lossy image; n is 0 when there is none. */
 typedef struct {
@@ -121,16 +111,16 @@ static size_t jx_count(const exr_codec_ctx *ctx, int32_t line,
     return nx > 0 ? (size_t)nx : 0;
 }
 
-/* The image buffers are __unsafe_indexable spans; exr_free frees them. */
+/* The image buffers are unchecked raw spans; exr_free frees them. */
 static void jx_free_ptrs(const exr_allocator *a,
-                                  uint8_t *_Owned _Nullable __unsafe_indexable px,
-                                  size_t *_Owned _Nullable __unsafe_indexable planes) {
+                                  uint8_t *_Owned _Nullable _Unchecked px,
+                                  size_t *_Owned _Nullable _Unchecked planes) {
     exr_sc_free_u8_idx(a, px);
     exr_sc_free_sizes_idx(a, planes);
 }
 static void jx_free(const exr_allocator *a, jx_image *_Empties im) {
-    uint8_t *_Owned _Nullable __unsafe_indexable px = _Take(im->px);
-    size_t *_Owned _Nullable __unsafe_indexable planes = _Take(im->planes);
+    uint8_t *_Owned _Nullable _Unchecked px = _Take(im->px);
+    size_t *_Owned _Nullable _Unchecked planes = _Take(im->planes);
     jx_free_ptrs(a, px, planes);
 }
 
@@ -176,11 +166,6 @@ static void jx_pick_colour(const exr_codec_ctx *ctx, jx_colour *col) {
 
 static float *_Owned _Nullable __bidi_indexable jx_alloc_f32(const exr_allocator *a, size_t n) {
     return exr_sc_alloc_f32(a, n);
-}
-
-static float *__counted_by(n) jx_float_span(float *px, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, px, n * sizeof(float)); }
 }
 
 /* Copy the colour channels between the packed block and an interleaved float
@@ -245,17 +230,13 @@ static int jx_colour_copy(const exr_codec_ctx *ctx,
     return 1;
 }
 
-static size_t *_Owned _Nullable __unsafe_indexable
+static size_t *_Owned _Nullable _Unchecked
 jx_alloc_planes(const exr_allocator *a, size_t bytes) {
     return exr_sc_alloc_sizes(a, bytes);
 }
-static uint8_t *_Owned _Nullable __unsafe_indexable
+static uint8_t *_Owned _Nullable _Unchecked
 jx_alloc_px(const exr_allocator *a, size_t bytes) {
     return exr_sc_alloc_bytes_idx(a, bytes);
-}
-static size_t *__counted_by(n) jx_planes_span(jx_image *im, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(size_t *, im->planes, n * sizeof(size_t)); }
 }
 /* Reset an image the caller has already freed (or never allocated). */
 static void jx_image_reset(jx_image *im) {
@@ -345,20 +326,6 @@ static size_t jx_row(const jx_image *im, int k, size_t row) {
     return im->offset[k] + row * im->width * jx_sample_size(k);
 }
 
-static size_t jx_plane_at(const jx_image *im, size_t idx) {
-    __unsafe { return im->planes[idx]; }
-}
-static size_t jx_plane_next(jx_image *im, size_t idx) {
-    __unsafe { return im->planes[idx]++; }
-}
-static uint16_t *__counted_by(n) jx_px_u16(const jx_image *im, size_t off, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint16_t *, im->px + off, n * sizeof(uint16_t)); }
-}
-static uint32_t *__counted_by(n) jx_px_u32(const jx_image *im, size_t off, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint32_t *, im->px + off, n * sizeof(uint32_t)); }
-}
 
 /* Copy between the packed block and the stacked planes. */
 static void jx_transform(const exr_codec_ctx *ctx, jx_image *im,
@@ -441,16 +408,6 @@ static int jx_colour_copy_pack(const exr_codec_ctx *ctx, const jx_colour *col,
                                         float *px, const uint8_t *__counted_by(n) block,
                                         size_t n) {
     return jx_colour_copy(ctx, col, px, 1, exr_sc_u8_mut_c(block, n), n);
-}
-static const uint8_t *__counted_by(n) jx_ob_span(const exr_out_buf *ob, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, ob->data, n); }
-}
-static const void *jx_px_at(const jx_image *im, size_t off) {
-    return exr_sc_ptr_add_c(im->px, off);
-}
-static void *jx_px_at_mut(const jx_image *im, size_t off) {
-    return exr_sc_ptr_add_mut(im->px, off);
 }
 
 static size_t jx_rows_per_stream(size_t width) {

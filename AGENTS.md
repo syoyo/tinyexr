@@ -436,6 +436,9 @@ Two tiers (mirror the `c11-gate` naming):
   `make safe-c-check-threads` compiles the ratchet as a `THREADS=1` build
   (both thread back ends): code under `EXR_USE_THREADS` is invisible to
   `safe-c-check`, so run it after removing `__unsafe` from code near it.
+  `make safe-c-abi-check` compares struct layouts and shared prototypes between
+  the strict and the plain-C compile of all four libraries. Run it after
+  moving code or types across that boundary (see the ABI rule below).
   `make safe-c-jph-arm-smoke` cross-builds the strict HTJ2K path and runs it
   under QEMU.
   `texcomp-safe-c-lib` builds a mixed archive with the current texcomp ratchet
@@ -511,8 +514,21 @@ Conventions kept Safe C-clean (and harmless on other compilers):
   pointer-array image structs: its allocation/lifetime functions are
   `__unsafe` with forged spans sized by the allocation they own (it defines
   `EXR_SC_CORE_TU` before including `exr_safec_part.h`).
+- **Strict/plain ABI.** A `__bidi_indexable` pointer is three words in strict
+  code and one everywhere else, so it must never appear in a struct field,
+  parameter or result shared with a plain-C file: use `__counted_by(n)` (or
+  `__counted_by_or_null`, with a constant or a count field of its own) and
+  `_Set(ptr, count, new_ptr, new_count)`. Declare plain-C helpers under a
+  guarded `#pragma clang safe_c types`; without it strict callers reference
+  `__safec_type_differs_or_defined_without_safe_c.*` symbols and do not link.
+  The pragma (like the weak shims in `toc_platform.c`) turns the compiler's
+  own check off, which is why `safe-c-abi-check` exists. A types redeclaration
+  must mark every field that can be NULL `_Nullable`, or reading it traps.
+  `__unsafe_indexable` is a pointer kind, not an `__unsafe` mark: do not strip
+  it from `exr_input_range.data`.
 - **All v3 `src/*.c` are in the ratchet** except the plain-C forwarders
-  (`*_api.c`), `exr_simd_table.c` and `exr_thread_pool_slot.c`. `exr_reader.c`'s `T **` open functions
+  (`*_api.c`), `exr_simd_table.c`, `exr_thread_pool_slot.c` and the plain-C
+  trust modules (`exr_trust_api.c`, `exr_*_platform.c`). `exr_reader.c`'s `T **` open functions
   and `exr_reader_block_raw` live in `src/exr_reader_api.c` (over
   `exr_reader_block_raw_range`); `exr_writer.c`'s `exr_save_to_memory(_ctx)`,
   `exr_writer_create(_ctx)` and `exr_writer_finalize_to_memory` live in

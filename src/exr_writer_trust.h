@@ -260,15 +260,58 @@ void wr_trust_run_tl(tl_enc_ctx *c, int n);
 
 /* Per-part encode-state views. */
 
-static inline int *__counted_by(n)
-wr_trust_st_order_mut(const wr_part_state *st, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(int *, st->order, n * sizeof(int)); }
-}
+int *__counted_by(n)
+wr_trust_st_order_mut(const wr_part_state *st, size_t n);
+
 
 /* Writer-object views (part/state arrays sized by num_parts/cap). */
 
 void wr_take(wr_blob *dst, exr_out_buf *_Empties src);
+exr_result serialize(exr_context *context, const exr_allocator *a,
+                     const exr_part *parts_in, int num_parts,
+                     int comp_override, exr_out_buf *result);
+writer_name *_Unchecked _Nullable writer_preflight(
+    exr_context *ctx, const exr_allocator *a, const exr_part *parts_in, int np,
+    int override, exr_result *rc_out);
+/* Readable bytes of plane c, 0 when it is absent: a part's flat plane over its
+ * rect, or a pyramid level image's lw x lh grid (exr_mip.c allocates exactly
+ * that). wr_trust_plane then views that many bytes. */
+size_t wr_trust_flat_plane_size(const exr_header *h, const wr_planes *images,
+                                int c, int32_t x0, int32_t y0, int32_t w,
+                                int32_t hgt);
+size_t wr_trust_level_plane_size(const exr_header *h, const wr_planes *level_img,
+                                 int c, int lw, int lh);
+const uint8_t *__counted_by(bytes)
+wr_trust_plane(const wr_planes *images, size_t n, int c, size_t bytes);
+const void *_Nullable wr_trust_obuf_data(const obuf *b);
+uint8_t *wr_trust_obuf_data_mut(obuf *b);
+void wr_trust_ob_reserve(obuf *b, size_t extra);
+void wr_trust_ob_bytes(obuf *b, const void *_Nullable __sized_by_or_null(n) p, size_t n);
+void wr_trust_ob_blob(obuf *b, const wr_blob *x);
+void wr_trust_free_planes(const exr_allocator *a, const wr_deep_arr *planes);
+void wr_trust_deep_blk(exr_part *blk, const exr_header *h, int width,
+                       int height, const wr_deep_arr *planes,
+                       const int32_t *counts, uint64_t total);
+uint64_t *__counted_by(n) wr_trust_offtab_span(uint64_t *_Nullable raw, size_t n);
+void wr_trust_deep_blocks_free(const exr_allocator *a,
+    deep_block_out *_Unchecked _Nullable o_raw, uint32_t n);
+void wr_trust_part_name(char *__counted_by(EXR_MAX_NAME) dst,
+                        const char *__counted_by(EXR_MAX_NAME) fallback,
+                        const writer_name *_Unchecked _Nullable names,
+                        int np, int p, const exr_header *h);
+wr_part_state *_Nullable wr_trust_states_ptr(const wr_states_arr *arr);
+exr_context *_Nullable wr_trust_writer_context(const exr_writer *w);
+const writer_name *_Nullable wr_trust_writer_snames(const exr_writer *w);
+void wr_trust_writer_init(exr_writer *w, exr_context *_Nullable context,
+                          const exr_allocator *alloc);
+writer_name *_Unchecked _Nullable wr_trust_preflight_of(
+    exr_writer *w, exr_compression comp, exr_result *rc);
+exr_result wr_trust_stream_free_state(exr_writer *w);
+exr_result wr_trust_serialize_ob(exr_writer *w, exr_out_buf *out);
+const uint8_t *_Nullable __counted_by_or_null(n)
+wr_trust_blob_cbytes(const wr_blob *x, size_t n);
+const int *_Nullable wr_trust_sorted_order(const exr_writer *w, int32_t part);
+void wr_blob_free(const exr_allocator *a, wr_blob *x);
 
 static inline void wr_trust_tile_job(void *vc, int job) {
     wr_trust_tile_enc_one(wr_trust_tile_ctx(vc), (uint32_t)job + 1u);
@@ -284,21 +327,15 @@ wr_trust_gpu_fn(const exr_writer *w) {
 
 #if defined(EXR_USE_THREADS)
 
-static inline exr_result *_Unchecked __counted_by(n)
-wr_trust_span_result(exr_result *_Unchecked _Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, p, n * sizeof(exr_result)); }
-}
-static inline uint8_t *_Unchecked __counted_by(n)
-wr_trust_span_asm_data(uint8_t *_Unchecked _Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint8_t *, p, n * sizeof(uint8_t)); }
-}
-static inline uint64_t *_Unchecked __counted_by(n)
-wr_trust_span_asm_offsets(uint64_t *_Unchecked _Nullable p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *, p, n * sizeof(uint64_t)); }
-}
+exr_result *_Unchecked __counted_by(n)
+wr_trust_span_result(exr_result *_Unchecked _Nullable p, size_t n);
+
+uint8_t *_Unchecked __counted_by(n)
+wr_trust_span_asm_data(uint8_t *_Unchecked _Nullable p, size_t n);
+
+uint64_t *_Unchecked __counted_by(n)
+wr_trust_span_asm_offsets(uint64_t *_Unchecked _Nullable p, size_t n);
+
 
 void gather_scanline_block(const exr_header *h, const int *order_raw,
                            const wr_planes *images, int w, int hgt, int y0,
@@ -320,7 +357,6 @@ void wr_cx_options(exr_codec_ctx *cx, const exr_header *h);
 uint8_t *__counted_by(n) wr_bytes(void *p, size_t n);
 const uint8_t *_Nullable __counted_by_or_null(n) wr_cbytes(const void *_Nullable p,
                                                           size_t n);
-void wr_blob_free(const exr_allocator *a, wr_blob *x);
 
 #endif
 

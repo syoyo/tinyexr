@@ -13,6 +13,9 @@
 
 #include "safec.h"
 
+#ifdef __SAFE_C__
+#pragma clang safe_c types /* defined in plain C: see safe-c-abi-check */
+#endif
 #if defined(__clang__)
 #pragma clang assume_nonnull begin
 #endif
@@ -42,48 +45,43 @@ typedef struct {
 
 void deep_p2_one(deep_p2_ctx *c, uint32_t ci);
 void deep_t2_one(deep_t2_ctx *c, uint32_t idx);
+exr_result *__counted_by(n) dp_p2_rcs(const deep_p2_ctx *c, size_t n);
+const uint64_t *__counted_by(n) dp_p2_offsets(const deep_p2_ctx *c, size_t n);
+const uint64_t *__counted_by(n) dp_p2_starts(const deep_p2_ctx *c, size_t n);
+const uint64_t *__counted_by(n) dp_p2_totals(const deep_p2_ctx *c, size_t n);
+exr_result *__counted_by(n) dp_t2_rcs(const deep_t2_ctx *c, size_t n);
+const uint64_t *__counted_by(n) dp_t2_offsets(const deep_t2_ctx *c, size_t n);
+const uint64_t *__counted_by(n) dp_t2_prefix(const deep_t2_ctx *c, size_t n);
 
-__unsafe static inline exr_reader *dp_p2_reader(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(exr_reader *, c->r);
-}
+exr_reader *dp_p2_reader(const deep_p2_ctx *c);
 
-__unsafe static inline const exr_header *dp_p2_header(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(const exr_header *, c->h);
-}
 
-__unsafe static inline exr_part *dp_p2_out(const deep_p2_ctx *c) {
-    return __unsafe_forge_single(exr_part *, c->out);
-}
+const exr_header *dp_p2_header(const deep_p2_ctx *c);
 
-__unsafe static inline exr_reader *dp_t2_reader(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(exr_reader *, c->r);
-}
 
-__unsafe static inline const exr_header *dp_t2_header(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(const exr_header *, c->h);
-}
+exr_part *dp_p2_out(const deep_p2_ctx *c);
 
-__unsafe static inline exr_part *dp_t2_out(const deep_t2_ctx *c) {
-    return __unsafe_forge_single(exr_part *, c->out);
-}
 
-__unsafe static inline void deep_p2_job(void *vc, int job) {
-    deep_p2_ctx *c = (deep_p2_ctx *)vc;
-    deep_p2_one(c, (uint32_t)job + 1u); /* chunk 0 done serially first */
-}
+exr_reader *dp_t2_reader(const deep_t2_ctx *c);
 
-__unsafe static inline void deep_p2_parallel(deep_p2_ctx *c, int threads, int n) {
-    exr_parallel_for(threads, n, deep_p2_job, c);
-}
 
-__unsafe static inline void deep_t2_job(void *vc, int job) {
-    deep_t2_ctx *c = (deep_t2_ctx *)vc;
-    deep_t2_one(c, (uint32_t)job + 1u); /* tile 0 done serially first */
-}
+const exr_header *dp_t2_header(const deep_t2_ctx *c);
 
-__unsafe static inline void deep_t2_parallel(deep_t2_ctx *c, int threads, int n) {
-    exr_parallel_for(threads, n, deep_t2_job, c);
-}
+
+exr_part *dp_t2_out(const deep_t2_ctx *c);
+
+
+void deep_p2_job(void *vc, int job);
+
+
+void deep_p2_parallel(deep_p2_ctx *c, int threads, int n);
+
+
+void deep_t2_job(void *vc, int job);
+
+
+void deep_t2_parallel(deep_t2_ctx *c, int threads, int n);
+
 
 #endif /* EXR_DEEP_TRUST_H */
 

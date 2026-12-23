@@ -19,8 +19,7 @@ input_bytes(exr_input_buffer *b, size_t n) {
 
 static const uint8_t *__counted_by(n)
 input_memory(const exr_reader *r, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, exr_sc_reader_mem(r), n); }
+    return exr_sc_reader_mem_span(r, n);
 }
 
 static const uint64_t *__counted_by(n)
@@ -53,8 +52,7 @@ static int input_buffer_holds(const exr_input_buffer *b,
 /* n bytes at a fetched range's source position. */
 static const uint8_t *__counted_by(n)
 input_range_bytes(const exr_input_range *range, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range->data, n); }
+    return exr_sc_range_data(range, n);
 }
 
 exr_result exr_source_prefix(exr_reader *r, size_t needed) {

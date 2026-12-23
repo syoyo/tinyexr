@@ -7,6 +7,7 @@
 #include "exr_jph_workspace.h"
 #include "exr_jph_trust.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_platform.h"
 
 static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
     return exr_mul_ovf(count, element, bytes);
@@ -14,11 +15,9 @@ static int jph_buffer_size(size_t count, size_t element, size_t *bytes) {
 
 /* Only the allocator-to-element conversion crosses the legacy boundary. */
 #define JPH_BUFFER_STORAGE(type, kind) \
-    __unsafe static type *_Owned _Nullable __counted_by(count) \
+    static type *_Owned _Nullable __counted_by(count) \
     jph_alloc_##kind(const exr_allocator *a, size_t count, size_t bytes) { \
-        (void)count; \
-        type *p = (type *)exr_malloc(a, bytes); \
-        return __unsafe_forge_bidi_indexable(type *, p, bytes); \
+        return jph_trust_alloc_##kind(a, count, bytes); \
     } \
     void jph_buffer_free_##kind(const exr_allocator *a, JphBuffer_##kind *_Empties buffer) { \
         exr_safec_free(a, _Take(buffer->data)); \
@@ -83,15 +82,9 @@ JPH_BUFFER_APPEND_IMPL(int32_t, i32, 65536u)
 /* _Take carries ownership but loses the dependent bound. Restore the
  * initialized prefix of the same allocation at the plan boundary. */
 #define JPH_BUFFER_TAKE_IMPL(type, kind) \
-    __unsafe type *_Owned _Nullable __counted_by(count) \
+    type *_Owned _Nullable __counted_by(count) \
     jph_buffer_take_##kind(JphBuffer_##kind *_Empties buffer, size_t count) { \
-        (void)count; \
-        size_t capacity = buffer->capacity; \
-        (void)capacity; \
-        type *data = _Take(buffer->data); \
-        buffer->capacity = 0; \
-        buffer->data = NULL; \
-        return __unsafe_forge_bidi_indexable(type *, data, capacity * sizeof(type)); \
+        return jph_trust_take_##kind(buffer, count); \
     }
 JPH_BUFFER_TAKE_IMPL(exr_jph_cb_record, decode_record)
 JPH_BUFFER_TAKE_IMPL(exr_jph_enc_record, encode_record)
@@ -155,8 +148,7 @@ exr_result jph_prepare_codeblock32(const exr_allocator *a, JphDecodeWorkspace *w
 
 static JphCodeblockSeg *_Owned _Nullable __counted_by(count)
 jph_alloc_codeblocks(const exr_allocator *a, size_t count, size_t bytes) {
-    (void)count;
-    __unsafe { return __unsafe_forge_bidi_indexable(JphCodeblockSeg *, exr_malloc(a, bytes ? bytes : 1), bytes); }
+    return jph_trust_alloc_codeblocks(a, count, bytes);
 }
 
 static void jph_free_codeblocks(const exr_allocator *a,

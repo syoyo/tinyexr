@@ -10,14 +10,16 @@
 #include "safec.h"
 #include "exr_internal.h"
 
+#ifdef __SAFE_C__
+#pragma clang safe_c types /* defined in plain C: see safe-c-abi-check */
+#endif
 #if defined(__clang__)
 #pragma clang assume_nonnull begin
 #endif
 
-__unsafe static inline exr_resizer *_Owned _Nullable
-exr_trust_alloc_resizer(const exr_allocator *a) {
-    return (exr_resizer *)exr_calloc(a, 1, sizeof(exr_resizer));
-}
+exr_resizer *_Owned _Nullable
+exr_trust_alloc_resizer(const exr_allocator *a);
+
 
 #endif /* EXR_RESIZE_TRUST2_H */
 

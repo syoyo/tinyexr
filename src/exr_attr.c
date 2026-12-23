@@ -12,12 +12,7 @@
 
 static exr_channel *_Owned _Nullable __counted_by(count)
 allocate_channels(const exr_allocator *a, size_t count) {
-    size_t bytes;
-    if (exr_mul_ovf(count, sizeof(exr_channel), &bytes)) return NULL;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(exr_channel *,
-            exr_calloc(a, 1, bytes), bytes);
-    }
+    return exr_sc_alloc_channels(a, count);
 }
 
 static int chs_name_cmp(const char *__counted_by(EXR_MAX_NAME) a,

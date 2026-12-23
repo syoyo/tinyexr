@@ -31,11 +31,7 @@ uint64_t exr_context_max_header_bytes(const exr_context *_Nullable ctx) {
 /* The custom allocator's result is a single context object. */
 static exr_context *_Owned _Nullable __counted_by_or_null(1)
 context_alloc_raw(const exr_allocator *a) {
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(exr_context *,
-                                            exr_calloc(a, 1, sizeof(exr_context)),
-                                            sizeof(exr_context));
-    }
+    return exr_sc_alloc_context(a);
 }
 static exr_context *_Owned _Nullable context_allocate(const exr_allocator *a) {
     return context_alloc_raw(a);

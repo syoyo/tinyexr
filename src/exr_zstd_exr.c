@@ -280,8 +280,7 @@ static exr_result zx_store(const exr_allocator *a,
 }
 
 static const uint8_t *__counted_by(n) zx_ob_span(const exr_out_buf *ob, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, ob->data, n); }
+    return exr_sc_obuf_span(ob, n);
 }
 
 exr_result exr_zstd_exr_compress(const exr_allocator *a,

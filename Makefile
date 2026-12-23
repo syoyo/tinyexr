@@ -401,7 +401,7 @@ SAFE_CFLAGS =
 SAFE_C_INC = -isystem deps/zstd -isystem deps/math -isystem deps/libdeflate \
              -isystem third_party/cuew -isystem third_party/vkew
 # Per-file ratchet lists for Tier B. Grow these as files reach level 2/3.
-SAFE_C_FILES_JPH   := $(wildcard src/exr_jph*.c)
+SAFE_C_FILES_JPH   := $(filter-out src/exr_jph_platform.c,$(wildcard src/exr_jph*.c))
 SAFE_C_FILES_V3     ?= src/exr_math.c src/exr_freestanding.c \
     src/exr_libdeflate.c src/exr_simd_neon.c src/exr_util_simd_neon.c \
     src/exr_thread.c src/exr_tonemap.c src/exr_half.c \
@@ -436,6 +436,7 @@ SAFE_C_FILES_TIR ?= $(filter-out tools/resize/src/tir_core_api.c \
     $(wildcard tools/resize/src/*.c))
 
 .PHONY: safe-c safe-c-clang-gate safe-c-clang-lib safe-c-check safe-c-neon-check safe-c-check-threads safe-c-report \
+        safe-c-abi-check safe-c-abi-check-v3 safe-c-abi-check-v3-threads safe-c-abi-check-tocio safe-c-abi-check-tir safe-c-abi-check-texcomp \
         safe-c-lib safe-c-lib-test \
         tocio-safe-c-clang-gate tocio-safe-c-clang-lib tocio-safe-c-check tocio-safe-c-lib tocio-safe-c-test \
         tocio-neon-safe-c-check \
@@ -564,6 +565,32 @@ tir-neon-safe-c-check: | build
 	done
 	@echo "tir NEON safe-c cross-check: OK"
 
+# Strict and plain-C objects of each library must agree on struct layouts and
+# prototypes (a __bidi_indexable pointer is three words only in strict code).
+SAFEC_ABI = python3 test/v3/safec_abi_check.py --strict-cc $(strip $(SAFECC)) \
+            --plain-cc $(strip $(SAFECLANG))
+safe-c-abi-check: safe-c-abi-check-v3 safe-c-abi-check-v3-threads \
+                  safe-c-abi-check-tocio safe-c-abi-check-tir safe-c-abi-check-texcomp
+safe-c-abi-check-v3:
+	@$(SAFEC_ABI) --name v3 --strict "$(SAFEC_V3_SRC)" --plain "$(SAFEC_V3_PLAIN)" \
+	  --headers "$(wildcard src/*.h)" -- $(V3_CSTD) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC)
+safe-c-abi-check-v3-threads:
+	@$(SAFEC_ABI) --name v3-threads --strict "$(SAFEC_V3_SRC)" --plain "$(SAFEC_V3_PLAIN)" \
+	  --headers "$(wildcard src/*.h)" -- $(V3_CSTD) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) \
+	  -DEXR_USE_THREADS -DEXR_THREADS_PTHREAD
+safe-c-abi-check-tocio:
+	@$(SAFEC_ABI) --name tocio --strict "$(TOC_SAFEC_SRC)" --plain "$(TOC_PLAINC_SRC)" \
+	  --headers "$(wildcard sandbox/tocio/src/*.h)" -- $(V3_CSTD) $(TOC_INC)
+safe-c-abi-check-tir:
+	@$(SAFEC_ABI) --name tir --strict "$(TIR_SAFEC_SRC)" \
+	  --plain "$(filter-out $(SAFE_C_FILES_TIR),$(TIR_SRC))" \
+	  --headers "$(wildcard tools/resize/src/*.h)" -- $(V3_CSTD) $(TIR_INC)
+safe-c-abi-check-texcomp:
+	@$(SAFEC_ABI) --name texcomp --strict "$(TEXCOMP_SAFEC_SRC)" \
+	  --plain "$(filter-out $(TEXCOMP_SAFEC_SRC),$(TEXCOMP_SRC))" \
+	  --headers "$(wildcard tools/texcomp/src/*.h tools/texcomp/src/safe_c_types/*.h)" \
+	  -- $(V3_CSTD) $(TEXCOMP_INC)
+
 # Non-gating report over ALL sources; seeds the SAFE_C_FILES_* ratchet lists.
 safe-c-report: | build
 	@for f in $(V3_SRC); do \
@@ -590,7 +617,7 @@ $(SAFEC_V3_DIR)/%.o: src/%.c $(V3_PRIV_HDR) | $(SAFEC_V3_DIR)
 	$(SAFECC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) $(SAFE_CFLAGS) \
 	  -O2 -g -c $< -o $@
 
-$(SAFEC_V3_DIR)/plain-%.o: src/%.c | $(SAFEC_V3_DIR)
+$(SAFEC_V3_DIR)/plain-%.o: src/%.c $(V3_PRIV_HDR) | $(SAFEC_V3_DIR)
 	$(SAFECLANG) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) $(SAFE_C_INC) \
 	  -O2 -g -c $< -o $@
 
@@ -3433,6 +3460,7 @@ help:
 	@echo "  make safe-c-clang-lib    build libtinyexr3.a with safe-c toolchain clang"
 	@echo "  make safe-c-check        strict safecc -fsafe-c -fsyntax-only on SAFE_C_FILES_V3 (ratchet)"
 	@echo "  make safe-c-report       non-gating per-file safe-c finding counts over all sources"
+	@echo "  make safe-c-abi-check    strict and plain-C objects agree on struct layouts and prototypes"
 	@echo "  make tocio-safe-c-lib    build libtocio-safec.a (ratchet strict, rest plain Safe C clang)"
 	@echo "  make tocio-safe-c-test   run the tocio unit suite against libtocio-safec.a"
 	@echo "  make texcomp-safe-c-lib  build libtexcomp-safec.a using Safe C for the current ratchet"

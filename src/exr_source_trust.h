@@ -49,6 +49,14 @@ void source_producer(void *user);
 void sp_parallel_caller(source_operation *op);
 exr_context *_Owned _Nullable
 sp_create_context(const exr_allocator *a, exr_result *rc);
+exr_wait_queue *_Nullable sp_op_queue(const source_operation *op);
+uint64_t *_Nullable sp_op_prefix_ptr(const source_operation *op);
+uint64_t *__counted_by(n) op_prefix(const source_operation *op, size_t n);
+exr_reader *sp_op_reader(const source_operation *op);
+uint64_t op_image_limit(const source_operation *op);
+exr_result op_block_info(source_operation *op, uint32_t index, exr_block_info *bi);
+exr_result op_chunk(source_operation *op, uint32_t index, int counts_only,
+                    exr_out_buf *chunk);
 
 static inline uint8_t *_Owned _Nullable sp_job_take_data(source_job *j) {
     return _Take(j->data);

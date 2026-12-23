@@ -28,16 +28,10 @@
 #include "exr_jph_writer.h"
 #include "exr_jph_packet_encode.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_platform.h"
 
 #include <limits.h>
 
-typedef struct {
-    JphBuffer_decode_record records;
-    size_t count;
-    size_t tile_offset;
-    exr_jph_gpu_block_decode_fn _Nullable gpu_fn;
-    void *_Unchecked _Nullable gpu_user;
-} JphCollectState;
 
 static exr_result jph_decode_codeblock(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, JphDecodeWorkspace *ws, const JphHtTables *htab,
@@ -47,21 +41,6 @@ static exr_result jph_collect_codeblock(const exr_allocator *a, const JphProfile
     const JphPlanes *planes, JphCollectState *collect, const JphCodeblockSeg *seg,
     size_t offset, size_t size);
 
-typedef struct exr_jph_context_state {
-    JphDecodeWorkspace decode_ws;
-    JphPlanes planes;
-    JphBuffer_precinct precincts;
-    JphCodeblockList codeblocks;
-    exr_jph_tag_tree inc_tree;
-    exr_jph_tag_tree mmsb_tree;
-    JphPlanes enc_planes;
-    JphCodeblockList deferred; /* blocks decoded after the packets are parsed */
-    /* int32 planes are not cleared up front: every decoded block stores its
-     * whole area, and the packet parser zeroes the blocks it skips. */
-    int lazy_zero;
-    JphBuffer_i32 enc_temp;   /* forward wavelet temporary plane */
-    JphBuffer_u8 enc_out;     /* codestream before its exact-size copy */
-} JphContextState;
 
 #include "exr_jph_ctx_trust.h"
 
@@ -792,7 +771,7 @@ static const uint8_t jph_uvlc_dec[8] = {
     (uint8_t)(1u | (0u << 2) | (1u << 5))   /* 111 */
 };
 
-static void jph_uvlc_init_tables_impl(JphHtTables *t) {
+void jph_uvlc_init_tables_impl(JphHtTables *t) {
     uint32_t i;
     for (i = 0; i < JPH_UVLC_TBL0_SIZE; ++i) {
         uint32_t mode = i >> 6;
@@ -911,7 +890,7 @@ static const uint8_t jph_vlc_src_table1[][7] = {
 #include "exr_jph_table1.inc"
 };
 
-static void jph_vlc_init_tables_impl(JphHtTables *t) {
+void jph_vlc_init_tables_impl(JphHtTables *t) {
     size_t i, j;
     size_t tbl0_size = sizeof(jph_vlc_src_table0) /
                        sizeof(jph_vlc_src_table0[0]);
@@ -1245,23 +1224,9 @@ done:
  * planes, so any order gives the same coefficients.
  * ---------------------------------------------------------------------- */
 
-typedef struct {
-    const exr_allocator *_Unchecked a;
-    const JphProfile *_Unchecked jp;
-    JphPlanes *_Unchecked planes;
-    const JphHtTables *_Unchecked htab;
-    int use_avx2;
-    const uint8_t *_Unchecked tile;
-    size_t tile_size;
-    const JphCodeblockSeg *_Unchecked segs;
-    size_t count, per_group, groups;
-    exr_result *_Unchecked rcs; /* one per group */
-} JphDeferCtx;
 
-#define EXR_JPH_TRUST_DEFER 1
-#include "exr_jph_ctx_trust.h"
 
-static exr_result jph_decode_deferred_group(const exr_allocator *a, const JphProfile *jp,
+exr_result jph_decode_deferred_group(const exr_allocator *a, const JphProfile *jp,
     JphPlanes *planes, const JphHtTables *htab, int use_avx2,
     const uint8_t *__counted_by(tile_size) tile, size_t tile_size,
     const JphCodeblockSeg *__counted_by(count) segs, size_t count, size_t first,
@@ -1288,7 +1253,7 @@ static exr_result *_Owned _Nullable __counted_by(count)
 jph_alloc_group_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (jph_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
+    return jph_trust_alloc_results(a, count);
 }
 
 static void jph_free_group_results(const exr_allocator *a,
@@ -1632,7 +1597,7 @@ exr_result exr_jph_decode_one_block_i32(const exr_jph_cb_record *rec,
  * VLC/UVLC encode tables (from OpenJPH block encoder, BSD-2-Clause).
  * ------------------------------------------------------------------------- */
 
-static void jph_init_uvlc_enc_tables(JphEncodeTables *tables) {
+void jph_init_uvlc_enc_tables(JphEncodeTables *tables) {
     tables->uvlc[0] = (JphUvlcEnc){0,0,0,0,0,0};
     tables->uvlc[1] = (JphUvlcEnc){1,1,0,0,0,0};
     tables->uvlc[2] = (JphUvlcEnc){2,2,0,0,0,0};
@@ -1683,7 +1648,7 @@ static int jph_popcount(int v) {
     return v & 0x3F;
 }
 
-static void jph_init_vlc_enc_tables(JphEncodeTables *tables) {
+void jph_init_vlc_enc_tables(JphEncodeTables *tables) {
 
     /* Build table 0 (initial row) */
     {
@@ -1842,17 +1807,8 @@ static int jph_make_channel_map(const exr_channel *__counted_by(count) channels,
     return 1;
 }
 
-typedef struct {
-    JphBuffer_encode_record records;
-    size_t count;
-    JphBuffer_i32 coeffs;
-    size_t coeff_count;
-    exr_jph_gpu_block_encode_fn _Nullable gpu_enc_fn;
-    void *_Unchecked _Nullable gpu_enc_user;
-} JphEncCollect;
 
 
-enum { JPH_GPU_ENCODE_STRIDE = 20480 };
 
 struct JphGpuEncOutputs {
     size_t byte_count;
@@ -1861,8 +1817,6 @@ struct JphGpuEncOutputs {
     size_t count, cursor;
 };
 
-#define EXR_JPH_TRUST_ENC 1
-#include "exr_jph_ctx_trust.h"
 
 exr_result jph_copy_gpu_block(JphGpuEncOutputs *batch,
     uint8_t *__counted_by(capacity) coded, size_t capacity, size_t *size,

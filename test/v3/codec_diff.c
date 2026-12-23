@@ -211,10 +211,12 @@ done:
 #define exr_piz_context_free lean_probe_piz_context_free
 #define exr_piz_compress lean_probe_piz_compress
 #define exr_piz_decompress lean_probe_piz_decompress
+#define piz_decompress_with_workspace lean_probe_piz_decompress_with_workspace
 #include "../../src/exr_piz.c"
 #undef exr_piz_context_free
 #undef exr_piz_compress
 #undef exr_piz_decompress
+#undef piz_decompress_with_workspace
 
 static int test_huf_uncompress(const exr_allocator *a, const uint8_t *in,
                                size_t in_len, uint16_t *out, size_t out_len) {

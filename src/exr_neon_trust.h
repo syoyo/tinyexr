@@ -25,92 +25,38 @@
 #pragma clang assume_nonnull begin
 #endif
 
-__unsafe _No_bounds_checks static inline float32x4_t exr_sc_ld_f32x4(const float *__counted_by(4) p) {
-    float32x4_t v;
-    memcpy(&v, p, 16);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void exr_sc_st_f32x4(float *__counted_by(4) p, float32x4_t v) {
-    memcpy(p, &v, 16);
-}
-__unsafe _No_bounds_checks static inline uint16x8_t exr_sc_ld_u16x8(const uint16_t *__counted_by(8) p) {
-    uint16x8_t v;
-    memcpy(&v, p, 16);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void exr_sc_st_u16x8(uint16_t *__counted_by(8) p, uint16x8_t v) {
-    memcpy(p, &v, 16);
-}
-__unsafe _No_bounds_checks static inline uint16x4_t exr_sc_ld_u16x4(const uint16_t *__counted_by(4) p) {
-    uint16x4_t v;
-    memcpy(&v, p, 8);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void exr_sc_st_u16x4(uint16_t *__counted_by(4) p, uint16x4_t v) {
-    memcpy(p, &v, 8);
-}
-__unsafe _No_bounds_checks static inline uint8x16_t exr_sc_ld_u8x16(const uint8_t *__counted_by(16) p) {
-    uint8x16_t v;
-    memcpy(&v, p, 16);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void exr_sc_st_u8x16(uint8_t *__counted_by(16) p, uint8x16_t v) {
-    memcpy(p, &v, 16);
-}
-__unsafe _No_bounds_checks static inline uint8x8_t exr_sc_ld_u8x8(const uint8_t *__counted_by(8) p) {
-    uint8x8_t v;
-    memcpy(&v, p, 8);
-    return v;
-}
-__unsafe _No_bounds_checks static inline void exr_sc_st_u8x8(uint8_t *__counted_by(8) p, uint8x8_t v) {
-    memcpy(p, &v, 8);
-}
+float32x4_t exr_sc_ld_f32x4(const float *__counted_by(4) p);
+
+void exr_sc_st_f32x4(float *__counted_by(4) p, float32x4_t v);
+
+uint16x8_t exr_sc_ld_u16x8(const uint16_t *__counted_by(8) p);
+
+void exr_sc_st_u16x8(uint16_t *__counted_by(8) p, uint16x8_t v);
+
+uint16x4_t exr_sc_ld_u16x4(const uint16_t *__counted_by(4) p);
+
+void exr_sc_st_u16x4(uint16_t *__counted_by(4) p, uint16x4_t v);
+
+uint8x16_t exr_sc_ld_u8x16(const uint8_t *__counted_by(16) p);
+
+void exr_sc_st_u8x16(uint8_t *__counted_by(16) p, uint8x16_t v);
+
+uint8x8_t exr_sc_ld_u8x8(const uint8_t *__counted_by(8) p);
+
+void exr_sc_st_u8x8(uint8_t *__counted_by(8) p, uint8x8_t v);
+
 /* vst2q_u8: interleaving store of two 16-byte vectors (32 bytes). */
-__unsafe _No_bounds_checks static inline void exr_sc_st2_u8x16(uint8_t *__counted_by(32) p, uint8x16x2_t v) {
-    uint8_t tmp[32];
-    uint8_t a[16], b[16];
-    int k;
-    memcpy(a, &v.val[0], 16);
-    memcpy(b, &v.val[1], 16);
-    for (k = 0; k < 16; ++k) {
-        tmp[2 * k] = a[k];
-        tmp[2 * k + 1] = b[k];
-    }
-    memcpy(p, tmp, 32);
-}
+void exr_sc_st2_u8x16(uint8_t *__counted_by(32) p, uint8x16x2_t v);
+
 
 /* Lane extracts/inserts and reinterprets spell __builtin_bit_cast in
  * clang's arm_neon.h, which Safe C has no rules for in checked code. */
-static inline float exr_sc_vgetq_lane_f32(float32x4_t v, int lane) {
-    __unsafe {
-        switch (lane) {
-            case 0: return vgetq_lane_f32(v, 0);
-            case 1: return vgetq_lane_f32(v, 1);
-            case 2: return vgetq_lane_f32(v, 2);
-            default: return vgetq_lane_f32(v, 3);
-        }
-    }
-}
-static inline uint16_t exr_sc_vget_lane_u16(uint16x4_t v, int lane) {
-    __unsafe {
-        switch (lane) {
-            case 0: return vget_lane_u16(v, 0);
-            case 1: return vget_lane_u16(v, 1);
-            case 2: return vget_lane_u16(v, 2);
-            default: return vget_lane_u16(v, 3);
-        }
-    }
-}
-static inline uint8_t exr_sc_vget_lane_u8(uint8x8_t v, int lane) {
-    __unsafe {
-        switch (lane) {
-            case 0: return vget_lane_u8(v, 0);
-            case 1: return vget_lane_u8(v, 1);
-            case 2: return vget_lane_u8(v, 2);
-            default: return vget_lane_u8(v, 3);
-        }
-    }
-}
+float exr_sc_vgetq_lane_f32(float32x4_t v, int lane);
+
+uint16_t exr_sc_vget_lane_u16(uint16x4_t v, int lane);
+
+uint8_t exr_sc_vget_lane_u8(uint8x8_t v, int lane);
+
 static inline uint8x16_t exr_sc_vsetq_lane_u8(uint8_t x, uint8x16_t v) {
     uint8_t t[16];
     __builtin_memcpy(t, &v, 16);

@@ -339,3 +339,49 @@ gitleaks detect --source /mnt/nvme02/work/tinyexr-tocio --log-opts="$RANGE" \
 > benchmark/README-source.md and this file, and run gitleaks plus trufflehog
 > before committing from the parent repo path. Do not commit or push unless
 > requested.
+
+## Safe C ratchet: link and ABI fixes (2026-12-23)
+
+The round that moved every `__unsafe` helper out of the strict sources into
+plain-C modules left `safe-c-lib-test` and `safe-c-fuzz-corpus` failing to link.
+Both pass now. The link error was hiding run-time faults:
+
+- **Link:** the plain-C helpers were declared outside a `safe_c types` region, so
+  strict callers asked for type-identity symbols nobody defines (207, for 100
+  functions). Their headers now carry the guarded pragma; no hash shims.
+- **ABI, results:** `wr_trust_flat_plane`, `wr_trust_level_plane` and tocio's
+  `toc_sc_looks_bytes` returned `__bidi_indexable` from plain C (one word where
+  strict callers read three). Now a size query plus a `__counted_by` view.
+- **ABI, layouts:** `exr_piz_workspace` (336 bytes strict, 144 plain) and
+  `exr_resizer` (384 / 192) were allocated by plain C and written by strict code
+  past the end. Their fields are counted now, with one layout everywhere.
+- `exr_zstd_layout.counts` / `.cum` were redeclared non-null, though NULL means a
+  flat image: ZSTD compression trapped.
+- `exr_input_range.data` had lost `__unsafe_indexable`: an empty chunk at the end
+  of the file trapped (`safec-empty-chunk-at-eof.exr`).
+- B44 decode had become 13% slower (a table accessor called per pixel); the
+  table is fetched once per block now.
+- `tir-kernel-diff` and `tir-streaming-diff` did not compile: their generators
+  still used the kernel signatures from before the tir round. Updated; 0
+  mismatches.
+- New gate `make safe-c-abi-check`; the mixed archive's plain objects now depend
+  on the private headers, so a layout change cannot leave stale ones behind.
+
+Results: strict v3 431 + 9676, strict corpus 94 files, strict tocio 299, tir 777,
+texcomp OK; ASan+UBSan+LSan, threaded and TSan suites, C11, freestanding,
+libm-free, NEON cross-checks and the differential suites pass. Speed against
+`c7aeb2f` (`make bench`, best of 5): within 3% except B44 decode -3.7% and PIZ
+encode -3.2%; repeated PIZ loads are 3% faster.
+
+Notes and open items:
+
+- `SAFE_C_DIR` must point at the installed toolchain when it is not in the
+  Makefile's default place. The NEON cross-checks need
+  `C_INCLUDE_PATH=/usr/aarch64-linux-gnu/include`. ARM runtime tests were not run
+  (no aarch64 cross gcc-13).
+- tocio looks: the parser wrote NULs into the config's own `looks` string, so a
+  second processor built from a view applied only its first look (and threads
+  sharing a config raced). Entries are now compared as spans of the unmodified
+  string. Looks past the eighth are no longer dropped (more than 256 is an error).
+- `tocio-validate` needs the reference configs (`make tocio-fetch-ref`), which
+  are not on this machine; it was not run.

@@ -80,17 +80,12 @@ exr_result exr_load_from_file(const char *path, const exr_allocator *alloc,
     return exr_load_from_file_ctx(NULL, path, alloc, out);
 }
 
-/* The stdio source owns only a FILE and a small callback wrapper. */
-typedef struct file_source {
-    FILE *_Owned fp;
-    exr_allocator alloc;
-    uint64_t position;
-} file_source;
+#include "exr_stdio_types.h"
 
 #define EXR_STDIO_TRUST2 1
 #include "exr_stdio_trust.h"
 
-static exr_result file_source_read(void *user, uint64_t off, uint64_t len, void *dst) {
+exr_result file_source_read(void *user, uint64_t off, uint64_t len, void *dst) {
     file_source *source = stdio_trust_source(user);
     exr_file_offset pos = (exr_file_offset)off;
     if (len > SIZE_MAX || len > UINT64_MAX - off) return EXR_ERROR_LIMIT_EXCEEDED;

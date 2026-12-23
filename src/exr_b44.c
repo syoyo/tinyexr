@@ -13,6 +13,8 @@
 #include "exr_out_buf.h"
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
+#include "exr_safec_part.h"
+#include "exr_b44_trust.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #endif
@@ -27,129 +29,23 @@
  * ------------------------------------------------------------------------- */
 
 /* Written by the elected initializer and read after its release store. */
-__unsafe static uint16_t g_b44_exp_table[65536];
-__unsafe static uint16_t g_b44_log_table[65536];
 static exr_atomic_long g_b44_tables_ready = 0;
 
-static float b44_h2f(uint16_t h) {
-    union { uint32_t i; float f; } u;
-    int s = (h >> 15) & 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
-    if (e == 0) {
-        if (m == 0) { u.i = (uint32_t)s << 31; return u.f; }
-        {
-            float f = (float)m / 1024.0f * (1.0f / 16384.0f);
-            return s ? -f : f;
-        }
-    } else if (e == 31) {
-        u.i = ((uint32_t)s << 31) | 0x7f800000u | ((uint32_t)m << 13);
-        return u.f;
-    }
-    u.i = ((uint32_t)s << 31) | ((uint32_t)(e + 112) << 23) | ((uint32_t)m << 13);
-    return u.f;
-}
-
-static uint16_t b44_f2h(float f) {
-    union { uint32_t i; float f; } u;
-    int s, e, m;
-    u.f = f;
-    s = (int)((u.i >> 31) & 1);
-    e = (int)((u.i >> 23) & 0xff);
-    m = (int)(u.i & 0x7fffff);
-    if (e == 0) return (uint16_t)(s << 15);
-    if (e == 255) return (uint16_t)((s << 15) | 0x7c00 | (m >> 13));
-    if (e < 113) {
-        if (e < 103) return (uint16_t)(s << 15);
-        m = (m | 0x800000) >> (114 - e);
-        return (uint16_t)((s << 15) | (m >> 13));
-    }
-    if (e > 142) return (uint16_t)((s << 15) | 0x7c00);
-    return (uint16_t)((s << 15) | ((e - 112) << 10) | (m >> 13));
-}
-
-/* 2^k as a double (normal + subnormal range). The B44 table domain keeps k well
- * inside [-1022,1023]; the clamps just keep the bit math defined at the edges. */
-static double b44_scale2(int k) {
-    union { uint64_t b; double d; } u;
-    if (k > 1023) k = 1023;
-    if (k < -1074) return 0.0;
-    if (k >= -1022) { u.b = (uint64_t)(k + 1023) << 52; return u.d; }
-    u.b = (uint64_t)(k + 54 + 1023) << 52;
-    return u.d * 0x1p-54;
-}
-
-/* exp(x): range-reduce x = k*ln2 + r, Taylor on r in [-ln2/2, ln2/2]. */
-static double b44_exp(double x) {
-    const double INV_LN2 = 1.4426950408889634;
-    const double LN2_HI = 6.93145751953125e-1, LN2_LO = 1.42860682030941723212e-6;
-    int k;
-    double r, r2, p;
-    if (x != x) return x; /* NaN */
-    k = (int)(x * INV_LN2 + (x < 0 ? -0.5 : 0.5));
-    r = (x - (double)k * LN2_HI) - (double)k * LN2_LO;
-    r2 = r * r;
-    p = r + r2 * (0.5 + r * (1.0 / 6 + r * (1.0 / 24 + r * (1.0 / 120 +
-        r * (1.0 / 720 + r * (1.0 / 5040 + r * (1.0 / 40320 + r * (1.0 / 362880))))))));
-    return (1.0 + p) * b44_scale2(k);
-}
-
-/* log(x), x > 0: x = m*2^e with m in [1,2); log via atanh series of (m-1)/(m+1). */
-static double b44_log(double x) {
-    union { uint64_t b; double d; } u;
-    int e;
-    double m, f, f2, s;
-    const double LN2 = 0.6931471805599453;
-    if (x <= 0.0) return -1.0e308; /* unreachable: caller guards x>0 */
-    u.d = x;
-    if (((u.b >> 52) & 0x7ff) == 0) { u.d = x * 0x1p54; e = -54; } else { e = 0; }
-    e += (int)((u.b >> 52) & 0x7ff) - 1023;
-    u.b = (u.b & 0x000fffffffffffffULL) | 0x3ff0000000000000ULL;
-    m = u.d;
-    if (m > 1.4142135623730951) { m *= 0.5; e++; }
-    f = (m - 1.0) / (m + 1.0);
-    f2 = f * f;
-    s = f * (2.0 + f2 * (2.0 / 3 + f2 * (2.0 / 5 + f2 * (2.0 / 7 + f2 * (2.0 / 9 +
-        f2 * (2.0 / 11 + f2 * (2.0 / 13)))))));
-    return (double)e * LN2 + s;
-}
-
-
 static void b44_init_tables(void) {
-    int i;
     int owner = b44_once_begin(&g_b44_tables_ready);
     if (owner <= 0) {
         if (owner < 0) while (b44_once_load(&g_b44_tables_ready) != 2) {}
         return;
     }
-    for (i = 0; i < 65536; ++i) {
-        uint16_t x = (uint16_t)i;
-        /* expTable: convertFromLinear (decode for p_linear channels) */
-        if ((x & 0x7c00) == 0x7c00)
-            g_b44_exp_table[i] = 0;
-        else if (x >= 0x558c && x < 0x8000)
-            g_b44_exp_table[i] = 0x7bff;
-        else
-            g_b44_exp_table[i] = b44_f2h((float)b44_exp((double)b44_h2f(x) / 8.0));
-        /* logTable: convertToLinear */
-        if ((x & 0x7c00) == 0x7c00) {
-            g_b44_log_table[i] = 0;
-        } else if (x > 0x8000) {
-            g_b44_log_table[i] = 0;
-        } else {
-            float ff = b44_h2f(x);
-            if (ff <= 0.0f)
-                g_b44_log_table[i] = 0;
-            else
-                g_b44_log_table[i] = b44_f2h((float)(8.0 * b44_log((double)ff)));
-        }
-    }
+    b44_fill_tables();
     b44_once_finish(&g_b44_tables_ready);
 }
 
 /* Internal hook for the table-correctness test (forces init, returns tables). */
 const uint16_t *__counted_by(65536) exr_b44_debug_table(int logarithmic) {
     b44_init_tables();
-    if (logarithmic) return g_b44_log_table;
-    return g_b44_exp_table;
+    if (logarithmic) return b44_log_table();
+    return b44_exp_table();
 }
 
 /* ---- block unpack (matches OpenEXR unpack14 / unpack3) --------------------- */
@@ -197,20 +93,6 @@ static void b44_unpack3(uint16_t dst[16], const uint8_t s[3]) {
 }
 
 /* The channel layout holds offsets into one scratch allocation. */
-typedef struct {
-    size_t offset, width, height, stride, row_bytes, bytes, columns, rows, emitted;
-    int sampling, half, linear;
-} b44_channel;
-
-static b44_channel *_Owned _Nullable __counted_by(n)
-b44_alloc_channels(const exr_allocator *a, size_t n) {
-    size_t bytes;
-    if (exr_mul_ovf(n, sizeof(b44_channel), &bytes)) return NULL;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(b44_channel *,
-                                            exr_calloc(a, n, sizeof(b44_channel)), bytes);
-    }
-}
 
 static exr_result b44_layout(const exr_codec_ctx *ctx,
     b44_channel *__counted_by(nc) layout, size_t nc, int decode,
@@ -304,6 +186,7 @@ exr_result exr_b44_decompress(const exr_codec_ctx *ctx,
         return EXR_ERROR_CORRUPT;
     size_t nc = (size_t)ctx->num_channels, scratch_size, packed_size, pos = 0;
     b44_channel *_Owned _Nullable layout = b44_alloc_channels(a, nc);
+    const uint16_t *exp_table = b44_exp_table(); /* filled by b44_layout */
     uint8_t *_Owned _Nullable scratch = NULL;
     exr_result rc;
     (void)optimize_flat; /* A marker in the stream identifies a flat block. */
@@ -337,7 +220,7 @@ exr_result exr_b44_decompress(const exr_codec_ctx *ctx,
                     size_t offset = ch->offset + (by * 4 + dy) * ch->stride + bx * 8;
                     for (size_t dx = 0; dx < 4; ++dx) {
                         uint16_t v = block[dy * 4 + dx];
-                        if (ch->linear) v = g_b44_exp_table[v];
+                        if (ch->linear) v = exp_table[v];
                         exr_safec_wr_u16(scratch + offset + dx * 2, v);
                     }
                 }
@@ -438,6 +321,7 @@ exr_result exr_b44_compress(const exr_codec_ctx *ctx,
         return out->status = EXR_ERROR_CORRUPT;
     size_t nc = (size_t)ctx->num_channels, scratch_size, maxout, pos = 0;
     b44_channel *_Owned _Nullable layout = b44_alloc_channels(a, nc);
+    const uint16_t *log_table = b44_log_table(); /* filled by b44_layout */
     uint8_t *_Owned _Nullable scratch = NULL, *_Owned _Nullable data = NULL;
     exr_result rc;
     if (!layout) return out->status = EXR_ERROR_OUT_OF_MEMORY;
@@ -467,7 +351,7 @@ exr_result exr_b44_compress(const exr_codec_ctx *ctx,
                         size_t x = bx * 4 + dx;
                         if (x >= ch->width) x = ch->width - 1;
                         uint16_t v = exr_safec_rd_u16(scratch + offset + x * 2);
-                        blk[dy * 4 + dx] = ch->linear ? g_b44_log_table[v] : v;
+                        blk[dy * 4 + dx] = ch->linear ? log_table[v] : v;
                     }
                 }
                 pos += (size_t)b44_pack(data + pos, blk, optimize_flat);

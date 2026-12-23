@@ -6,6 +6,7 @@
 
 #include "exr_jph_profile.h"
 #include "exr_safec_helpers.h"
+#include "exr_jph_platform.h"
 
 enum {
     JPH_MARK_SOC = 0xff4f,
@@ -43,7 +44,7 @@ static JphComponent *_Owned _Nullable __counted_by(count)
 jph_alloc_components(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphComponent), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(JphComponent *, exr_calloc(a, count ? count : 1, sizeof(JphComponent)), bytes); }
+    return jph_trust_alloc_components(a, count);
 }
 
 void jph_profile_release(const exr_allocator *a, JphProfile *_Empties jp) {
@@ -474,7 +475,7 @@ static uint16_t *_Owned _Nullable __counted_by(count)
 jph_alloc_map(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(uint16_t), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(uint16_t *, exr_malloc(a, bytes ? bytes : 1), bytes); }
+    return jph_trust_alloc_map(a, count);
 }
 
 exr_result jph_parse_ht_header(const exr_allocator *a, int32_t num_channels,

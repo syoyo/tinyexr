@@ -36,8 +36,7 @@ static const uint8_t *__counted_by(n) dp_bytes(const uint8_t *p, size_t n) {
     return exr_sc_raw_cbytes(p, n);
 }
 static const uint64_t *__counted_by(n) dp_u64(const uint64_t *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, p, n * sizeof(uint64_t)); }
+    return exr_sc_span_u64_c(p, n);
 }
 /* Fetch n bytes at file offset off as a sized view (reader-owned memory,
  * valid until the next fetch on this reader). */
@@ -49,7 +48,7 @@ dp_fetch(exr_reader *r, uint64_t off, size_t n, exr_result *rc) {
         if (*rc == EXR_SUCCESS) *rc = EXR_ERROR_CORRUPT;
         return NULL;
     }
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint8_t *, range.data, n); }
+    return exr_sc_range_data(&range, n);
 }
 /* Chunk-table view of a part. */
 static const uint64_t *__counted_by(n) dp_offsets(const exr_int_part *p, size_t n) {
@@ -227,28 +226,6 @@ static const uint64_t *dp_part_offsets(const exr_int_part *p) {
 }
 
 
-static exr_result *__counted_by(n)
-dp_p2_rcs(const deep_p2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
-                                         n * sizeof(exr_result)); }
-}
-
-static const uint64_t *__counted_by(n)
-dp_p2_offsets(const deep_p2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->offsets, n * sizeof(uint64_t)); }
-}
-static const uint64_t *__counted_by(n)
-dp_p2_starts(const deep_p2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->starts, n * sizeof(uint64_t)); }
-}
-static const uint64_t *__counted_by(n)
-dp_p2_totals(const deep_p2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->totals, n * sizeof(uint64_t)); }
-}
 
 static void dp_p2_set_rc(deep_p2_ctx *c, uint32_t ci, exr_result rc) {
     dp_p2_rcs(c, c->nchunks)[ci] = rc;
@@ -323,13 +300,11 @@ static void deep_p2_run(deep_p2_ctx *c, int n) {
 /* Typed owning arrays for per-chunk scratch (sizes checked by the caller). */
 static uint64_t *_Owned _Nullable __counted_by(n)
 dp_alloc_u64(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(uint64_t *,
-        exr_calloc(a, n ? n : 1, sizeof(uint64_t)), n * sizeof(uint64_t)); }
+    return exr_sc_alloc_u64(a, n);
 }
 static exr_result *_Owned _Nullable __counted_by(n)
 dp_alloc_rc(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *,
-        exr_calloc(a, n ? n : 1, sizeof(exr_result)), n * sizeof(exr_result)); }
+    return exr_sc_alloc_results(a, n);
 }
 
 exr_result exr_read_deep_scanline_part(exr_reader *r, exr_int_part *p,
@@ -501,8 +476,7 @@ static size_t deep_chunk_hdr_size(const exr_reader *r, int is_tiled) {
 }
 
 static int32_t *__counted_by(n) dp_i32_view(int32_t *p, size_t n) {
-    (void)n; /* bound only under Safe C: caller passes bw*bh counts */
-    __unsafe { return __unsafe_forge_bidi_indexable(int32_t *, p, n * sizeof(int32_t)); }
+    return exr_sc_span_i32_v(p, n);
 }
 static exr_buffer *__counted_by(n) dp_bufs(exr_buffer *p, size_t n) {
     return exr_sc_dp_bufs(p, n);
@@ -885,23 +859,6 @@ exr_result exr_deep_encode_block_ob(const exr_allocator *a, exr_compression comp
  * target is the read-only global prefix[] sample offset; tiles cover disjoint
  * pixels, so they run in parallel with a private scratch buffer. */
 
-static exr_result *__counted_by(n)
-dp_t2_rcs(const deep_t2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, c->rcs,
-                                         n * sizeof(exr_result)); }
-}
-
-static const uint64_t *__counted_by(n)
-dp_t2_offsets(const deep_t2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->offsets, n * sizeof(uint64_t)); }
-}
-static const uint64_t *__counted_by(n)
-dp_t2_prefix(const deep_t2_ctx *c, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint64_t *, c->prefix, n * sizeof(uint64_t)); }
-}
 
 static void dp_t2_set_rc(deep_t2_ctx *c, uint32_t idx, exr_result rc) {
     dp_t2_rcs(c, c->nchunks)[idx] = rc;

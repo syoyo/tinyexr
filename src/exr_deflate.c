@@ -751,21 +751,7 @@ static void bw_flush(bitw *w, uint8_t *__counted_by(cap) dst, size_t cap) {
 }
 
 /* --- fpng Huffman table construction --- */
-#define DEFL_MAX_HUFF_TABLES 3
-#define DEFL_MAX_HUFF_SYMBOLS 288
-#define DEFL_MAX_HUFF_SYMBOLS_0 288
-#define DEFL_MAX_HUFF_SYMBOLS_1 32
-#define DEFL_MAX_HUFF_SYMBOLS_2 19
-#define DEFL_MAX_SUPPORTED_HUFF_CODESIZE 32
-
-/* Counts are 32-bit: a 16-bit count wraps to 0 after 65536 uses, which would
- * leave a used symbol without a code. */
-typedef struct {
-    uint32_t count[DEFL_MAX_HUFF_TABLES][DEFL_MAX_HUFF_SYMBOLS];
-    uint16_t codes[DEFL_MAX_HUFF_TABLES][DEFL_MAX_HUFF_SYMBOLS];
-    uint8_t sizes[DEFL_MAX_HUFF_TABLES][DEFL_MAX_HUFF_SYMBOLS];
-} defl_huff;
-
+#include "exr_deflate_types.h"
 #include "exr_deflate_trust.h"
 
 typedef struct {
@@ -1070,11 +1056,6 @@ DFL_INLINE int dist_code(int D) {
 /* Parse output, as libdeflate's sequences: a run of literals (read back from
  * the input) followed by one match; the last sequence has len 0 and ends the
  * input. There are at most n / 3 + 1. */
-typedef struct {
-    uint32_t litrun;
-    uint16_t len;
-    uint16_t dist;
-} tok;
 
 DFL_INLINE size_t enc_seq_cap(size_t n) { return n / 3 + 2; }
 
@@ -1090,8 +1071,7 @@ DFL_INLINE uint32_t enc_hash(const uint8_t *__counted_by(4) p, int shift) {
 /* Owned typed scratch (sizes checked by the caller). */
 static int16_t *_Owned _Nullable __counted_by(n)
 enc_alloc_i16(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(int16_t *,
-        exr_malloc(a, sizeof(int16_t) * (n ? n : 1)), sizeof(int16_t) * n); }
+    return exr_sc_malloc_i16(a, n);
 }
 
 /* Positions are stored as int16 relative to a base that moves by the window
@@ -1105,8 +1085,7 @@ static void enc_rebase(int16_t *__counted_by(m) t, size_t m) {
 
 static tok *_Owned _Nullable __counted_by(n)
 enc_alloc_tok(const exr_allocator *a, size_t n) {
-    __unsafe { return __unsafe_forge_bidi_indexable(tok *,
-        exr_malloc(a, sizeof(tok) * (n ? n : 1)), sizeof(tok) * n); }
+    return exr_sc_defl_alloc_tok(a, n);
 }
 
 DFL_INLINE uint32_t enc_load32(const uint8_t *__counted_by(4) p) {

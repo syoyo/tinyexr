@@ -12,7 +12,7 @@
 #include "exr_contracts.h"
 
 /* Safe C 0.5.14 has no ownership rule for assigning this legacy-header
- * compound literal outside __unsafe. */
+ * compound literal outside a raw trust block. */
 static exr_tonemap_params tm_params_zero(void) { exr_tonemap_params p = {0}; return p; }
 
 static float clamp01(float x) {

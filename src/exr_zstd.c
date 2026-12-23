@@ -20,29 +20,7 @@ exr_result exr_zstd_decompress(const exr_allocator *a,
     size_t n;
 
 #ifdef EXR_FREESTANDING
-    /* Freestanding: zstd's internal malloc is stubbed out (see the Makefile's
-     * EXR_FREESTANDING_ZSTD object), so drive the no-malloc static-DCtx path
-     * over a workspace from the caller's allocator. The DCtx state is small and
-     * constant (one-shot decode reads back-references straight from dst).
-     * ZSTD_initStaticDCtx requires an 8-byte-aligned workspace, which a custom
-     * allocator is not obliged to provide, so over-allocate and align it. */
-    __unsafe {
-    uint8_t *_Owned _Nullable base;
-    uint8_t *ws;
-    size_t wsize, capacity;
-    ZSTD_DCtx *dctx;
-
-    wsize = tinyexr_zstd_ZSTD_estimateDCtxSize();
-    if (wsize == 0) return EXR_ERROR_CORRUPT; /* defensive: never happens */
-    if (exr_add_ovf(wsize, 7u, &capacity)) return EXR_ERROR_OUT_OF_MEMORY;
-    base = exr_safec_malloc_u8(a, capacity);
-    if (!base) return EXR_ERROR_OUT_OF_MEMORY;
-    ws = base + ((-(uintptr_t)base) & 7u);
-    dctx = tinyexr_zstd_ZSTD_initStaticDCtx(ws, wsize);
-    if (!dctx) { exr_safec_free(a, base); return EXR_ERROR_CORRUPT; }
-    n = tinyexr_zstd_ZSTD_decompressDCtx(dctx, dst, dst_size, src, src_size);
-    exr_safec_free(a, base);
-    }
+    n = exr_zstd_fs_decompress(a, src, src_size, dst, dst_size);
 #else
     (void)a;
     n = tinyexr_zstd_decompress(dst, dst_size, src, src_size);

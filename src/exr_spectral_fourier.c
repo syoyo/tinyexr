@@ -60,12 +60,7 @@
 
 static double *_Owned _Nullable __counted_by(n)
 sf_alloc_f64(const exr_allocator *a, size_t n) {
-    size_t bytes;
-    if (exr_mul_ovf(n, sizeof(double), &bytes)) return NULL;
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(double *, exr_calloc(a, bytes ? bytes : 1, 1),
-                                            bytes);
-    }
+    return exr_sc_alloc_f64(a, n);
 }
 static void sf_free(const exr_allocator *a, void *_Owned _Nullable p) {
     exr_safec_free(a, p);

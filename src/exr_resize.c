@@ -15,6 +15,7 @@
 #include "exr_contracts.h"
 #include "exr_safec_helpers.h"
 #include "exr_safec_part.h"
+#include "exr_resize_types.h"
 
 /* Scalar reference for the dispatched vertical-accumulation kernel. */
 void exr_axpy_scalar(float *__counted_by(n) acc, const float *__counted_by(n) x,
@@ -86,19 +87,14 @@ static int edge_idx(int j, int n, exr_edge_mode m) {
 /* ---- audited Safe C boundary helpers ------------------------------------ */
 /* The allocator promises suitably aligned storage. Keep byte-to-element
  * conversions here and expose the checked element count to the caller. */
-#define RESIZE_ALLOCATOR(type, name) \
+#define RESIZE_ALLOCATOR(type, name, fn) \
     static type *_Owned _Nullable __counted_by(n) \
     resize_alloc_##name(const exr_allocator *a, size_t n) { \
-        size_t bytes; \
-        if (exr_mul_ovf(n, sizeof(type), &bytes)) return NULL; \
-        __unsafe { \
-            return __unsafe_forge_bidi_indexable(type *, \
-                exr_calloc(a, n ? n : 1, sizeof(type)), bytes); \
-        } \
+        return fn(a, n); \
     }
-RESIZE_ALLOCATOR(int, int)
-RESIZE_ALLOCATOR(size_t, size)
-RESIZE_ALLOCATOR(float, f32)
+RESIZE_ALLOCATOR(int, int, exr_sc_alloc_int)
+RESIZE_ALLOCATOR(size_t, size, exr_sc_alloc_size)
+RESIZE_ALLOCATOR(float, f32, exr_sc_calloc_f32)
 #undef RESIZE_ALLOCATOR
 
 /* Public rows and images are sized by the caller's documented contract
@@ -119,12 +115,10 @@ static uint8_t *__counted_by(n) resize_bytes(void *p, size_t n) {
     return exr_sc_raw_bytes(p, n);
 }
 static const float *__counted_by(n) resize_cfloats(const float *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
+    return exr_sc_cast_cf32(p, n);
 }
 static float *__counted_by(n) resize_floats(float *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
+    return exr_sc_cast_f32(p, n);
 }
 
 /* exr_half.c conversions over native-endian uint16 storage held as bytes. */
@@ -153,14 +147,6 @@ static const exr_allocator *_Static _Nullable resize_default_allocator(void) {
 }
 
 /* ---- per-axis contributor table (contiguous mapped runs) ----------------- */
-typedef struct {
-    int *_Owned _Nullable __bidi_indexable first;   /* [dst] first mapped source index */
-    int *_Owned _Nullable __bidi_indexable n;       /* [dst] contiguous run length */
-    size_t *_Owned _Nullable __bidi_indexable woff; /* [dst] offset into w */
-    float *_Owned _Nullable __bidi_indexable w;     /* packed run weights */
-    int dst;
-    int max_n;
-} axisfilter;
 
 #include "exr_resize_trust.h"
 
@@ -200,9 +186,24 @@ static exr_result axisfilter_build(const exr_allocator *a, int s, int d,
     axisfilter_free(a, out); /* callers pass an empty table */
     out->dst = d;
     out->max_n = 0;
-    out->first = resize_alloc_int(a, (size_t)d);
-    out->n = resize_alloc_int(a, (size_t)d);
-    out->woff = resize_alloc_size(a, (size_t)d);
+    {
+        size_t len = (size_t)d;
+        int *_Owned _Nullable q = resize_alloc_int(a, len);
+        if (!q) goto oom;
+        _Set(out->first, out->first_len, q, len);
+    }
+    {
+        size_t len = (size_t)d;
+        int *_Owned _Nullable q = resize_alloc_int(a, len);
+        if (!q) goto oom;
+        _Set(out->n, out->n_len, q, len);
+    }
+    {
+        size_t len = (size_t)d;
+        size_t *_Owned _Nullable q = resize_alloc_size(a, len);
+        if (!q) goto oom;
+        _Set(out->woff, out->woff_len, q, len);
+    }
     if (!out->first || !out->n || !out->woff) goto oom;
 
     for (i = 0; i < d; ++i) {
@@ -214,7 +215,12 @@ static exr_result axisfilter_build(const exr_allocator *a, int s, int d,
         if (n > out->max_n) out->max_n = n;
         total += (size_t)n;
     }
-    out->w = resize_alloc_f32(a, total ? total : 1);
+    {
+        size_t len = total ? total : 1;
+        float *_Owned _Nullable q = resize_alloc_f32(a, len);
+        if (!q) goto oom;
+        _Set(out->w, out->w_len, q, len);
+    }
     if (!out->w) goto oom;
 
     for (i = 0; i < d; ++i) {
@@ -290,21 +296,6 @@ static void narrow_row(uint8_t *__counted_by(bytes) dst, size_t bytes,
 /* ============================================================================
  * Streaming resizer
  * ========================================================================== */
-struct exr_resizer {
-    exr_allocator alloc;
-    int sw, sh, dw, dh, channels;
-    exr_pixel_type io_type;
-    axisfilter fx, fy;
-    /* ring of horizontally-resampled source rows, slot i at [i*rowf, +rowf) */
-    int ring_cap;
-    size_t rowf;    /* dw*channels floats per ring row */
-    float *_Owned _Nullable __bidi_indexable ring;      /* [ring_cap*rowf] */
-    int *_Owned _Nullable __bidi_indexable ring_srcy;   /* [ring_cap], -1 empty */
-    int next_src;   /* expected next src_y (must be >= this value) */
-    float *_Owned _Nullable __bidi_indexable srcf;      /* sw*channels widen scratch */
-    float *_Owned _Nullable __bidi_indexable accum;     /* dw*channels vertical scratch */
-    int cur_dst;
-};
 
 #include "exr_resize_trust2.h"
 
@@ -375,10 +366,30 @@ exr_resizer *_Owned _Nullable exr_resizer_new(const exr_allocator *_Nullable all
         rc = EXR_ERROR_OUT_OF_MEMORY;
         goto fail;
     }
-    r->ring = resize_alloc_f32(a, ring_n);
-    r->ring_srcy = resize_alloc_int(a, (size_t)r->ring_cap);
-    r->srcf = resize_alloc_f32(a, (size_t)sw * (size_t)channels);
-    r->accum = resize_alloc_f32(a, r->rowf);
+    {
+        size_t len = ring_n;
+        float *_Owned _Nullable q = resize_alloc_f32(a, len);
+        if (!q) { rc = EXR_ERROR_OUT_OF_MEMORY; goto fail; }
+        _Set(r->ring, r->ring_len, q, len);
+    }
+    {
+        size_t len = (size_t)r->ring_cap;
+        int *_Owned _Nullable q = resize_alloc_int(a, len);
+        if (!q) { rc = EXR_ERROR_OUT_OF_MEMORY; goto fail; }
+        _Set(r->ring_srcy, r->ring_srcy_len, q, len);
+    }
+    {
+        size_t len = (size_t)sw * (size_t)channels;
+        float *_Owned _Nullable q = resize_alloc_f32(a, len);
+        if (!q) { rc = EXR_ERROR_OUT_OF_MEMORY; goto fail; }
+        _Set(r->srcf, r->srcf_len, q, len);
+    }
+    {
+        size_t len = r->rowf;
+        float *_Owned _Nullable q = resize_alloc_f32(a, len);
+        if (!q) { rc = EXR_ERROR_OUT_OF_MEMORY; goto fail; }
+        _Set(r->accum, r->accum_len, q, len);
+    }
     if (!r->ring || !r->ring_srcy || !r->srcf || !r->accum) {
         rc = EXR_ERROR_OUT_OF_MEMORY;
         goto fail;

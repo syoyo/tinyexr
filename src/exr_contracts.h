@@ -1,7 +1,7 @@
 /*
  * TinyEXR - Safe C contracts for internal functions declared in the legacy
  * exr_internal.h: the same functions, re-declared with their bounds and
- * ownership so that strict files call them without __unsafe wrappers.
+ * ownership so that strict files call them directly.
  *
  * Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
  * SPDX-License-Identifier: BSD-3-Clause
@@ -170,9 +170,9 @@ struct exr_zstd_layout {
     const exr_channel *_Nullable __counted_by_or_null(num_channels) channels;
     int32_t num_channels;
     int32_t x, y, width, num_lines;
-    const int32_t *__unsafe_indexable counts;
+    const int32_t *_Nullable counts;
     size_t first, stride;
-    const uint8_t *__unsafe_indexable cum;
+    const uint8_t *_Nullable cum;
 };
 struct exr_int_part {
     exr_header header;
@@ -412,8 +412,21 @@ exr_result exr_attr_list_append(const exr_allocator *a, exr_attr_list *list,
     const uint8_t *__counted_by(size) data, uint32_t size);
 void exr_attr_list_free(const exr_allocator *a, exr_attr_list *_Owned _Nullable list);
 void exr_parallel_for(int nthreads, int njobs, exr_par_fn fn, void *ctx);
+void exr_parallel_caller(int nthreads, exr_par_fn worker, exr_caller_fn caller, void *ctx);
+/* Platform worker pool / wait queue (exr_thread_platform.c, plain C). */
+void exr_threads_pool_release(void);
+void exr_threads_parallel_for_impl(int nthreads, int njobs, exr_par_fn fn,
+                                   void *_Nullable ctx,
+                                   exr_caller_fn _Nullable caller);
+void exr_threads_yield(void);
+exr_wait_queue *_Nullable exr_threads_wq_create(const exr_allocator *a);
+void exr_threads_wq_free(const exr_allocator *a, exr_wait_queue *q);
+void exr_threads_wq_lock(exr_wait_queue *q);
+void exr_threads_wq_unlock(exr_wait_queue *q);
+void exr_threads_wq_wait(exr_wait_queue *q);
+void exr_threads_wq_notify(exr_wait_queue *q);
 exr_writer *_Owned _Nullable exr_writer_new(exr_context *context,
-    const exr_allocator *alloc, exr_result *status);
+    const exr_allocator *_Nullable alloc, exr_result *status);
 exr_result exr_header_get_float_attribute(const exr_header *hdr,
     const char *name, float *out);
 exr_result exr_deep_build_level(const exr_allocator *a, const exr_part *src,

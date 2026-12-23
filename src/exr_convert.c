@@ -27,20 +27,16 @@
 /* Public void* pixel buffers hold `count` samples of their pixel type
  * (documented API contract). Attach that size once. */
 static float *__counted_by(n) cv_f32(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(float *, p, n * sizeof(float)); }
+    return exr_sc_cast_f32(p, n);
 }
 static const float *__counted_by(n) cv_cf32(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const float *, p, n * sizeof(float)); }
+    return exr_sc_cast_cf32(p, n);
 }
 static uint32_t *__counted_by(n) cv_u32(void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(uint32_t *, p, n * sizeof(uint32_t)); }
+    return exr_sc_cast_u32(p, n);
 }
 static const uint32_t *__counted_by(n) cv_cu32(const void *p, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe { return __unsafe_forge_bidi_indexable(const uint32_t *, p, n * sizeof(uint32_t)); }
+    return exr_sc_cast_cu32(p, n);
 }
 static uint8_t *__counted_by(n) cv_bytes(void *p, size_t n) {
     return exr_sc_raw_bytes(p, n);
@@ -52,12 +48,7 @@ static const uint8_t *__counted_by(n) cv_cbytes(const void *p, size_t n) {
 /* Owned float scratch; the allocator promises suitably aligned storage. */
 static float *_Owned _Nullable __counted_by(n)
 cv_alloc_f32(const exr_allocator *a, size_t n) {
-    (void)n; /* bound only under Safe C */
-    __unsafe {
-        return __unsafe_forge_bidi_indexable(
-            float *, exr_malloc(a, n ? n * sizeof(float) : 1),
-            n ? n * sizeof(float) : 0);
-    }
+    return exr_sc_alloc_f32(a, n);
 }
 
 /* exr_simd is written once by exr_simd_init (exr_once) before any use. */

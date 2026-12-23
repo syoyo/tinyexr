@@ -29,7 +29,7 @@
 /* exr_vk_context_create, exr_vk_save_to_memory and exr_vk_part_to_rgba_float
  * take T ** out-parameters, which strict Safe C rejects; their stubs live
  * in src/exr_vk_api.c (plain C11). */
-/* Audited: the __unsafe stubs below only forward their arguments to the
+/* Audited: the stubs below only forward their arguments to the
  * matching exr.h CPU function, which is not yet ported (no ownership
  * contract). They free nothing and keep no pointer. */
 int exr_vk_available(void) { return 0; }

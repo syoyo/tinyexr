@@ -7,6 +7,7 @@
 #include "exr_jph_packet_encode.h"
 #include "exr_safec_helpers.h"
 #include "exr_jph_packet_trust.h"
+#include "exr_jph_platform.h"
 
 typedef struct {
     size_t count;
@@ -326,14 +327,14 @@ static JphBlockJob *_Owned _Nullable __counted_by(count)
 jph_alloc_block_jobs(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(JphBlockJob), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(JphBlockJob *, exr_calloc(a, count ? count : 1, sizeof(JphBlockJob)), bytes); }
+    return jph_trust_alloc_block_jobs(a, count);
 }
 
 static exr_result *_Owned _Nullable __counted_by(count)
 jph_alloc_results(const exr_allocator *a, size_t count) {
     size_t bytes;
     if (exr_mul_ovf(count, sizeof(exr_result), &bytes)) return NULL;
-    __unsafe { return __unsafe_forge_bidi_indexable(exr_result *, exr_calloc(a, count ? count : 1, sizeof(exr_result)), bytes); }
+    return jph_trust_alloc_results(a, count);
 }
 
 static void jph_free_plain(const exr_allocator *a, void *_Owned _Nullable p) {

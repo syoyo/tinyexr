@@ -103,7 +103,7 @@ void exr_interleave_scalar(const uint8_t *__counted_by(n) src,
 /* Public dispatch entry points. */
 /* exr_simd is a runtime-filled dispatch table read after exr_simd_init();
  * Safe C's mutable-global / loaded-pointer rules are satisfied by the
- * initialized-once pattern; these two dispatchers are audited __unsafe. */
+ * initialized-once pattern; these two dispatchers are audited raw helpers. */
 void exr_half_to_float(const uint16_t *__counted_by(count) src, float *__counted_by(count) dst, size_t count) {
     exr_simd_init();
     exr_simd_call_half_to_float(exr_sc_span_u16_c(src, count), exr_sc_span_f32_v(dst, count), count);

@@ -143,7 +143,7 @@ static size_t rle_encode(const uint8_t *__counted_by(n) in, size_t n,
 
 /* Restructured (Safe C): no `uint8_t **`; caller passes `exr_out_buf *out`
  * (init `{0}`); output `_Owned`, caller frees `out->data` with exr_free.
- * `__unsafe { }` around the owned `out->data` stores + `rle_encode`;
+ * raw trust helpers around the owned `out->data` stores + `rle_encode`;
  * memcpy replaced with a loop. */
 exr_result exr_rle_compress(const exr_allocator *a, const uint8_t *__counted_by(n) src, size_t n,
                             exr_out_buf *out) {
