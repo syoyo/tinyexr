@@ -36,42 +36,43 @@ Last results, on the content of `0ca891f`:
 TinyEXR's core, texcomp and tir were not changed by these commits, and their suites
 were not rerun for them.
 
+## Committed, not audited: the inverse LUT nodes
+
+`de7555d` bakes `InverseLUT1D` / `InverseLUT3D` into a forward `LUT1D` / `LUT3D` op at
+load time and follows OpenColorIO's invert rules (its depth heuristic for the 1D
+sample count, reversals flattened, a flat end narrowing the domain, the fixed 48^3
+grid with the Newton step kept inside the input box). `tests/golden/clf_inv_golden.h`
+holds OpenColorIO 2.5.2's answers for eleven CTF fixtures. The strict Safe C gates,
+the fuzz corpus and the Lean gates are green on it.
+
 ## Work in progress (uncommitted)
 
-`InverseLUT1D` and `InverseLUT3D` in `toc_clf.c`, plus a rewrite of the two invert
-kernels in `toc_processor.c`:
+The CLF `FixedFunction` node:
 
-- A node is parsed with its array scaled by `inBitDepth` (OpenColorIO's rule for an
-  inverse LUT), then baked into an ordinary forward `LUT1D` / `LUT3D` op by
-  `toc_invert_op`, so no backend changed: the interpreter, the JIT, generated C,
-  GLSL and Metal all run the op they already have.
-- `lut1d_invert` now follows OpenColorIO's `initializeFromForward`: increasing or
-  decreasing by the ends, reversals flattened, a flat end narrowing the domain to
-  its centre, and the sample count from OpenColorIO's depth heuristic (256 / 1024 /
-  4096 / 65536, 65536 for an extended-range array, 4096 for anything else).
-- `lut3d_invert` samples the inverse on OpenColorIO's fixed 48^3 grid instead of the
-  forward size, drops the coarse candidate scan, and seeds each Newton solve from
-  the previous grid point. The finite-difference step now stays inside the input
-  box, so the Jacobian no longer looks singular at the edges. About 80 ms per LUT.
-- `halfDomain`, `rawHalfs` and `hueAdjust` are still UNSUPPORTED, now for the
-  inverse nodes too; a constant LUT is still NONINVERTIBLE.
-- `tests/golden/clf_inv_golden.h` (made by `scripts/gen_clf_inv_golden.py` with
-  PyOpenColorIO 2.5.2) holds eleven CTF fixtures and OpenColorIO's answer for four
-  pixels each; `make tocio-test` compares within 2e-3. OpenColorIO cannot write the
-  inverse nodes out, so the fixtures are hand-built.
-- The Lean CLF model does not model the bake: both nodes stay UNSUPPORTED there and
-  the boundary is written down in `lean/README.md`, `lean/Tocio/Clf.lean` and
-  `sandbox/tocio/tests/VALIDATION.md`.
-- The bake goes through `clf_invert_last(list)` (`toc_sc_invert_at` on the last op)
-  instead of `toc_invert_op(list, op)`: strict Safe C rejects two arguments that reach
-  the same owner.
-- Results, all green on this change: `tocio-c11-gate`, `tocio-freestanding-gate`,
-  `tocio-test` (873 tests), `tocio-safe-c-check`, `tocio-safe-c-test` (873),
-  `tocio-safe-c-freestanding-gate`, `safe-c-abi-check`, `tocio-neon-safe-c-check`,
-  `tocio-safe-c-fuzz-corpus`, 47,193 strict fuzz runs over the OpenColorIO CTF corpus
-  (no crash, 48^3 bake included), `tocio-clf-diff` (0 mismatches), `tocio-lean-diff`,
-  `tocio-bounds-diff`, `tocio-builtin-check`, `tocio-validate`, `lean-check`,
-  `lean-axiom-check`.
+- `toc_clf.c` reads `style="RedMod03Fwd"` and an optional `params="0.85 0.03"`
+  (OpenColorIO's own style names, compared without case) and pushes the
+  fixed-function op a `BuiltinTransform` also produces, so every backend runs it
+  unchanged.
+- `toc_builtins.c` now has one builder for both paths, `toc_push_fixedfunc`: it
+  applies the per-style parameter defaults, the count rules OpenColorIO validates
+  (`GamutComp13` seven, `Rec2100Surround` one, every other style none, the ACES 2.0
+  styles a peak luminance and chromaticities) and the derived gamma-log / double-log
+  parameters. `toc_lower_fixedfunc` (YAML) gathers its values and calls it;
+  `toc_ff_style_for_clf` maps OpenColorIO's CTF names to the styles.
+- The CTF 1.x `ACES` node is no longer skipped silently: it is UNSUPPORTED, like the
+  other process nodes tocio does not implement.
+- `scripts/gen_clf_ff_golden.py` writes `tests/golden/clf_ff_golden.h`: 21 CTF
+  fixtures (every style family, both directions of each pair, the ACES 2.0 stages, a
+  node after a matrix) with OpenColorIO 2.5.2's answer for four pixels each; the unit
+  tests compare within 2e-3 and check the refusals.
+- The Lean CLF model does not carry the fixed-function op, so `Tocio/Clf.lean`
+  reports the node UNSUPPORTED; the boundary is recorded in `lean/README.md`,
+  `lean/Tocio/Clf.lean` and `sandbox/tocio/tests/VALIDATION.md`.
+- Results, all green: `tocio-c11-gate`, `tocio-freestanding-gate`, `tocio-test` (900
+  tests), `tocio-safe-c-check`, `tocio-safe-c-test` (900), `tocio-safe-c-freestanding-gate`,
+  `safe-c-abi-check`, `tocio-safe-c-fuzz-corpus`, 6,361 strict fuzz runs over the
+  OpenColorIO CTF corpus (no crash), `tocio-clf-diff`, `tocio-lean-diff`,
+  `tocio-bounds-diff`, `tocio-builtin-check`, `tocio-validate`, `lean-check`.
 
 ## Remaining items
 
@@ -84,9 +85,10 @@ Before a push:
 
 tocio, in the suggested order:
 1. **CLF process nodes** that `toc_clf.c` refuses as UNSUPPORTED: `Gamma`,
-   `ExposureContrast`, `FixedFunction`, `Function`, the `Grading*` nodes and
-   `Reference`; also half-domain LUT1D. (`InverseLUT1D` and `InverseLUT3D` are done,
-   uncommitted; see "Work in progress" below.) The maths for most others exists.
+   `ExposureContrast`, `Function`, the `Grading*` nodes, `Reference` and the CTF 1.x
+   `ACES` node; also half-domain LUT1D. (`InverseLUT1D` / `InverseLUT3D` and
+   `FixedFunction` are done; see above.) The maths for most others exists, and the
+   Lean `ClfOp` list has to gain them for the differential to cover them.
 2. **Named transforms**: a config's `named_transforms` are not read, so using one as
    a colorspace or view transform is NOT_FOUND.
 3. **Look alternatives** (`a | b`): only the first is used, and a missing file is an

@@ -182,6 +182,14 @@ const toc_node *_Nullable toc_cfg_find_view_transform(const toc_config *_Nullabl
 const toc_node *_Nullable toc_cfg_default_view_transform(const toc_config *_Nullable cfg);
 toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert);
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node, int invert);
+/* Push a fixed-function op from a style id and its parameters (NULL or a short
+ * list means the style's defaults). The CLF FixedFunction node uses this. */
+toc_result toc_push_fixedfunc(toc_op_list *list, int id,
+                              const float *_Nullable __counted_by_or_null(nv) vals,
+                              size_t nv);
+/* Style id of one of OpenColorIO's CTF fixed-function names ("RedMod03Fwd",
+ * ...), or -1 when the name is not one of them. Case is ignored. */
+int toc_ff_style_for_clf(const char *__counted_by(vn) name, size_t vn);
 void toc_lut3d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch);
 void toc_aces2_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch);
 

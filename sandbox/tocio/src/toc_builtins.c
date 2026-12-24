@@ -110,20 +110,6 @@ static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
 }
 
 /* ---- Bump-arena helpers for the node interface --------------------------- */
-static float parse_param(const toc_node *params, int idx, float def) {
-    if (params && params->kind == TOC_NODE_SEQ &&
-        params->n_items > (size_t)idx) {
-        const toc_node *_Nullable item = toc_sc_node_item(params, (size_t)idx);
-        const char *_Nullable s = bi_scalar(item);
-        float v;
-        if (s) {
-            size_t n = toc_strlen(s);
-            if (toc_scan_float(toc_sc_span(s, n), n, &v)) return v;
-        }
-    }
-    return def;
-}
-
 /* ---- ACES AP matrices + builtin transform expansion (unchanged) ---------- */
 static const float AP1_TO_AP0[9] = {
     0.6954522414f, 0.1406786965f, 0.1638690622f,
@@ -1285,24 +1271,36 @@ static float exp_seg(const float *__counted_by(4) q, float y) {
     return (toc_exp2f((y - q[1]) / q[0]) - q[3]) / q[2];
 }
 
-/* Read OCIO's 10 or 13 parameters into the layout tocio.h describes. */
-static int gamma_log_params(const toc_node *_Nullable params, float p[14]) {
-    float base = parse_param(params, 5, 0.0f);
+/* Parameter i of a parameter list, or the style's default when the file does
+ * not give it (a list may be absent or short). */
+static float ff_param(const float *_Nullable __counted_by_or_null(nv) vals, size_t nv,
+                      size_t i, float def) {
+    return (vals && i < nv) ? vals[i] : def;
+}
+
+/* Read OpenColorIO's 10 or 13 parameters into the layout tocio.h describes.
+ * 0 when the list has the wrong length or a value that cannot work. */
+static int gamma_log_vals(const float *_Nullable __counted_by_or_null(nv) v, size_t nv,
+                          float p[14]) {
+    float base;
     int i;
-    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != 10) return 0;
-    for (i = 0; i < 5; ++i) p[i] = parse_param(params, i, 0.0f);
+    if (!v || nv != 10) return 0;
+    base = v[5];
+    for (i = 0; i < 5; ++i) p[i] = v[i];
     if (!(base > 0.0f) || base == 1.0f || p[0] >= p[1] || p[2] == 0.0f) return 0;
-    p[5] = parse_param(params, 6, 0.0f) / toc_log2f(base);
-    for (i = 6; i < 9; ++i) p[i] = parse_param(params, i + 1, 0.0f);
+    p[5] = v[6] / toc_log2f(base);
+    for (i = 6; i < 9; ++i) p[i] = v[i + 1];
     p[9] = p[3] * ff_powz(p[1] + p[4], p[2]);
     p[10] = p[3] * ff_powz(p[0] + p[4], p[2]);
     return p[3] != 0.0f && p[5] != 0.0f && p[7] != 0.0f;
 }
-static int double_log_params(const toc_node *_Nullable params, float p[14]) {
-    float base = parse_param(params, 0, 0.0f), lb;
+static int double_log_vals(const float *_Nullable __counted_by_or_null(nv) v, size_t nv,
+                           float p[14]) {
+    float base, lb;
     int i;
-    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != 13) return 0;
-    for (i = 0; i < 12; ++i) p[i] = parse_param(params, i + 1, 0.0f);
+    if (!v || nv != 13) return 0;
+    base = v[0];
+    for (i = 0; i < 12; ++i) p[i] = v[i + 1];
     if (!(base > 0.0f) || base == 1.0f || p[0] > p[1]) return 0;
     lb = toc_log2f(base);
     p[2] = p[2] / lb;
@@ -1314,70 +1312,167 @@ static int double_log_params(const toc_node *_Nullable params, float p[14]) {
 
 /* The ACES 2.0 styles: a whole peak luminance in nits (not for RGB_TO_JMh), then
  * chromaticities (not for the tone scale, which any would do for). */
-static toc_result lower_aces2(toc_op_list *list, const toc_node *_Nullable params, int stage,
-                              int inverse) {
+static toc_result aces2_vals(toc_op_list *list,
+                             const float *_Nullable __counted_by_or_null(nv) v, size_t nv,
+                             int stage, int inverse) {
     float lim[8] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f};
     float peak = 100.0f;
     int skip = stage != TOC_ACES2_RGB_TO_JMH, n = stage == TOC_ACES2_TONESCALE ? 0 : 8, i;
-    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != (size_t)(skip + n))
-        return TOC_ERROR_PARSE;
-    if (skip) peak = parse_param(params, 0, 0.0f);
+    if (nv != (size_t)(skip + n)) return TOC_ERROR_PARSE;
+    if (skip) peak = ff_param(v, nv, 0, 0.0f);
     if (!(peak >= 1.0f && peak <= 10000.0f) || peak != (float)(int)peak)
         return TOC_ERROR_PARSE;
-    for (i = 0; i < n; ++i) lim[i] = parse_param(params, skip + i, 0.0f);
+    for (i = 0; i < n; ++i) lim[i] = ff_param(v, nv, (size_t)skip + (size_t)i, 0.0f);
     for (i = 1; i < 8; i += 2) if (lim[i] == 0.0f) return TOC_ERROR_PARSE;
     return bi_push_aces2_stage(list, peak, lim, stage, inverse);
 }
 
-toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
-                               int invert) {
-    const char *_Nullable style = bi_scalar(bi_map_get(node, "style"));
-    const toc_node *_Nullable params = bi_map_get(node, "params");
+/* Parameter slots a style takes from a file. OpenColorIO's validate() requires
+ * an exact count (zero for every style but these two): the glow, red-mod and
+ * dark-to-dim kernels use OpenColorIO's own constants, never a file value. */
+static int ff_param_slots(int id) {
+    switch (id & ~1) {
+        case TOC_FF_REC2100_SURROUND: return 1;
+        case TOC_FF_ACES_GAMUTCOMP13: return 7;
+        default: return 0;
+    }
+}
+
+/* Build a fixed-function op from a style id and its parameters. Both the YAML
+ * BuiltinTransform lowering and the CLF FixedFunction node come here, so the
+ * defaults and the count checks live in one place. */
+toc_result toc_push_fixedfunc(toc_op_list *list, int id,
+                              const float *_Nullable __counted_by_or_null(nv) vals,
+                              size_t nv) {
     toc_op *_Nullable op;
-    int id = -1, n = 0, k;
-    size_t i;
     float p[14] = {0};
-    size_t np = 0;
-
-    if (!style) return TOC_ERROR_PARSE;
-    for (i = 0; id < 0 && i < sizeof(FF_NAMES) / sizeof(FF_NAMES[0]); ++i)
-        if (ff_name_is(style, FF_NAMES[i].name)) id = FF_NAMES[i].style;
+    int n = 0, k;
     if (id < 0) return TOC_ERROR_UNSUPPORTED;
-    if (invert) id ^= 1; /* styles come in forward/inverse pairs */
     if (id >= FF_ACES2)
-        return lower_aces2(list, params, (id - FF_ACES2) / 2, id & 1);
-    if (params && params->kind == TOC_NODE_SEQ) np = params->n_items;
-    else if (params && !toc_is_null_node(params)) return TOC_ERROR_PARSE;
-
+        return aces2_vals(list, vals, nv, (id - FF_ACES2) / 2, id & 1);
+    /* The styles before the gamma/double log take exactly their slot count. */
+    if (id < TOC_FF_LIN_TO_GAMMA_LOG && nv != (size_t)ff_param_slots(id))
+        return TOC_ERROR_PARSE;
     switch (id & ~1) {
         case TOC_FF_REC2100_SURROUND:
-            p[0] = parse_param(params, 0, 0.78f); n = 1; break;
-        case TOC_FF_ACES_GLOW03: p[0] = 0.075f; p[1] = 0.1f; n = 2; break;
-        case TOC_FF_ACES_GLOW10: p[0] = 0.05f; p[1] = 0.08f; n = 2; break;
+            p[0] = ff_param(vals, nv, 0, 0.78f); n = 1; break;
+        case TOC_FF_ACES_GLOW03:
+            p[0] = ff_param(vals, nv, 0, 0.075f); p[1] = ff_param(vals, nv, 1, 0.1f);
+            n = 2; break;
+        case TOC_FF_ACES_GLOW10:
+            p[0] = ff_param(vals, nv, 0, 0.05f); p[1] = ff_param(vals, nv, 1, 0.08f);
+            n = 2; break;
         case TOC_FF_ACES_DARKTODIM10: /* the inverse style divides by it */
-            p[0] = 0.9811f; n = 1; break;
+            p[0] = ff_param(vals, nv, 0, 0.9811f); n = 1; break;
         case TOC_FF_ACES_GAMUTCOMP13: /* limits CMY, thresholds CMY, power */
-            for (n = 0; n < 7; ++n) p[n] = parse_param(params, n, n == 6 ? 1.0f : 0.0f);
+            for (n = 0; n < 7; ++n)
+                p[n] = ff_param(vals, nv, (size_t)n, n == 6 ? 1.0f : 0.0f);
             break;
         case TOC_FF_LIN_TO_GAMMA_LOG:
-            if (!gamma_log_params(params, p)) return TOC_ERROR_PARSE;
+            if (!gamma_log_vals(vals, nv, p)) return TOC_ERROR_PARSE;
             n = 11; break;
         case TOC_FF_LIN_TO_DOUBLE_LOG:
-            if (!double_log_params(params, p)) return TOC_ERROR_PARSE;
+            if (!double_log_vals(vals, nv, p)) return TOC_ERROR_PARSE;
             n = 14; break;
         default: break;
     }
-    /* The other styles take a fixed number of parameters, as in OpenColorIO. */
-    if (id < TOC_FF_LIN_TO_GAMMA_LOG &&
-        np != ((id & ~1) == TOC_FF_REC2100_SURROUND ? 1u
-               : (id & ~1) == TOC_FF_ACES_GAMUTCOMP13 ? 7u : 0u))
-        return TOC_ERROR_PARSE;
     op = bi_push(list, TOC_OP_FIXEDFUNC);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->u.fixedfunc.style = id;
     for (k = 0; k < n; ++k) op->u.fixedfunc.params[k] = p[k];
     op->u.fixedfunc.nparams = n;
     return TOC_SUCCESS;
+}
+
+/* ---- OpenColorIO's CTF names for the fixed-function styles ---------------- */
+/* FixedFunctionOpData.cpp: the `style` attribute of a FixedFunction node, in
+ * lower case (the comparison ignores case, as OpenColorIO's does). The ACES 2.0
+ * names are longer than FF_NAME_MAX. */
+typedef struct ff_clf_name { char name[32]; unsigned len; int style; } ff_clf_name;
+#define FFN(str, id) { str, sizeof(str) - 1u, id },
+
+static const ff_clf_name FF_CLF_NAMES[] = {
+    FFN("redmod03fwd", TOC_FF_ACES_RED_MOD_03)
+    FFN("redmod03rev", TOC_FF_ACES_RED_MOD_03_INV)
+    FFN("redmod10fwd", TOC_FF_ACES_RED_MOD_10)
+    FFN("redmod10rev", TOC_FF_ACES_RED_MOD_10_INV)
+    FFN("glow03fwd", TOC_FF_ACES_GLOW03)
+    FFN("glow03rev", TOC_FF_ACES_GLOW03_INV)
+    FFN("glow10fwd", TOC_FF_ACES_GLOW10)
+    FFN("glow10rev", TOC_FF_ACES_GLOW10_INV)
+    FFN("darktodim10", TOC_FF_ACES_DARKTODIM10)
+    FFN("dimtodark10", TOC_FF_ACES_DARKTODIM10_INV)
+    FFN("gamutcomp13fwd", TOC_FF_ACES_GAMUTCOMP13)
+    FFN("gamutcomp13rev", TOC_FF_ACES_GAMUTCOMP13_INV)
+    FFN("surround", TOC_FF_REC2100_SURROUND) /* older name for the forward one */
+    FFN("rec2100surroundfwd", TOC_FF_REC2100_SURROUND)
+    FFN("rec2100surroundrev", TOC_FF_REC2100_SURROUND_INV)
+    FFN("rgb_to_hsv", TOC_FF_RGB_TO_HSV)
+    FFN("hsv_to_rgb", TOC_FF_HSV_TO_RGB)
+    FFN("xyz_to_xyy", TOC_FF_XYZ_TO_xyY)
+    FFN("xyy_to_xyz", TOC_FF_xyY_TO_XYZ)
+    FFN("xyz_to_uvy", TOC_FF_XYZ_TO_uvY)
+    FFN("uvy_to_xyz", TOC_FF_uvY_TO_XYZ)
+    FFN("xyz_to_luv", TOC_FF_XYZ_TO_LUV)
+    FFN("luv_to_xyz", TOC_FF_LUV_TO_XYZ)
+    FFN("acesoutputtransform20fwd", FF_ACES2 + 2 * TOC_ACES2_OUTPUT)
+    FFN("acesoutputtransform20inv", FF_ACES2 + 2 * TOC_ACES2_OUTPUT + 1)
+    FFN("rgb_to_jmh_20", FF_ACES2 + 2 * TOC_ACES2_RGB_TO_JMH)
+    FFN("tonescalecompress20fwd", FF_ACES2 + 2 * TOC_ACES2_TONESCALE)
+    FFN("tonescalecompress20inv", FF_ACES2 + 2 * TOC_ACES2_TONESCALE + 1)
+    FFN("gamutcompress20fwd", FF_ACES2 + 2 * TOC_ACES2_GAMUT_COMPRESS)
+    FFN("gamutcompress20inv", FF_ACES2 + 2 * TOC_ACES2_GAMUT_COMPRESS + 1)
+};
+#undef FFN
+
+/* Case-insensitive full match of `s` (sn characters) against the lower-case
+ * name `lower` (ln characters). */
+static int ff_lower_is(const char *__counted_by(sn) s, size_t sn,
+                       const char *__counted_by(ln) lower, size_t ln) {
+    size_t i;
+    if (sn != ln) return 0;
+    for (i = 0; i < sn; ++i) {
+        char c = s[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != lower[i]) return 0;
+    }
+    return 1;
+}
+
+int toc_ff_style_for_clf(const char *__counted_by(vn) name, size_t vn) {
+    size_t i;
+    for (i = 0; i < sizeof(FF_CLF_NAMES) / sizeof(FF_CLF_NAMES[0]); ++i) {
+        size_t cap = sizeof FF_CLF_NAMES[i].name;
+        const char *__counted_by(cap) lower = FF_CLF_NAMES[i].name;
+        size_t ln = (size_t)FF_CLF_NAMES[i].len;
+        if (ln <= cap && ff_lower_is(name, vn, lower, ln)) return FF_CLF_NAMES[i].style;
+    }
+    return -1;
+}
+
+toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
+                               int invert) {
+    const char *_Nullable style = bi_scalar(bi_map_get(node, "style"));
+    const toc_node *_Nullable params = bi_map_get(node, "params");
+    float v[14] = {0};
+    size_t i, np = 0;
+    int id = -1;
+
+    if (!style) return TOC_ERROR_PARSE;
+    for (i = 0; id < 0 && i < sizeof(FF_NAMES) / sizeof(FF_NAMES[0]); ++i)
+        if (ff_name_is(style, FF_NAMES[i].name)) id = FF_NAMES[i].style;
+    if (id < 0) return TOC_ERROR_UNSUPPORTED;
+    if (invert) id ^= 1; /* styles come in forward/inverse pairs */
+    if (params && params->kind == TOC_NODE_SEQ) np = params->n_items;
+    else if (params && !toc_is_null_node(params)) return TOC_ERROR_PARSE;
+    /* A list longer than the op holds, or an item that is not a number, stops
+     * the copy: the remaining slots take their defaults. */
+    for (i = 0; i < np && i < 14 && params; ++i) {
+        const char *_Nullable s = bi_scalar(toc_sc_node_item(params, i));
+        if (!s || !toc_scan_float(toc_sc_span(s, toc_strlen(s)), toc_strlen(s), &v[i]))
+            break;
+    }
+    return toc_push_fixedfunc(list, id, v, i < np ? i : np);
 }
 
 /* ---- Per-style private helpers ------------------------------------------- */

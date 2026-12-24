@@ -153,6 +153,33 @@ What the nodes still refuse, as UNSUPPORTED: `halfDomain="true"`, `rawHalfs="tru
 and `hueAdjust` (they change how a LUT1D is indexed or evaluated, and no tocio
 kernel does that), and a LUT with no inverse (a constant one).
 
+## The FixedFunction node in a CLF/CTF file
+
+`<FixedFunction style="..." params="..."/>` names one of OpenColorIO's
+fixed-function styles. tocio maps the name to the fixed-function op it already has
+(the one a `BuiltinTransform` produces), so every backend (interpreter, JIT,
+generated C, GLSL, Metal) runs it unchanged. The names are OpenColorIO's own, compared
+without case: `RedMod03Fwd` / `RedMod03Rev`, `RedMod10Fwd` / `Rev`, `Glow03Fwd` /
+`Rev`, `Glow10Fwd` / `Rev`, `DarkToDim10`, `DimToDark10`, `GamutComp13Fwd` / `Rev`,
+`Rec2100SurroundFwd` / `Rev` (`Surround` is the older name of the forward one),
+`RGB_TO_HSV`, `HSV_TO_RGB`, `XYZ_TO_xyY`, `xyY_TO_XYZ`, `XYZ_TO_uvY`, `uvY_TO_XYZ`,
+`XYZ_TO_LUV`, `LUV_TO_XYZ`, and the ACES 2.0 styles `ACESOutputTransform20Fwd` /
+`Inv`, `RGB_TO_JMh_20`, `ToneScaleCompress20Fwd` / `Inv`, `GamutCompress20Fwd` / `Inv`.
+
+Parameter counts follow OpenColorIO's own validation: only `GamutComp13` (seven: the
+limits CMY, the thresholds CMY and the power) and `Rec2100Surround` (one: the
+surround parameter) take any; every other style takes none, because its kernel uses
+fixed constants, and OpenColorIO refuses a file that gives it parameters. The ACES 2.0
+styles take a peak luminance in nits and the chromaticities, as their
+`BuiltinTransform` does.
+
+`scripts/gen_clf_ff_golden.py` writes `tests/golden/clf_ff_golden.h`: 21 CTF fixtures
+(every style family, both directions of each pair where they differ, the ACES 2.0
+stages, and a node after a matrix) with what OpenColorIO 2.5.2 makes of four pixels
+each; `make tocio-test` compares within 2e-3. A name that is not a style is
+UNSUPPORTED; a missing style, a parameter count the style does not take, or a
+`params` list that is not numbers is a parse error.
+
 ## Known limitations (reported, not failed)
 
 - **ExposureContrast, `style: log`**: OCIO's CPU inverse ignores
@@ -166,6 +193,11 @@ kernel does that), and a LUT with no inverse (a constant one).
   cost is paid once per load. `lean/Tocio/Clf.lean` does not model the bake and
   reports both nodes as UNSUPPORTED; the C side is checked against OpenColorIO
   instead.
+- **`FixedFunction`** is lowered to the fixed-function op, which `lean/Tocio/Clf.lean`
+  does not carry in its op list: the Lean CLF model reports the node as UNSUPPORTED.
+  The C side is checked against OpenColorIO in `tests/golden/clf_ff_golden.h`. The CTF
+  1.x `ACES` node, which names the same styles another way, is still UNSUPPORTED (it
+  used to be skipped without a word).
 - **Numbers** in a transform must be plain decimals: `abc`, `1x` and `[0, ~, 1]` are
   parse errors, as in OCIO. YAML's `.inf` and `.nan`, which OCIO takes, are errors
   too. A list of the wrong length is an error, as in OCIO.

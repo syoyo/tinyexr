@@ -6,6 +6,7 @@
  */
 
 #include "toc_internal.h"
+#include "golden/clf_ff_golden.h"
 #include "golden/clf_inv_golden.h"
 #include "golden/look_golden.h"
 #include "toc_shader_cpp.h"
@@ -1761,6 +1762,63 @@ static void test_clf_inverse_golden(void) {
         snprintf(msg, sizeof(msg), "CLF inverse golden #%d matches OpenColorIO",
                  (int)i);
         CHECK(ok, msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* The CLF FixedFunction node: OpenColorIO's style names and parameter lists
+ * against the fixed-function op. */
+static void test_clf_fixedfunction_golden(void) {
+    size_t i;
+    int k, c;
+    for (i = 0; i < sizeof(CLF_FF_GOLDEN) / sizeof(CLF_FF_GOLDEN[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "ff_golden.ctf", CLF_FF_GOLDEN[i].ctf,
+                                         strlen(CLF_FF_GOLDEN[i].ctf), 0);
+        int ok = TOC_OK(rc);
+        char msg[96];
+        if (ok) {
+            float px[4][3];
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c) px[k][c] = CLF_FF_PIXEL[k][c];
+            toc_apply(l, &px[0][0], 4, 3);
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c) {
+                    float want = CLF_FF_GOLDEN[i].rgb[k][c];
+                    float tol = 2e-3f * (fabsf(want) > 1.0f ? fabsf(want) : 1.0f);
+                    if (fabsf(px[k][c] - want) > tol) ok = 0;
+                }
+        }
+        snprintf(msg, sizeof(msg), "CLF FixedFunction golden #%d matches OpenColorIO",
+                 (int)i);
+        CHECK(ok, msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* What a FixedFunction node refuses: a name that is not a style, a parameter
+ * count no style takes, no style at all, and a params list that is not numbers.
+ * The ACES node (CTF 1.x fixed functions) is still UNSUPPORTED. */
+static void test_clf_fixedfunction_nodes(void) {
+    static const struct { const char *ctf; toc_result want; const char *msg; } cases[] = {
+        {"<ProcessList>\n<FixedFunction style=\"NoSuchStyle\"/>\n</ProcessList>\n",
+         TOC_ERROR_UNSUPPORTED, "FixedFunction unknown style -> UNSUPPORTED"},
+        {"<ProcessList>\n<FixedFunction/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "FixedFunction without a style -> PARSE"},
+        {"<ProcessList>\n<FixedFunction style=\"RedMod03Fwd\" params=\"0.5\"/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "FixedFunction with parameters its style takes none -> PARSE"},
+        {"<ProcessList>\n<FixedFunction style=\"GamutComp13Fwd\" params=\"1.1 1.2\"/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "GamutComp13Fwd with fewer than seven -> PARSE"},
+        {"<ProcessList>\n<FixedFunction style=\"Rec2100SurroundFwd\" params=\"wide\"/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "FixedFunction params that are not numbers -> PARSE"},
+        {"<ProcessList>\n<ACES style=\"RedMod03Fwd\"/>\n</ProcessList>\n",
+         TOC_ERROR_UNSUPPORTED, "the CTF 1.x ACES node -> UNSUPPORTED"}};
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "ff.ctf", cases[i].ctf,
+                                         strlen(cases[i].ctf), 0);
+        CHECK(rc == cases[i].want, cases[i].msg);
         toc_op_list_free(l);
     }
 }
@@ -3903,6 +3961,8 @@ int main(void) {
     test_clf_conformance();
     test_clf_inverse_golden();
     test_clf_inverse_nodes();
+    test_clf_fixedfunction_golden();
+    test_clf_fixedfunction_nodes();
     printf("== tocio AOT-C codegen ==\n");
     test_codegen_c();
     test_codegen_c_hdr();

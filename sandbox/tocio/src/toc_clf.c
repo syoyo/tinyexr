@@ -756,6 +756,44 @@ parse_fail:
     return TOC_ERROR_PARSE;
 }
 
+/* --- <FixedFunction> ------------------------------------------------------ */
+/* style="RedMod03Fwd" (OpenColorIO's own names) and an optional space-separated
+ * params="0.85 0.03" lower to the fixed-function op that a BuiltinTransform
+ * uses. OpenColorIO accepts no other attribute on this node. */
+static toc_result clf_fixedfunction(toc_op_list *list, xr *r) {
+    char key[64], val[256], tag[64];
+    float v[14];
+    size_t np = 0;
+    int id = -1, selfc;
+    while (xa(r, key, sizeof(key), val, sizeof(val))) {
+        if (xeq(key, sizeof(key), "style")) {
+            id = toc_ff_style_for_clf(val, xlen(val, sizeof(val)));
+            if (id < 0) return TOC_ERROR_UNSUPPORTED;
+        } else if (xeq(key, sizeof(key), "params")) {
+            size_t vp = 0, vl = xlen(val, sizeof(val));
+            while (vp < vl) {
+                float f;
+                size_t k;
+                while (vp < vl && (unsigned char)val[vp] <= 0x20) ++vp;
+                if (vp >= vl) break;
+                if (np == 14) return TOC_ERROR_PARSE; /* more than any style takes */
+                k = toc_scan_float(val + vp, vl - vp, &f);
+                if (!k) return TOC_ERROR_PARSE; /* not a number list */
+                v[np++] = f;
+                vp += k;
+            }
+        }
+    }
+    if (id < 0) return TOC_ERROR_PARSE; /* no style: OpenColorIO errors too */
+    selfc = xc(r);
+    if (!selfc) {
+        /* Description / DynamicParameter carry no op meaning here */
+        while (xtag(r, tag, sizeof(tag))) xskip_elem(r, tag, sizeof(tag));
+        if (!xskip_close(r)) return TOC_ERROR_PARSE;
+    }
+    return toc_push_fixedfunc(list, id, np ? v : NULL, np);
+}
+
 /* ============================================================================
  * Top-level CLF entry point
  * ========================================================================== */
@@ -784,14 +822,16 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
                 continue;
             }
             if (xeq(tag, sizeof(tag), "ExposureContrast") ||
-                xeq(tag, sizeof(tag), "FixedFunction") ||
+                xeq(tag, sizeof(tag), "ACES") ||
                 clf_prefix(tag, sizeof(tag), 0, "Grading") || xeq(tag, sizeof(tag), "Function") ||
                 xeq(tag, sizeof(tag), "Reference") || xeq(tag, sizeof(tag), "Gamma")) {
                 /* real process nodes tocio does not implement: fail loudly
                  * rather than silently dropping a transform step */
                 return TOC_ERROR_UNSUPPORTED;
             }
-            if (xeq(tag, sizeof(tag), "Matrix") || xeq(tag, sizeof(tag), "Range") ||
+            if (xeq(tag, sizeof(tag), "FixedFunction")) {
+                rc = clf_fixedfunction(list, &r);
+            } else if (xeq(tag, sizeof(tag), "Matrix") || xeq(tag, sizeof(tag), "Range") ||
                 xeq(tag, sizeof(tag), "Exponent") || xeq(tag, sizeof(tag), "Log") ||
                 xeq(tag, sizeof(tag), "LUT1D") || xeq(tag, sizeof(tag), "LUT3D") ||
                 xeq(tag, sizeof(tag), "InverseLUT1D") ||

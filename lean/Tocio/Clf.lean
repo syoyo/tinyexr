@@ -13,9 +13,12 @@
   Divergence from C: `InverseLUT1D` / `InverseLUT3D` stay `UNSUPPORTED`
   here. The C loader bakes them into a forward LUT at load time (a 1D
   curve resampled to its file depth, a 3D grid solved by Newton
-  iteration), which is a numerical resample, not a closed-form rule;
-  `lean/README.md` records the boundary and the C side is compared with
-  OpenColorIO in `sandbox/tocio/tests/golden/clf_inv_golden.h`.
+  iteration), which is a numerical resample, not a closed-form rule.
+  `FixedFunction` is also `UNSUPPORTED` here: C lowers it to its
+  fixed-function op (`toc_push_fixedfunc`), which the `ClfOp` list below
+  does not carry. `lean/README.md` records both boundaries and the C side
+  is compared with OpenColorIO in `tests/golden/clf_inv_golden.h` and
+  `tests/golden/clf_ff_golden.h`.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause

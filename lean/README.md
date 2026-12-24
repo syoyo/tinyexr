@@ -243,6 +243,13 @@ so the result is a numerical resample rather than a closed-form rule.
 from the C loader; the C side is checked against OpenColorIO 2.5.2 instead
 (`sandbox/tocio/tests/golden/clf_inv_golden.h`, `make tocio-test`).
 
+The CLF `FixedFunction` node is not modelled either: the C loader lowers it to
+the fixed-function op a `BuiltinTransform` also produces (`toc_push_fixedfunc`),
+which the `ClfOp` list in `Tocio/Clf.lean` does not carry, so the Lean CLF model
+reports the node as UNSUPPORTED. The fixed-function op itself is modelled
+(`Tocio/FixedFunc.lean`) and checked by `tocio-builtin-check`; the CLF node is
+checked against OpenColorIO 2.5.2 in `tests/golden/clf_ff_golden.h`.
+
 ## Legacy APIs
 
 `exr_resize_float` (`src/exr_resize.c`) is kept for compatibility but is not
