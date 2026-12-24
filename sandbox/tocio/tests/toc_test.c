@@ -6,6 +6,7 @@
  */
 
 #include "toc_internal.h"
+#include "golden/look_golden.h"
 #include "toc_shader_cpp.h"
 
 #include <dlfcn.h>
@@ -805,6 +806,31 @@ static void test_grading_curves(void) {
 #undef ONES
 }
 
+/* Transforms that name colorspaces, looks and views, against OpenColorIO. */
+static void test_look_golden(void) {
+    size_t i;
+    for (i = 0; i < sizeof(LOOK_GOLDEN) / sizeof(LOOK_GOLDEN[0]); ++i) {
+        char yaml[8192];
+        float px[3];
+        toc_config *cfg = NULL;
+        toc_op_list *l = NULL;
+        toc_result rc;
+        memcpy(px, LOOK_PIXEL, sizeof(px));
+        snprintf(yaml, sizeof(yaml), "%s%s%s", LOOK_CONFIG_HEAD, LOOK_GOLDEN[i].xf,
+                 LOOK_CONFIG_TAIL);
+        rc = toc_config_parse(yaml, strlen(yaml), NULL, &cfg);
+        if (TOC_OK(rc)) rc = toc_processor_from_colorspaces(cfg, "enc", "ref", NULL, &l);
+        if (TOC_OK(rc)) toc_apply(l, px, 1, 3);
+        CHECK((TOC_OK(rc) ? 1 : 0) == LOOK_GOLDEN[i].ok &&
+                  (!TOC_OK(rc) || (approx(px[0], LOOK_GOLDEN[i].rgb[0], 1e-6f) &&
+                                   approx(px[1], LOOK_GOLDEN[i].rgb[1], 1e-6f) &&
+                                   approx(px[2], LOOK_GOLDEN[i].rgb[2], 1e-6f))),
+              LOOK_GOLDEN[i].xf);
+        toc_op_list_free(l);
+        toc_config_free(cfg);
+    }
+}
+
 /* A number that cannot be read is an error, never zero or the default. */
 static void test_unreadable_numbers(void) {
     static const char *const bad[] = {
@@ -829,6 +855,27 @@ static void test_unreadable_numbers(void) {
         "FixedFunctionTransform> {style: REC2100_Surround, params: [x]}",
         "GradingPrimaryTransform> {pivot: {contrast: x}}",
         "GradingRGBCurveTransform> {red: {control_points: [0, nan, 1, 1]}}",
+        /* list lengths */
+        "MatrixTransform> {offset: [1, 2, 3]}",
+        "MatrixTransform> {offset: [1, 2, 3, 4, 5]}",
+        "MatrixTransform> {offset: 1}",
+        "MatrixTransform> {matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1]}",
+        "ExponentTransform> {value: [2, 2, 2]}",
+        "ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4], offset: 0.055}",
+        "LogAffineTransform> {base: 10, log_side_slope: [1, 1]}",
+        "LogAffineTransform> {base: [10]}",
+        "LogCameraTransform> {lin_side_break: [0.1]}",
+        "CDLTransform> {slope: [1, 1, 1, 1]}",
+        "CDLTransform> {slope: 1.1}",
+        "CDLTransform> {sat: [1]}",
+        "AllocationTransform> {allocation: uniform, vars: 1}",
+        "RangeTransform> {min_in_value: [0], min_out_value: 0}",
+        "ExposureContrastTransform> {exposure: [1]}",
+        "FixedFunctionTransform> {style: REC2100_Surround}",
+        "FixedFunctionTransform> {style: REC2100_Surround, params: [0.78, 1]}",
+        "FixedFunctionTransform> {style: REC2100_Surround, params: 0.78}",
+        "FixedFunctionTransform> {style: ACES_Glow10, params: [1]}",
+        "FixedFunctionTransform> {style: ACES_GamutComp13, params: [1.1, 1.2, 1.3]}",
         "GradingToneTransform> {s_contrast: high}"};
     static const struct { const char *xf; float want; } good[] = { /* what 0.5 becomes */
         {"MatrixTransform> {offset: [+1, 0, 0, 0]}", 1.5f},
@@ -838,6 +885,8 @@ static void test_unreadable_numbers(void) {
         {"ExponentTransform> {value: null}", 0.5f},
         {"ExponentTransform> {value: 2}", 0.25f},
         {"LogTransform> {base: null}", -1.0f},
+        {"AllocationTransform> {allocation: uniform, vars: []}", 0.5f},
+        {"FixedFunctionTransform> {style: RGB_TO_HSV, params: []}", 0.0f},
         {"GradingPrimaryTransform> {brightness: null, pivot: null, clamp: ~}", 0.5f}};
     size_t i;
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
@@ -2620,6 +2669,9 @@ static void test_acescc_extended(void) {
         "    to_scene_reference: !<MatrixTransform> {matrix: [1, 0.001, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}\n"
         "  - !<ColorSpace>\n"
         "    name: offs\n"
+        "    to_scene_reference: !<MatrixTransform> {offset: [0.1, 0.2, 0.3, 0]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: offs2\n"
         "    to_scene_reference: !<MatrixTransform> {offset: [0.1, 0.2, 0.3, 0]}\n";
     static const ext_case cc_dec[] = {{1.0f, 222.86094f}, {1.4f, 28684.8f},
                                       {1.5f, 96617.8f}, {2.0f, 96617.8f},
@@ -2674,7 +2726,7 @@ static void test_acescc_extended(void) {
     {
         static const struct { const char *src, *dst; size_t n; } t[] = {
             {"cg", "cg", 0}, {"nearly", "nearly", 0}, {"nearly", "ap0", 1},
-            {"cg", "nearly", 2}, {"offs", "offs", 2}, {"cct", "cg", 1},
+            {"cg", "nearly", 2}, {"offs", "offs", 0}, {"offs", "offs2", 2}, {"cct", "cg", 1},
             {"cct", "nearly", 3}};
         for (i = 0; i < sizeof(t) / sizeof(t[0]); ++i) {
             l = NULL;
@@ -3711,6 +3763,7 @@ int main(void) {
     printf("== tocio file LUTs ==\n");
     test_grading_curves();
     test_unreadable_numbers();
+    test_look_golden();
     test_lutfile();
     test_filetransform();
     printf("== tocio edge cases ==\n");

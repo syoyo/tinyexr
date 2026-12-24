@@ -311,16 +311,29 @@ static int look_matches(const toc_node *_Nullable look,
     return span_eq(toc_yaml_scalar(al), name, n);
 }
 
+static int look_blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
-                            size_t *start, size_t *len) {
+                            size_t *start, size_t *len, int *inverse) {
     const char *s = toc_sc_looks_bytes(lk, n);
-    size_t i = *pos;
-    while (i < n && (s[i] == ' ' || s[i] == ',')) ++i;
-    *start = i;
-    while (i < n && s[i] != ',') ++i;
-    *len = i - *start;
-    *pos = i;
-    return *len != 0;
+    size_t i, e, end = 0;
+    char sep = ':', sign;
+    /* `a | b` tries b only if a file of a is missing, which tocio reports instead. */
+    for (; end < n && s[end] != '|'; ++end)
+        if (s[end] == ',') sep = ',';
+    for (i = *pos; i < end; i = e + 1) {
+        for (e = i; e < end && s[e] != sep; ++e) {}
+        *pos = e + 1;
+        *len = e;
+        while (i < *len && look_blank(s[i])) ++i;
+        while (*len > i && look_blank(s[*len - 1])) --*len;
+        *inverse = i < *len && s[i] == '-';
+        sign = *inverse ? '-' : '+';
+        while (i < *len && s[i] == sign) ++i;
+        *start = i;
+        *len -= i;
+        if (*len) return 1;
+    }
+    return 0;
 }
 
 const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,

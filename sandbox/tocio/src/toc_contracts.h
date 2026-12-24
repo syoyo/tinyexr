@@ -120,7 +120,7 @@ struct toc_op_list {
     float **owned;
     size_t owned_count, owned_cap;
     toc_allocator alloc;
-    int build_depth, build_files;
+    int build_depth, build_files, build_steps;
 };
 #endif /* __SAFE_C__ */
 

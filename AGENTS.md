@@ -642,8 +642,11 @@ Phase 6 (file LUTs)        █████████████████�
 
 **Done:**
 - Views can reference looks via comma-separated `looks` key
-- `toc_cfg_view_looks` parses the comma-separated list
-- Processor applies each look: convert to process_space → apply transform → convert back
+- `toc_cfg_view_looks_next` steps through the list (`a, -b, +c`; `-` inverts a look)
+- `LookTransform`, `DisplayViewTransform` and nested `ColorSpaceTransform` share
+  `emit_convert`, `apply_looks` and `emit_display_view` with the top-level processors.
+  `scripts/gen_look_golden.py` writes their OpenColorIO results to
+  `tests/golden/look_golden.h`, which the unit tests and `tocio-proc-diff` read
 - Color space aliases already handled by `name_matches` in `toc_config.c`
 - Roles already handled by `toc_cfg_resolve_role`
 

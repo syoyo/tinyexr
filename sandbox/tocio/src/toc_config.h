@@ -42,7 +42,7 @@ toc_config_parse_new(const char *__counted_by(len) yaml, size_t len,
  * next entry's offset and length and move *pos past it. Returns 0 when no entry
  * is left. The string is only read, since a config may be shared by threads. */
 int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
-                            size_t *start, size_t *len);
+                            size_t *start, size_t *len, int *inverse);
 /* The Look (from the config's `looks` list) whose name or alias is the entry
  * [start, start + len) of `lk`. */
 const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,

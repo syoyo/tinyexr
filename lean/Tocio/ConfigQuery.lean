@@ -148,30 +148,38 @@ def defaultViewTransform (root : YTree) : Option YTree :=
 def findLook (root : YTree) (name : String) : Option YTree :=
   findInSeq (root.mapGet "looks") name
 
-/-- `toc_cfg_view_looks`: split `looks` on commas, skipping spaces and
-commas before each token (spaces inside a token are kept, matching the
-C's in-place scan). -/
-def viewLookNames (s : String) : List String :=
-  go [] [] s.toList
+/-- `toc_cfg_view_looks_next`: the entries of a `looks` value up to any `|`, split on
+commas, or on colons if there is none, without the blanks around them; the flag is set
+for `-name`. Entries without a name are skipped. -/
+def viewLookEntries (s : String) : List (String × Bool) :=
+  let cs := s.toList.takeWhile (· != '|')
+  let sep := if cs.contains ',' then ',' else ':'
+  let blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
+  (splitOnChar sep cs).filterMap (fun e =>
+    let e := ((e.dropWhile blank).reverse.dropWhile blank).reverse
+    let inv := e.head? == some '-'
+    let name := e.dropWhile (· == (if inv then '-' else '+'))
+    if name.isEmpty then none else some (String.ofList name, inv))
 where
-  go (acc : List Char) (out : List String) : List Char → List String
-    | [] => out.reverse ++ (if acc.isEmpty then [] else [String.ofList acc.reverse])
-    | c :: rest =>
-      if c == ',' then
-        go [] (if acc.isEmpty then out else String.ofList acc.reverse :: out) rest
-      else if c == ' ' && acc.isEmpty then go acc out rest
-      else go (c :: acc) out rest
+  splitOnChar (sep : Char) (cs : List Char) : List (List Char) :=
+    cs.foldr (fun c acc => if c == sep then [] :: acc else match acc with
+      | x :: rest => (c :: x) :: rest
+      | [] => [[c]]) [[]]
 
 /-- The `name` scalar of a node (the C's `node_name` helper). -/
 def nodeName : Option YTree → Option String
   | some v => getScalar v "name"
   | none => none
 
+/-- The entries of a `looks` value: name and whether it is inverted. -/
+def lookEntries (lk : Option YTree) : List (String × Bool) :=
+  match lk.bind (·.scalarVal) with
+  | some s => viewLookEntries s
+  | none => []
+
 /-- The look names of a view node. -/
 def viewLooks (vnode : YTree) : List String :=
-  match getScalar vnode "looks" with
-  | some s => viewLookNames s
-  | none => []
+  (lookEntries (vnode.mapGet "looks")).map (·.1)
 
 /-! ## Canonical query transcript (mirrors `test/v3/config_vectors.c`) -/
 

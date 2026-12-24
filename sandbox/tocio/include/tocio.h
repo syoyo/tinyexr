@@ -254,7 +254,7 @@ typedef struct toc_op_list {
     /* Processor-build bookkeeping: current transform nesting depth and the
      * FileTransform loads made, both bounded so cyclic or exponential hostile
      * configs fail instead of exhausting stack or memory. Not for callers. */
-    int build_depth, build_files;
+    int build_depth, build_files, build_steps;
 } toc_op_list;
 
 void toc_op_list_free(toc_op_list *list);

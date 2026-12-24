@@ -13,6 +13,7 @@
 
 #include "toc_internal.h"
 #include "toc_safec.h"
+#include "toc_grading.h"
 #include "toc_aces1_tables.h"
 
 /* Freestanding atan2f, about 1e-5 rad (same polynomial as toc_aces2.c). */
@@ -1336,6 +1337,7 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     int id = -1, n = 0, k;
     size_t i;
     float p[14] = {0};
+    size_t np = 0;
 
     if (!style) return TOC_ERROR_PARSE;
     for (i = 0; id < 0 && i < sizeof(FF_NAMES) / sizeof(FF_NAMES[0]); ++i)
@@ -1344,6 +1346,8 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     if (invert) id ^= 1; /* styles come in forward/inverse pairs */
     if (id >= FF_ACES2)
         return lower_aces2(list, params, (id - FF_ACES2) / 2, id & 1);
+    if (params && params->kind == TOC_NODE_SEQ) np = params->n_items;
+    else if (params && !toc_is_null_node(params)) return TOC_ERROR_PARSE;
 
     switch (id & ~1) {
         case TOC_FF_REC2100_SURROUND:
@@ -1363,6 +1367,11 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
             n = 14; break;
         default: break;
     }
+    /* The other styles take a fixed number of parameters, as in OpenColorIO. */
+    if (id < TOC_FF_LIN_TO_GAMMA_LOG &&
+        np != ((id & ~1) == TOC_FF_REC2100_SURROUND ? 1u
+               : (id & ~1) == TOC_FF_ACES_GAMUTCOMP13 ? 7u : 0u))
+        return TOC_ERROR_PARSE;
     op = bi_push(list, TOC_OP_FIXEDFUNC);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->u.fixedfunc.style = id;

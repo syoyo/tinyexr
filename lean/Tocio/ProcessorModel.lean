@@ -344,6 +344,11 @@ def doubleLogParams (count : Nat) (v : Nat → Float32) : Option (List Float32) 
     if [2, 4, 6, 8].any (fun i => p.getD i 0.0 == 0.0) then none
     else some (p ++ [logSeg p 2 (v 1), logSeg p 6 (v 2)])
 
+/-- How many parameters a style takes; the two log curves check their own. -/
+def paramCount (st : Nat) : Nat :=
+  if st == 6 || st == 7 then 1 else if st == 4 || st == 5 then 7
+  else if st >= 46 && st <= 49 then 1 else 0
+
 def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
   match getScalar node "style" with
   | none => .error "PARSE"
@@ -368,6 +373,11 @@ def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
             pk != floorf pk || [1, 3, 5, 7].any (fun i => fzero (fuget lim i)) then
           .error "PARSE"
         else .ok [.aces2 (aces2Scalars peak lim) (st % 2 == 1) stage]
+      else if !(match params with
+          | none => paramCount st == 0
+          | some v => if isNullNode v then paramCount st == 0 else match v with
+            | .seq _ xs => (st >= 46 && st <= 49) || xs.length == paramCount st
+            | _ => false) then .error "PARSE"
       else if st == 6 || st == 7 then
         .ok [.fixed st 1 ([p 0 0.78] ++ zeros 7)]
       else if st == 8 || st == 9 then
@@ -675,6 +685,90 @@ def walkMaxDepth : Nat := 64
 
 def procFuel : Nat := 100000
 
+/-! ## Views, looks and view transforms -/
+
+/-- The views of a display, or `none` when the mapping/sequence is absent. -/
+def displayViews (root : YTree) (display : String) : Option (List YTree) :=
+  match (root.mapGet "displays").bind (fun d => d.mapGet display) with
+  | some (.seq _ xs) => some xs
+  | _ => none
+
+/-- A view defined in `shared_views`. -/
+def findSharedView (root : YTree) (view : String) : Option YTree :=
+  match root.mapGet "shared_views" with
+  | some (.seq _ xs) => xs.find? (fun it => getScalar it "name" == some view)
+  | _ => none
+
+/-- Resolve a view name in a display's view list (`!<Views>` entries
+reference `shared_views`). -/
+def findView (root : YTree) : List YTree → String → Option YTree
+  | [], _ => none
+  | it :: rest, view =>
+    match it with
+    | .seq _ names =>
+      if names.any (fun x => x.scalarVal == some view) then
+        findSharedView root view
+      else findView root rest view
+    | _ =>
+      if getScalar it "name" == some view then some it
+      else findView root rest view
+
+/-- `read_bool`; `none` when the value is not a boolean. -/
+def readBool (node : YTree) (key : String) (dflt : Bool) : Option Bool :=
+  match node.mapGet key with
+  | none => some dflt
+  | some v =>
+    if isNullNode v then some dflt else match v.scalarVal.map (·.toLower) with
+    | some s =>
+      if s == "true" || s == "yes" || s == "on" || s == "y" then some true
+      else if s == "false" || s == "no" || s == "off" || s == "n" then some false
+      else none
+    | none => none
+
+/-- `vt_transform`: the transform of a ViewTransform for a direction, and whether it is to
+be inverted. -/
+def vtTransform (vt : YTree) (wantFrom : Bool) : Option (YTree × Bool) :=
+  let first (ks : List String) : Option YTree := (firstPresent vt ks).bind vt.mapGet
+  let fromT := first ["from_scene_reference", "from_reference", "from_display_reference"]
+  let toT := first ["to_scene_reference", "to_reference", "to_display_reference"]
+  let (a, b) := if wantFrom then (fromT, toT) else (toT, fromT)
+  match a with
+  | some t => some (t, false)
+  | none => b.map (fun t => (t, true))
+
+/-- `vt_is_display`. -/
+def vtIsDisplay (vt : YTree) : Bool :=
+  (vt.mapGet "from_display_reference").isSome || (vt.mapGet "to_display_reference").isSome
+
+/-- Which entry of the config a colorspace name means, as the C compares nodes. -/
+def csIndex (root : YTree) (name : Option String) : Option Nat :=
+  name.bind (fun n =>
+    let r := resolveRole root n
+    let items (k : String) : List YTree := match root.mapGet k with
+      | some (.seq _ xs) => xs
+      | _ => []
+    (items "colorspaces" ++ items "display_colorspaces").findIdx? (fun c => nameMatches c r))
+
+/-- The looks in the order they are applied, each with its direction. -/
+def orderLooks (looks : List (String × Bool)) (invert : Bool) : List (String × Bool) :=
+  if invert then (looks.map (fun (n, i) => (n, !i))).reverse else looks
+
+/-- `looks_end_space`. -/
+def looksEndSpace (root : YTree) (looks : List (String × Bool)) (start : Option String) :
+    Option String :=
+  match looks.getLast? with
+  | none => start
+  | some (n, _) => (findLook root n).bind (fun lk => getScalar lk "process_space")
+
+/-- The transform of a look for a direction, and whether it is to be inverted. -/
+def lookTransform (lk : YTree) (inv : Bool) : Option (YTree × Bool) :=
+  let get (k : String) : Option YTree := (lk.mapGet k).filter (fun t => !isNullNode t)
+  let (a, b) := if inv then (get "inverse_transform", get "transform")
+    else (get "transform", get "inverse_transform")
+  match a with
+  | some t => some (t, false)
+  | none => b.map (fun t => (t, true))
+
 mutual
 /-- `walk` with its depth cap and one fuel unit. -/
 def pWalk (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree) (invert : Bool) :
@@ -706,12 +800,26 @@ def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree)
         | none => .ok []
         | some ch => if isNullNode ch then .ok [] else .error "PARSE"
       else if tag = "ColorSpaceTransform" then
+        match getScalar node "src", getScalar node "dst", readBool node "data_bypass" true with
+        | some src, some dst, some bypass =>
+          let (s, d) := if dirInv then (dst, src) else (src, dst)
+          pConvert files root depth f (some s) (some d) bypass
+        | _, _, _ => .error "PARSE"
+      else if tag = "LookTransform" then
         match getScalar node "src", getScalar node "dst" with
         | some src, some dst =>
           let (s, d) := if dirInv then (dst, src) else (src, dst)
-          (pEmitToRef files root depth f s false).bind (fun a =>
-            (pEmitFromRef files root depth f d false).map (fun b => a ++ b))
+          let lks := orderLooks (lookEntries (node.mapGet "looks")) dirInv
+          (pApplyLooks files root depth f lks (some s)).bind (fun a =>
+            (pConvert files root depth f (looksEndSpace root lks (some s)) (some d) true).map
+              (fun b => a ++ b))
         | _, _ => .error "PARSE"
+      else if tag = "DisplayViewTransform" then
+        match getScalar node "src", getScalar node "display", getScalar node "view",
+            readBool node "looks_bypass" false, readBool node "data_bypass" true with
+        | some src, some dpy, some view, some noLooks, some bypass =>
+          pDisplayView files root depth f src dpy view dirInv noLooks bypass
+        | _, _, _, _, _ => .error "PARSE"
       else if tag = "FileTransform" then
         match getScalar node "src" with
         | none => .error "PARSE"
@@ -723,7 +831,7 @@ def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree)
         match getScalar node "style" with
         | none => .error "PARSE"
         | some style => builtinExpand style dirInv
-      else if !numbersOk node then .error "PARSE"
+      else if !(numbersOk node && shapesOk node tag) then .error "PARSE"
       else if tag = "FixedFunctionTransform" then lowerFixed node dirInv
       else pLowerTransform root node dirInv
 
@@ -753,59 +861,150 @@ def pWalkAllRev (files : FileMap) (root : YTree) (depth fuel : Nat) (xs : List Y
 
 /-- `emit_to_ref`. -/
 def pEmitToRef (files : FileMap) (root : YTree) (depth fuel : Nat) (csName : String)
-    (invert : Bool) : Except String (List COp) :=
+    (bypass : Bool) : Except String (List COp) :=
   match fuel with
   | 0 => .error "PARSE"
   | f + 1 =>
     match findColorspace root (resolveRole root csName) with
     | none => .error "NOT_FOUND"
     | some cs =>
-      if isData cs then .ok []
+      if bypass && isData cs then .ok []
       else
         match csTransformNode cs true with
         | none => .ok []
-        | some (t, needinv) => pWalk files root depth f t (invert != needinv)
+        | some (t, needinv) => pWalk files root depth f t needinv
 
 /-- `emit_from_ref`. -/
 def pEmitFromRef (files : FileMap) (root : YTree) (depth fuel : Nat) (csName : String)
-    (invert : Bool) : Except String (List COp) :=
+    (bypass : Bool) : Except String (List COp) :=
   match fuel with
   | 0 => .error "PARSE"
   | f + 1 =>
     match findColorspace root (resolveRole root csName) with
     | none => .error "NOT_FOUND"
     | some cs =>
-      if isData cs then .ok []
+      if bypass && isData cs then .ok []
       else
         match csTransformNode cs false with
         | none => .ok []
-        | some (t, needinv) => pWalk files root depth f t (invert != needinv)
+        | some (t, needinv) => pWalk files root depth f t needinv
 
-/-- Apply a view's looks in order (capped at 8 by the caller). -/
-def pApplyLooks (files : FileMap) (root : YTree) (fuel : Nat) (looks : List String) :
+/-- `emit_vt`. -/
+def pEmitVt (files : FileMap) (root : YTree) (depth fuel : Nat) (vt : YTree) (wantFrom : Bool) :
     Except String (List COp) :=
   match fuel with
   | 0 => .error "PARSE"
   | f + 1 =>
+    match vtTransform vt wantFrom with
+    | none => .error "UNSUPPORTED"
+    | some (t, inv) => pWalk files root depth f t inv
+
+/-- `emit_bridge`: between the scene and the display reference. -/
+def pBridge (files : FileMap) (root : YTree) (depth fuel : Nat) (toScene : Bool) :
+    Except String (List COp) :=
+  match fuel with
+  | 0 => .error "PARSE"
+  | f + 1 =>
+    match defaultViewTransform root with
+    | none => .error "UNSUPPORTED"
+    | some vt =>
+      if vtIsDisplay vt then .error "UNSUPPORTED"
+      else pEmitVt files root depth f vt (!toScene)
+
+/-- `emit_convert`; `none` is the scene reference. -/
+def pConvert (files : FileMap) (root : YTree) (depth fuel : Nat) (src dst : Option String)
+    (bypass : Bool) : Except String (List COp) :=
+  match fuel with
+  | 0 => .error "PARSE"
+  | f + 1 =>
+    let known (n : Option String) : Bool := match n with
+      | some c => (findColorspace root (resolveRole root c)).isSome
+      | none => true
+    let data (n : Option String) : Bool := (n.map (isDataCs root)).getD false
+    let dom (n : Option String) : Bool := (n.map (refDomain root)).getD false
+    if !known src || !known dst then .error "NOT_FOUND"
+    else if csIndex root src == csIndex root dst then .ok []
+    else if bypass && (data src || data dst) then .ok []
+    else
+      (match src with
+       | some s => pEmitToRef files root depth f s bypass
+       | none => .ok []).bind (fun a =>
+        (if dom src != dom dst then pBridge files root depth f (dom src) else .ok []).bind (fun b =>
+          (match dst with
+           | some d => pEmitFromRef files root depth f d bypass
+           | none => .ok []).map (fun c => a ++ b ++ c)))
+
+/-- `apply_looks`, on entries already put in order for the direction. -/
+def pApplyLooks (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (looks : List (String × Bool)) (cur : Option String) : Except String (List COp) :=
+  match fuel with
+  | 0 => .error "PARSE"
+  | f + 1 =>
+    if looks.length > 256 then .error "PARSE" else
     match looks with
     | [] => .ok []
-    | lkName :: rest =>
-      match findLook root lkName with
+    | (name, inv) :: rest =>
+      match findLook root name with
       | none => .error "NOT_FOUND"
       | some lk =>
-        match getScalar lk "process_space" with
-        | some ps =>
-          (pEmitFromRef files root 0 f ps false).bind (fun a =>
-            (match lk.mapGet "transform" with
-             | some tf => pWalk files root 0 f tf false
-             | none => .ok []).bind (fun b =>
-              (pEmitToRef files root 0 f ps false).bind (fun c =>
-                (pApplyLooks files root f rest).map (fun d => a ++ b ++ c ++ d))))
-        | none =>
-          (match lk.mapGet "transform" with
-           | some tf => pWalk files root 0 f tf false
-           | none => .ok []).bind (fun a =>
-            (pApplyLooks files root f rest).map (fun b => a ++ b))
+        let ps := getScalar lk "process_space"
+        (pConvert files root depth f cur ps true).bind (fun a =>
+          (match lookTransform lk inv with
+           | some (t, tinv) => pWalk files root depth f t tinv
+           | none => .ok []).bind (fun b =>
+            (pApplyLooks files root depth f rest ps).map (fun c => a ++ b ++ c)))
+
+/-- `emit_display_view`. -/
+def pDisplayView (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (src display view : String) (invert noLooks bypass : Bool) : Except String (List COp) :=
+  match fuel with
+  | 0 => .error "PARSE"
+  | f + 1 =>
+    match (displayViews root display).bind (fun vs => findView root vs view),
+        findColorspace root (resolveRole root src) with
+    | some vnode, some cs =>
+      let vtName := getScalar vnode "view_transform"
+      let dcs := match getScalar vnode "colorspace" with
+        | some c => some c
+        | none => getScalar vnode "display_colorspace"
+      let dcs := if dcs == some "<USE_DISPLAY_NAME>" then some display else dcs
+      if (getScalar vnode "colorspace").isNone && vtName.isNone then .error "UNSUPPORTED"
+      else if (match vtName with
+          | some n => (findViewTransform root n).isNone
+          | none => false) then .error "NOT_FOUND"
+      else if (match dcs with
+          | some d => (findColorspace root (resolveRole root d)).isNone
+          | none => false) then .error "NOT_FOUND"
+      else if bypass && (isData cs || (dcs.map (isDataCs root)).getD false) then .ok []
+      else
+        let looks := if noLooks then [] else lookEntries (vnode.mapGet "looks")
+        let cur := looksEndSpace root looks (some src)
+        let dom := (cur.map (refDomain root)).getD false
+        let toRef (n : Option String) := match n with
+          | some c => pEmitToRef files root depth f c bypass
+          | none => .ok []
+        let fromRef (n : Option String) := match n with
+          | some c => pEmitFromRef files root depth f c bypass
+          | none => .ok []
+        let seqOps (xs : List (Unit → Except String (List COp))) : Except String (List COp) :=
+          xs.foldl (fun acc x => acc.bind (fun a => (x ()).map (fun b => a ++ b))) (.ok [])
+        let vt := vtName.bind (findViewTransform root)
+        if !invert then
+          seqOps ((fun _ => pApplyLooks files root depth f looks (some src)) :: match vt with
+            | none => [fun _ => pConvert files root depth f cur dcs bypass]
+            | some v => [fun _ => toRef cur,
+                fun _ => if dom != vtIsDisplay v then pBridge files root depth f dom else .ok [],
+                fun _ => pEmitVt files root depth f v true, fun _ => fromRef dcs])
+        else
+          let back := orderLooks looks true
+          seqOps ((match vt with
+            | none => [fun _ => pConvert files root depth f dcs cur bypass]
+            | some v => [fun _ => toRef dcs, fun _ => pEmitVt files root depth f v false,
+                fun _ => if dom != vtIsDisplay v then pBridge files root depth f (!dom)
+                  else .ok [], fun _ => fromRef cur]) ++
+            [fun _ => pApplyLooks files root depth f back cur,
+             fun _ => pConvert files root depth f (looksEndSpace root back cur) (some src) bypass])
+    | _, _ => .error "NOT_FOUND"
 end
 
 /-! ## Public builders -/
@@ -831,126 +1030,12 @@ def cancelMatrixPairs (ops : List COp) : List COp :=
 /-- `toc_processor_from_colorspaces`. -/
 def pFromColorspaces (files : FileMap) (root : YTree) (src dst : String) :
     Except String (List COp) :=
-  if isDataCs root src || isDataCs root dst then .ok []
-  else
-    (pEmitToRef files root 0 procFuel src false).bind (fun a =>
-      let bridge : Except String (List COp) :=
-        if refDomain root src != refDomain root dst then
-          let vt := defaultViewTransform root
-          let baseInv := refDomain root src
-          let chosen : Option (YTree × Bool) :=
-            match vt with
-            | none => none
-            | some v =>
-              match v.mapGet "from_scene_reference" with
-              | some tf => some (tf, baseInv)
-              | none =>
-                match v.mapGet "from_reference" with
-                | some tf => some (tf, baseInv)
-                | none =>
-                  match v.mapGet "to_scene_reference" with
-                  | some tf => some (tf, !baseInv)
-                  | none => (v.mapGet "to_reference").map (fun tf => (tf, !baseInv))
-          match chosen with
-          | none => .error "UNSUPPORTED"
-          | some (tf, inv) => pWalk files root 0 procFuel tf inv
-        else .ok []
-      bridge.bind (fun b =>
-        (pEmitFromRef files root 0 procFuel dst false).map (fun c => cancelMatrixPairs (a ++ b ++ c))))
-
-/-- The views of a display, or `none` when the mapping/sequence is absent. -/
-def displayViews (root : YTree) (display : String) : Option (List YTree) :=
-  match (root.mapGet "displays").bind (fun d => d.mapGet display) with
-  | some (.seq _ xs) => some xs
-  | _ => none
-
-/-- A view defined in `shared_views`. -/
-def findSharedView (root : YTree) (view : String) : Option YTree :=
-  match root.mapGet "shared_views" with
-  | some (.seq _ xs) => xs.find? (fun it => getScalar it "name" == some view)
-  | _ => none
-
-/-- Resolve a view name in a display's view list (`!<Views>` entries
-reference `shared_views`). -/
-def findView (root : YTree) : List YTree → String → Option YTree
-  | [], _ => none
-  | it :: rest, view =>
-    match it with
-    | .seq _ names =>
-      if names.any (fun x => x.scalarVal == some view) then
-        findSharedView root view
-      else findView root rest view
-    | _ =>
-      if getScalar it "name" == some view then some it
-      else findView root rest view
+  (pConvert files root 0 procFuel (some src) (some dst) true).map cancelMatrixPairs
 
 /-- `toc_processor_from_display_view`. -/
 def pFromDisplayView (files : FileMap) (root : YTree) (srcCs display view : String) :
     Except String (List COp) :=
-  match displayViews root display with
-  | none => .error "NOT_FOUND"
-  | some views =>
-    match findView root views view with
-    | none => .error "NOT_FOUND"
-    | some vnode =>
-      let viewCs := getScalar vnode "colorspace"
-      let viewVt := getScalar vnode "view_transform"
-      if viewCs.isNone && viewVt.isNone then .error "UNSUPPORTED"
-      else if isDataCs root srcCs ||
-              (match viewCs with
-               | some c => isDataCs root c
-               | none => false) then .ok []
-      else
-        (pEmitToRef files root 0 procFuel srcCs false).bind (fun ops0 =>
-          (pApplyLooks files root procFuel ((viewLooks vnode).take 8)).bind (fun ops1 =>
-            let vtOps : Except String (List COp) :=
-              match viewVt with
-              | none => .ok []
-              | some vtName =>
-                match findViewTransform root vtName with
-                | none => .error "NOT_FOUND"
-                | some vt =>
-                  match vt.mapGet "from_scene_reference" with
-                  | some tf => pWalk files root 0 procFuel tf false
-                  | none =>
-                    match vt.mapGet "from_reference" with
-                    | some tf => pWalk files root 0 procFuel tf false
-                    | none =>
-                      match vt.mapGet "to_scene_reference" with
-                      | some tf => pWalk files root 0 procFuel tf true
-                      | none =>
-                        match vt.mapGet "to_reference" with
-                        | some tf => pWalk files root 0 procFuel tf true
-                        | none =>
-                          match vt.mapGet "from_display_reference" with
-                          | none => .error "UNSUPPORTED"
-                          | some dtf =>
-                            match defaultViewTransform root with
-                            | none => .error "UNSUPPORTED"
-                            | some dvt =>
-                              let btf :=
-                                match dvt.mapGet "from_scene_reference" with
-                                | some b => some b
-                                | none => dvt.mapGet "from_reference"
-                              match btf with
-                              | none => .error "UNSUPPORTED"
-                              | some b =>
-                                (pWalk files root 0 procFuel b false).bind (fun x =>
-                                  (pWalk files root 0 procFuel dtf false).map
-                                    (fun y => x ++ y))
-            vtOps.bind (fun ops2 =>
-              let viewDc : Option String :=
-                match viewCs with
-                | some c => some c
-                | none => getScalar vnode "display_colorspace"
-              let dc :=
-                match viewDc with
-                | some c => if c = "<USE_DISPLAY_NAME>" then some display else some c
-                | none => none
-              match dc with
-              | none => .ok (cancelMatrixPairs (ops0 ++ ops1 ++ ops2))
-              | some c => (pEmitFromRef files root 0 procFuel c false).map
-                  (fun ops3 => cancelMatrixPairs (ops0 ++ ops1 ++ ops2 ++ ops3)))))
+  (pDisplayView files root 0 procFuel srcCs display view false false true).map cancelMatrixPairs
 
 /-! ## Rendering -/
 

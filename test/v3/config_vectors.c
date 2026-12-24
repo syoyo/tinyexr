@@ -369,16 +369,16 @@ int main(int argc, char **argv) {
                     const toc_node *lk = toc_node_map_get(vnode, "looks");
                     const char *ls = lk ? toc_node_scalar(lk) : NULL;
                     size_t sn = ls ? strlen(ls) : 0, pos = 0, st = 0, ln = 0;
-                    int nl = 0;
+                    int nl = 0, li;
                     snprintf(kb, sizeof(kb), "view.%d.%d", i, j);
                     qent(&sb, kb, vn);
-                    while (sn && toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln)) nl++;
+                    while (sn && toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln, &li)) nl++;
                     snprintf(kb, sizeof(kb), "nvl.%d.%d", i, j);
                     qent_num(&sb, kb, nl);
                     pos = 0;
                     for (int k = 0; k < nl; k++) {
                         char *nm;
-                        toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln);
+                        toc_cfg_view_looks_next(lk, sn, &pos, &st, &ln, &li);
                         nm = (char *)malloc(ln + 1);
                         if (!nm) return 1;
                         memcpy(nm, ls + st, ln);

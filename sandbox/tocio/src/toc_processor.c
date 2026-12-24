@@ -1055,10 +1055,18 @@ toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op) {
 }
 
 /* ---- recursive walk ------------------------------------------------------ */
-static toc_result emit_to_ref(const toc_config *, toc_op_list *,
-                              const char *__null_terminated, int);
-static toc_result emit_from_ref(const toc_config *, toc_op_list *,
-                                const char *__null_terminated, int);
+static const toc_node *_Nullable find_cs(const toc_config *, const char *__null_terminated);
+static toc_result emit_convert(const toc_config *, toc_op_list *, const toc_node *_Nullable,
+                               const toc_node *_Nullable, int);
+static int count_looks(const toc_node *_Nullable);
+static toc_result apply_looks(const toc_config *, toc_op_list *, const toc_node *_Nullable,
+                              const toc_node *_Nullable, int);
+static const toc_node *_Nullable looks_end_space(const toc_config *, const toc_node *, int);
+static toc_result emit_display_view(const toc_config *, toc_op_list *,
+                                    const char *__null_terminated,
+                                    const char *__null_terminated,
+                                    const char *__null_terminated, int, int, int);
+static int read_bool(const toc_node *, const char *__null_terminated, int *);
 
 /* Hostile-config bounds: transform references (ColorSpaceTransform naming
  * itself, mutually-referencing colorspaces) are cyclic or exponential without
@@ -1066,6 +1074,7 @@ static toc_result emit_from_ref(const toc_config *, toc_op_list *,
 #define TOC_MAX_WALK_DEPTH 64
 #define TOC_MAX_FILE_LOADS 256
 #define TOC_MAX_VIEW_LOOKS 256
+#define TOC_MAX_WALK_STEPS 100000
 
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert);
@@ -1080,6 +1089,7 @@ static toc_result walk(const toc_config *cfg, toc_op_list *list,
                        const toc_node *_Nullable node, int invert) {
     toc_result rc;
     if (list->build_depth >= TOC_MAX_WALK_DEPTH) return TOC_ERROR_PARSE;
+    if (++list->build_steps > TOC_MAX_WALK_STEPS) return TOC_ERROR_PARSE;
     ++list->build_depth;
     rc = walk_node(cfg, list, node, invert);
     --list->build_depth;
@@ -1146,6 +1156,70 @@ static int numbers_ok(const toc_node *node, int nested) {
     return 1;
 }
 
+/* The shape each key must have, as in OpenColorIO: a list of `count` numbers (any
+ * length if 0, none if 1), or one number for all channels where `one` is set. An
+ * empty tag stands for every transform. */
+static const struct {
+    const char *_Static __null_terminated tag;
+    const char *_Static __null_terminated key;
+    int count, one;
+} NUMBER_SHAPES[] = {
+    {"MatrixTransform", "matrix", 16, 0},
+    {"MatrixTransform", "offset", 4, 0},
+    {"ExponentTransform", "value", 4, 1},
+    {"ExponentWithLinearTransform", "gamma", 4, 1},
+    {"ExponentWithLinearTransform", "offset", 4, 1},
+    {"CDLTransform", "slope", 3, 0},
+    {"CDLTransform", "offset", 3, 0},
+    {"CDLTransform", "power", 3, 0},
+    {"CDLTransform", "saturation", 1, 1},
+    {"CDLTransform", "sat", 1, 1},
+    {"AllocationTransform", "vars", 0, 0},
+    {"", "log_side_slope", 3, 1},
+    {"", "logSideSlope", 3, 1},
+    {"", "log_side_offset", 3, 1},
+    {"", "logSideOffset", 3, 1},
+    {"", "lin_side_slope", 3, 1},
+    {"", "linSideSlope", 3, 1},
+    {"", "lin_side_offset", 3, 1},
+    {"", "linSideOffset", 3, 1},
+    {"", "lin_side_break", 3, 1},
+    {"", "linSideBreak", 3, 1},
+    {"", "linear_slope", 3, 1},
+    {"", "linearSlope", 3, 1},
+    {"", "base", 1, 1},
+    {"", "min_in_value", 1, 1},
+    {"", "minInValue", 1, 1},
+    {"", "max_in_value", 1, 1},
+    {"", "maxInValue", 1, 1},
+    {"", "min_out_value", 1, 1},
+    {"", "minOutValue", 1, 1},
+    {"", "max_out_value", 1, 1},
+    {"", "maxOutValue", 1, 1},
+    {"ExposureContrastTransform", "exposure", 1, 1},
+    {"ExposureContrastTransform", "log_exposure_step", 1, 1},
+    {"ExposureContrastTransform", "log_midway_gray", 1, 1},
+    {"ExposureContrastTransform", "contrast", 1, 1},
+    {"ExposureContrastTransform", "gamma", 1, 1},
+    {"ExposureContrastTransform", "pivot", 1, 1},
+};
+static int shapes_ok(const toc_node *node, const char *__null_terminated tag) {
+    size_t i;
+    for (i = 0; i < sizeof(NUMBER_SHAPES) / sizeof(NUMBER_SHAPES[0]); ++i) {
+        const toc_node *_Nullable v;
+        int count = NUMBER_SHAPES[i].count;
+        if (toc_strcmp(NUMBER_SHAPES[i].tag, "") != 0 &&
+            toc_strcmp(NUMBER_SHAPES[i].tag, tag) != 0) continue;
+        v = pl_map_get(node, NUMBER_SHAPES[i].key);
+        if (!v || toc_is_null_node(v)) continue;
+        if (v->kind == TOC_NODE_SCALAR ? !NUMBER_SHAPES[i].one
+                                       : (v->kind != TOC_NODE_SEQ || count == 1 ||
+                                          (count && v->n_items != (size_t)count)))
+            return 0;
+    }
+    return 1;
+}
+
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert) {
     const char *_Nullable __null_terminated tag;
@@ -1182,15 +1256,41 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         return TOC_SUCCESS;
     }
     if (toc_strcmp(tag, "ColorSpaceTransform") == 0) {
-        const char *_Nullable __null_terminated src =
-            pl_scalar(pl_map_get(node, "src"));
-        const char *_Nullable __null_terminated dst =
-            pl_scalar(pl_map_get(node, "dst"));
-        if (!src || !dst) return TOC_ERROR_PARSE;
-        if (dir_inv) { const char *__null_terminated t = src; src = dst; dst = t; }
-        rc = emit_to_ref(cfg, list, src, 0);
+        const char *_Nullable __null_terminated sn = pl_scalar(pl_map_get(node, "src"));
+        const char *_Nullable __null_terminated dn = pl_scalar(pl_map_get(node, "dst"));
+        const toc_node *src, *dst;
+        int bypass = 1;
+        if (!sn || !dn || !read_bool(node, "data_bypass", &bypass)) return TOC_ERROR_PARSE;
+        src = find_cs(cfg, sn);
+        dst = find_cs(cfg, dn);
+        if (!src || !dst) return TOC_ERROR_NOT_FOUND;
+        if (dir_inv) return emit_convert(cfg, list, dst, src, bypass);
+        return emit_convert(cfg, list, src, dst, bypass);
+    }
+    if (toc_strcmp(tag, "LookTransform") == 0) {
+        const char *_Nullable __null_terminated sn = pl_scalar(pl_map_get(node, "src"));
+        const char *_Nullable __null_terminated dn = pl_scalar(pl_map_get(node, "dst"));
+        const toc_node *src, *dst;
+        const toc_node *lk = pl_map_get(node, "looks");
+        if (!sn || !dn) return TOC_ERROR_PARSE;
+        src = find_cs(cfg, sn);
+        dst = find_cs(cfg, dn);
+        if (!src || !dst) return TOC_ERROR_NOT_FOUND;
+        if (dir_inv) { const toc_node *t = src; src = dst; dst = t; }
+        rc = apply_looks(cfg, list, lk, src, dir_inv);
         if (!TOC_OK(rc)) return rc;
-        return emit_from_ref(cfg, list, dst, 0);
+        if (lk && count_looks(lk)) src = looks_end_space(cfg, lk, dir_inv);
+        return emit_convert(cfg, list, src, dst, 1);
+    }
+    if (toc_strcmp(tag, "DisplayViewTransform") == 0) {
+        const char *_Nullable __null_terminated src = pl_scalar(pl_map_get(node, "src"));
+        const char *_Nullable __null_terminated dpy = pl_scalar(pl_map_get(node, "display"));
+        const char *_Nullable __null_terminated view = pl_scalar(pl_map_get(node, "view"));
+        int no_looks = 0, bypass = 1;
+        if (!src || !dpy || !view || !read_bool(node, "looks_bypass", &no_looks) ||
+            !read_bool(node, "data_bypass", &bypass))
+            return TOC_ERROR_PARSE;
+        return emit_display_view(cfg, list, src, dpy, view, dir_inv, no_looks, bypass);
     }
     if (toc_strcmp(tag, "FileTransform") == 0) {
         const char *_Nullable __null_terminated src =
@@ -1228,57 +1328,33 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         if (!style) return TOC_ERROR_PARSE;
         return pl_builtin_expand(list, style, dir_inv);
     }
-    if (!numbers_ok(node, 0)) return TOC_ERROR_PARSE;
+    if (!numbers_ok(node, 0) || !shapes_ok(node, tag)) return TOC_ERROR_PARSE;
     if (toc_strcmp(tag, "FixedFunctionTransform") == 0) {
         return pl_lower_fixedfunc(list, node, dir_inv);
     }
     return toc_lower_transform(cfg, list, node, dir_inv);
 }
 
-static toc_result emit_to_ref(const toc_config *cfg, toc_op_list *list,
-                              const char *__null_terminated cs_name, int invert) {
-    const char *_Nullable __null_terminated name = pl_resolve_role(cfg, cs_name);
-    const toc_node *cs = pl_find_colorspace(cfg, name);
+/* The colorspace a name or role stands for. */
+static const toc_node *_Nullable find_cs(const toc_config *cfg,
+                                         const char *__null_terminated name) {
+    return pl_find_colorspace(cfg, pl_resolve_role(cfg, name));
+}
+
+/* A colorspace to its reference space, or from it. With `bypass`, a data colorspace is
+ * left alone. */
+static toc_result emit_ref(const toc_config *cfg, toc_op_list *list, const toc_node *cs,
+                           int to_ref, int bypass) {
     const toc_node *t;
     int needinv = 0;
-    if (!cs) return TOC_ERROR_NOT_FOUND;
-    if (pl_is_data(cs)) return TOC_SUCCESS;
-    t = pl_cs_transform(cs, 1, &needinv);
+    if (bypass && pl_is_data(cs)) return TOC_SUCCESS;
+    t = pl_cs_transform(cs, to_ref, &needinv);
     if (!t) return TOC_SUCCESS;
-    return walk(cfg, list, t, invert ^ needinv);
+    return walk(cfg, list, t, needinv);
 }
 
-static toc_result emit_from_ref(const toc_config *cfg, toc_op_list *list,
-                                const char *__null_terminated cs_name, int invert) {
-    const char *_Nullable __null_terminated name = pl_resolve_role(cfg, cs_name);
-    const toc_node *cs = pl_find_colorspace(cfg, name);
-    const toc_node *t;
-    int needinv = 0;
-    if (!cs) return TOC_ERROR_NOT_FOUND;
-    if (pl_is_data(cs)) return TOC_SUCCESS;
-    t = pl_cs_transform(cs, 0, &needinv);
-    if (!t) return TOC_SUCCESS;
-    return walk(cfg, list, t, invert ^ needinv);
-}
-
-/* A colorspace flagged `isdata: true` is not color-managed: OCIO passes data
- * colorspaces through unchanged, so ANY conversion touching one (as src or dst)
- * is the identity. */
-static int cs_is_data(const toc_config *cfg, const char *__null_terminated name) {
-    const toc_node *cs =
-        pl_find_colorspace(cfg, pl_resolve_role(cfg, name));
-    return cs && pl_is_data(cs);
-}
-
-/* Reference domain of a colorspace: 1 = display-referred, 0 = scene-referred.
- * OCIO v2 has two reference spaces; a plain colorspace<->colorspace conversion
- * stays within one. Bridging scene<->display requires a view transform (and the
- * interchange roles), which toc_processor_from_colorspaces does not model - so
- * such a request is reported UNSUPPORTED rather than silently mis-converted. */
-static int cs_ref_domain(const toc_config *cfg, const char *__null_terminated name) {
-    const char *_Nullable __null_terminated rn = pl_resolve_role(cfg, name);
-    const toc_node *cs = pl_find_colorspace(cfg, rn);
-    if (!cs) return 0;
+/* Reference domain of a colorspace: 1 = display-referred, 0 = scene-referred. */
+static int cs_ref_domain(const toc_config *cfg, const toc_node *cs) {
     if (pl_map_get(cs, "to_display_reference") ||
         pl_map_get(cs, "from_display_reference"))
         return 1;
@@ -1289,20 +1365,156 @@ static int cs_ref_domain(const toc_config *cfg, const char *__null_terminated na
         return 0;
     /* No explicit transform (the colorspace *is* a reference): classify by the
      * section it was declared in. */
-    return pl_in_display_section(cfg, rn);
+    return pl_in_display_section(cfg, pl_scalar(pl_map_get(cs, "name")));
 }
 
-/* Step 4 of a display/view build: reference -> the view's display colorspace
- * `name`; the token <USE_DISPLAY_NAME> means "the display's own colorspace". */
-static toc_result emit_display_cs(const toc_config *cfg, toc_op_list *list,
-                                  const char *__null_terminated name,
-                                  const char *__null_terminated display) {
-    if (toc_strcmp(name, "<USE_DISPLAY_NAME>") == 0)
-        return emit_from_ref(cfg, list, display, 0);
-    return emit_from_ref(cfg, list, name, 0);
+/* The transform of a ViewTransform from its reference space to the display reference
+ * (want_from), or back; *inv says it must be inverted. */
+static const toc_node *_Nullable vt_transform(const toc_node *vt, int want_from, int *inv) {
+    int k;
+    for (k = 0; k < 2; ++k) {
+        const toc_node *t;
+        *inv = k;
+        if (want_from != k) {
+            t = pl_map_get(vt, "from_scene_reference");
+            if (!t) t = pl_map_get(vt, "from_reference");
+            if (!t) t = pl_map_get(vt, "from_display_reference");
+        } else {
+            t = pl_map_get(vt, "to_scene_reference");
+            if (!t) t = pl_map_get(vt, "to_reference");
+            if (!t) t = pl_map_get(vt, "to_display_reference");
+        }
+        if (t) return t;
+    }
+    return NULL;
+}
+/* Whether a ViewTransform starts from the display reference. */
+static int vt_is_display(const toc_node *vt) {
+    return pl_map_get(vt, "from_display_reference") != NULL ||
+           pl_map_get(vt, "to_display_reference") != NULL;
+}
+static toc_result emit_vt(const toc_config *cfg, toc_op_list *list, const toc_node *vt,
+                          int want_from) {
+    int inv = 0;
+    const toc_node *t = vt_transform(vt, want_from, &inv);
+    if (!t) return TOC_ERROR_UNSUPPORTED;
+    return walk(cfg, list, t, inv);
+}
+/* Between the scene and the display reference (or back), through the default view
+ * transform. */
+static toc_result emit_bridge(const toc_config *cfg, toc_op_list *list, int to_scene) {
+    const toc_node *vt = pl_default_view_transform(cfg);
+    if (!vt || vt_is_display(vt)) return TOC_ERROR_UNSUPPORTED;
+    return emit_vt(cfg, list, vt, !to_scene);
 }
 
-/* ---- public builders ----------------------------------------------------- */
+/* One colorspace to another, as OpenColorIO's BuildColorSpaceOps: nothing to do if they
+ * are the same one or, with `bypass`, if either holds data. NULL stands for the scene
+ * reference itself. */
+static toc_result emit_convert(const toc_config *cfg, toc_op_list *list,
+                               const toc_node *_Nullable src,
+                               const toc_node *_Nullable dst, int bypass) {
+    int ds = src ? cs_ref_domain(cfg, src) : 0, dd = dst ? cs_ref_domain(cfg, dst) : 0;
+    toc_result rc = TOC_SUCCESS;
+    if (src == dst) return TOC_SUCCESS;
+    if (bypass && ((src && pl_is_data(src)) || (dst && pl_is_data(dst)))) return TOC_SUCCESS;
+    if (src) rc = emit_ref(cfg, list, src, 1, bypass);
+    if (TOC_OK(rc) && ds != dd) rc = emit_bridge(cfg, list, ds);
+    if (TOC_OK(rc) && dst) rc = emit_ref(cfg, list, dst, 0, bypass);
+    return rc;
+}
+
+/* A boolean key; *out keeps its default when the key is absent. 0 = not a boolean. */
+static int read_bool(const toc_node *node, const char *__null_terminated key, int *out) {
+    const toc_node *v = pl_map_get(node, key);
+    const char *_Nullable __null_terminated s;
+    if (!v || toc_is_null_node(v)) return 1;
+    s = pl_scalar(v);
+    if (!s) return 0;
+    if (toc_style_is(s, "true") || toc_style_is(s, "yes") || toc_style_is(s, "on") ||
+        toc_style_is(s, "y")) { *out = 1; return 1; }
+    if (toc_style_is(s, "false") || toc_style_is(s, "no") || toc_style_is(s, "off") ||
+        toc_style_is(s, "n")) { *out = 0; return 1; }
+    return 0;
+}
+
+static int count_looks(const toc_node *_Nullable lk) {
+    size_t n = lk ? toc_strlen(pl_scalar(lk)) : 0, pos = 0, start = 0, len = 0;
+    int inv, k = 0;
+    if (!lk || !n) return 0;
+    while (k <= TOC_MAX_VIEW_LOOKS && toc_cfg_view_looks_next(lk, n, &pos, &start, &len, &inv))
+        ++k;
+    return k;
+}
+/* The look at `index` of a `looks` value, NULL if the config has none by that name, and
+ * whether it is to be inverted (`-name`). */
+static const toc_node *_Nullable look_at(const toc_config *cfg, const toc_node *lk, int index,
+                                         int *inverse) {
+    size_t n = toc_strlen(pl_scalar(lk)), pos = 0, start = 0, len = 0;
+    while (toc_cfg_view_looks_next(lk, n, &pos, &start, &len, inverse))
+        if (index-- == 0) return toc_cfg_find_look(cfg, lk, start, len);
+    return NULL;
+}
+/* The process space of a look, NULL for the scene reference if it names none; 0 = no
+ * such colorspace. */
+static const toc_node *_Nullable look_space(const toc_config *cfg, const toc_node *look,
+                                            int *ok) {
+    const char *_Nullable __null_terminated ps = pl_scalar(pl_map_get(look, "process_space"));
+    const toc_node *cs;
+    *ok = 1;
+    if (!ps) return NULL;
+    cs = find_cs(cfg, ps);
+    *ok = cs != NULL;
+    return cs;
+}
+/* The colorspace apply_looks ends in when there are looks: the process space of the
+ * last one applied. */
+static const toc_node *_Nullable looks_end_space(const toc_config *cfg, const toc_node *lk,
+                                                 int invert) {
+    int inv = 0, ok;
+    const toc_node *look = look_at(cfg, lk, invert ? 0 : count_looks(lk) - 1, &inv);
+    return look ? look_space(cfg, look, &ok) : NULL;
+}
+/* Apply the looks in order, starting in colorspace `start`; the inverse runs them
+ * backwards. Each one converts to its process space first. */
+static toc_result apply_looks(const toc_config *cfg, toc_op_list *list,
+                              const toc_node *_Nullable lk,
+                              const toc_node *_Nullable start, int invert) {
+    int n = count_looks(lk), i;
+    if (!lk) return TOC_SUCCESS;
+    if (n > TOC_MAX_VIEW_LOOKS) return TOC_ERROR_PARSE;
+    for (i = 0; i < n; ++i) {
+        int inv = 0, tinv = 0, ok;
+        const toc_node *look = look_at(cfg, lk, invert ? n - 1 - i : i, &inv);
+        const toc_node *t, *u, *ps;
+        toc_result rc;
+        if (!look) return TOC_ERROR_NOT_FOUND;
+        if (++list->build_steps > TOC_MAX_WALK_STEPS) return TOC_ERROR_PARSE;
+        if (invert) inv = !inv;
+        ps = look_space(cfg, look, &ok);
+        if (!ok) return TOC_ERROR_NOT_FOUND;
+        if (i == 0) {
+            rc = emit_convert(cfg, list, start, ps, 1);
+        } else { /* from where the last look ended */
+            int pinv = 0;
+            const toc_node *prev = look_at(cfg, lk, invert ? n - i : i - 1, &pinv);
+            if (!prev) return TOC_ERROR_NOT_FOUND;
+            rc = emit_convert(cfg, list, look_space(cfg, prev, &ok), ps, 1);
+        }
+        if (!TOC_OK(rc)) return rc;
+        /* Without the transform for this direction, invert the other one. */
+        t = pl_map_get(look, "transform");
+        u = pl_map_get(look, "inverse_transform");
+        if (t && toc_is_null_node(t)) t = NULL;
+        if (u && toc_is_null_node(u)) u = NULL;
+        if (inv) { const toc_node *w = t; t = u; u = w; }
+        if (!t) { t = u; tinv = 1; }
+        if (t) rc = walk(cfg, list, t, tinv);
+        if (!TOC_OK(rc)) return rc;
+    }
+    return TOC_SUCCESS;
+}
+
 /* A fresh, empty op list from `a` (NULL when out of memory). */
 static toc_op_list *_Owned _Nullable new_list(const toc_allocator *a) {
     toc_op_list *_Owned _Nullable l = new_list_raw(a);
@@ -1364,30 +1576,10 @@ toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(
     toc_result rc;
     list = new_list(a ? a : proc_default_allocator());
     if (!list) { *out_rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
-    if (cs_is_data(cfg, src) || cs_is_data(cfg, dst)) {
-        *out_rc = TOC_SUCCESS; /* data colorspace -> identity passthrough */
-        return list;
+    {
+        const toc_node *s = find_cs(cfg, src), *d = find_cs(cfg, dst);
+        rc = s && d ? emit_convert(cfg, list, s, d, 1) : TOC_ERROR_NOT_FOUND;
     }
-    rc = emit_to_ref(cfg, list, src, 0); /* src -> its own (scene or display) ref */
-    if (TOC_OK(rc) && cs_ref_domain(cfg, src) != cs_ref_domain(cfg, dst)) {
-        /* Bridge scene<->display via the config's default view transform, the way
-         * OCIO's getProcessor connects the two reference spaces. */
-        const toc_node *vt = pl_default_view_transform(cfg);
-        const toc_node *tf = NULL;
-        int vt_inv = (cs_ref_domain(cfg, src) == 1); /* display src -> invert VT */
-        if (vt) {
-            tf = pl_map_get(vt, "from_scene_reference");
-            if (!tf) tf = pl_map_get(vt, "from_reference");
-            if (!tf) {
-                tf = pl_map_get(vt, "to_scene_reference");
-                if (!tf) tf = pl_map_get(vt, "to_reference");
-                vt_inv = !vt_inv;
-            }
-        }
-        if (!tf) rc = TOC_ERROR_UNSUPPORTED;
-        else rc = walk(cfg, list, tf, vt_inv);
-    }
-    if (TOC_OK(rc)) rc = emit_from_ref(cfg, list, dst, 0);
     *out_rc = rc;
     if (!TOC_OK(rc)) {
         proc_list_free(list);
@@ -1397,20 +1589,16 @@ toc_op_list *_Owned _Nullable toc_processor_colorspaces_new(
     return list;
 }
 
-toc_op_list *_Owned _Nullable toc_processor_display_view_new(
-    const toc_config *cfg, const char *__null_terminated src_cs,
-    const char *__null_terminated display, const char *__null_terminated view,
-    const toc_allocator *_Nullable a, toc_result *out_rc) {
+/* A display's view by name, through `shared_views` where it refers there. */
+static const toc_node *_Nullable find_view(const toc_config *cfg,
+                                           const char *__null_terminated display,
+                                           const char *__null_terminated view) {
     const toc_node *_Nullable d, *_Nullable views, *_Nullable vnode;
-    const char *_Nullable __null_terminated view_cs;
-    const char *_Nullable __null_terminated view_vt;
     const toc_node *_Nullable root = proc_cfg_root(cfg);
     size_t i;
-    toc_op_list *_Owned _Nullable list;
-    toc_result rc;
     d = pl_map_get(root, "displays");
     views = d ? pl_map_get(d, display) : NULL;
-    if (!views || views->kind != TOC_NODE_SEQ) { *out_rc = TOC_ERROR_NOT_FOUND; return NULL; }
+    if (!views || views->kind != TOC_NODE_SEQ) return NULL;
     vnode = NULL;
     for (i = 0; i < views->n_items && !vnode; ++i) {
         const toc_node *_Nullable it = toc_sc_node_item(views, i);
@@ -1443,102 +1631,83 @@ toc_op_list *_Owned _Nullable toc_processor_display_view_new(
             if (vn && toc_strcmp(vn, view) == 0) vnode = it;
         }
     }
-    if (!vnode) { *out_rc = TOC_ERROR_NOT_FOUND; return NULL; }
-    /* Determine view type, build pipeline.
-     * Simple view:  src -> reference -> [looks] -> display_colorspace
-     * VT view:      src -> reference -> [looks] -> view_transform -> [display_colorspace] */
-    view_cs = pl_scalar(pl_map_get(vnode, "colorspace"));
-    view_vt = pl_scalar(pl_map_get(vnode, "view_transform"));
-    if (!view_cs && !view_vt) { *out_rc = TOC_ERROR_UNSUPPORTED; return NULL; }
-    list = new_list(a ? a : proc_default_allocator());
-    if (!list) { *out_rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
-    /* A view onto a data colorspace (e.g. "Raw"), or a data source, is an
-     * identity passthrough - data is never color-managed. */
-    if (cs_is_data(cfg, src_cs) || (view_cs && cs_is_data(cfg, view_cs))) {
-        *out_rc = TOC_SUCCESS;
-        return list;
+    return vnode;
+}
+
+/* A colorspace to a view, or back, as OpenColorIO's BuildDisplayOps.
+ * Simple view: src -> [looks] -> colorspace
+ * With a view transform: src -> [looks] -> reference -> view transform -> [display_colorspace] */
+static toc_result emit_display_view(const toc_config *cfg, toc_op_list *list,
+                                    const char *__null_terminated src,
+                                    const char *__null_terminated display,
+                                    const char *__null_terminated view, int invert,
+                                    int no_looks, int bypass) {
+    const toc_node *vnode = find_view(cfg, display, view);
+    const toc_node *cs = find_cs(cfg, src);
+    const toc_node *vt = NULL, *looks, *cur, *dcs = NULL;
+    const char *_Nullable __null_terminated name;
+    const char *_Nullable __null_terminated vt_name;
+    toc_result rc = TOC_SUCCESS;
+    int dom, n;
+    if (!vnode || !cs) return TOC_ERROR_NOT_FOUND;
+    vt_name = pl_scalar(pl_map_get(vnode, "view_transform"));
+    name = pl_scalar(pl_map_get(vnode, "colorspace"));
+    if (!name && !vt_name) return TOC_ERROR_UNSUPPORTED;
+    if (!name) name = pl_scalar(pl_map_get(vnode, "display_colorspace"));
+    if (vt_name) {
+        vt = pl_find_view_transform(cfg, vt_name);
+        if (!vt) return TOC_ERROR_NOT_FOUND;
     }
-    /* 1. src -> reference */
-    rc = emit_to_ref(cfg, list, src_cs, 0);
-    if (!TOC_OK(rc)) goto fail;
-    /* 2. apply looks (comma-separated) in order */
-    {
-        const toc_node *looks = pl_map_get(vnode, "looks");
-        const char *_Nullable __null_terminated names = looks ? pl_scalar(looks) : NULL;
-        size_t n = toc_strlen(names), pos = 0, start = 0, len = 0;
-        int nlk = 0;
-        while (looks && n && toc_cfg_view_looks_next(looks, n, &pos, &start, &len)) {
-            const toc_node *lk = toc_cfg_find_look(cfg, looks, start, len);
-            const toc_node *tf, *ps;
-            if (!lk) { rc = TOC_ERROR_NOT_FOUND; goto fail; }
-            if (++nlk > TOC_MAX_VIEW_LOOKS) { rc = TOC_ERROR_PARSE; goto fail; }
-            ps = pl_map_get(lk, "process_space");
-            if (ps) {
-                const char *_Nullable __null_terminated ps_name = pl_scalar(ps);
-                if (ps_name) {
-                    rc = emit_from_ref(cfg, list, ps_name, 0);
-                    if (!TOC_OK(rc)) goto fail;
-                    tf = pl_map_get(lk, "transform");
-                    if (tf) { rc = walk(cfg, list, tf, 0); if (!TOC_OK(rc)) goto fail; }
-                    rc = emit_to_ref(cfg, list, ps_name, 0);
-                    if (!TOC_OK(rc)) goto fail;
-                    continue;
-                }
-            }
-            tf = pl_map_get(lk, "transform");
-            if (tf) { rc = walk(cfg, list, tf, 0); if (!TOC_OK(rc)) goto fail; }
-        }
+    if (name) {
+        /* the token means "the display's own colorspace" */
+        if (toc_strcmp(name, "<USE_DISPLAY_NAME>") == 0) dcs = find_cs(cfg, display);
+        else dcs = find_cs(cfg, name);
+        if (!dcs) return TOC_ERROR_NOT_FOUND;
     }
-    /* 3. apply view_transform (if present). OCIO v2 ViewTransforms convert the
-     * scene reference to the display reference via from_scene_reference (or the
-     * inverse of to_scene_reference); accept the legacy *_reference too. */
-    if (view_vt) {
-        const toc_node *vt = pl_find_view_transform(cfg, view_vt);
-        const toc_node *tf;
-        int vt_inv = 0;
-        if (!vt) { rc = TOC_ERROR_NOT_FOUND; goto fail; }
-        tf = pl_map_get(vt, "from_scene_reference");
-        if (!tf) tf = pl_map_get(vt, "from_reference");
-        if (!tf) {
-            tf = pl_map_get(vt, "to_scene_reference");
-            if (!tf) tf = pl_map_get(vt, "to_reference");
-            vt_inv = 1;
-        }
-        if (tf) {
-            rc = walk(cfg, list, tf, vt_inv);
-        } else {
-            /* This VT operates from the display reference (e.g. "Video
-             * (colorimetric)"); bridge scene->display via the default VT, then
-             * apply this VT's display-reference op. */
-            const toc_node *dtf = pl_map_get(vt, "from_display_reference");
-            const toc_node *dvt = pl_default_view_transform(cfg);
-            const toc_node *btf = dvt ? pl_map_get(dvt, "from_scene_reference")
-                                      : NULL;
-            if (btf == NULL && dvt) btf = pl_map_get(dvt, "from_reference");
-            if (!dtf || !btf) { rc = TOC_ERROR_UNSUPPORTED; goto fail; }
-            rc = walk(cfg, list, btf, 0);             /* scene ref -> display ref */
-            if (TOC_OK(rc)) rc = walk(cfg, list, dtf, 0); /* this VT (display ref) */
-        }
-        if (!TOC_OK(rc)) goto fail;
+    /* data is never color-managed */
+    if (bypass && (pl_is_data(cs) || (dcs && pl_is_data(dcs)))) return TOC_SUCCESS;
+    looks = no_looks ? NULL : pl_map_get(vnode, "looks");
+    n = count_looks(looks);
+    cur = cs;
+    if (looks && n) cur = looks_end_space(cfg, looks, 0);
+    dom = cur ? cs_ref_domain(cfg, cur) : 0;
+    if (!invert) {
+        rc = apply_looks(cfg, list, looks, cs, 0);
+        if (!TOC_OK(rc)) return rc;
+        if (!vt) return emit_convert(cfg, list, cur, dcs, bypass);
+        if (cur) rc = emit_ref(cfg, list, cur, 1, bypass);
+        if (TOC_OK(rc) && dom != vt_is_display(vt)) rc = emit_bridge(cfg, list, dom);
+        if (TOC_OK(rc)) rc = emit_vt(cfg, list, vt, 1);
+        if (TOC_OK(rc) && dcs) rc = emit_ref(cfg, list, dcs, 0, bypass);
+        return rc;
     }
-    /* 4. display colorspace (view_cs for simple, display_colorspace for VT views).
-     * The token <USE_DISPLAY_NAME> means "the display's own colorspace". */
-    if (view_cs) {
-        rc = emit_display_cs(cfg, list, view_cs, display);
-        if (!TOC_OK(rc)) goto fail;
+    if (!vt) {
+        rc = emit_convert(cfg, list, dcs, cur, bypass);
     } else {
-        const char *_Nullable __null_terminated view_dc =
-            pl_scalar(pl_map_get(vnode, "display_colorspace"));
-        if (view_dc) {
-            rc = emit_display_cs(cfg, list, view_dc, display);
-            if (!TOC_OK(rc)) goto fail;
-        }
+        if (dcs) rc = emit_ref(cfg, list, dcs, 1, bypass);
+        if (TOC_OK(rc)) rc = emit_vt(cfg, list, vt, 0);
+        if (TOC_OK(rc) && dom != vt_is_display(vt)) rc = emit_bridge(cfg, list, !dom);
+        if (TOC_OK(rc) && cur) rc = emit_ref(cfg, list, cur, 0, bypass);
+    }
+    if (!TOC_OK(rc) || !looks || !n) return rc;
+    rc = apply_looks(cfg, list, looks, cur, 1);
+    if (!TOC_OK(rc)) return rc;
+    return emit_convert(cfg, list, looks_end_space(cfg, looks, 1), cs, bypass);
+}
+
+toc_op_list *_Owned _Nullable toc_processor_display_view_new(
+    const toc_config *cfg, const char *__null_terminated src_cs,
+    const char *__null_terminated display, const char *__null_terminated view,
+    const toc_allocator *_Nullable a, toc_result *out_rc) {
+    toc_op_list *_Owned _Nullable list = new_list(a ? a : proc_default_allocator());
+    toc_result rc;
+    if (!list) { *out_rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
+    rc = emit_display_view(cfg, list, src_cs, display, view, 0, 0, 1);
+    *out_rc = rc;
+    if (!TOC_OK(rc)) {
+        proc_list_free(list);
+        return NULL;
     }
     cancel_matrix_pairs(list);
-    *out_rc = TOC_SUCCESS;
     return list;
-fail:
-    proc_list_free(list);
-    *out_rc = rc;
-    return NULL;
 }

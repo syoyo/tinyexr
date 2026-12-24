@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "tocio.h"
+#include "../../sandbox/tocio/tests/golden/look_golden.h"
 #include "toc_internal.h"
 #include "../../sandbox/tocio/tests/ocio_builtin_names.h"
 
@@ -414,6 +415,29 @@ static const char *const EXTRA_XF[] = {
     "ExponentTransform> {value: null}",
     "LogTransform> {base: null}",
     "GradingPrimaryTransform> {saturation: 0.5, brightness: null, pivot: null, clamp: ~}",
+    /* list lengths */
+    "MatrixTransform> {offset: [1, 2, 3]}",
+    "MatrixTransform> {offset: [1, 2, 3, 4, 5]}",
+    "MatrixTransform> {offset: 1}",
+    "MatrixTransform> {matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1]}",
+    "ExponentTransform> {value: [2, 2, 2]}",
+    "ExponentWithLinearTransform> {gamma: [2.4, 2.4, 2.4], offset: 0.055}",
+    "LogAffineTransform> {base: 10, log_side_slope: [1, 1]}",
+    "LogAffineTransform> {base: [10]}",
+    "LogCameraTransform> {lin_side_break: [0.1]}",
+    "CDLTransform> {slope: [1, 1, 1, 1]}",
+    "CDLTransform> {slope: 1.1}",
+    "CDLTransform> {sat: [1]}",
+    "AllocationTransform> {allocation: uniform, vars: 1}",
+    "RangeTransform> {min_in_value: [0], min_out_value: 0}",
+    "ExposureContrastTransform> {exposure: [1]}",
+    "FixedFunctionTransform> {style: REC2100_Surround}",
+    "FixedFunctionTransform> {style: REC2100_Surround, params: [0.78, 1]}",
+    "FixedFunctionTransform> {style: REC2100_Surround, params: 0.78}",
+    "FixedFunctionTransform> {style: ACES_Glow10, params: [1]}",
+    "FixedFunctionTransform> {style: ACES_GamutComp13, params: [1.1, 1.2, 1.3]}",
+    "FixedFunctionTransform> {style: ACES_Glow10, params: []}",
+    "FixedFunctionTransform> {style: ACES_Glow10, params: null}",
 };
 #define N_EXTRA_XF (sizeof(EXTRA_XF) / sizeof(EXTRA_XF[0]))
 
@@ -1740,9 +1764,16 @@ int main(int argc, char **argv) {
             qcurve[2 * i].b = qcurve[2 * i + 1].a = "plain";
         }
     }
-    for (size_t id = 0; id < ndocs + 3; id++) {
+    /* Colorspace, look and view transforms, each in a config of its own. */
+    const size_t nlook = sizeof(LOOK_GOLDEN) / sizeof(LOOK_GOLDEN[0]);
+    for (size_t id = 0; id < ndocs + 3 + nlook; id++) {
+        static char look_doc[8192];
+        if (id >= ndocs + 3)
+            snprintf(look_doc, sizeof(look_doc), "%s%s%s", LOOK_CONFIG_HEAD,
+                     LOOK_GOLDEN[id - ndocs - 3].xf, LOOK_CONFIG_TAIL);
         const char *text = id < ndocs ? docs[id] : id == ndocs ? depth_docs[0]
-                           : id == ndocs + 1 ? all_doc : curve_doc;
+                           : id == ndocs + 1 ? all_doc
+                           : id == ndocs + 2 ? curve_doc : look_doc;
         size_t len = strlen(text);
         toc_config *cfg = NULL;
         toc_result rc;
@@ -1761,6 +1792,9 @@ int main(int argc, char **argv) {
                 run_queries(out, id, cfg, qall, 2 * OCIO_NUM_BUILTINS);
             } else if (id == ndocs + 2) {
                 run_queries(out, id, cfg, qcurve, 2 * N_EXTRA_XF);
+            } else if (id > ndocs + 2) {
+                static const pquery qlook[] = {{0, "enc", "ref", NULL}};
+                run_queries(out, id, cfg, qlook, 1);
             } else {
                 static const pquery qdeep[] = {{0, "deep", "deep", NULL}};
                 run_queries(out, id, cfg, qdeep, 1);

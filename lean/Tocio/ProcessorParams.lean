@@ -191,6 +191,58 @@ def numbersOkIn (sub : YTree → Bool) (node : YTree) : Bool :=
       | .map .. => sub v))
 def numbersOk (node : YTree) : Bool := numbersOkIn (numbersOkIn (fun _ => true)) node
 
+/-- `NUMBER_SHAPES`: transform (empty for all), key, list length (0 = any, 1 = no list)
+and whether one number is allowed. -/
+def numberShapes : List (String × String × Nat × Bool) :=
+  [("MatrixTransform", "matrix", 16, false),
+   ("MatrixTransform", "offset", 4, false),
+   ("ExponentTransform", "value", 4, true),
+   ("ExponentWithLinearTransform", "gamma", 4, true),
+   ("ExponentWithLinearTransform", "offset", 4, true),
+   ("CDLTransform", "slope", 3, false),
+   ("CDLTransform", "offset", 3, false),
+   ("CDLTransform", "power", 3, false),
+   ("CDLTransform", "saturation", 1, true),
+   ("CDLTransform", "sat", 1, true),
+   ("AllocationTransform", "vars", 0, false),
+   ("", "log_side_slope", 3, true),
+   ("", "logSideSlope", 3, true),
+   ("", "log_side_offset", 3, true),
+   ("", "logSideOffset", 3, true),
+   ("", "lin_side_slope", 3, true),
+   ("", "linSideSlope", 3, true),
+   ("", "lin_side_offset", 3, true),
+   ("", "linSideOffset", 3, true),
+   ("", "lin_side_break", 3, true),
+   ("", "linSideBreak", 3, true),
+   ("", "linear_slope", 3, true),
+   ("", "linearSlope", 3, true),
+   ("", "base", 1, true),
+   ("", "min_in_value", 1, true),
+   ("", "minInValue", 1, true),
+   ("", "max_in_value", 1, true),
+   ("", "maxInValue", 1, true),
+   ("", "min_out_value", 1, true),
+   ("", "minOutValue", 1, true),
+   ("", "max_out_value", 1, true),
+   ("", "maxOutValue", 1, true),
+   ("ExposureContrastTransform", "exposure", 1, true),
+   ("ExposureContrastTransform", "log_exposure_step", 1, true),
+   ("ExposureContrastTransform", "log_midway_gray", 1, true),
+   ("ExposureContrastTransform", "contrast", 1, true),
+   ("ExposureContrastTransform", "gamma", 1, true),
+   ("ExposureContrastTransform", "pivot", 1, true)]
+
+/-- `shapes_ok`. -/
+def shapesOk (node : YTree) (tag : String) : Bool :=
+  numberShapes.all (fun (t, k, count, one) =>
+    if t != "" && t != tag then true else match node.mapGet k with
+    | none => true
+    | some v => isNullNode v || (match v with
+      | .scalar .. => one
+      | .seq _ xs => count != 1 && (count == 0 || xs.length == count)
+      | .map .. => false))
+
 /-! ## 4x4 inversion and matvec (`toc_inv4x4`, `matvec4`) -/
 
 /-- `toc_inv4x4` with the C's exact evaluation order (row-major input). -/

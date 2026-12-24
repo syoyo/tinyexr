@@ -81,10 +81,9 @@ small hand-written unit-test configs never exercised:
    still applied the non-data side's reference transform. Fixed in
    `toc_processor.c`.
 
-It also made tocio **honest** about the scene↔display reference crossing: a plain
-colorspace→colorspace request that bridges the scene and display reference needs
-a view transform tocio can't synthesize, so it now returns `UNSUPPORTED` instead
-of a silently-wrong matrix.
+A colorspace→colorspace request that crosses between the scene and display references
+goes through the config's default view transform, as in OCIO, at the top level and in
+nested transforms alike. Without a usable one it is `UNSUPPORTED`.
 
 ## Every built-in transform
 
@@ -115,7 +114,9 @@ same way, compared with the C code bit for bit by `make tocio-proc-diff`, and
 
 `tests/golden/transform_unsupported.txt` names the ones tocio cannot do yet; it is
 empty now. Transforms on it must be rejected as UNSUPPORTED, and the check fails when one starts to work, so
-the list stays true. Transforms that need a file, a look or a display are not in
+the list stays true. Colorspace, look and display/view transforms have
+their own table, `golden/look_golden.h` (118 cases, `scripts/gen_look_golden.py`),
+checked by `make tocio-test`. Transforms that need a file are not in
 there; `make tocio-validate` and the unit tests cover those tocio has.
 
 Not covered: Apple's Metal compiler, a GPU, and inputs far outside the display's
@@ -127,9 +128,12 @@ forward transform produced).
 - **ExposureContrast, `style: log`**: OCIO's CPU inverse ignores
   `log_exposure_step`. tocio's inverse uses it and undoes the forward transform, so
   that case is compared forward only.
+- **Looks** separated by `|` are alternatives for when a file is missing. tocio uses the
+  first one and reports the missing file. A look without a `process_space` is applied in
+  the scene reference; OCIO refuses it.
 - **Numbers** in a transform must be plain decimals: `abc`, `1x` and `[0, ~, 1]` are
   parse errors, as in OCIO. YAML's `.inf` and `.nan`, which OCIO takes, are errors
-  too. A list of the wrong length is not an error yet, although OCIO rejects it.
+  too. A list of the wrong length is an error, as in OCIO.
 - **CDL**: no clamp unless `style: asc`, as in OCIO 2 (tocio used to clamp by
   default). In a version 1 config a CDL clamps below 0 before the power, and its
   style is ignored.
