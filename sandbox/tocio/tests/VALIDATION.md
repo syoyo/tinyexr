@@ -127,8 +127,9 @@ forward transform produced).
 - **ExposureContrast, `style: log`**: OCIO's CPU inverse ignores
   `log_exposure_step`. tocio's inverse uses it and undoes the forward transform, so
   that case is compared forward only.
-- **Unreadable numbers** in a list count as 0 instead of being an error, as in
-  `[0, abc, 1]`.
+- **Numbers** in a transform must be plain decimals: `abc`, `1x` and `[0, ~, 1]` are
+  parse errors, as in OCIO. YAML's `.inf` and `.nan`, which OCIO takes, are errors
+  too. A list of the wrong length is not an error yet, although OCIO rejects it.
 - **CDL**: no clamp unless `style: asc`, as in OCIO 2 (tocio used to clamp by
   default). In a version 1 config a CDL clamps below 0 before the power, and its
   style is ignored.

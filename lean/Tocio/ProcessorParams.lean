@@ -99,6 +99,11 @@ def nodeFloat (o : Option YTree) : FB :=
   | some (.scalar _ s) => (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD 0
   | _ => 0
 
+/-- `is_null_node`: an empty scalar or YAML's null. -/
+def isNullNode : YTree → Bool
+  | .scalar _ s => s == "" || s == "~" || s == "null"
+  | _ => false
+
 /-- `read_vec`: fills `maxn` entries from a sequence (lanes past the
 sequence keep the default) or broadcasts a scalar; returns the count the
 C reports. -/
@@ -111,7 +116,8 @@ def readVec (node : YTree) (key : String) (maxn : Nat) (dflt : List FB) :
     let vals := (List.range maxn).map (fun i =>
       if i < n then nodeFloat (xs[i]?) else fuget dflt i)
     (vals, n)
-  | some (.scalar _ s) =>
+  | some (.scalar t s) =>
+    if isNullNode (.scalar t s) then (dflt, 0) else
     let f : FB := (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD 0
     ((List.range maxn).map (fun _ => f), 1)
   | _ => (dflt, 0)
@@ -135,10 +141,55 @@ def scalarNumeric (o : Option YTree) : Bool :=
   | some (.scalar _ s) => (parseCfgFloat s).isSome
   | _ => false
 
-/-- `is_null_node`: an empty scalar or YAML's null. -/
-def isNullNode : YTree → Bool
-  | .scalar _ s => s == "" || s == "~" || s == "null"
+/-! ## Every number must be readable (`numbers_ok`) -/
+
+/-- `NUMBER_KEYS`: the values are numbers, lists of numbers, or a map of those. -/
+def numberKeys : List String :=
+  ["matrix", "offset", "value", "gamma", "base", "log_side_slope", "logSideSlope",
+   "log_side_offset", "logSideOffset", "lin_side_slope", "linSideSlope", "lin_side_offset",
+   "linSideOffset", "lin_side_break", "linSideBreak", "linear_slope", "linearSlope",
+   "slope", "power", "saturation", "sat", "min_in_value", "minInValue", "max_in_value",
+   "maxInValue", "min_out_value", "minOutValue", "max_out_value", "maxOutValue", "params",
+   "vars", "exposure", "contrast", "pivot", "log_exposure_step", "log_midway_gray",
+   "brightness", "lift", "gain", "clamp", "s_contrast", "blacks", "shadows", "midtones",
+   "highlights", "whites", "red", "green", "blue", "hue_hue", "hue_sat", "hue_lum",
+   "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx", "rgb", "master", "black", "white",
+   "start", "center", "width", "control_points", "slopes"]
+
+/-- `is_number`: is all of the text one decimal number? -/
+def isNumberText (s : String) : Bool :=
+  let blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
+  let sign (cs : List Char) : List Char := match cs with
+    | '+' :: r | '-' :: r => r
+    | r => r
+  let cs := sign (s.toList.dropWhile blank)
+  let whole := cs.takeWhile isDigit
+  let cs := cs.drop whole.length
+  let (frac, cs) := match cs with
+    | '.' :: r => (r.takeWhile isDigit, r.dropWhile isDigit)
+    | _ => ([], cs)
+  let rest : Option (List Char) := match cs with
+    | 'e' :: r | 'E' :: r =>
+      let r := sign r
+      if (r.takeWhile isDigit).isEmpty then none else some (r.dropWhile isDigit)
+    | _ => some cs
+  !(whole.isEmpty && frac.isEmpty) && (match rest with
+    | some r => r.all blank
+    | none => false)
+
+def isNumberNode : YTree → Bool
+  | .scalar _ s => isNumberText s
   | _ => false
+
+/-- `numbers_ok`, for a map inside the transform and then for the transform. -/
+def numbersOkIn (sub : YTree → Bool) (node : YTree) : Bool :=
+  numberKeys.all (fun k => match node.mapGet k with
+    | none => true
+    | some v => isNullNode v || (match v with
+      | .scalar .. => isNumberNode v
+      | .seq _ xs => xs.all isNumberNode
+      | .map .. => sub v))
+def numbersOk (node : YTree) : Bool := numbersOkIn (numbersOkIn (fun _ => true)) node
 
 /-! ## 4x4 inversion and matvec (`toc_inv4x4`, `matvec4`) -/
 

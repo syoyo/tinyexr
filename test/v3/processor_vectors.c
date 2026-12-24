@@ -348,8 +348,9 @@ static void emit_file_records(FILE *out) {
     }
 }
 
-/* The grading curves (toc_grading.c): each transform is queried in both directions. */
-static const char *const CURVE_XF[] = {
+/* The grading curves (toc_grading.c), then numbers that can and cannot be read. Each
+ * transform is queried in both directions. */
+static const char *const EXTRA_XF[] = {
     "GradingToneTransform> {s_contrast: 1.4}",
     "GradingToneTransform> {style: log, s_contrast: 0.6, midtones: {rgb: [1.3, 0.7, 1], master: 1.2, center: 0.7, width: 0.5}}",
     "GradingToneTransform> {style: linear, s_contrast: 1.9, blacks: {rgb: [1.4, 0.6, 1], master: 1.2, start: 0.5, width: 3}, shadows: {rgb: [0.7, 1.3, 1], master: 0.8, start: 1, pivot: -6}, midtones: {rgb: [0.6, 1.5, 1], master: 0.8, center: 0.4, width: 7}, highlights: {rgb: [1.3, 0.6, 1], master: 1.4, start: -1, pivot: 8}, whites: {rgb: [1.5, 0.5, 1], master: 1.3, start: 0.5, width: 6}}",
@@ -384,8 +385,37 @@ static const char *const CURVE_XF[] = {
     "GradingHueCurveTransform> {hue_hue: {control_points: [-0.1, 0, 0.9, 1]}}",
     "GradingHueCurveTransform> {hue_hue: {control_points: [0.1, 0, 0.5, 1.2, 0.9, 1.3]}}",
     "GradingHueCurveTransform> {style: other}",
+    "MatrixTransform> {offset: [0, abc, 0, 0]}",
+    "MatrixTransform> {offset: [0, 1x, 0, 0]}",
+    "MatrixTransform> {offset: [0, ~, 0, 0]}",
+    "MatrixTransform> {offset: [0, [1], 0, 0]}",
+    "MatrixTransform> {offset: [0, nan, 0, 0]}",
+    "MatrixTransform> {offset: [0, 0x10, 0, 0]}",
+    "MatrixTransform> {offset: [0, 1e, 0, 0]}",
+    "MatrixTransform> {offset: [0, -, 0, 0]}",
+    "LogTransform> {base: abc}",
+    "LogCameraTransform> {linSideBreak: [0.1, 0.1, 1.2.3]}",
+    "CDLTransform> {sat: abc}",
+    "CDLTransform> {slope: [1, 1, one]}",
+    "ExponentTransform> {value: 2.2.2}",
+    "ExponentTransform> {value: [2, x, 2, 1]}",
+    "ExponentWithLinearTransform> {gamma: 2.4f, offset: 0.055}",
+    "AllocationTransform> {vars: [0, x]}",
+    "RangeTransform> {min_in_value: abc, min_out_value: 0}",
+    "ExposureContrastTransform> {exposure: 1stop}",
+    "FixedFunctionTransform> {style: REC2100_Surround, params: [x]}",
+    "GradingPrimaryTransform> {pivot: {contrast: x}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, nan, 1, 1]}}",
+    "GradingToneTransform> {s_contrast: high}",
+    "MatrixTransform> {offset: [0, +1, 0, 0]}",
+    "MatrixTransform> {offset: [1., .5, -1E+1, 2e-1]}",
+    "MatrixTransform> {offset: [0, \"1\", 0, 0]}",
+    "MatrixTransform> {offset: null}",
+    "ExponentTransform> {value: null}",
+    "LogTransform> {base: null}",
+    "GradingPrimaryTransform> {saturation: 0.5, brightness: null, pivot: null, clamp: ~}",
 };
-#define N_CURVE_XF (sizeof(CURVE_XF) / sizeof(CURVE_XF[0]))
+#define N_EXTRA_XF (sizeof(EXTRA_XF) / sizeof(EXTRA_XF[0]))
 
 int main(int argc, char **argv) {
     FILE *out = stdout;
@@ -1695,16 +1725,16 @@ int main(int argc, char **argv) {
             qall[2 * i].b = qall[2 * i + 1].a = "plain";
         }
     }
-    static char curve_doc[32768], curve_names[N_CURVE_XF][8];
-    static pquery qcurve[2 * N_CURVE_XF];
+    static char curve_doc[32768], curve_names[N_EXTRA_XF][8];
+    static pquery qcurve[2 * N_EXTRA_XF];
     {
         size_t off = (size_t)snprintf(curve_doc, sizeof(curve_doc),
             "colorspaces:\n  - !<ColorSpace>\n    name: plain\n");
-        for (size_t i = 0; i < N_CURVE_XF; i++) {
+        for (size_t i = 0; i < N_EXTRA_XF; i++) {
             snprintf(curve_names[i], sizeof(curve_names[i]), "c%zu", i);
             off += (size_t)snprintf(curve_doc + off, sizeof(curve_doc) - off,
                 "  - !<ColorSpace>\n    name: c%zu\n    to_scene_reference: !<%s\n",
-                i, CURVE_XF[i]);
+                i, EXTRA_XF[i]);
             if (off >= sizeof(curve_doc)) return 1;
             qcurve[2 * i].a = qcurve[2 * i + 1].b = curve_names[i];
             qcurve[2 * i].b = qcurve[2 * i + 1].a = "plain";
@@ -1730,7 +1760,7 @@ int main(int argc, char **argv) {
             } else if (id == ndocs + 1) {
                 run_queries(out, id, cfg, qall, 2 * OCIO_NUM_BUILTINS);
             } else if (id == ndocs + 2) {
-                run_queries(out, id, cfg, qcurve, 2 * N_CURVE_XF);
+                run_queries(out, id, cfg, qcurve, 2 * N_EXTRA_XF);
             } else {
                 static const pquery qdeep[] = {{0, "deep", "deep", NULL}};
                 run_queries(out, id, cfg, qdeep, 1);

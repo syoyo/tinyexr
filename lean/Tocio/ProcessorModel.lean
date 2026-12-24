@@ -475,6 +475,7 @@ def readRgbm (node : YTree) (key : String) (dflt : FB) : Option (List FB) :=
   match node.mapGet key with
   | none => some [dflt, dflt, dflt, dflt]
   | some m =>
+    if isNullNode m then some [dflt, dflt, dflt, dflt] else
     let (v, n) := readVec m "rgb" 3 (zeros 3)
     if n == 3 && scalarNumeric (m.mapGet "master") then some (v ++ [nodeFloat (m.mapGet "master")])
     else none
@@ -511,7 +512,7 @@ def lowerGradingPrimary (node : YTree) (invert : Bool) : Except String (List COp
   let isMap (key : String) : Bool := match node.mapGet key with
     | none => true
     | some (.map ..) => true
-    | _ => false
+    | some v => isNullNode v
   let pivot := (part "pivot" "contrast").getD (fconst (if lin then 0.18 else -0.2))
   let black := (part "pivot" "black").getD 0
   let white := (part "pivot" "white").getD one
@@ -722,6 +723,7 @@ def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree)
         match getScalar node "style" with
         | none => .error "PARSE"
         | some style => builtinExpand style dirInv
+      else if !numbersOk node then .error "PARSE"
       else if tag = "FixedFunctionTransform" then lowerFixed node dirInv
       else pLowerTransform root node dirInv
 

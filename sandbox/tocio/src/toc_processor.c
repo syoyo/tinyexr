@@ -81,7 +81,7 @@ int toc_read_vec(const toc_node *parent, const char *__null_terminated key,
                     float *__counted_by(maxn) out, int maxn) {
     const toc_node *v = pl_map_get(parent, key);
     int i;
-    if (!v) return 0;
+    if (!v || toc_is_null_node(v)) return 0;
     if (v->kind == TOC_NODE_SEQ) {
         int n = (int)v->n_items < maxn ? (int)v->n_items : maxn;
         for (i = 0; i < n; ++i)
@@ -499,7 +499,7 @@ static toc_result lower_exposure_contrast(toc_op_list *list, const toc_node *nod
 /* A grading control `{rgb: [r, g, b], master: m}`; both are required. */
 static int read_rgbm(const toc_node *node, const char *__null_terminated key, float v[4]) {
     const toc_node *m = pl_map_get(node, key);
-    if (!m) return 1;
+    if (!m || toc_is_null_node(m)) return 1;
     return toc_read_vec(m, "rgb", v, 3) == 3 && toc_read_scalar(m, "master", &v[3]);
 }
 
@@ -536,7 +536,8 @@ static toc_result lower_grading_primary(toc_op_list *list, const toc_node *node,
         has_lo = toc_read_scalar(cl, "black", &lo);
         has_hi = toc_read_scalar(cl, "white", &hi);
     }
-    if ((pv && pv->kind != TOC_NODE_MAP) || (cl && cl->kind != TOC_NODE_MAP))
+    if ((pv && pv->kind != TOC_NODE_MAP && !toc_is_null_node(pv)) ||
+        (cl && cl->kind != TOC_NODE_MAP && !toc_is_null_node(cl)))
         return TOC_ERROR_PARSE;
     /* the bounds OCIO's validation sets */
     if (!(white - black >= 0.00999f) || (has_lo && has_hi && lo > hi)) return TOC_ERROR_PARSE;
@@ -1094,6 +1095,57 @@ int toc_is_null_node(const toc_node *n) {
            toc_strcmp(s, "null") == 0;
 }
 
+/* ---- every number must be readable --------------------------------------- */
+/* The keys whose values are numbers, lists of numbers, or a map of those. */
+static const char *__null_terminated const NUMBER_KEYS[] = {
+    "matrix", "offset", "value", "gamma", "base", "log_side_slope", "logSideSlope",
+    "log_side_offset", "logSideOffset", "lin_side_slope", "linSideSlope", "lin_side_offset",
+    "linSideOffset", "lin_side_break", "linSideBreak", "linear_slope", "linearSlope",
+    "slope", "power", "saturation", "sat", "min_in_value", "minInValue", "max_in_value",
+    "maxInValue", "min_out_value", "minOutValue", "max_out_value", "maxOutValue", "params",
+    "vars", "exposure", "contrast", "pivot", "log_exposure_step", "log_midway_gray",
+    "brightness", "lift", "gain", "clamp", "s_contrast", "blacks", "shadows", "midtones",
+    "highlights", "whites", "red", "green", "blue", "hue_hue", "hue_sat", "hue_lum",
+    "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx", "rgb", "master", "black", "white",
+    "start", "center", "width", "control_points", "slopes"};
+
+static int is_blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+/* Is all of the scalar one decimal number? toc_scan_float stops at the first
+ * character it cannot use. */
+static int is_number(const toc_node *_Nullable n) {
+    const char *s = pl_scalar(n);
+    int digits = 0;
+    if (!s) return 0;
+    while (is_blank(*s)) ++s;
+    if (*s == '+' || *s == '-') ++s;
+    for (; *s >= '0' && *s <= '9'; ++s) digits = 1;
+    if (*s == '.') for (++s; *s >= '0' && *s <= '9'; ++s) digits = 1;
+    if (!digits) return 0;
+    if (*s == 'e' || *s == 'E') {
+        ++s;
+        if (*s == '+' || *s == '-') ++s;
+        if (!(*s >= '0' && *s <= '9')) return 0;
+        while (*s >= '0' && *s <= '9') ++s;
+    }
+    while (is_blank(*s)) ++s;
+    return *s == 0;
+}
+/* An unreadable number is an error, as in OpenColorIO: it must not count as zero or
+ * leave the default in place. */
+static int numbers_ok(const toc_node *node, int nested) {
+    size_t i, k;
+    for (i = 0; i < sizeof(NUMBER_KEYS) / sizeof(NUMBER_KEYS[0]); ++i) {
+        const toc_node *_Nullable v = pl_map_get(node, NUMBER_KEYS[i]);
+        if (!v || toc_is_null_node(v)) continue;
+        if (v->kind == TOC_NODE_SCALAR && !is_number(v)) return 0;
+        for (k = 0; v->kind == TOC_NODE_SEQ && k < v->n_items; ++k)
+            if (!is_number(toc_sc_node_item(v, k))) return 0;
+        if (v->kind == TOC_NODE_MAP && !nested && !numbers_ok(v, 1)) return 0;
+    }
+    return 1;
+}
+
 static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
                             const toc_node *_Nullable node, int invert) {
     const char *_Nullable __null_terminated tag;
@@ -1176,6 +1228,7 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
         if (!style) return TOC_ERROR_PARSE;
         return pl_builtin_expand(list, style, dir_inv);
     }
+    if (!numbers_ok(node, 0)) return TOC_ERROR_PARSE;
     if (toc_strcmp(tag, "FixedFunctionTransform") == 0) {
         return pl_lower_fixedfunc(list, node, dir_inv);
     }

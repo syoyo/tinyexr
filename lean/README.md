@@ -1009,8 +1009,8 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   transforms, the 64-level walk cap) and `ProcessorParams.lean` its
   numeric lowering (matrix inversion, Range scale/offset and inverse,
   MonCurve, Log/LogCamera fields, CDL inverse decomposition,
-  fixed-function params), pinned by `make tocio-proc-diff` (612 queries,
-  1749 op parameter recipes bit-exact, singular matrices included as
+  fixed-function params), pinned by `make tocio-proc-diff` (670 queries,
+  1763 op parameter recipes bit-exact, singular matrices included as
   NONINVERTIBLE, and FileTransform through a file-reader map dispatching
   `.spi1d`/`.spi3d`/`.clf` plus content sniffing to the SPI/CLF loaders).
   `Grading.lean` lowers the grading tone, RGB curve and hue curve transforms to

@@ -805,6 +805,52 @@ static void test_grading_curves(void) {
 #undef ONES
 }
 
+/* A number that cannot be read is an error, never zero or the default. */
+static void test_unreadable_numbers(void) {
+    static const char *const bad[] = {
+        "MatrixTransform> {offset: [0, abc, 0, 0]}",
+        "MatrixTransform> {offset: [0, 1x, 0, 0]}",
+        "MatrixTransform> {offset: [0, ~, 0, 0]}",
+        "MatrixTransform> {offset: [0, [1], 0, 0]}",
+        "MatrixTransform> {offset: [0, nan, 0, 0]}",
+        "MatrixTransform> {offset: [0, 0x10, 0, 0]}",
+        "MatrixTransform> {offset: [0, 1e, 0, 0]}",
+        "MatrixTransform> {offset: [0, -, 0, 0]}",
+        "LogTransform> {base: abc}",
+        "LogCameraTransform> {linSideBreak: [0.1, 0.1, 1.2.3]}",
+        "CDLTransform> {sat: abc}",
+        "CDLTransform> {slope: [1, 1, one]}",
+        "ExponentTransform> {value: 2.2.2}",
+        "ExponentTransform> {value: [2, x, 2, 1]}",
+        "ExponentWithLinearTransform> {gamma: 2.4f, offset: 0.055}",
+        "AllocationTransform> {vars: [0, x]}",
+        "RangeTransform> {min_in_value: abc, min_out_value: 0}",
+        "ExposureContrastTransform> {exposure: 1stop}",
+        "FixedFunctionTransform> {style: REC2100_Surround, params: [x]}",
+        "GradingPrimaryTransform> {pivot: {contrast: x}}",
+        "GradingRGBCurveTransform> {red: {control_points: [0, nan, 1, 1]}}",
+        "GradingToneTransform> {s_contrast: high}"};
+    static const struct { const char *xf; float want; } good[] = { /* what 0.5 becomes */
+        {"MatrixTransform> {offset: [+1, 0, 0, 0]}", 1.5f},
+        {"MatrixTransform> {offset: [-1E+1, .5, 1., 2e-1]}", -9.5f},
+        {"MatrixTransform> {offset: [\"1\", 0, 0, 0]}", 1.5f},
+        {"MatrixTransform> {offset: null}", 0.5f},
+        {"ExponentTransform> {value: null}", 0.5f},
+        {"ExponentTransform> {value: 2}", 0.25f},
+        {"LogTransform> {base: null}", -1.0f},
+        {"GradingPrimaryTransform> {brightness: null, pivot: null, clamp: ~}", 0.5f}};
+    size_t i;
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        float px[3] = {0.5f, 0.5f, 0.5f};
+        CHECK(lower_one("2.5", bad[i], px) == TOC_ERROR_PARSE, bad[i]);
+    }
+    for (i = 0; i < sizeof(good) / sizeof(good[0]); ++i) {
+        float px[3] = {0.5f, 0.5f, 0.5f};
+        CHECK(lower_one("2.5", good[i].xf, px) >= 0 && approx(px[0], good[i].want, 1e-5f),
+              good[i].xf);
+    }
+}
+
 static void test_lutfile(void) {
     load_and_check("id.cube",
                    "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", 0.5f, 0.5f,
@@ -3664,6 +3710,7 @@ int main(void) {
     test_looks();
     printf("== tocio file LUTs ==\n");
     test_grading_curves();
+    test_unreadable_numbers();
     test_lutfile();
     test_filetransform();
     printf("== tocio edge cases ==\n");
