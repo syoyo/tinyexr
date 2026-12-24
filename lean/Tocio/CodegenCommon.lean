@@ -12,6 +12,7 @@
 -/
 
 import Tocio.Aces1Tables
+import Tocio.Curve
 
 namespace Tocio
 
@@ -73,6 +74,19 @@ def acesccFn : String :=
   "@float accenc(float x){if(x<3.05175781e-5)x=1.52587891e-5+0.5*x;return (tca_log2(tca_max(x,1.0e-20))+9.72)/17.52;}\n@float accdec(float y){float p=tca_exp2(y*17.52-9.72);return y<-0.301369863?2.0*(p-1.52587891e-5):p;}\n"
 
 
+/-- `HSY_FN`: RGB <-> HSY, one component of the result. -/
+def hsyFn : String :=
+  "@float hsysat(float x){return tca_min(tca_max(x,0.0),1.0);}\n@float hsyfl(float x){float r;if(!(x>-8388608.0&&x<8388608.0))return x;r=tca_flt(tca_int(x));return r>x?r-1.0:r;}\n@float hsyf(float r,float g,float b,int m,int c){float mn=tca_min(r,tca_min(g,b)),mx=tca_max(r,tca_max(g,b)),l=0.2126*r+0.7152*g+0.0722*b,d,h=0.0;if(c==2)return l;if(c==1){d=tca_abs(r-l)+tca_abs(g-l)+tca_abs(b-l);if(m==0){float hi=d/tca_max(0.07*d+1.0e-6,0.15+(r+g+b));return (d*5.0+hsysat((l-0.001)/0.009)*(hi-d*5.0))*1.4;}return d*(m==1?4.0:1.25);}\n  if(mn!=mx){if(r==mx)h=1.0+(g-b)/(mx-mn);else if(g==mx)h=3.0+(b-r)/(mx-mn);else h=5.0+(r-g)/(mx-mn);}return h*0.16666667;}\n@float hsyi(float h,float s,float l,int m,int c){float r,g,b,k,d;h=h-0.16666667;if(l<0.0)h=h+0.5;h=(h-hsyfl(h))*6.0;r=hsysat(tca_abs(h-3.0)-1.0);g=hsysat(2.0-tca_abs(h-2.0));b=hsysat(2.0-tca_abs(h-4.0));k=l/(0.2126*r+0.7152*g+0.0722*b);r=r*k;g=g*k;b=b*k;d=tca_abs(r-l)+tca_abs(g-l)+tca_abs(b-l);\n  if(m==0){float q=r+g+b-3.0*l,u=0.15+3.0*l,al=hsysat((l-0.001)/0.009);s=s/1.4;if(al>=1.0)k=tca_min(s*u/tca_max(1.0e-6,d-s*q),50.0);else if(al<=0.0)k=s/tca_max(1.0e-10,d*5.0);else{float w=d*5.0*(1.0-al),a2=w*q,c2=-s*u,b2=w*u+d*al-s*q,t=tca_sqrt(b2*b2-4.0*a2*c2);k=2.0*c2/(-t-b2);if(!(k>=0.0))k=2.0*c2/(t-b2);}}else k=s/tca_max(1.0e-10,d*(m==1?4.0:1.25));\n  return l+k*((c==0?r:c==1?g:b)-l);}\n"
+
+def logSegFn : String :=
+  "@float lsegf(float x,float a,float b,float c,float d){return a*tca_log2(tca_max(c*x+d,1.0e-20))+b;}\n@float lsegi(float y,float a,float b,float c,float d){return (tca_exp2((y-b)/a)-d)/c;}\n"
+
+def gammaLogFn : String :=
+  "@float glogf(float x,float m,float k,float w,float s,float o,float a,float b,float c,float d,float ke,float me){float u=x-m,e=tca_abs(u)+m,y=e<k?s*tca_pow(e+o,w):lsegf(e,a,b,c,d);return u<0.0?-y:y;}\n@float glogi(float y,float m,float k,float w,float s,float o,float a,float b,float c,float d,float ke,float me){float u=y-me,e=tca_abs(u)+me,x=e<ke?tca_pow(e/s,1.0/w)-o:lsegi(e,a,b,c,d);return u<0.0?-x:x;}\n"
+
+def doubleLogFn : String :=
+  "@float dlogf(float x,float k1,float k2,float a1,float b1,float c1,float d1,float a2,float b2,float c2,float d2,float s,float o,float e1,float e2){return x<=k1?lsegf(x,a1,b1,c1,d1):x<k2?s*x+o:lsegf(x,a2,b2,c2,d2);}\n@float dlogi(float y,float k1,float k2,float a1,float b1,float c1,float d1,float a2,float b2,float c2,float d2,float s,float o,float e1,float e2){return y<=e1?lsegi(y,a1,b1,c1,d1):y<e2?(y-o)/s:lsegi(y,a2,b2,c2,d2);}\n"
+
 /-- `a1_table`. -/
 def a1Table (d : Dialect) (name : String) (s : Nat) (vals : List Float32) : String :=
   (if d.isC then "static const float " else if d.isGlsl then "const float "
@@ -116,13 +130,84 @@ def emitA1Curve (d : Dialect) (c : Nat) : String :=
   opt (fun s => p "x=a1r" ++ toString s ++ p "(x);") ++
   p "return tca_exp2(a1r" ++ toString a ++ p "(x)*3.32192809);}\n"
 
-/-- `toc_is_aces_emit_op` for the fixed-function styles. -/
-def isAcesEmitStyle (style : Nat) : Bool := style >= 34 && style <= 39
+/-! ## Grading curves -/
 
-/-- `toc_emit_aces_prelude`, over the (style, first parameter) of the ops. -/
-def acesPrelude (d : Dialect) (ops : List (Nat × Float32)) : String :=
+/-- `CURVE_FN`. -/
+def curveFn : String :=
+  "@float cvs(int i,float t){return (cvd0[i+1]*t+cvd0[i+2])*t+cvd0[i+3];}\n@float cvf(float x,int o,int n,float e){int i=o,m=o+4*n;float t;if(n==0)return e;if(x<=cvd0[o])return (x-cvd0[o])*cvd0[o+2]+cvd0[o+3];if(x>=cvd0[m]){t=cvd0[m]-cvd0[m-4];return (x-cvd0[m])*(2.0*cvd0[m-3]*t+cvd0[m-2])+cvs(m-4,t);}for(;i<m-4;i+=4)if(x<cvd0[i+4])break;return cvs(i,x-cvd0[i]);}\n@float cvq(int i,float y,float a){float b=cvd0[i+2]+a,c=cvd0[i+3]+a*cvd0[i]-y,q=tca_sqrt(b*b-4.0*cvd0[i+1]*c)+b;if(tca_abs(q)<1.0e-5)return tca_abs(b)<1.0e-5?cvd0[i]:cvd0[i]-c/b;return cvd0[i]-2.0*c/q;}\n@float cvi(float y,int o,int n){int i=o,m=o+4*n;float t,s,e;if(n==0)return y;if(y<=cvd0[o+3]){s=cvd0[o+2];return tca_abs(s)<1.0e-5?cvd0[o]:(y-cvd0[o+3])/s+cvd0[o];}t=cvd0[m]-cvd0[m-4];e=cvs(m-4,t);if(y>=e){s=2.0*cvd0[m-3]*t+cvd0[m-2];return tca_abs(s)<1.0e-5?cvd0[m]:(y-e)/s+cvd0[m];}for(;i<m-4;i+=4)if(y<cvd0[i+7])break;return cvq(i,y,0.0);}\n"
+
+/-- `HUE_CURVE_FN`. -/
+def hueCurveFn : String :=
+  "@float cvfl(float x){float r;if(!(x>-8388608.0&&x<8388608.0))return x;r=tca_flt(tca_int(x));return r>x?r-1.0:r;}\n@float cvh(float y,int o,int n,float a){int i=o,m=o+4*n;float s,e;if(n==0)return y;s=cvd0[o+3]+a*cvd0[o];e=cvs(m-4,cvd0[m]-cvd0[m-4])+a*cvd0[m];if(y<s)y=y-cvfl(y-s);else if(y>e)y=y+cvfl(e-y);for(;i<m-4;i+=4)if(y<cvd0[i+7]+a*cvd0[i+4])break;return cvq(i,y,a);}\n@float cvlg(float x){return x<0.0041318374?x*363.03461-7.0:tca_log2((x-0.00015784985)/0.17984215);}\n@float cvex(float x){return x<-5.5?(x+7.0)/363.03461:tca_exp2(x)*0.17984215+0.00015784985;}\n"
+
+def cvArgs (c : CurveOp) (i : Nat) : String :=
+  toString (c.off.getD i 0) ++ "," ++ toString (c.n.getD i 0)
+
+/-- `emit_hue_op`: a hue op as a function of the pixel. -/
+def emitHueOp (d : Dialect) (c : CurveOp) : String :=
+  let lin := c.mode == 2
+  let p := putText d
+  let gain (i : Nat) (x : String) : String :=
+    p "tca_max(0.0,cvf(" ++ x ++ "," ++ cvArgs c i ++ p ",1.0))"
+  (if d.isC then "static void tocHue_" else if d.isGlsl then "vec3 tocHue_"
+    else "float3 tocHue_") ++ toString c.idx ++
+  (if d.isC then "(float*v){\n  float h=v[0],s=v[1],l=v[2],hs,hl,ls,sl;\n"
+    else (if d.isGlsl then "(vec3 v)" else "(float3 v)") ++
+      "{\n  float h=v.r,s=v.g,l=v.b,hs,hl,ls,sl;\n") ++
+  (if !c.rev.getD 0 false then
+    p "  hs=" ++ gain 1 "h" ++ p ";hl=" ++ gain 2 "h" ++ p ";h=cvf(h," ++ cvArgs c 0 ++
+    p ",h);s=tca_max(0.0,cvf(s," ++ cvArgs c 4 ++ p ",s));\n  " ++
+    (if lin then "l=cvlg(l);" else "") ++ p "ls=" ++ gain 3 "l" ++
+    p ";s=s*(ls*hs);sl=" ++ gain 6 "s" ++ p ";l=cvf(l," ++ cvArgs c 5 ++ p ",l);" ++
+    (if lin then "l=cvex(l);" else "") ++
+    p "\n  hl=1.0-(1.0-hl)*tca_min(s,1.0);l=" ++
+    (if lin then "l*hl*sl" else p "l+(hl+sl-2.0)*0.1") ++
+    p ";h=h-cvfl(h);h=h+cvf(h," ++ cvArgs c 7 ++ p ",0.0);\n"
+  else
+    p "  h=cvh(h," ++ cvArgs c 7 ++ p ",1.0);h=cvh(h," ++ cvArgs c 0 ++
+    p ",0.0);h=h-cvfl(h);hs=" ++ gain 1 "h" ++ p ";hl=" ++ gain 2 "h" ++
+    p ";\n  s=tca_max(0.0,s);sl=" ++ gain 6 "s" ++ p ";hl=1.0-(1.0-hl)*tca_min(s,1.0);l=" ++
+    p (if lin then "l/tca_max(0.01,hl*sl);l=cvlg(l)" else "l-(hl+sl-2.0)*0.1") ++
+    p ";\n  l=cvi(l," ++ cvArgs c 5 ++ p ");ls=" ++ gain 3 "l" ++ ";" ++
+    (if lin then "l=cvex(l);" else "") ++
+    p "s=s/tca_max(0.01,ls*hs);s=tca_max(0.0,cvi(s," ++ cvArgs c 4 ++ "));\n") ++
+  (if d.isC then "  v[0]=h;v[1]=s;v[2]=l;\n}\n"
+    else if d.isGlsl then "  return vec3(h,s,l);\n}\n" else "  return float3(h,s,l);\n}\n")
+
+/-- `emit_curves`: one table for all the ops, and the functions that read it. -/
+def emitCurves (d : Dialect) (cs : List CurveOp) : String :=
+  let data := cs.flatMap (·.data)
+  let hues := cs.filter (fun c => c.mode != 0)
+  if data.isEmpty then "" else
+  (if d.isC then "static const float " else if d.isGlsl then "const float "
+    else "constant float ") ++ "cvd0[" ++ toString data.length ++
+  (if d.isGlsl then "]=float[](" else "]={") ++
+  String.intercalate "," (data.map (fun u => numText d (Float32.ofBits u))) ++
+  (if d.isGlsl then ");\n" else "};\n") ++ putText d curveFn ++
+  (if hues.isEmpty then "" else putText d hueCurveFn) ++ String.join (hues.map (emitHueOp d))
+
+/-- `emit_curve_op`. -/
+def curveStmt (d : Dialect) (c : CurveOp) : String :=
+  if c.mode != 0 then
+    if d.isC then "  { float c[3]={r,g,b};tocHue_" ++ toString c.idx ++
+      "(c);r=c[0];g=c[1];b=c[2];}\n"
+    else "  v.rgb = tocHue_" ++ toString c.idx ++ "(v.rgb);\n"
+  else
+    let v := if d.isC then "" else "v."
+    String.join ([(0, "r"), (1, "g"), (2, "b")].map (fun (i, ch) =>
+      if c.n.getD i 0 == 0 then "" else
+      let r := c.rev.getD i false
+      "  " ++ v ++ ch ++ (if r then "=cvi(" else "=cvf(") ++ v ++ ch ++ "," ++ cvArgs c i ++
+        (if r then "" else putText d ",0.0") ++ ");\n"))
+
+/-- `toc_is_aces_emit_op` for the fixed-function styles. -/
+def isAcesEmitStyle (style : Nat) : Bool := style >= 34 && style <= 49
+
+/-- `toc_emit_aces_prelude`, over the (style, first parameter) of the fixed
+functions and the curve ops. -/
+def acesPrelude (d : Dialect) (ops : List (Nat × Float32)) (curves : List CurveOp) : String :=
   let ops := ops.filter (fun o => isAcesEmitStyle o.1)
-  if ops.isEmpty then ""
+  if ops.isEmpty && curves.isEmpty then ""
   else
     let has (s : Nat) : Bool := ops.any (fun o => o.1 == s || o.1 == s + 1)
     let curve (c : Nat) : Bool :=
@@ -131,16 +216,39 @@ def acesPrelude (d : Dialect) (ops : List (Nat × Float32)) : String :=
     putText d tcaCommon ++
     String.join ((List.range 5).map (fun c => if curve c then emitA1Curve d c else "")) ++
     (if has 36 then putText d a1Roll else "") ++
-    (if has 38 then putText d acesccFn else "")
+    (if has 38 then putText d acesccFn else "") ++
+    (if has 40 || has 42 || has 44 then putText d hsyFn else "") ++
+    (if has 46 || has 48 then putText d logSegFn else "") ++
+    (if has 46 then putText d gammaLogFn else "") ++
+    (if has 48 then putText d doubleLogFn else "") ++ emitCurves d curves
+
+/-- `emit_hsy`: the pixel through `hsyf` or `hsyi`, a component at a time. -/
+def hsyOp (d : Dialect) (mode : Nat) (inv : Bool) : String :=
+  let call (c : Nat) : String := (if inv then "hsyi(" else "hsyf(") ++
+    (if d.isC then "r,g,b," else "v.r,v.g,v.b,") ++ toString mode ++ "," ++ toString c ++ ")"
+  if d.isC then
+    "  { float c[3];" ++ String.join ((List.range 3).map (fun c =>
+      "c[" ++ toString c ++ "]=" ++ call c ++ ";")) ++ "r=c[0];g=c[1];b=c[2];}\n"
+  else
+    (if d.isGlsl then "  v.rgb=vec3(" else "  v.rgb=float3(") ++
+    String.intercalate "," ((List.range 3).map call) ++ ");\n"
 
 /-- `toc_emit_aces_op` for the fixed-function styles. -/
-def acesOp (d : Dialect) (style : Nat) (p0 : Float32) : String :=
+def acesOp (d : Dialect) (style : Nat) (ps : List Float32) : String :=
+  let p0 : Float32 := ps.getD 0 0.0
+  let args (n : Nat) : String :=
+    String.join ((List.range n).map (fun i => "," ++ numText d (ps.getD i 0.0)))
+  if style >= 40 && style <= 45 then hsyOp d ((style - 40) / 2) (style % 2 == 1) else
   let nits := toString (a1Curves.getD (a1CurveFor p0) (48, 0, none)).1
   let (fn, arg) : String × String :=
     if style == 34 then ("a1tc" ++ nits, "")
     else if style == 35 then ("a1ti" ++ nits, "")
     else if style == 38 then ("accenc", "")
     else if style == 39 then ("accdec", "")
+    else if style == 46 then ("glogf", args 11)
+    else if style == 47 then ("glogi", args 11)
+    else if style == 48 then ("dlogf", args 14)
+    else if style == 49 then ("dlogi", args 14)
     else (if style == 36 then "a1rw" else "a1ri", "," ++ numText d p0)
   if d.isC then
     "  " ++ String.intercalate " " (["r", "g", "b"].map (fun c =>

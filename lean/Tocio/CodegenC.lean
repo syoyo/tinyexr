@@ -82,8 +82,28 @@ inductive COp where
         (inverse : Bool)
   /-- ACES 2.0 output transform (`TOC_OP_ACES_OUTPUT`): the op carries the
   derived init scalars (tonescale, chroma, JMh matrices — see
-  `Tocio.Builtins.aces2Scalars`) plus its direction. -/
-  | aces2 (scalars : List FB) (inverse : Bool)
+  `Tocio.Builtins.aces2Scalars`) plus its direction
+  and stage (`toc_aces2_stage`). -/
+  | aces2 (scalars : List FB) (inverse : Bool) (stage : Nat)
+  /-- Piecewise quadratics (`TOC_OP_CURVE`). -/
+  | curve (c : CurveOp)
+
+/-- Number the curve ops and move their offsets into the one table that the
+emitters write for all of them. -/
+def placeCurves (ops : List COp) : List COp :=
+  go 0 0 ops
+where
+  go (k base : Nat) : List COp → List COp
+    | [] => []
+    | .curve c :: rest =>
+      .curve { c with off := c.off.map (base + ·), idx := k } ::
+        go (k + 1) (base + c.data.length) rest
+    | op :: rest => op :: go (k + 1) base rest
+
+def curveOps (ops : List COp) : List CurveOp :=
+  ops.filterMap (fun op => match op with
+    | .curve c => some c
+    | _ => none)
 
 def chanName : Nat → String
   | 0 => "r"
@@ -282,7 +302,7 @@ def fixedOps (ops : List COp) : List (Nat × Float32) :=
 /-- A fixed-function op's emitted statement. -/
 def emitFixed (style : Nat) (nparams : Nat) (p : List FB) :
     Except String String :=
-  if isAcesEmitStyle style then .ok (acesOp dialectC style (f32of (fget p 0)))
+  if isAcesEmitStyle style then .ok (acesOp dialectC style (p.map f32of))
   else if style == 6 || style == 7 then
     let g := f32of (fget p 0)
     let inv := style == 7
@@ -384,7 +404,7 @@ structure Needs where
 
 def Needs.forOp (n : Needs) (op : COp) : Needs :=
   match op with
-  | .exponent .. | .expLinear .. | .log .. | .logCamera .. | .cdl .. => { n with math := true }
+  | .exponent .. | .expLinear .. | .log .. | .logCamera .. | .cdl .. | .curve .. => { n with math := true }
   | .lut1d .. => { n with lut1d := true }
   | .lut3d .. => { n with lut3d := true }
   | .fixed style .. =>
@@ -418,6 +438,7 @@ def emitOp (k : Nat) (op : COp) : Except String String :=
   | .logCamera ls lo ns no brk lslope loff base inv =>
     .ok (emitLogCam ls lo ns no brk lslope loff base inv)
   | .aces2 .. => .error "NOT_MODELLED" -- needs the hue tables
+  | .curve c => .ok (curveStmt dialectC c)
   | .cdl slope off power sat luma clamp inv =>
     .ok (emitCdl slope off power sat luma clamp inv)
   | .lut1d len ch dmin dmax _ =>
@@ -457,6 +478,7 @@ def emitBody (ops : List COp) : Except String String :=
 def emitC (fname : String) (ops : List COp) : Except String String :=
   if !validFname fname then .error "INVALID_ARGUMENT"
   else
+    let ops := placeCurves ops
     let needs := ops.foldl Needs.forOp {}
     let pre := preamble ++
       (if needs.math then MATH_SRC else "") ++
@@ -469,7 +491,7 @@ def emitC (fname : String) (ops : List COp) : Except String String :=
       (if needs.hdr then FIXEDFUNC_SRC_HDR else "") ++
       (if needs.camlog then FIXEDFUNC_SRC_CAMLOG else "") ++
       (if needs.aces then FIXEDFUNC_SRC_ACES else "") ++
-      acesPrelude dialectC (fixedOps ops) ++
+      acesPrelude dialectC (fixedOps ops) (curveOps ops) ++
       emitLutArrays ops
     let head := "void " ++ fname ++ "(float *rgba, size_t npix){\n  size_t i;\n" ++
       "  for(i=0;i<npix;++i){\n  float *px=rgba+i*4;\n" ++

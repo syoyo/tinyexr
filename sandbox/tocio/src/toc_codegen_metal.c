@@ -365,7 +365,7 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
             }
             case TOC_OP_FIXEDFUNC: {
                 if (toc_is_aces_emit_op(op)) {
-                    toc_emit_aces_op(&sb, TOC_DIALECT_METAL, op, k);
+                    toc_emit_aces_op(&sb, TOC_DIALECT_METAL, opv, k);
                     break;
                 }
                 int s = op->u.fixedfunc.style;
@@ -523,8 +523,9 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                 }
                 break;
             }
+            case TOC_OP_CURVE:
             case TOC_OP_ACES_OUTPUT:
-                toc_emit_aces_op(&sb, TOC_DIALECT_METAL, op, k);
+                toc_emit_aces_op(&sb, TOC_DIALECT_METAL, opv, k);
                 break;
             case TOC_OP_NOOP: break;
             default: /* never leave an op out silently */

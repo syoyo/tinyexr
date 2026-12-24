@@ -420,7 +420,7 @@ SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_stri
     sandbox/tocio/src/toc_interp_simd_neon.c \
     sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
     sandbox/tocio/src/toc_processor.c sandbox/tocio/src/toc_codegen_c.c \
-    sandbox/tocio/src/toc_codegen_common.c \
+    sandbox/tocio/src/toc_codegen_common.c sandbox/tocio/src/toc_grading.c \
     sandbox/tocio/src/toc_codegen_glsl.c sandbox/tocio/src/toc_codegen_metal.c \
     sandbox/tocio/src/toc_yaml.c sandbox/tocio/src/toc_config.c sandbox/tocio/src/toc_stdio.c
 SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \
@@ -1973,7 +1973,7 @@ tocio-builtin-check: | build
 	  $(TOC_CHECK_JOBS) $(TOC_TRANSFORM_SKIP)
 
 tocio-builtin-lean-check:
-	cd lean && $(LAKE) build builtincheck Tocio.BuiltinProofs
+	cd lean && $(LAKE) build builtincheck Tocio.BuiltinProofs Tocio.GradingProofs
 	./lean/.lake/build/bin/builtincheck $(TOC_BUILTIN_GOLDEN) $(TOC_TRANSFORM_GOLDEN) \
 	  $(TOC_TRANSFORM_SKIP)
 

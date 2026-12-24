@@ -107,11 +107,12 @@ struct toc_op {
             int clamp;
             int inverse;
         } cdl;
-        struct { int style; float params[8]; int nparams; } fixedfunc;
+        struct { int style; float params[14]; int nparams; } fixedfunc;
+        struct { int off[8], n[8], rev[3], mode; } curve;
     } u;
     toc_lut1d lut1d;
     toc_lut3d lut3d;
-    struct { const void *_Nullable t; int inverse; } aces;
+    struct { const void *_Nullable t; int inverse, stage; } aces;
 };
 struct toc_op_list {
     toc_op *_Nullable ops;
@@ -155,7 +156,8 @@ toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op);
 const toc_node *_Nullable toc_node_map_get(const toc_node *_Nullable n, const char *_Nullable __null_terminated key);
 const char *_Nullable __null_terminated toc_node_scalar(const toc_node *_Nullable n);
 toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
-                                    const float *__counted_by(8) lim);
+                                    const float *__counted_by(8) lim, int stage,
+                                    int *bad);
 int toc_op_list_own(toc_op_list *list, float *data);
 void toc_free(const toc_allocator *a, void *_Owned _Nullable ptr);
 char *_Nullable toc_arena_strndup(toc_arena *ar, const char *s, size_t n);

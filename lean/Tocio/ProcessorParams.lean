@@ -129,6 +129,17 @@ def readScalarD (node : YTree) (key : String) (dflt : FB) : FB :=
     (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD dflt
   | _ => dflt
 
+/-- Is it a scalar that parses as a number? -/
+def scalarNumeric (o : Option YTree) : Bool :=
+  match o with
+  | some (.scalar _ s) => (parseCfgFloat s).isSome
+  | _ => false
+
+/-- `is_null_node`: an empty scalar or YAML's null. -/
+def isNullNode : YTree → Bool
+  | .scalar _ s => s == "" || s == "~" || s == "null"
+  | _ => false
+
 /-! ## 4x4 inversion and matvec (`toc_inv4x4`, `matvec4`) -/
 
 /-- `toc_inv4x4` with the C's exact evaluation order (row-major input). -/

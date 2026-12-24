@@ -90,7 +90,15 @@ def parseOp (ts : List String) : Option COp :=
     let n := size * size * size * 3
     some (.lut3d size (bitsAt ts 3 3) (bitsAt ts 6 3) tet (bitsAt ts 9 n))
   | "fixed", _ =>
-    some (.fixed (natAt ts 1) (natAt ts 2) (bitsAt ts 3 8))
+    some (.fixed (natAt ts 1) (natAt ts 2) (bitsAt ts 3 14))
+  | "curve", _ =>
+    let nats (i n : Nat) : List Nat := (List.range n).map (fun k => natAt ts (i + k))
+    some (.curve {
+      off := nats 2 8
+      n := nats 10 8
+      rev := (nats 18 3).map (· != 0)
+      mode := natAt ts 21
+      data := bitsAt ts 22 (natAt ts 1) })
   | _, _ => none
 
 

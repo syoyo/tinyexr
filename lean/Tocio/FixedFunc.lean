@@ -39,6 +39,7 @@ def clampf32 (x lo hi : Float32) : Float32 :=
 
 /-- Floor via the bit-decoding truncation plus the one-step correction. -/
 def floorf (x : Float32) : Float32 :=
+  if !(x > -8388608.0 && x < 8388608.0) then x else
   let r : Float32 := smallIntToF32 (truncToIntF x)
   if r > x then r - (1.0 : Float32) else r
 
@@ -574,6 +575,93 @@ def acesccDecode (y : Float32) : Float32 :=
   let p : Float32 := exp2f (y * 17.52 - 9.72)
   if y < -0.301369863 then 2.0 * (p - 1.52587890625e-5) else p
 
+/-! ## HSY (`rgb_to_hsy`, `hsy_to_rgb`); mode 0 linear, 1 log, 2 video -/
+
+def rgbToHsy (r g b : Float32) (mode : Nat) : Float32 × Float32 × Float32 :=
+  let mn : Float32 := fminf r (fminf g b)
+  let mx : Float32 := fmaxf r (fmaxf g b)
+  let l : Float32 := 0.2126 * r + 0.7152 * g + 0.0722 * b
+  let d : Float32 := fabsf (r - l) + fabsf (g - l) + fabsf (b - l)
+  let s : Float32 :=
+    if mode == 0 then
+      let hi : Float32 := d / fmaxf (0.07 * d + 1.0e-6) (0.15 + (r + g + b))
+      let al : Float32 := clampf32 ((l - 0.001) / 0.009) 0.0 1.0
+      (d * 5.0 + al * (hi - d * 5.0)) * 1.4
+    else d * (if mode == 1 then 4.0 else 1.25)
+  let h : Float32 :=
+    if mn != mx then
+      (if r == mx then 1.0 + (g - b) / (mx - mn)
+       else if g == mx then 3.0 + (b - r) / (mx - mn)
+       else 5.0 + (r - g) / (mx - mn)) * 0.16666667
+    else 0.0
+  (h, s, l)
+
+def hsyToRgb (h0 s0 l : Float32) (mode : Nat) : Float32 × Float32 × Float32 :=
+  let h1 : Float32 := h0 - 0.16666667
+  let h2 : Float32 := if l < 0.0 then h1 + 0.5 else h1
+  let h : Float32 := (h2 - floorf h2) * 6.0
+  let r1 : Float32 := clampf32 (fabsf (h - 3.0) - 1.0) 0.0 1.0
+  let g1 : Float32 := clampf32 (2.0 - fabsf (h - 2.0)) 0.0 1.0
+  let b1 : Float32 := clampf32 (2.0 - fabsf (h - 4.0)) 0.0 1.0
+  let m : Float32 := l / (0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1)
+  let r : Float32 := r1 * m
+  let g : Float32 := g1 * m
+  let b : Float32 := b1 * m
+  let d : Float32 := fabsf (r - l) + fabsf (g - l) + fabsf (b - l)
+  let k : Float32 :=
+    if mode == 0 then
+      let q : Float32 := r + g + b - 3.0 * l
+      let u : Float32 := 0.15 + 3.0 * l
+      let al : Float32 := clampf32 ((l - 0.001) / 0.009) 0.0 1.0
+      let s : Float32 := s0 / 1.4
+      if al >= 1.0 then fminf (s * u / fmaxf 1.0e-6 (d - s * q)) 50.0
+      else if al <= 0.0 then s / fmaxf 1.0e-10 (d * 5.0)
+      else
+        let w : Float32 := d * 5.0 * (1.0 - al)
+        let a2 : Float32 := w * q
+        let c2 : Float32 := -s * u
+        let b2 : Float32 := w * u + d * al - s * q
+        let t0 : Float32 := b2 * b2 - 4.0 * a2 * c2
+        let t : Float32 := if t0 > 0.0 then sqrtf t0 else 0.0
+        let k : Float32 := 2.0 * c2 / (-t - b2)
+        if k >= 0.0 then k else 2.0 * c2 / (t - b2)
+    else s0 / fmaxf 1.0e-10 (d * (if mode == 1 then 4.0 else 1.25))
+  (l + k * (r - l), l + k * (g - l), l + k * (b - l))
+
+/-! ## Gamma-log and double-log curves (params as in `tocio.h`) -/
+
+def powz (x y : Float32) : Float32 := if x > 0.0 then powf x y else 0.0
+
+/-- `log_seg` with its four parameters from index `i`. -/
+def logSeg (p : List Float32) (i : Nat) (x : Float32) : Float32 :=
+  p.getD i 0.0 * log2f (fmaxf (p.getD (i + 2) 0.0 * x + p.getD (i + 3) 0.0) 1.0e-20) +
+    p.getD (i + 1) 0.0
+
+def expSeg (p : List Float32) (i : Nat) (y : Float32) : Float32 :=
+  (exp2f ((y - p.getD (i + 1) 0.0) / p.getD i 0.0) - p.getD (i + 3) 0.0) / p.getD (i + 2) 0.0
+
+def gammaLogEncode (p : List Float32) (x : Float32) : Float32 :=
+  let q (i : Nat) : Float32 := p.getD i 0.0
+  let d : Float32 := x - q 0
+  let e : Float32 := fabsf d + q 0
+  let y : Float32 := if e < q 1 then q 3 * powz (e + q 4) (q 2) else logSeg p 5 e
+  if d < 0.0 then -y else y
+
+def gammaLogDecode (p : List Float32) (y : Float32) : Float32 :=
+  let q (i : Nat) : Float32 := p.getD i 0.0
+  let d : Float32 := y - q 10
+  let e : Float32 := fabsf d + q 10
+  let x : Float32 := if e < q 9 then powz (e / q 3) (1.0 / q 2) - q 4 else expSeg p 5 e
+  if d < 0.0 then -x else x
+
+def doubleLogEncode (p : List Float32) (x : Float32) : Float32 :=
+  let q (i : Nat) : Float32 := p.getD i 0.0
+  if x <= q 0 then logSeg p 2 x else if x < q 1 then q 10 * x + q 11 else logSeg p 6 x
+
+def doubleLogDecode (p : List Float32) (y : Float32) : Float32 :=
+  let q (i : Nat) : Float32 := p.getD i 0.0
+  if y <= q 12 then expSeg p 2 y else if y < q 13 then (y - q 11) / q 10 else expSeg p 6 y
+
 /-- Per-channel transfer dispatch. -/
 def applyTransfer (style : FfStyle) (px : Float32 × Float32 × Float32) :
     Float32 × Float32 × Float32 :=
@@ -650,6 +738,18 @@ def applyFixedFunc (style : FfStyle) (params : List Float32)
   | .acesRollWhite10Inv =>
     let w : Float32 := params.getD 0 0.0
     (a1RollWhiteInv r0 w, a1RollWhiteInv g0 w, a1RollWhiteInv b0 w)
+  | .rgbToHsyLin => rgbToHsy r0 g0 b0 0
+  | .rgbToHsyLog => rgbToHsy r0 g0 b0 1
+  | .rgbToHsyVid => rgbToHsy r0 g0 b0 2
+  | .hsyLinToRgb => hsyToRgb r0 g0 b0 0
+  | .hsyLogToRgb => hsyToRgb r0 g0 b0 1
+  | .hsyVidToRgb => hsyToRgb r0 g0 b0 2
+  | .linToGammaLog => (gammaLogEncode params r0, gammaLogEncode params g0, gammaLogEncode params b0)
+  | .gammaLogToLin => (gammaLogDecode params r0, gammaLogDecode params g0, gammaLogDecode params b0)
+  | .linToDoubleLog =>
+    (doubleLogEncode params r0, doubleLogEncode params g0, doubleLogEncode params b0)
+  | .doubleLogToLin =>
+    (doubleLogDecode params r0, doubleLogDecode params g0, doubleLogDecode params b0)
   | .rgbToHsv => rgbToHsv r0 g0 b0
   | .hsvToRgb => hsvToRgb r0 g0 b0
   | .xyzToXyY => xyzToXyy r0 g0 b0

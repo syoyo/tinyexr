@@ -310,7 +310,7 @@ Highlights:
 | **Config** | OCIO YAML-subset parser: colorspaces, roles, displays/views, view transforms, looks, scene↔display reference bridging; Iridas `.cube`, Sony `.spi1d`/`.spi3d`, and ACES **CLF** LUT files |
 | **Execution** | CPU interpreter (scalar + **SSE2/AVX2**, **NEON**), AOT **C** source, **GLSL** (WebGL2 / Vulkan) and **Metal** shader generators, and a **JIT** (x86-64 SSE2/AVX + AArch64 NEON machine code; emits GLSL under WASM) |
 | **ACES** | Every OpenColorIO 2.5.2 built-in transform, both directions: **ACES 1.x** and **ACES 2.0** output transforms (CAM16 *JMh* tonescale + chroma / gamut compression) — SDR, HDR, and **D60-simulation** variants; ACEScc / ACEScct / ACEScg / ACES2065-1, the 1.3 RGC gamut-compress LMT, ARRI / Sony / RED / Panasonic camera-log inputs, and sRGB / Rec.1886 / PQ / DCDM / Display-P3 display encodings |
-| **Ops** | Matrix, range, exponent / MonCurve, log / log-camera, fixed-function, 1D/3D LUT — invertible where the math allows |
+| **Ops** | Matrix, range, exponent / MonCurve, log / log-camera, CDL, exposure/contrast, allocation, the four grading transforms, fixed-function, 1D/3D LUT — invertible where the math allows |
 
 **Validated against the real configs.** `make tocio-validate` parses the
 AcademySoftwareFoundation ACES OCIO configs and compares every transform tocio

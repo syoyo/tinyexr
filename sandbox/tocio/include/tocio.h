@@ -75,7 +75,8 @@ typedef enum toc_op_kind {
     TOC_OP_LUT3D,      /* trilinear/tetrahedral over an NxNxN cube */
     TOC_OP_FIXEDFUNC,  /* ACES fixed function (style id + params) */
     TOC_OP_ACES_OUTPUT,/* ACES 2.0 output transform (CAM16 JMh tonescale+gamut) */
-    TOC_OP_NOOP
+    TOC_OP_NOOP,
+    TOC_OP_CURVE       /* piecewise quadratic curves (the grading transforms) */
 } toc_op_kind;
 
 typedef enum toc_interp {
@@ -131,7 +132,25 @@ typedef enum toc_ff_style {
     TOC_FF_ACES_ROLLWHITE10 = 36,
     TOC_FF_ACES_ROLLWHITE10_INV = 37,
     TOC_FF_LIN_TO_ACESCC = 38, /* log2 with a toe below 2^-15 */
-    TOC_FF_ACESCC_TO_LIN = 39
+    TOC_FF_ACESCC_TO_LIN = 39,
+    /* Hue (magenta = 0), saturation, luma, with the saturation scaled for linear,
+     * log or video RGB. */
+    TOC_FF_RGB_TO_HSY_LIN = 40,
+    TOC_FF_HSY_LIN_TO_RGB = 41,
+    TOC_FF_RGB_TO_HSY_LOG = 42,
+    TOC_FF_HSY_LOG_TO_RGB = 43,
+    TOC_FF_RGB_TO_HSY_VID = 44,
+    TOC_FF_HSY_VID_TO_RGB = 45,
+    /* Per-channel curves whose params are precomputed when lowered; a log segment
+     * is slope * log2(lin_slope * x + lin_offset) + offset.
+     * GAMMA_LOG: mirror, break, power, slope, offset of the gamma segment, slope,
+     * offset, lin_slope, lin_offset of the log one, then break and mirror encoded.
+     * DOUBLE_LOG: two breaks, two log segments of four, the slope and offset of the
+     * linear segment between them, then both breaks encoded. */
+    TOC_FF_LIN_TO_GAMMA_LOG = 46,
+    TOC_FF_GAMMA_LOG_TO_LIN = 47,
+    TOC_FF_LIN_TO_DOUBLE_LOG = 48,
+    TOC_FF_DOUBLE_LOG_TO_LIN = 49
 } toc_ff_style;
 
 typedef struct toc_lut1d {
@@ -148,6 +167,22 @@ typedef struct toc_lut3d {
     const float *data; /* N*N*N*3, R-fastest: ((b*N+g)*N+r)*3 */
     int interp;        /* toc_interp */
 } toc_lut3d;
+
+/* What a TOC_OP_ACES_OUTPUT op does: the whole ACES 2.0 output transform, or one of
+ * its stages. JMh is lightness, colourfulness and hue in degrees. */
+typedef enum toc_aces2_stage {
+    TOC_ACES2_OUTPUT = 0,         /* AP0 RGB -> RGB in the limiting primaries */
+    TOC_ACES2_RGB_TO_JMH = 1,     /* RGB in the given primaries -> JMh */
+    TOC_ACES2_TONESCALE = 2,      /* JMh -> JMh: tone scale, chroma compression */
+    TOC_ACES2_GAMUT_COMPRESS = 3  /* JMh -> JMh: compression into the primaries */
+} toc_aces2_stage;
+
+/* What a TOC_OP_CURVE op does. */
+typedef enum toc_curve_mode {
+    TOC_CURVE_RGB = 0,    /* curves 0, 1 and 2 on red, green and blue */
+    TOC_CURVE_HUE = 1,    /* the eight hue curves on hue, saturation and luma */
+    TOC_CURVE_HUE_LIN = 2 /* the same with luma in linear light */
+} toc_curve_mode;
 
 typedef struct toc_op {
     toc_op_kind kind;
@@ -192,16 +227,22 @@ typedef struct toc_op {
             int clamp; /* ASC CDL clamps to [0,1] around power */
             int inverse;
         } cdl;
-        struct { int style; float params[8]; int nparams; } fixedfunc;
+        struct { int style; float params[14]; int nparams; } fixedfunc;
+        /* mode is a toc_curve_mode; the floats are in lut1d. Curve i is n[i]
+         * segments from off[i] on, each {x0, A, B, C} for (A*t + B)*t + C with
+         * t = x - x0, then the x where the last one ends; it is a line past either
+         * end, and the identity if n[i] is 0. rev selects the inverse, per channel
+         * for TOC_CURVE_RGB and in rev[0] for the others. */
+        struct { int off[8], n[8], rev[3], mode; } curve;
     } u;
     /* The kinds whose parameters hold a pointer live outside the union, so
      * the union is plain data (strict Safe C rejects reading a union that
      * holds pointers). */
-    toc_lut1d lut1d; /* TOC_OP_LUT1D */
+    toc_lut1d lut1d; /* TOC_OP_LUT1D; data and length of TOC_OP_CURVE */
     toc_lut3d lut3d; /* TOC_OP_LUT3D */
     /* ACES 2.0 output transform. `t` points at a precomputed parameter+table
      * blob owned by the op list (toc_aces2, defined in toc_internal.h). */
-    struct { const void *t; int inverse; } aces; /* TOC_OP_ACES_OUTPUT */
+    struct { const void *t; int inverse, stage; } aces; /* TOC_OP_ACES_OUTPUT */
 } toc_op;
 
 typedef struct toc_op_list {

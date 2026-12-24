@@ -89,8 +89,13 @@ def ffStyleOfNat : Nat → FfStyle
   | 32 => .linToAdx | 33 => .adxToLin
   | 34 => .acesToneCurve10 | 35 => .acesToneCurve10Inv
   | 36 => .acesRollWhite10 | 37 => .acesRollWhite10Inv
-  | 38 => .linToAcescc
-  | _ => .acesccToLin
+  | 38 => .linToAcescc | 39 => .acesccToLin
+  | 40 => .rgbToHsyLin | 41 => .hsyLinToRgb
+  | 42 => .rgbToHsyLog | 43 => .hsyLogToRgb
+  | 44 => .rgbToHsyVid | 45 => .hsyVidToRgb
+  | 46 => .linToGammaLog | 47 => .gammaLogToLin
+  | 48 => .linToDoubleLog
+  | _ => .doubleLogToLin
 
 /-- Expression tree in the same evaluation order as the emitted C. -/
 inductive CExpr where

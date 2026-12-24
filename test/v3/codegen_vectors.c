@@ -30,7 +30,7 @@ static uint32_t fbits(float f) {
     return u;
 }
 
-#define N_DOCS 13
+#define N_DOCS 14
 #define FF_DOC 12
 
 typedef struct {
@@ -38,7 +38,7 @@ typedef struct {
     int nf;
     float f[64];
     int ni;
-    int i[8];
+    int i[24];
 } cop;
 
 /* Optional custom function name per doc (default "tocio_apply"). */
@@ -100,7 +100,12 @@ static void emit_recipe(FILE *out, size_t id, const cop *c) {
     }
     case TOC_OP_FIXEDFUNC:
         fprintf(out, "cgop %zu fixed %d %d", id, c->i[0], c->i[1]);
-        emit_bits(out, c->f, 8);
+        emit_bits(out, c->f, 14);
+        break;
+    case TOC_OP_CURVE: /* length, 8 offsets, 8 counts, 3 rev, mode */
+        fprintf(out, "cgop %zu curve", id);
+        for (int k = 0; k < 21; k++) fprintf(out, " %d", c->i[k]);
+        emit_bits(out, c->f, c->i[0]);
         break;
     default:
         break;
@@ -207,7 +212,18 @@ static toc_op_list *build_list(const cop *ops, size_t n) {
         case TOC_OP_FIXEDFUNC:
             op->u.fixedfunc.style = c->i[0];
             op->u.fixedfunc.nparams = c->i[1];
-            for (int j = 0; j < 8; j++) op->u.fixedfunc.params[j] = c->f[j];
+            for (int j = 0; j < 14; j++) op->u.fixedfunc.params[j] = c->f[j];
+            break;
+        case TOC_OP_CURVE:
+            op->lut1d.data = (float *)c->f;
+            op->lut1d.length = c->i[0];
+            op->lut1d.channels = 1;
+            for (int j = 0; j < 8; j++) {
+                op->u.curve.off[j] = c->i[1 + j];
+                op->u.curve.n[j] = c->i[9 + j];
+            }
+            for (int j = 0; j < 3; j++) op->u.curve.rev[j] = c->i[17 + j];
+            op->u.curve.mode = c->i[20];
             break;
         default:
             break;
@@ -465,6 +481,12 @@ int main(int argc, char **argv) {
             c->i[1] = p0[i] != 0.0f;
             if (st[i] == 1 || st[i] == 9) { c->f[1] = 0.1f; c->i[1] = 2; }
         }
+        for (int i = 40; i <= 49; i++) {
+            cop *c = add(FF_DOC, TOC_OP_FIXEDFUNC);
+            c->i[0] = i;
+            c->i[1] = i < 46 ? 0 : i < 48 ? 11 : 14;
+            for (int j = 0; j < c->i[1]; j++) c->f[j] = 0.1f * (float)(j + 1) - 0.35f;
+        }
     }
     /* 5: empty op list */
     /* 6: log-camera both ways + matrix + exponent */
@@ -572,6 +594,26 @@ int main(int argc, char **argv) {
             setf(c->f, 4, e);
         }
         doc_names[10] = "1bad";
+    }
+
+    /* 13: grading curves: per channel, then hue curves both ways, sharing a table */
+    {
+        static const float d[13] = {-0.5f, 0.25f, 0.5f, -0.4f, 0.25f, -0.1f, 0.875f, 0.1f, 1.5f,
+                                    0.1f, 0.0f, 1.0f, 0.75f};
+        for (int k = 0; k < 6; k++) {
+            cop *c;
+            if (k == 2) { /* an op in between, for the numbering */
+                c = add(13, TOC_OP_EXPONENT);
+                for (int j = 0; j < 4; j++) c->f[j] = 2.0f;
+            }
+            c = add(13, TOC_OP_CURVE);
+            setf(c->f, 13, d);
+            c->i[0] = 13;
+            for (int j = 0; j < 8; j++) { c->i[1 + j] = j & 1 ? 9 : 0; c->i[9 + j] = j & 1 ? 0 : 2; }
+            c->i[20] = k < 2 ? 0 : k < 4 ? 1 : 2;
+            c->i[17] = c->i[18] = c->i[19] = k & 1;
+            if (k == 1) c->i[17] = 0;
+        }
     }
 
     for (size_t id = 0; id < N_DOCS; id++) {

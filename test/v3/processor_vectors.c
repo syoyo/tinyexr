@@ -47,6 +47,7 @@ static const char *kind_name(const toc_op *op) {
     case TOC_OP_LUT3D: return "LUT3D";
     case TOC_OP_FIXEDFUNC: return "FIXEDFUNC";
     case TOC_OP_ACES_OUTPUT: return "ACES_OUTPUT";
+    case TOC_OP_CURVE: return "CURVE";
     default: return "NOOP";
     }
 }
@@ -172,7 +173,7 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
     case TOC_OP_FIXEDFUNC:
         fprintf(out, "fixed %d %d", op->u.fixedfunc.style,
                 op->u.fixedfunc.nparams);
-        emit_bits(out, op->u.fixedfunc.params, 8);
+        emit_bits(out, op->u.fixedfunc.params, 14);
         break;
     case TOC_OP_ACES_OUTPUT: {
         /* Every scalar `toc_aces2_init` derives from (peak, limiting primaries):
@@ -202,9 +203,17 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
         emit_bits(out, &t->lower_hull_gamma_inv, 1);
         emit_bits(out, t->out.rgb_to_cam, 9);
         emit_bits(out, t->out.cone_to_aab, 9);
-        fprintf(out, " %d", op->aces.inverse);
+        fprintf(out, " %d %d", op->aces.inverse, op->aces.stage);
         break;
     }
+    case TOC_OP_CURVE:
+        fprintf(out, "curve %d", op->lut1d.length);
+        for (int i = 0; i < 8; i++) fprintf(out, " %d", op->u.curve.off[i]);
+        for (int i = 0; i < 8; i++) fprintf(out, " %d", op->u.curve.n[i]);
+        for (int i = 0; i < 3; i++) fprintf(out, " %d", op->u.curve.rev[i]);
+        fprintf(out, " %d", op->u.curve.mode);
+        emit_bits(out, op->lut1d.data, op->lut1d.length);
+        break;
     default:
         fprintf(out, "noop");
         break;
@@ -338,6 +347,45 @@ static void emit_file_records(FILE *out) {
         fputc('\n', out);
     }
 }
+
+/* The grading curves (toc_grading.c): each transform is queried in both directions. */
+static const char *const CURVE_XF[] = {
+    "GradingToneTransform> {s_contrast: 1.4}",
+    "GradingToneTransform> {style: log, s_contrast: 0.6, midtones: {rgb: [1.3, 0.7, 1], master: 1.2, center: 0.7, width: 0.5}}",
+    "GradingToneTransform> {style: linear, s_contrast: 1.9, blacks: {rgb: [1.4, 0.6, 1], master: 1.2, start: 0.5, width: 3}, shadows: {rgb: [0.7, 1.3, 1], master: 0.8, start: 1, pivot: -6}, midtones: {rgb: [0.6, 1.5, 1], master: 0.8, center: 0.4, width: 7}, highlights: {rgb: [1.3, 0.6, 1], master: 1.4, start: -1, pivot: 8}, whites: {rgb: [1.5, 0.5, 1], master: 1.3, start: 0.5, width: 6}}",
+    "GradingToneTransform> {style: Video, whites: {rgb: [0.4, 1.8, 1], master: 0.7, start: 0.5, width: 0.5}, blacks: {rgb: [0.4, 1.8, 1], master: 0.7, start: 0.4, width: 0.4}}",
+    "GradingToneTransform> {style: video}",
+    "GradingToneTransform> {style: other}",
+    "GradingToneTransform> {s_contrast: 2}",
+    "GradingToneTransform> {whites: {rgb: [0.4, 1.95, 1], master: 0.7, start: 0.5, width: 0.5}}",
+    "GradingToneTransform> {whites: {rgb: [0.4, 1.8, 1], master: 0.7, start: 0.5}}",
+    "GradingToneTransform> {whites: 3}",
+    "GradingToneTransform> {shadows: {rgb: [1, 1, 1], master: 1, start: 0.2, pivot: 0.3}}",
+    "GradingToneTransform> {highlights: {rgb: [1, 1, 1], master: 1, start: 0.4, pivot: 0.3}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0.1, 0.5, 0.45, 1, 1.1]}}",
+    "GradingRGBCurveTransform> {style: linear, red: {control_points: [0, 0, 1, 1]}, green: {control_points: [-6, -5, -1, -0.9, 0.3, 0.2, 0.7, 0.9, 5, 6]}, blue: {control_points: [0, 0, 0.4, 0.5, 1, 0.9], slopes: [0.9, 1.2, 0.7]}, master: {control_points: [-1, -0.9, 0.2, 0.15, 0.22, 0.4, 0.9, 0.95]}}",
+    "GradingRGBCurveTransform> {style: linear, lintolog_bypass: true, master: {control_points: [0, 0.1, 1, 0.9]}}",
+    "GradingRGBCurveTransform> {style: video, red: {control_points: [0, 0, 0.5, 0.5, 1, 1.5, 2, 2.5, 3, 2.6]}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0, 1, 1]}, green: null}",
+    "GradingRGBCurveTransform> {style: none}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0, 1]}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0.1, 0, 0.4]}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0.4, 1, 0.1]}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0.4, 1, 1.1], slopes: [1]}}",
+    "GradingRGBCurveTransform> {red: {control_points: [0, 0.4, 1e-30, 1e30]}}",
+    "GradingRGBCurveTransform> {red: [0, 0.4, 1, 1.1]}",
+    "GradingHueCurveTransform> {hue_sat: {control_points: [0.05, 1.2, 0.3, 0.8, 0.6, 1.1, 0.8, 1]}}",
+    "GradingHueCurveTransform> {style: linear, hue_hue: {control_points: [0, 0.05, 0.2, 0.22, 0.55, 0.5, 0.9, 0.93]}, hue_lum: {control_points: [0.1, 1.1, 0.5, 0.85, 0.7, 1.05], slopes: [0.3, -0.2, 0.1]}, lum_sat: {control_points: [-2, 0.9, 0.4, 1.2, 1, 1.05]}, sat_sat: {control_points: [0, 0.05, 0.5, 0.6, 1, 1.1]}, lum_lum: {control_points: [-3, -2.8, 0.2, 0.25, 0.9, 0.95]}, sat_lum: {control_points: [0, 1, 0.6, 0.9, 1.2, 1.1]}, hue_fx: {control_points: [0.1, 0.03, 0.4, -0.02, 0.8, 0.01]}}",
+    "GradingHueCurveTransform> {style: video, hsy_transform: none, hue_fx: {control_points: [-0.1, 0.03, 0.4, -0.02, 1.2, 0.01]}, hue_hue: {control_points: [0.1, 0.05, 0.3, 0.3, 1, 1.05]}}",
+    "GradingHueCurveTransform> {sat_sat: {control_points: [0, 0.1, 1, 1.2]}, lum_sat: {control_points: [0, 1.1, 1, 0.8]}}",
+    "GradingHueCurveTransform> {hue_sat: {control_points: [0.1, 1, 0.5, 1]}}",
+    "GradingHueCurveTransform> {hsy_transform: other, hue_sat: {control_points: [0.1, 1, 0.5, 1.1]}}",
+    "GradingHueCurveTransform> {hue_sat: {control_points: [0, 1, 1, 1.1]}}",
+    "GradingHueCurveTransform> {hue_hue: {control_points: [-0.1, 0, 0.9, 1]}}",
+    "GradingHueCurveTransform> {hue_hue: {control_points: [0.1, 0, 0.5, 1.2, 0.9, 1.3]}}",
+    "GradingHueCurveTransform> {style: other}",
+};
+#define N_CURVE_XF (sizeof(CURVE_XF) / sizeof(CURVE_XF[0]))
 
 int main(int argc, char **argv) {
     FILE *out = stdout;
@@ -1022,6 +1070,263 @@ int main(int argc, char **argv) {
         "  - !<ColorSpace>\n"
         "    name: v37\n"
         "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0, direction: inverse}\n",
+        /* allocation, exposure/contrast and grading primary */
+        "ocio_profile_version: 2.5\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: plain\n"
+        "  - !<ColorSpace>\n"
+        "    name: g0\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: uniform, vars: [-0.1, 1.2]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g1\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: uniform, vars: [-0.1, 1.2], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g2\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: LG2, vars: [-8, 5, 0.2]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g3\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: LG2, vars: [-8, 5, 0.2], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g4\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: lg2}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g5\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: lg2, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g6\n"
+        "    to_scene_reference: !<AllocationTransform> {vars: [1]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g7\n"
+        "    to_scene_reference: !<AllocationTransform> {vars: [1], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g8\n"
+        "    to_scene_reference: !<AllocationTransform> {vars: [1, 1]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g9\n"
+        "    to_scene_reference: !<AllocationTransform> {vars: [1, 1], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g10\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: wrong}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g11\n"
+        "    to_scene_reference: !<AllocationTransform> {allocation: wrong, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g12\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {exposure: 0.5, contrast: 1.2}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g13\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {exposure: 0.5, contrast: 1.2, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g14\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: video, exposure: -0.7, contrast: 0.8, gamma: 1.4, pivot: 0.3}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g15\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: video, exposure: -0.7, contrast: 0.8, gamma: 1.4, pivot: 0.3, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g16\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: Log, exposure: -0.7, contrast: 0.8, pivot: 0.3, log_exposure_step: 0.1, log_midway_gray: 0.4}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g17\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: Log, exposure: -0.7, contrast: 0.8, pivot: 0.3, log_exposure_step: 0.1, log_midway_gray: 0.4, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g18\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {exposure: 1, pivot: 0}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g19\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {exposure: 1, pivot: 0, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g20\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: log, contrast: 0}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g21\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: log, contrast: 0, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g22\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: wrong}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g23\n"
+        "    to_scene_reference: !<ExposureContrastTransform> {style: wrong, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g24\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1.2, 1, 0], master: 1}, brightness: {rgb: [10, -5, 3], master: 4}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g25\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1.2, 1, 0], master: 1}, brightness: {rgb: [10, -5, 3], master: 4}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g26\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: log, gamma: {rgb: [1.1, 0.9, 1], master: 1.2}, saturation: 0.9, pivot: {contrast: 0.3, black: 0.05, white: 0.9}, clamp: {black: 0.02, white: 1.1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g27\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: log, gamma: {rgb: [1.1, 0.9, 1], master: 1.2}, saturation: 0.9, pivot: {contrast: 0.3, black: 0.05, white: 0.9}, clamp: {black: 0.02, white: 1.1}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g28\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: linear, offset: {rgb: [0.02, -0.01, 0], master: 0.03}, exposure: {rgb: [0.3, -0.2, 0], master: 0.5}, contrast: {rgb: [1.2, 1, 0.9], master: 1.1}, clamp: {white: 1.1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g29\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: linear, offset: {rgb: [0.02, -0.01, 0], master: 0.03}, exposure: {rgb: [0.3, -0.2, 0], master: 0.5}, contrast: {rgb: [1.2, 1, 0.9], master: 1.1}, clamp: {white: 1.1}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g30\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: linear, exposure: {rgb: [1, 1, 1], master: 0}, saturation: 0}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g31\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: linear, exposure: {rgb: [1, 1, 1], master: 0}, saturation: 0, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g32\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: Video, lift: {rgb: [0.05, 0, -0.02], master: 0.01}, gain: {rgb: [1.1, 0, 1], master: 1.05}, gamma: {rgb: [1.1, 0.9, 1], master: 1.2}, offset: {rgb: [0.1, 0, 0], master: 0}, pivot: {black: 0.05}, clamp: {black: 0}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g33\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: Video, lift: {rgb: [0.05, 0, -0.02], master: 0.01}, gain: {rgb: [1.1, 0, 1], master: 1.05}, gamma: {rgb: [1.1, 0.9, 1], master: 1.2}, offset: {rgb: [0.1, 0, 0], master: 0}, pivot: {black: 0.05}, clamp: {black: 0}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g34\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: video}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g35\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: video, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g36\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {gamma: {rgb: [0, 1, 1], master: 1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g37\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {gamma: {rgb: [0, 1, 1], master: 1}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g38\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1, 1], master: 1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g39\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1, 1], master: 1}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g40\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1, 1, 1]}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g41\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {contrast: {rgb: [1, 1, 1]}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g42\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {clamp: {black: 1, white: 0}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g43\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {clamp: {black: 1, white: 0}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g44\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {pivot: {black: 1}}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g45\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {pivot: {black: 1}, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g46\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {pivot: 3}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g47\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {pivot: 3, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g48\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: wrong}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g49\n"
+        "    to_scene_reference: !<GradingPrimaryTransform> {style: wrong, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g63\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: RGB_TO_HSY_LIN}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g64\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: RGB_TO_HSY_LIN, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g65\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: rgb_to_hsy_log}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g66\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: rgb_to_hsy_log, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g67\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: RGB_TO_HSY_VID}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g68\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: RGB_TO_HSY_VID, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g69\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog, params: [0.01, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g70\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog, params: [0.01, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g71\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [10, 0.1, 0.5, -1, -1, -1, 0.2, 1, 1, 1, 0.1, 1.2, 0.05]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g72\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [10, 0.1, 0.5, -1, -1, -1, 0.2, 1, 1, 1, 0.1, 1.2, 0.05], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g73\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g74\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g75\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog, params: [0.3, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g76\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_GammaLog, params: [0.3, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g77\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [1, 0.1, 0.5, -1, -1, -1, 0.2, 1, 1, 1, 0.1, 1.2, 0.05]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g78\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [1, 0.1, 0.5, -1, -1, -1, 0.2, 1, 1, 1, 0.1, 1.2, 0.05], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g79\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [0.01, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g80\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_DoubleLog, params: [0.01, 0.25, 0.5, 1, 0.02, 10, 0.4, 0.8, 1, -0.07], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g81\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_OutputTransform, params: [1000, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g82\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_OutputTransform, params: [1000, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g83\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, params: [0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g84\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, params: [0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g85\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: aces2_tonescalecompress, params: [500]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g86\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: aces2_tonescalecompress, params: [500], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g87\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_GamutCompress, params: [2000, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g88\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_GamutCompress, params: [2000, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g89\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_GamutCompress}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g90\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_GamutCompress, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g91\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_TonescaleCompress, params: [100.5]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g92\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_TonescaleCompress, params: [100.5], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g93\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_OutputTransform, params: [0, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g94\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_OutputTransform, params: [0, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g95\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, params: [0.64, 0, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: g96\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, params: [0.64, 0, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n",
     };
 
     static const pquery q0[] = {
@@ -1287,8 +1592,39 @@ int main(int argc, char **argv) {
         {0, "plain", "f27", NULL}, {0, "plain", "f30", NULL}, {0, "plain", "f33", NULL},
         {0, "plain", "v36", NULL},
     };
+    static const pquery q16[] = {
+        {0, "g0", "plain", NULL}, {0, "g1", "plain", NULL}, {0, "g2", "plain", NULL},
+        {0, "g3", "plain", NULL}, {0, "g4", "plain", NULL}, {0, "g5", "plain", NULL},
+        {0, "g6", "plain", NULL}, {0, "g7", "plain", NULL}, {0, "g8", "plain", NULL},
+        {0, "g9", "plain", NULL}, {0, "g10", "plain", NULL}, {0, "g11", "plain", NULL},
+        {0, "g12", "plain", NULL}, {0, "g13", "plain", NULL}, {0, "g14", "plain", NULL},
+        {0, "g15", "plain", NULL}, {0, "g16", "plain", NULL}, {0, "g17", "plain", NULL},
+        {0, "g18", "plain", NULL}, {0, "g19", "plain", NULL}, {0, "g20", "plain", NULL},
+        {0, "g21", "plain", NULL}, {0, "g22", "plain", NULL}, {0, "g23", "plain", NULL},
+        {0, "g24", "plain", NULL}, {0, "g25", "plain", NULL}, {0, "g26", "plain", NULL},
+        {0, "g27", "plain", NULL}, {0, "g28", "plain", NULL}, {0, "g29", "plain", NULL},
+        {0, "g30", "plain", NULL}, {0, "g31", "plain", NULL}, {0, "g32", "plain", NULL},
+        {0, "g33", "plain", NULL}, {0, "g34", "plain", NULL}, {0, "g35", "plain", NULL},
+        {0, "g36", "plain", NULL}, {0, "g37", "plain", NULL}, {0, "g38", "plain", NULL},
+        {0, "g39", "plain", NULL}, {0, "g40", "plain", NULL}, {0, "g41", "plain", NULL},
+        {0, "g42", "plain", NULL}, {0, "g43", "plain", NULL}, {0, "g44", "plain", NULL},
+        {0, "g45", "plain", NULL}, {0, "g46", "plain", NULL}, {0, "g47", "plain", NULL},
+        {0, "g48", "plain", NULL}, {0, "g49", "plain", NULL},
+        {0, "g63", "plain", NULL}, {0, "g64", "plain", NULL}, {0, "g65", "plain", NULL},
+        {0, "g66", "plain", NULL}, {0, "g67", "plain", NULL}, {0, "g68", "plain", NULL},
+        {0, "g69", "plain", NULL}, {0, "g70", "plain", NULL}, {0, "g71", "plain", NULL},
+        {0, "g72", "plain", NULL}, {0, "g73", "plain", NULL}, {0, "g74", "plain", NULL},
+        {0, "g75", "plain", NULL}, {0, "g76", "plain", NULL}, {0, "g77", "plain", NULL},
+        {0, "g78", "plain", NULL}, {0, "g79", "plain", NULL}, {0, "g80", "plain", NULL},
+        {0, "g81", "plain", NULL}, {0, "g82", "plain", NULL}, {0, "g83", "plain", NULL},
+        {0, "g84", "plain", NULL}, {0, "g85", "plain", NULL}, {0, "g86", "plain", NULL},
+        {0, "g87", "plain", NULL}, {0, "g88", "plain", NULL}, {0, "g89", "plain", NULL},
+        {0, "g90", "plain", NULL}, {0, "g91", "plain", NULL}, {0, "g92", "plain", NULL},
+        {0, "g93", "plain", NULL}, {0, "g94", "plain", NULL}, {0, "g95", "plain", NULL},
+        {0, "g96", "plain", NULL},
+    };
 
-    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15};
+    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16};
     static const size_t qcounts[] = {sizeof(q0) / sizeof(q0[0]),
                                      sizeof(q1) / sizeof(q1[0]),
                                      sizeof(q2) / sizeof(q2[0]),
@@ -1304,7 +1640,8 @@ int main(int argc, char **argv) {
                                      sizeof(q12) / sizeof(q12[0]),
                                      sizeof(q13) / sizeof(q13[0]),
                                      sizeof(q14) / sizeof(q14[0]),
-                                     sizeof(q15) / sizeof(q15[0])};
+                                     sizeof(q15) / sizeof(q15[0]),
+                                     sizeof(q16) / sizeof(q16[0])};
 
     /* Under-cap probe: a 30-level nested GroupTransform chain stays inside
      * both the YAML depth cap (128) and the walk cap (64). Deep chains cannot
@@ -1358,8 +1695,24 @@ int main(int argc, char **argv) {
             qall[2 * i].b = qall[2 * i + 1].a = "plain";
         }
     }
-    for (size_t id = 0; id < ndocs + 2; id++) {
-        const char *text = id < ndocs ? docs[id] : id == ndocs ? depth_docs[0] : all_doc;
+    static char curve_doc[32768], curve_names[N_CURVE_XF][8];
+    static pquery qcurve[2 * N_CURVE_XF];
+    {
+        size_t off = (size_t)snprintf(curve_doc, sizeof(curve_doc),
+            "colorspaces:\n  - !<ColorSpace>\n    name: plain\n");
+        for (size_t i = 0; i < N_CURVE_XF; i++) {
+            snprintf(curve_names[i], sizeof(curve_names[i]), "c%zu", i);
+            off += (size_t)snprintf(curve_doc + off, sizeof(curve_doc) - off,
+                "  - !<ColorSpace>\n    name: c%zu\n    to_scene_reference: !<%s\n",
+                i, CURVE_XF[i]);
+            if (off >= sizeof(curve_doc)) return 1;
+            qcurve[2 * i].a = qcurve[2 * i + 1].b = curve_names[i];
+            qcurve[2 * i].b = qcurve[2 * i + 1].a = "plain";
+        }
+    }
+    for (size_t id = 0; id < ndocs + 3; id++) {
+        const char *text = id < ndocs ? docs[id] : id == ndocs ? depth_docs[0]
+                           : id == ndocs + 1 ? all_doc : curve_doc;
         size_t len = strlen(text);
         toc_config *cfg = NULL;
         toc_result rc;
@@ -1376,6 +1729,8 @@ int main(int argc, char **argv) {
                 run_queries(out, id, cfg, qsets[id], qcounts[id]);
             } else if (id == ndocs + 1) {
                 run_queries(out, id, cfg, qall, 2 * OCIO_NUM_BUILTINS);
+            } else if (id == ndocs + 2) {
+                run_queries(out, id, cfg, qcurve, 2 * N_CURVE_XF);
             } else {
                 static const pquery qdeep[] = {{0, "deep", "deep", NULL}};
                 run_queries(out, id, cfg, qdeep, 1);

@@ -130,7 +130,7 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
       if !(← cmp4 (applyCdl slope off pow sat luma clamp inv px) op_ "cdl" n k) then ok := false
   else if kind == "ff" then
     let styleIdx : Nat := (hp.getD 1 "").foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0
-    let params := (List.range 8).map (fun i => f32 (hp.getD (i + 3) ""))
+    let params := (List.range 14).map (fun i => f32 (hp.getD (i + 3) ""))
     let style : FfStyle := match styleIdx with
       | 0 => .acesGlow10 | 1 => .acesGlow10Inv | 2 => .acesDarkToDim10
       | 3 => .acesDarkToDim10Inv | 4 => .acesGamutComp13
@@ -147,6 +147,11 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
       | 34 => .acesToneCurve10 | 35 => .acesToneCurve10Inv
       | 36 => .acesRollWhite10 | 37 => .acesRollWhite10Inv
       | 38 => .linToAcescc | 39 => .acesccToLin
+      | 40 => .rgbToHsyLin | 41 => .hsyLinToRgb
+      | 42 => .rgbToHsyLog | 43 => .hsyLogToRgb
+      | 44 => .rgbToHsyVid | 45 => .hsyVidToRgb
+      | 46 => .linToGammaLog | 47 => .gammaLogToLin
+      | 48 => .linToDoubleLog | 49 => .doubleLogToLin
       | _ => .acesGlow10
     for k in List.range 1 do
       let r := f32 (ip.getD 0 "")

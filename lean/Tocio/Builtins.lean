@@ -905,7 +905,7 @@ def pushAcesOutput (style : String) :
           (fdiv (fbits (log2f (f32of (fdiv v.peak (fconst 100)))))
                 (fbits (log2f (f32of (fconst 100)))))))
       let head := [pushMat3 ap0ToAp1, pushRangeClamp 0 u, pushMat3 ap1ToAp0,
-                    .aces2 (aces2Scalars v.peak v.lim) false,
+                    .aces2 (aces2Scalars v.peak v.lim) false 0,
                     pushRangeClamp 0 (fdiv v.peak (fconst 100))]
       (match v.enc with
        | some e => pushScaleWhite v.lim e
@@ -1083,7 +1083,8 @@ def invertCOp : COp → Except String COp
     .ok (.logCamera ls lo ns no brk sl so base (!inv))
   | .cdl sl of pw sat luma cl inv => .ok (.cdl sl of pw sat luma cl (!inv))
   | .fixed style np p => .ok (.fixed (flipStyle style) np p)
-  | .aces2 sc inv => .ok (.aces2 sc (!inv))
+  | .aces2 sc inv st => .ok (.aces2 sc (!inv) st)
+  | .curve c => .ok (.curve { c with rev := c.rev.map (!·) })
   | .lut1d .. | .lut3d .. => .error "NONINVERTIBLE"
 
 /-- Invert every op in order, stopping at the first failure. -/

@@ -248,7 +248,7 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       ").rgb; }\n", texIdx + 1)
   | .fixed style nparams p =>
     let h (s : String) : Except String (String × Nat) := .ok (s, texIdx)
-    if isAcesEmitStyle style then h (acesOp dialectGLSL style (f32of (fget p 0)))
+    if isAcesEmitStyle style then h (acesOp dialectGLSL style (p.map f32of))
     else if style == 6 || style == 7 then
       let g := f32of (fget p 0)
       let e := if style == 6 then fbits (g - 1.0) else fbits ((1.0 / g) - 1.0)
@@ -372,9 +372,11 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         "  v.rgb=exp2(max(y,vec3(-10.0))*3.32192809); }\n")
     else h ""
   | .aces2 .. => .error "NOT_MODELLED"
+  | .curve c => .ok (curveStmt dialectGLSL c, texIdx)
 
 /-- `toc_emit_glsl` for the modelled op kinds. -/
 def emitGLSL (target : String) (ops : List COp) : Except String GLSLOut :=
+  let ops := placeCurves ops
   let vulkan := target == "vulkan"
   let header := glslHeader target
   let samplers : String :=
@@ -415,7 +417,7 @@ def emitGLSL (target : String) (ops : List COp) : Except String GLSLOut :=
     bodyGo 0 ops
   bodyOps.map (fun (body, _) =>
     { source := header ++ samplers ++ acesSrc ++
-        acesPrelude dialectGLSL (fixedOps ops) ++
+        acesPrelude dialectGLSL (fixedOps ops) (curveOps ops) ++
         "vec4 OCIOMain(vec4 inPixel){\n  vec4 v = inPixel;\n" ++ body ++
         "  return v;\n}\n"
       textures := texDescs })

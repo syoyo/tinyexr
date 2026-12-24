@@ -993,13 +993,13 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   transcript covers lookups, roles, displays/views/looks, view
   transforms and transform-attribute selection).
 * `CodegenC.lean` ports the scalar AOT-C emitter and is pinned by `make
-  tocio-codegen-diff` (13 op lists; generated sources byte-identical,
+  tocio-codegen-diff` (14 op lists; generated sources byte-identical,
   including the verbatim helper snippets, hex-float literals and
   GamutComp13's codegen-time pow scale). The `simd` SSE2/AVX2 paths and
   the JIT backend are outside this model.
 * `CodegenGLSL.lean` and `CodegenMetal.lean` port the GPU emitters
   (GLSL ES3.0/330/Vulkan450 and MSL) including the decimal-float writer
-  and LUT texture descriptors, pinned by `make tocio-glsl-diff` (16
+  and LUT texture descriptors, pinned by `make tocio-glsl-diff` (18
   shaders byte-identical). ACES 2.0 output transforms (precomputed
   parameter blob) and LUT1D NEAREST interpolation are outside the
   model.
@@ -1009,10 +1009,13 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   transforms, the 64-level walk cap) and `ProcessorParams.lean` its
   numeric lowering (matrix inversion, Range scale/offset and inverse,
   MonCurve, Log/LogCamera fields, CDL inverse decomposition,
-  fixed-function params), pinned by `make tocio-proc-diff` (409 queries,
-  1513 op parameter recipes bit-exact, singular matrices included as
+  fixed-function params), pinned by `make tocio-proc-diff` (612 queries,
+  1749 op parameter recipes bit-exact, singular matrices included as
   NONINVERTIBLE, and FileTransform through a file-reader map dispatching
   `.spi1d`/`.spi3d`/`.clf` plus content sniffing to the SPI/CLF loaders).
+  `Grading.lean` lowers the grading tone, RGB curve and hue curve transforms to
+  the piecewise quadratics that `Curve.lean` evaluates, and `GradingProofs.lean`
+  proves over the reals that the pieces meet and that the solver inverts them.
   `Builtins.lean` models `toc_builtin_expand` (all 98 styles of
   OpenColorIO 2.5.2, both directions: ACES AP matrices and log curves,
   derived colorimetry with Bradford / von-Kries adaptation, display output

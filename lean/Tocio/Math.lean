@@ -44,14 +44,14 @@ def truncToIntF (x : Float32) : Int :=
       else Int.ofNat (m' <<< (se - 23))
   if sign then -mag else mag
 
-/-- Convert a small Int (-128..127) back to the exactly-equal Float32
+/-- Convert a small Int (|i| < 2^23) back to the exactly-equal Float32
   via its bit pattern (used for the `exp2f` kernel offset). -/
 def smallIntToF32 (i : Int) : Float32 :=
   if i == 0 then 0.0
   else
     let sign : UInt32 := if i < 0 then 0x80000000 else 0
     let a : Nat := if i < 0 then (-i).toNat else i.toNat
-    let e : Nat := match (List.range 8).find? (fun k => a < (2 ^ (k + 1))) with
+    let e : Nat := match (List.range 23).find? (fun k => a < (2 ^ (k + 1))) with
       | some k => k
       | none => 0
     let mant : UInt32 := UInt32.ofNat (a <<< (23 - e))

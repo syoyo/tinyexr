@@ -197,6 +197,51 @@ static const char *const ACESCC_FN =
     "@float accdec(float y){float p=tca_exp2(y*17.52-9.72);return y<-0.301369863?"
     "2.0*(p-1.52587891e-5):p;}\n";
 
+/* RGB <-> HSY for m = 0 linear, 1 log, 2 video; the result's component c. */
+static const char *const HSY_FN =
+    "@float hsysat(float x){return tca_min(tca_max(x,0.0),1.0);}\n"
+    "@float hsyfl(float x){float r;if(!(x>-8388608.0&&x<8388608.0))return x;"
+    "r=tca_flt(tca_int(x));return r>x?r-1.0:r;}\n"
+    "@float hsyf(float r,float g,float b,int m,int c){float mn=tca_min(r,tca_min(g,"
+    "b)),mx=tca_max(r,tca_max(g,b)),l=0.2126*r+0.7152*g+0.0722*b,d,h=0.0;"
+    "if(c==2)return l;if(c==1){d=tca_abs(r-l)+tca_abs(g-l)+tca_abs(b-l);if(m==0){"
+    "float hi=d/tca_max(0.07*d+1.0e-6,0.15+(r+g+b));return (d*5.0+hsysat((l-0.001)/"
+    "0.009)*(hi-d*5.0))*1.4;}return d*(m==1?4.0:1.25);}\n"
+    "  if(mn!=mx){if(r==mx)h=1.0+(g-b)/(mx-mn);else if(g==mx)h=3.0+(b-r)/(mx-mn);"
+    "else h=5.0+(r-g)/(mx-mn);}return h*0.16666667;}\n"
+    "@float hsyi(float h,float s,float l,int m,int c){float r,g,b,k,d;h=h-0.16666667;"
+    "if(l<0.0)h=h+0.5;h=(h-hsyfl(h))*6.0;r=hsysat(tca_abs(h-3.0)-1.0);"
+    "g=hsysat(2.0-tca_abs(h-2.0));b=hsysat(2.0-tca_abs(h-4.0));"
+    "k=l/(0.2126*r+0.7152*g+0.0722*b);r=r*k;g=g*k;b=b*k;"
+    "d=tca_abs(r-l)+tca_abs(g-l)+tca_abs(b-l);\n"
+    "  if(m==0){float q=r+g+b-3.0*l,u=0.15+3.0*l,al=hsysat((l-0.001)/0.009);s=s/1.4;"
+    "if(al>=1.0)k=tca_min(s*u/tca_max(1.0e-6,d-s*q),50.0);else if(al<=0.0)"
+    "k=s/tca_max(1.0e-10,d*5.0);else{float w=d*5.0*(1.0-al),a2=w*q,c2=-s*u,"
+    "b2=w*u+d*al-s*q,t=tca_sqrt(b2*b2-4.0*a2*c2);k=2.0*c2/(-t-b2);"
+    "if(!(k>=0.0))k=2.0*c2/(t-b2);}}else k=s/tca_max(1.0e-10,d*(m==1?4.0:1.25));\n"
+    "  return l+k*((c==0?r:c==1?g:b)-l);}\n";
+/* Log segments, and the curves TOC_FF_*_GAMMA_LOG and _DOUBLE_LOG made of them,
+ * whose arguments are the op's params. */
+static const char *const LOGSEG_FN =
+    "@float lsegf(float x,float a,float b,float c,float d){return a*tca_log2(tca_max("
+    "c*x+d,1.0e-20))+b;}\n"
+    "@float lsegi(float y,float a,float b,float c,float d){return (tca_exp2((y-b)/a)"
+    "-d)/c;}\n";
+static const char *const GAMMA_LOG_FN =
+    "@float glogf(float x,float m,float k,float w,float s,float o,float a,float b,"
+    "float c,float d,float ke,float me){float u=x-m,e=tca_abs(u)+m,y=e<k?"
+    "s*tca_pow(e+o,w):lsegf(e,a,b,c,d);return u<0.0?-y:y;}\n"
+    "@float glogi(float y,float m,float k,float w,float s,float o,float a,float b,"
+    "float c,float d,float ke,float me){float u=y-me,e=tca_abs(u)+me,x=e<ke?"
+    "tca_pow(e/s,1.0/w)-o:lsegi(e,a,b,c,d);return u<0.0?-x:x;}\n";
+static const char *const DOUBLE_LOG_FN =
+    "@float dlogf(float x,float k1,float k2,float a1,float b1,float c1,float d1,"
+    "float a2,float b2,float c2,float d2,float s,float o,float e1,float e2){"
+    "return x<=k1?lsegf(x,a1,b1,c1,d1):x<k2?s*x+o:lsegf(x,a2,b2,c2,d2);}\n"
+    "@float dlogi(float y,float k1,float k2,float a1,float b1,float c1,float d1,"
+    "float a2,float b2,float c2,float d2,float s,float o,float e1,float e2){"
+    "return y<=e1?lsegi(y,a1,b1,c1,d1):y<e2?(y-o)/s:lsegi(y,a2,b2,c2,d2);}\n";
+
 /* ---- ACES 2.0 output transform ------------------------------------------- */
 static const char *const A2_FUNCS =
     "@float a2cfa(float r){float F=tca_pow(r,0.42);return F/(27.13+F);}\n"
@@ -278,20 +323,30 @@ static void a2_gamut_step(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv
     num(sb, d, a->limit_J_max);
     put(sb, d, inv ? "),1);Jc=Ji+Mc*sl;}}\n" : "),0);Jc=Ji+Mc*sl;}}\n");
 }
-/* The per-op function tocAces2_<idx>: r, g, b in, r, g, b out. */
-static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, int idx) {
+/* The per-op function tocAces2_<idx> for a stage: three values in, three out. */
+static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, int stage,
+                       int idx) {
     const toc_jmh *pi = inv ? &a->out : &a->in, *po = inv ? &a->in : &a->out;
-    a2_table(sb, d, "a2reach_", idx, a->reach_m);
-    a2_table(sb, d, "a2hue_", idx, a->hue_table);
-    a2_table(sb, d, "a2cJ_", idx, a->cusp_J);
-    a2_table(sb, d, "a2cM_", idx, a->cusp_M);
-    a2_table(sb, d, "a2cG_", idx, a->cusp_g);
+    int jmh = stage == TOC_ACES2_RGB_TO_JMH, tone, gamut, rgb_in, rgb_out;
+    tone = stage == TOC_ACES2_OUTPUT || stage == TOC_ACES2_TONESCALE;
+    gamut = stage == TOC_ACES2_OUTPUT || stage == TOC_ACES2_GAMUT_COMPRESS;
+    rgb_in = stage == TOC_ACES2_OUTPUT || (jmh && !inv);
+    rgb_out = stage == TOC_ACES2_OUTPUT || (jmh && inv);
+    if (jmh) pi = po = &a->out;
+    if (!jmh) a2_table(sb, d, "a2reach_", idx, a->reach_m);
+    if (gamut) {
+        a2_table(sb, d, "a2hue_", idx, a->hue_table);
+        a2_table(sb, d, "a2cJ_", idx, a->cusp_J);
+        a2_table(sb, d, "a2cM_", idx, a->cusp_M);
+        a2_table(sb, d, "a2cG_", idx, a->cusp_g);
+    }
     cg_sb_puts(sb, d == TOC_DIALECT_C ? "static void tocAces2_"
                    : d == TOC_DIALECT_GLSL ? "vec3 tocAces2_" : "float3 tocAces2_");
     cg_sb_int(sb, idx);
     cg_sb_puts(sb, d == TOC_DIALECT_C ? "(float*v){\n  float r=v[0],g=v[1],b=v[2];\n"
                    : d == TOC_DIALECT_GLSL ? "(vec3 v){\n  float r=v.r,g=v.g,b=v.b;\n"
                                            : "(float3 v){\n  float r=v.r,g=v.g,b=v.b;\n");
+    if (rgb_in) {
     /* RGB -> cone response -> Aab -> JMh */
     put(sb, d, "  float x=a2cf("); a2_row(sb, d, pi->rgb_to_cam, 0, "r", "g", "b");
     put(sb, d, "),y=a2cf("); a2_row(sb, d, pi->rgb_to_cam, 1, "r", "g", "b");
@@ -302,14 +357,22 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
     put(sb, d, ",J=0.0,M=0.0,h=0.0,J0,M0,Jc,Mc,Y,f;\n"
                "  if(A>0.0){J=100.0*tca_pow(A,"); num(sb, d, pi->cz);
     put(sb, d, ");M=tca_sqrt(ca*ca+cb*cb);h=tca_atan(cb,ca)*57.2957795;"
-               "if(h<0.0)h+=360.0;}else A=0.0;\n"
-               "  int hi=a2hi(h);float rx=tca_mix(");
+               "if(h<0.0)h+=360.0;}else A=0.0;\n");
+    } else {
+        put(sb, d, "  float J=r,M=g,h=tca_abs(b)<8000000.0?b-360.0*tca_flt(tca_int(b/360.0)):0.0,"
+                   "A=tca_pow(tca_abs(r)*0.01,"); num(sb, d, pi->inv_cz);
+        put(sb, d, "),x,y,z,ca,cb,J0,M0,Jc=r,Mc=g,Y,f;if(h<0.0)h+=360.0;\n");
+    }
+    put(sb, d, "  float hr=h*0.0174532925,c1=tca_sin(hr+1.57079633),s1=tca_sin(hr);\n");
+    if (!jmh) {
+    put(sb, d, "  int hi=a2hi(h);float rx=tca_mix(");
     a2_at(sb, "a2reach_", idx, "hi+1"); cg_sb_putc(sb, ',');
     a2_at(sb, "a2reach_", idx, "hi+2");
     put(sb, d, ",tca_min(h-tca_flt(hi),1.0));\n"
-               "  float hr=h*0.0174532925,c1=tca_sin(hr+1.57079633),s1=tca_sin(hr),Mn=a2ccn(c1,s1,");
+               "  float Mn=a2ccn(c1,s1,");
     num(sb, d, a->cc_scale); put(sb, d, ");\n");
-    if (!inv) {
+    }
+    if (!inv && tone) {
         /* tonescale on A, then chroma compression */
         put(sb, d, "  Y=a2cia("); num(sb, d, a->in.A_w_J); put(sb, d, "*A)/");
         num(sb, d, a->in.F_L_n);
@@ -320,7 +383,7 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
         put(sb, d, ";\n  J0=100.0*tca_pow(a2cfa(Y*"); num(sb, d, a->in.F_L_n);
         put(sb, d, ")*"); num(sb, d, a->in.inv_A_w_J); put(sb, d, ",");
         num(sb, d, a->in.cz);
-        put(sb, d, ");M0=M;\n  if(M!=0.0){float n=J0/"); num(sb, d, a->limit_J_max);
+        put(sb, d, ");if(J<0.0)J0=-J0;M0=M;\n  if(M!=0.0&&J>0.0){float n=J0/"); num(sb, d, a->limit_J_max);
         put(sb, d, ",sn=tca_max(0.0,1.0-n),lm=tca_pow(n,"); num(sb, d, a->model_gamma_inv);
         put(sb, d, ")*rx/Mn;\n  M0=M*tca_pow(J0/J,"); num(sb, d, a->model_gamma_inv);
         put(sb, d, ")/Mn;M0=lm-a2toe(lm-M0,lm-0.001,sn*"); num(sb, d, a->cc_sat);
@@ -330,6 +393,7 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
     } else {
         put(sb, d, "  J0=J;M0=M;\n");
     }
+    if (gamut) {
     put(sb, d, "  Jc=tca_max(J0,0.0);Mc=0.0;\n  if(J0>0.0&&M0>0.0&&J0<=");
     num(sb, d, a->limit_J_max);
     put(sb, d, "){int i=hi+1,ilo=i+("); cg_sb_int(sb, a->hue_search_lo);
@@ -356,10 +420,13 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
     }
     a2_gamut_step(sb, d, a, inv);
     put(sb, d, "  }\n");
-    if (inv) {
+    } else {
+        put(sb, d, "  Jc=J0;Mc=M0;\n");
+    }
+    if (inv && tone) {
         /* inverse tonescale on J, then chroma expansion */
         put(sb, d, "  Y=a2cia("); num(sb, d, a->in.A_w_J);
-        put(sb, d, "*tca_pow(Jc*0.01,"); num(sb, d, a->in.inv_cz); put(sb, d, "))/");
+        put(sb, d, "*tca_pow(tca_abs(Jc)*0.01,"); num(sb, d, a->in.inv_cz); put(sb, d, "))/");
         num(sb, d, a->in.F_L_n);
         put(sb, d, ";Y=tca_min(Y*0.01,"); num(sb, d, a->ts_inv_limit);
         put(sb, d, ");f=0.5*(Y+tca_sqrt(Y*(Y+4.0*"); num(sb, d, a->ts_t_1);
@@ -369,7 +436,7 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
         put(sb, d, ")-1.0):0.0;\n  J=100.0*tca_pow(a2cfa(Y*"); num(sb, d, a->in.F_L_n);
         put(sb, d, ")*"); num(sb, d, a->in.inv_A_w_J); put(sb, d, ",");
         num(sb, d, a->in.cz);
-        put(sb, d, ");M=0.0;\n  if(Mc!=0.0&&J>0.0){float n=Jc/"); num(sb, d, a->limit_J_max);
+        put(sb, d, ");if(Jc<0.0)J=-J;M=0.0;\n  if(Mc!=0.0&&J>0.0){float n=Jc/"); num(sb, d, a->limit_J_max);
         put(sb, d, ",sn=tca_max(0.0,1.0-n),lm=tca_pow(n,"); num(sb, d, a->model_gamma_inv);
         put(sb, d, ")*rx/Mn;\n  M=a2toi(Mc/Mn,lm,n*"); num(sb, d, a->cc_compr);
         put(sb, d, ",sn);M=lm-a2toi(lm-M,lm-0.001,sn*"); num(sb, d, a->cc_sat);
@@ -379,6 +446,7 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
     } else {
         put(sb, d, "  J=Jc;M=Mc;\n");
     }
+    if (rgb_out) {
     /* JMh -> Aab -> cone response -> RGB */
     put(sb, d, "  A=tca_pow(J*0.01,"); num(sb, d, po->inv_cz);
     put(sb, d, ");ca=M*c1;cb=M*s1;\n  x=a2ci("); a2_row(sb, d, po->aab_to_cone, 0, "A", "ca", "cb");
@@ -387,6 +455,9 @@ static void emit_aces2(toc_sb *sb, toc_dialect d, const toc_aces2 *a, int inv, i
     put(sb, d, ");\n  r="); a2_row(sb, d, po->cam_to_rgb, 0, "x", "y", "z");
     put(sb, d, ";g="); a2_row(sb, d, po->cam_to_rgb, 1, "x", "y", "z");
     put(sb, d, ";b="); a2_row(sb, d, po->cam_to_rgb, 2, "x", "y", "z");
+    } else {
+        put(sb, d, "  r=J;g=M;b=h");
+    }
     cg_sb_puts(sb, d == TOC_DIALECT_C ? ";\n  v[0]=r;v[1]=g;v[2]=b;\n}\n"
                    : d == TOC_DIALECT_GLSL ? ";\n  return vec3(r,g,b);\n}\n"
                                            : ";\n  return float3(r,g,b);\n}\n");
@@ -453,39 +524,177 @@ void toc_emit_shader_log(toc_sb *sb, toc_dialect d, const toc_op *op) {
     cg_sb_puts(sb, ";\n");
 }
 
+/* ---- grading curves (toc_grading.c) -------------------------------------- */
+/* The floats of all the curve ops are in one array, cvd0. */
+static const char *const CURVE_FN =
+    "@float cvs(int i,float t){return (cvd0[i+1]*t+cvd0[i+2])*t+cvd0[i+3];}\n"
+    "@float cvf(float x,int o,int n,float e){int i=o,m=o+4*n;float t;if(n==0)return e;"
+    "if(x<=cvd0[o])return (x-cvd0[o])*cvd0[o+2]+cvd0[o+3];if(x>=cvd0[m]){"
+    "t=cvd0[m]-cvd0[m-4];return (x-cvd0[m])*(2.0*cvd0[m-3]*t+cvd0[m-2])+cvs(m-4,t);}"
+    "for(;i<m-4;i+=4)if(x<cvd0[i+4])break;return cvs(i,x-cvd0[i]);}\n"
+    "@float cvq(int i,float y,float a){float b=cvd0[i+2]+a,c=cvd0[i+3]+a*cvd0[i]-y,"
+    "q=tca_sqrt(b*b-4.0*cvd0[i+1]*c)+b;if(tca_abs(q)<1.0e-5)return tca_abs(b)<1.0e-5?"
+    "cvd0[i]:cvd0[i]-c/b;return cvd0[i]-2.0*c/q;}\n"
+    "@float cvi(float y,int o,int n){int i=o,m=o+4*n;float t,s,e;if(n==0)return y;"
+    "if(y<=cvd0[o+3]){s=cvd0[o+2];return tca_abs(s)<1.0e-5?cvd0[o]:(y-cvd0[o+3])/s+"
+    "cvd0[o];}t=cvd0[m]-cvd0[m-4];e=cvs(m-4,t);if(y>=e){s=2.0*cvd0[m-3]*t+cvd0[m-2];"
+    "return tca_abs(s)<1.0e-5?cvd0[m]:(y-e)/s+cvd0[m];}"
+    "for(;i<m-4;i+=4)if(y<cvd0[i+7])break;return cvq(i,y,0.0);}\n";
+static const char *const HUE_CURVE_FN =
+    "@float cvfl(float x){float r;if(!(x>-8388608.0&&x<8388608.0))return x;"
+    "r=tca_flt(tca_int(x));return r>x?r-1.0:r;}\n"
+    "@float cvh(float y,int o,int n,float a){int i=o,m=o+4*n;float s,e;if(n==0)return y;"
+    "s=cvd0[o+3]+a*cvd0[o];e=cvs(m-4,cvd0[m]-cvd0[m-4])+a*cvd0[m];"
+    "if(y<s)y=y-cvfl(y-s);else if(y>e)y=y+cvfl(e-y);"
+    "for(;i<m-4;i+=4)if(y<cvd0[i+7]+a*cvd0[i+4])break;return cvq(i,y,a);}\n"
+    "@float cvlg(float x){return x<0.0041318374?x*363.03461-7.0:"
+    "tca_log2((x-0.00015784985)/0.17984215);}\n"
+    "@float cvex(float x){return x<-5.5?(x+7.0)/363.03461:"
+    "tca_exp2(x)*0.17984215+0.00015784985;}\n";
+
+/* "<o>,<n>" of curve c, whose op's floats start at base. */
+static void cv_args(toc_sb *sb, const toc_op *op, int base, int c) {
+    cg_sb_int(sb, base + op->u.curve.off[c]);
+    cg_sb_putc(sb, ',');
+    cg_sb_int(sb, op->u.curve.n[c]);
+}
+/* A gain, "tca_max(0.0,cvf(<x>,o,n,1.0))". */
+static void cv_gain(toc_sb *sb, toc_dialect d, const toc_op *op, int base, int c,
+                    const char *__null_terminated x _Noescape) {
+    put(sb, d, "tca_max(0.0,cvf("); cg_sb_puts(sb, x); cg_sb_putc(sb, ',');
+    cv_args(sb, op, base, c);
+    put(sb, d, ",1.0))");
+}
+/* A hue op as a function of the pixel; hue_fwd and hue_rev in toc_grading.c. */
+static void emit_hue_op(toc_sb *sb, toc_dialect d, const toc_op *op, int base, int idx) {
+    int lin = op->u.curve.mode == TOC_CURVE_HUE_LIN;
+    cg_sb_puts(sb, d == TOC_DIALECT_C ? "static void tocHue_"
+                   : d == TOC_DIALECT_GLSL ? "vec3 tocHue_" : "float3 tocHue_");
+    cg_sb_int(sb, idx);
+    cg_sb_puts(sb, d == TOC_DIALECT_C ? "(float*v){\n  float h=v[0],s=v[1],l=v[2],hs,hl,ls,sl;\n"
+                   : d == TOC_DIALECT_GLSL
+                       ? "(vec3 v){\n  float h=v.r,s=v.g,l=v.b,hs,hl,ls,sl;\n"
+                       : "(float3 v){\n  float h=v.r,s=v.g,l=v.b,hs,hl,ls,sl;\n");
+    if (!op->u.curve.rev[0]) {
+        put(sb, d, "  hs="); cv_gain(sb, d, op, base, 1, "h");
+        put(sb, d, ";hl="); cv_gain(sb, d, op, base, 2, "h");
+        put(sb, d, ";h=cvf(h,"); cv_args(sb, op, base, 0);
+        put(sb, d, ",h);s=tca_max(0.0,cvf(s,"); cv_args(sb, op, base, 4);
+        put(sb, d, ",s));\n  ");
+        if (lin) put(sb, d, "l=cvlg(l);");
+        put(sb, d, "ls="); cv_gain(sb, d, op, base, 3, "l");
+        put(sb, d, ";s=s*(ls*hs);sl="); cv_gain(sb, d, op, base, 6, "s");
+        put(sb, d, ";l=cvf(l,"); cv_args(sb, op, base, 5);
+        put(sb, d, ",l);");
+        if (lin) put(sb, d, "l=cvex(l);");
+        put(sb, d, "\n  hl=1.0-(1.0-hl)*tca_min(s,1.0);l=");
+        put(sb, d, lin ? "l*hl*sl" : "l+(hl+sl-2.0)*0.1");
+        put(sb, d, ";h=h-cvfl(h);h=h+cvf(h,"); cv_args(sb, op, base, 7);
+        put(sb, d, ",0.0);\n");
+    } else {
+        put(sb, d, "  h=cvh(h,"); cv_args(sb, op, base, 7);
+        put(sb, d, ",1.0);h=cvh(h,"); cv_args(sb, op, base, 0);
+        put(sb, d, ",0.0);h=h-cvfl(h);hs="); cv_gain(sb, d, op, base, 1, "h");
+        put(sb, d, ";hl="); cv_gain(sb, d, op, base, 2, "h");
+        put(sb, d, ";\n  s=tca_max(0.0,s);sl="); cv_gain(sb, d, op, base, 6, "s");
+        put(sb, d, ";hl=1.0-(1.0-hl)*tca_min(s,1.0);l=");
+        put(sb, d, lin ? "l/tca_max(0.01,hl*sl);l=cvlg(l)" : "l-(hl+sl-2.0)*0.1");
+        put(sb, d, ";\n  l=cvi(l,"); cv_args(sb, op, base, 5);
+        put(sb, d, ");ls="); cv_gain(sb, d, op, base, 3, "l");
+        put(sb, d, ";");
+        if (lin) put(sb, d, "l=cvex(l);");
+        put(sb, d, "s=s/tca_max(0.01,ls*hs);s=tca_max(0.0,cvi(s,"); cv_args(sb, op, base, 4);
+        put(sb, d, "));\n");
+    }
+    cg_sb_puts(sb, d == TOC_DIALECT_C ? "  v[0]=h;v[1]=s;v[2]=l;\n}\n"
+                   : d == TOC_DIALECT_GLSL ? "  return vec3(h,s,l);\n}\n"
+                                           : "  return float3(h,s,l);\n}\n");
+}
+static void emit_curves(toc_sb *sb, toc_dialect d, const toc_op *__counted_by(n) ops, size_t n) {
+    int total = 0, hue = 0, base = 0, i, first = 1;
+    size_t k;
+    for (k = 0; k < n; ++k)
+        if (ops[k].kind == TOC_OP_CURVE) {
+            total += ops[k].lut1d.length;
+            if (ops[k].u.curve.mode != TOC_CURVE_RGB) hue = 1;
+        }
+    if (total == 0) return;
+    open_table(sb, d, "cvd", 0, total);
+    for (k = 0; k < n; ++k) {
+        size_t cnt;
+        const float *_Nullable data;
+        if (ops[k].kind != TOC_OP_CURVE) continue;
+        cnt = toc_sc_lut1d_count(&ops[k].lut1d);
+        data = toc_sc_lut1d_data(&ops[k].lut1d, cnt);
+        for (i = 0; data && (size_t)i < cnt; ++i) {
+            if (!first) cg_sb_putc(sb, ',');
+            first = 0;
+            num(sb, d, data[i]);
+        }
+    }
+    close_table(sb, d);
+    put(sb, d, CURVE_FN);
+    if (!hue) return;
+    put(sb, d, HUE_CURVE_FN);
+    for (k = 0; k < n; ++k) {
+        if (ops[k].kind != TOC_OP_CURVE) continue;
+        if (ops[k].u.curve.mode != TOC_CURVE_RGB) emit_hue_op(sb, d, &ops[k], base, (int)k);
+        base += ops[k].lut1d.length;
+    }
+}
+/* The pixel through a curve op whose floats start at base in cvd0. */
+static void emit_curve_op(toc_sb *sb, toc_dialect d, const toc_op *op, int base, size_t k) {
+    static const char *__null_terminated const cc[3] = {"r", "g", "b"};
+    int c;
+    if (op->u.curve.mode != TOC_CURVE_RGB) {
+        cg_sb_puts(sb, d == TOC_DIALECT_C ? "  { float c[3]={r,g,b};tocHue_"
+                                          : "  v.rgb = tocHue_");
+        cg_sb_int(sb, (int)k);
+        cg_sb_puts(sb, d == TOC_DIALECT_C ? "(c);r=c[0];g=c[1];b=c[2];}\n" : "(v.rgb);\n");
+        return;
+    }
+    for (c = 0; c < 3; ++c) {
+        if (op->u.curve.n[c] == 0) continue;
+        cg_sb_puts(sb, d == TOC_DIALECT_C ? "  " : "  v."); cg_sb_puts(sb, cc[c]);
+        cg_sb_puts(sb, op->u.curve.rev[c] ? "=cvi(" : "=cvf(");
+        if (d != TOC_DIALECT_C) cg_sb_puts(sb, "v.");
+        cg_sb_puts(sb, cc[c]); cg_sb_putc(sb, ',');
+        cv_args(sb, op, base, c);
+        if (!op->u.curve.rev[c]) put(sb, d, ",0.0");
+        cg_sb_puts(sb, ");\n");
+    }
+}
+
 /* ---- entry points --------------------------------------------------------- */
-static int is_tonecurve(const toc_op *op) {
-    return op->kind == TOC_OP_FIXEDFUNC &&
-           (op->u.fixedfunc.style == TOC_FF_ACES_TONECURVE10 ||
-            op->u.fixedfunc.style == TOC_FF_ACES_TONECURVE10_INV);
-}
-static int is_roll(const toc_op *op) {
-    return op->kind == TOC_OP_FIXEDFUNC &&
-           (op->u.fixedfunc.style == TOC_FF_ACES_ROLLWHITE10 ||
-            op->u.fixedfunc.style == TOC_FF_ACES_ROLLWHITE10_INV);
-}
-static int is_acescc(const toc_op *op) {
-    return op->kind == TOC_OP_FIXEDFUNC &&
-           (op->u.fixedfunc.style == TOC_FF_LIN_TO_ACESCC ||
-            op->u.fixedfunc.style == TOC_FF_ACESCC_TO_LIN);
+/* The forward style of a fixed function whose code is here, else -1. */
+static int emit_style(const toc_op *op) {
+    int s = op->kind == TOC_OP_FIXEDFUNC ? op->u.fixedfunc.style & ~1 : -1;
+    return s >= TOC_FF_ACES_TONECURVE10 && s <= TOC_FF_LIN_TO_DOUBLE_LOG ? s : -1;
 }
 int toc_is_aces_emit_op(const toc_op *op) {
-    return op->kind == TOC_OP_ACES_OUTPUT || is_tonecurve(op) || is_roll(op) ||
-           is_acescc(op);
+    return op->kind == TOC_OP_ACES_OUTPUT || op->kind == TOC_OP_CURVE ||
+           emit_style(op) >= 0;
 }
 
 void toc_emit_aces_prelude(toc_sb *sb, toc_dialect d,
                            const toc_op *__counted_by(n) ops, size_t n) {
     int curve[TOC_A1_NCURVE], any = 0, roll = 0, acc = 0, a2 = 0, c;
+    int hsy = 0, glog = 0, dlog = 0;
     size_t k;
     for (c = 0; c < TOC_A1_NCURVE; ++c) curve[c] = 0;
     for (k = 0; k < n; ++k) {
-        if (is_tonecurve(&ops[k])) curve[toc_a1_curve_for(ops[k].u.fixedfunc.params[0])] = 1;
-        else if (is_roll(&ops[k])) roll = 1;
-        else if (is_acescc(&ops[k])) acc = 1;
-        else if (ops[k].kind == TOC_OP_ACES_OUTPUT) a2 = 1;
-        else continue;
+        if (!toc_is_aces_emit_op(&ops[k])) continue;
         any = 1;
+        switch (emit_style(&ops[k])) {
+            case TOC_FF_ACES_TONECURVE10:
+                curve[toc_a1_curve_for(ops[k].u.fixedfunc.params[0])] = 1; break;
+            case TOC_FF_ACES_ROLLWHITE10: roll = 1; break;
+            case TOC_FF_LIN_TO_ACESCC: acc = 1; break;
+            case TOC_FF_LIN_TO_GAMMA_LOG: glog = 1; break;
+            case TOC_FF_LIN_TO_DOUBLE_LOG: dlog = 1; break;
+            case -1: if (ops[k].kind == TOC_OP_ACES_OUTPUT) a2 = 1; break;
+            default: hsy = 1; break;
+        }
     }
     if (!any) return;
     cg_sb_puts(sb, d == TOC_DIALECT_C ? TCA_C : d == TOC_DIALECT_GLSL ? TCA_GLSL : TCA_METAL);
@@ -494,21 +703,26 @@ void toc_emit_aces_prelude(toc_sb *sb, toc_dialect d,
         if (curve[c]) emit_a1_curve(sb, d, c);
     if (roll) put(sb, d, A1_ROLL);
     if (acc) put(sb, d, ACESCC_FN);
+    if (hsy) put(sb, d, HSY_FN);
+    if (glog || dlog) put(sb, d, LOGSEG_FN);
+    if (glog) put(sb, d, GAMMA_LOG_FN);
+    if (dlog) put(sb, d, DOUBLE_LOG_FN);
+    emit_curves(sb, d, ops, n);
     if (!a2) return;
     put(sb, d, A2_FUNCS);
     for (k = 0; k < n; ++k) {
         if (ops[k].kind == TOC_OP_ACES_OUTPUT) {
             const toc_aces2 *_Nullable t = toc_sc_aces2(&ops[k]);
-            if (t) emit_aces2(sb, d, t, ops[k].aces.inverse, (int)k);
+            if (t) emit_aces2(sb, d, t, ops[k].aces.inverse, ops[k].aces.stage, (int)k);
         }
     }
 }
 
-/* fn(<ch><tail>) for the three channels. */
+/* fn(<ch>, args...) for the three channels. */
 static void emit_channels(toc_sb *sb, toc_dialect d, const char *__null_terminated fn _Noescape,
-                          int id, float arg, int has_arg) {
+                          int id, const float *__counted_by(nargs) args, int nargs) {
     static const char *__null_terminated const cc[3] = {"r", "g", "b"};
-    int c;
+    int c, i;
     if (d != TOC_DIALECT_C)
         cg_sb_puts(sb, d == TOC_DIALECT_GLSL ? "  v.rgb=vec3(" : "  v.rgb=float3(");
     for (c = 0; c < 3; ++c) {
@@ -520,11 +734,30 @@ static void emit_channels(toc_sb *sb, toc_dialect d, const char *__null_terminat
         cg_sb_puts(sb, fn);
         if (id) cg_sb_int(sb, id);
         cg_sb_puts(sb, d == TOC_DIALECT_C ? "(" : "(v."); cg_sb_puts(sb, cc[c]);
-        if (has_arg) { cg_sb_putc(sb, ','); num(sb, d, arg); }
+        for (i = 0; i < nargs; ++i) { cg_sb_putc(sb, ','); num(sb, d, args[i]); }
         cg_sb_putc(sb, ')');
         if (d == TOC_DIALECT_C) cg_sb_putc(sb, ';');
     }
     cg_sb_puts(sb, d == TOC_DIALECT_C ? "\n" : ");\n");
+}
+
+/* The pixel through hsyf or hsyi, a component at a time. */
+static void emit_hsy(toc_sb *sb, toc_dialect d, int mode, int inv) {
+    int c;
+    cg_sb_puts(sb, d == TOC_DIALECT_C ? "  { float c[3];"
+                   : d == TOC_DIALECT_GLSL ? "  v.rgb=vec3(" : "  v.rgb=float3(");
+    for (c = 0; c < 3; ++c) {
+        if (d == TOC_DIALECT_C) {
+            cg_sb_puts(sb, "c["); cg_sb_int(sb, c); cg_sb_puts(sb, "]=");
+        } else if (c) {
+            cg_sb_putc(sb, ',');
+        }
+        cg_sb_puts(sb, inv ? "hsyi(" : "hsyf(");
+        cg_sb_puts(sb, d == TOC_DIALECT_C ? "r,g,b," : "v.r,v.g,v.b,");
+        cg_sb_int(sb, mode); cg_sb_putc(sb, ','); cg_sb_int(sb, c);
+        cg_sb_puts(sb, d == TOC_DIALECT_C ? ");" : ")");
+    }
+    cg_sb_puts(sb, d == TOC_DIALECT_C ? "r=c[0];g=c[1];b=c[2];}\n" : ");\n");
 }
 
 /* TOC_FF_RGB_TO_HSV .. TOC_FF_LUV_TO_XYZ, the same text in GLSL and Metal. */
@@ -579,20 +812,38 @@ int toc_emit_shader_color(toc_sb *sb, int style) {
     return 1;
 }
 
-void toc_emit_aces_op(toc_sb *sb, toc_dialect d, const toc_op *op, size_t k) {
+void toc_emit_aces_op(toc_sb *sb, toc_dialect d, const toc_op *__counted_by(k + 1) ops,
+                      size_t k) {
+    const toc_op *op = &ops[k];
+    const float *p;
+    int inv;
+    if (op->kind == TOC_OP_CURVE) {
+        int base = 0;
+        size_t i;
+        for (i = 0; i < k; ++i) if (ops[i].kind == TOC_OP_CURVE) base += ops[i].lut1d.length;
+        emit_curve_op(sb, d, op, base, k);
+        return;
+    }
     if (op->kind == TOC_OP_ACES_OUTPUT) {
         cg_sb_puts(sb, d == TOC_DIALECT_C ? "  { float c[3]={r,g,b};tocAces2_"
                                           : "  v.rgb = tocAces2_");
         cg_sb_int(sb, (int)k);
         cg_sb_puts(sb, d == TOC_DIALECT_C ? "(c);r=c[0];g=c[1];b=c[2];}\n" : "(v.rgb);\n");
-    } else if (is_tonecurve(op)) {
-        emit_channels(sb, d, op->u.fixedfunc.style == TOC_FF_ACES_TONECURVE10 ? "a1tc" : "a1ti",
-                      TOC_A1_CURVE[toc_a1_curve_for(op->u.fixedfunc.params[0])].nits, 0.0f, 0);
-    } else if (is_acescc(op)) {
-        emit_channels(sb, d, op->u.fixedfunc.style == TOC_FF_LIN_TO_ACESCC ? "accenc" : "accdec",
-                      0, 0.0f, 0);
-    } else {
-        emit_channels(sb, d, op->u.fixedfunc.style == TOC_FF_ACES_ROLLWHITE10 ? "a1rw" : "a1ri",
-                      0, op->u.fixedfunc.params[0], 1);
+        return;
+    }
+    p = op->u.fixedfunc.params;
+    inv = op->u.fixedfunc.style & 1;
+    switch (emit_style(op)) {
+        case TOC_FF_ACES_TONECURVE10:
+            emit_channels(sb, d, inv ? "a1ti" : "a1tc",
+                          TOC_A1_CURVE[toc_a1_curve_for(p[0])].nits, p, 0);
+            break;
+        case TOC_FF_LIN_TO_ACESCC: emit_channels(sb, d, inv ? "accdec" : "accenc", 0, p, 0); break;
+        case TOC_FF_ACES_ROLLWHITE10: emit_channels(sb, d, inv ? "a1ri" : "a1rw", 0, p, 1); break;
+        case TOC_FF_LIN_TO_GAMMA_LOG: emit_channels(sb, d, inv ? "glogi" : "glogf", 0, p, 11); break;
+        case TOC_FF_LIN_TO_DOUBLE_LOG: emit_channels(sb, d, inv ? "dlogi" : "dlogf", 0, p, 14); break;
+        default:
+            emit_hsy(sb, d, (op->u.fixedfunc.style - TOC_FF_RGB_TO_HSY_LIN) / 2, inv);
+            break;
     }
 }

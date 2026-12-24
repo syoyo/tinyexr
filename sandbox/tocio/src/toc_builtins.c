@@ -54,7 +54,9 @@ static inline float ff_fabsf(float x) {
 }
 
 static inline float ff_floorf(float x) {
-    float r = (float)(int)x;
+    float r;
+    if (!(x > -8388608.0f && x < 8388608.0f)) return x; /* an integer, or not finite */
+    r = (float)(int)x;
     return (r > x) ? r - 1.0f : r;
 }
 
@@ -83,20 +85,27 @@ bi_scalar(const toc_node *_Nullable n) {
     return toc_sc_str(toc_node_scalar(n));
 }
 /* Build the ACES 2.0 blob, hand it to the op list's owned[] array and push the
- * TOC_OP_ACES_OUTPUT op reading it. Returns 0 on OOM (blob freed if unowned). */
-static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
+ * TOC_OP_ACES_OUTPUT op reading it (blob freed if unowned). Primaries that cannot
+ * be used are a TOC_ERROR_PARSE. */
+static toc_result bi_push_aces2_stage(toc_op_list *list, float peak, const float lim[8],
+                                      int stage, int inverse) {
     toc_op *op;
     toc_allocator av = list->alloc;
-    toc_aces2 *blob = toc_aces2_init(&av, peak, lim);
-    if (!blob || !toc_op_list_own(list, toc_sc_aces2_as_floats(blob))) {
+    int bad = 0;
+    toc_aces2 *blob = toc_aces2_init(&av, peak, lim, stage, &bad);
+    if (!blob || bad || !toc_op_list_own(list, toc_sc_aces2_as_floats(blob))) {
         if (blob) toc_sc_free_aces2(&list->alloc, blob);
-        return 0;
+        return bad ? TOC_ERROR_PARSE : TOC_ERROR_OUT_OF_MEMORY;
     }
     op = toc_op_list_push(list, TOC_OP_ACES_OUTPUT);
-    if (!op) return 0;
+    if (!op) return TOC_ERROR_OUT_OF_MEMORY;
     op->aces.t = toc_sc_aces2_as_void(blob);
-    op->aces.inverse = 0;
-    return 1;
+    op->aces.inverse = inverse;
+    op->aces.stage = stage;
+    return TOC_SUCCESS;
+}
+static int bi_push_aces2(toc_op_list *list, float peak, const float lim[8]) {
+    return TOC_OK(bi_push_aces2_stage(list, peak, lim, TOC_ACES2_OUTPUT, 0));
 }
 
 /* ---- Bump-arena helpers for the node interface --------------------------- */
@@ -1217,7 +1226,9 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
 
 /* Style names in lower case: OpenColorIO's own (compared without case, as it
  * does), then the spellings only tocio accepts. */
-#define FF_NAME_MAX 20
+#define FF_NAME_MAX 24
+/* Not a style but FF_ACES2 + 2 * stage of the ACES 2.0 op; the inverse is one more. */
+#define FF_ACES2 100
 typedef struct ff_name { char name[FF_NAME_MAX]; int style; } ff_name;
 static const ff_name FF_NAMES[] = {
     {"aces_redmod03", TOC_FF_ACES_RED_MOD_03},
@@ -1232,6 +1243,15 @@ static const ff_name FF_NAMES[] = {
     {"xyz_to_uvy", TOC_FF_XYZ_TO_uvY},
     {"xyz_to_luv", TOC_FF_XYZ_TO_LUV},
     {"lin_to_pq", TOC_FF_LIN_TO_PQ},
+    {"rgb_to_hsy_lin", TOC_FF_RGB_TO_HSY_LIN},
+    {"rgb_to_hsy_log", TOC_FF_RGB_TO_HSY_LOG},
+    {"rgb_to_hsy_vid", TOC_FF_RGB_TO_HSY_VID},
+    {"lin_to_gammalog", TOC_FF_LIN_TO_GAMMA_LOG},
+    {"lin_to_doublelog", TOC_FF_LIN_TO_DOUBLE_LOG},
+    {"aces2_outputtransform", FF_ACES2 + 2 * TOC_ACES2_OUTPUT},
+    {"aces2_rgb_to_jmh", FF_ACES2 + 2 * TOC_ACES2_RGB_TO_JMH},
+    {"aces2_tonescalecompress", FF_ACES2 + 2 * TOC_ACES2_TONESCALE},
+    {"aces2_gamutcompress", FF_ACES2 + 2 * TOC_ACES2_GAMUT_COMPRESS},
     {"aces_red_mod_03", TOC_FF_ACES_RED_MOD_03},
     {"aces_red_mod_10", TOC_FF_ACES_RED_MOD_10},
     {"aces_glow_03", TOC_FF_ACES_GLOW03},
@@ -1255,6 +1275,59 @@ static int ff_name_is(const char *__null_terminated s,
     return i < FF_NAME_MAX && *s == lower[i];
 }
 
+static float ff_powz(float x, float y) { return x > 0.0f ? toc_powf(x, y) : 0.0f; }
+/* q = slope, offset, lin_slope, lin_offset */
+static float log_seg(const float *__counted_by(4) q, float x) {
+    return q[0] * toc_log2f(ff_fmaxf(q[2] * x + q[3], 1.0e-20f)) + q[1];
+}
+static float exp_seg(const float *__counted_by(4) q, float y) {
+    return (toc_exp2f((y - q[1]) / q[0]) - q[3]) / q[2];
+}
+
+/* Read OCIO's 10 or 13 parameters into the layout tocio.h describes. */
+static int gamma_log_params(const toc_node *_Nullable params, float p[14]) {
+    float base = parse_param(params, 5, 0.0f);
+    int i;
+    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != 10) return 0;
+    for (i = 0; i < 5; ++i) p[i] = parse_param(params, i, 0.0f);
+    if (!(base > 0.0f) || base == 1.0f || p[0] >= p[1] || p[2] == 0.0f) return 0;
+    p[5] = parse_param(params, 6, 0.0f) / toc_log2f(base);
+    for (i = 6; i < 9; ++i) p[i] = parse_param(params, i + 1, 0.0f);
+    p[9] = p[3] * ff_powz(p[1] + p[4], p[2]);
+    p[10] = p[3] * ff_powz(p[0] + p[4], p[2]);
+    return p[3] != 0.0f && p[5] != 0.0f && p[7] != 0.0f;
+}
+static int double_log_params(const toc_node *_Nullable params, float p[14]) {
+    float base = parse_param(params, 0, 0.0f), lb;
+    int i;
+    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != 13) return 0;
+    for (i = 0; i < 12; ++i) p[i] = parse_param(params, i + 1, 0.0f);
+    if (!(base > 0.0f) || base == 1.0f || p[0] > p[1]) return 0;
+    lb = toc_log2f(base);
+    p[2] = p[2] / lb;
+    p[6] = p[6] / lb;
+    p[12] = log_seg(p + 2, p[0]);
+    p[13] = log_seg(p + 6, p[1]);
+    return p[2] != 0.0f && p[4] != 0.0f && p[6] != 0.0f && p[8] != 0.0f;
+}
+
+/* The ACES 2.0 styles: a whole peak luminance in nits (not for RGB_TO_JMh), then
+ * chromaticities (not for the tone scale, which any would do for). */
+static toc_result lower_aces2(toc_op_list *list, const toc_node *_Nullable params, int stage,
+                              int inverse) {
+    float lim[8] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f};
+    float peak = 100.0f;
+    int skip = stage != TOC_ACES2_RGB_TO_JMH, n = stage == TOC_ACES2_TONESCALE ? 0 : 8, i;
+    if (!params || params->kind != TOC_NODE_SEQ || params->n_items != (size_t)(skip + n))
+        return TOC_ERROR_PARSE;
+    if (skip) peak = parse_param(params, 0, 0.0f);
+    if (!(peak >= 1.0f && peak <= 10000.0f) || peak != (float)(int)peak)
+        return TOC_ERROR_PARSE;
+    for (i = 0; i < n; ++i) lim[i] = parse_param(params, skip + i, 0.0f);
+    for (i = 1; i < 8; i += 2) if (lim[i] == 0.0f) return TOC_ERROR_PARSE;
+    return bi_push_aces2_stage(list, peak, lim, stage, inverse);
+}
+
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
                                int invert) {
     const char *_Nullable style = bi_scalar(bi_map_get(node, "style"));
@@ -1262,13 +1335,15 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
     toc_op *_Nullable op;
     int id = -1, n = 0, k;
     size_t i;
-    float p[7] = {0, 0, 0, 0, 0, 0, 0};
+    float p[14] = {0};
 
     if (!style) return TOC_ERROR_PARSE;
     for (i = 0; id < 0 && i < sizeof(FF_NAMES) / sizeof(FF_NAMES[0]); ++i)
         if (ff_name_is(style, FF_NAMES[i].name)) id = FF_NAMES[i].style;
     if (id < 0) return TOC_ERROR_UNSUPPORTED;
     if (invert) id ^= 1; /* styles come in forward/inverse pairs */
+    if (id >= FF_ACES2)
+        return lower_aces2(list, params, (id - FF_ACES2) / 2, id & 1);
 
     switch (id & ~1) {
         case TOC_FF_REC2100_SURROUND:
@@ -1280,6 +1355,12 @@ toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
         case TOC_FF_ACES_GAMUTCOMP13: /* limits CMY, thresholds CMY, power */
             for (n = 0; n < 7; ++n) p[n] = parse_param(params, n, n == 6 ? 1.0f : 0.0f);
             break;
+        case TOC_FF_LIN_TO_GAMMA_LOG:
+            if (!gamma_log_params(params, p)) return TOC_ERROR_PARSE;
+            n = 11; break;
+        case TOC_FF_LIN_TO_DOUBLE_LOG:
+            if (!double_log_params(params, p)) return TOC_ERROR_PARSE;
+            n = 14; break;
         default: break;
     }
     op = bi_push(list, TOC_OP_FIXEDFUNC);
@@ -1784,7 +1865,83 @@ static float acescc_decode(float y) {
     return y < -0.301369863f ? 2.0f * (p - 1.52587890625e-5f) : p;
 }
 
+/* ---- HSY (OCIO's hue / saturation / luma) --------------------------------- */
+static void rgb_to_hsy(float px[3], int mode) {
+    float r = px[0], g = px[1], b = px[2], h = 0.0f, s;
+    float mn = ff_fminf(r, ff_fminf(g, b)), mx = ff_fmaxf(r, ff_fmaxf(g, b));
+    float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    float d = ff_fabsf(r - l) + ff_fabsf(g - l) + ff_fabsf(b - l);
+    if (mode == TOC_FF_RGB_TO_HSY_LIN) { /* a constant gain near black */
+        float hi = d / ff_fmaxf(0.07f * d + 1.0e-6f, 0.15f + (r + g + b));
+        float al = ff_clampf((l - 0.001f) / 0.009f, 0.0f, 1.0f);
+        s = (d * 5.0f + al * (hi - d * 5.0f)) * 1.4f;
+    } else {
+        s = d * (mode == TOC_FF_RGB_TO_HSY_LOG ? 4.0f : 1.25f);
+    }
+    if (mn != mx) {
+        if (r == mx) h = 1.0f + (g - b) / (mx - mn);
+        else if (g == mx) h = 3.0f + (b - r) / (mx - mn);
+        else h = 5.0f + (r - g) / (mx - mn);
+        h = h * 0.16666667f;
+    }
+    px[0] = h; px[1] = s; px[2] = l;
+}
+static void hsy_to_rgb(float px[3], int mode) {
+    float h = px[0] - 0.16666667f, s = px[1], l = px[2], r, g, b, k, d;
+    if (l < 0.0f) h = h + 0.5f;
+    h = (h - ff_floorf(h)) * 6.0f;
+    r = ff_clampf(ff_fabsf(h - 3.0f) - 1.0f, 0.0f, 1.0f);
+    g = ff_clampf(2.0f - ff_fabsf(h - 2.0f), 0.0f, 1.0f);
+    b = ff_clampf(2.0f - ff_fabsf(h - 4.0f), 0.0f, 1.0f);
+    k = l / (0.2126f * r + 0.7152f * g + 0.0722f * b);
+    r = r * k; g = g * k; b = b * k;
+    d = ff_fabsf(r - l) + ff_fabsf(g - l) + ff_fabsf(b - l);
+    if (mode == TOC_FF_HSY_LIN_TO_RGB) {
+        float q = r + g + b - 3.0f * l, u = 0.15f + 3.0f * l;
+        float al = ff_clampf((l - 0.001f) / 0.009f, 0.0f, 1.0f);
+        s = s / 1.4f;
+        if (al >= 1.0f) {
+            k = ff_fminf(s * u / ff_fmaxf(1.0e-6f, d - s * q), 50.0f);
+        } else if (al <= 0.0f) {
+            k = s / ff_fmaxf(1.0e-10f, d * 5.0f);
+        } else { /* the gain solves a quadratic between the two */
+            float w = d * 5.0f * (1.0f - al), a2 = w * q, c2 = -s * u;
+            float b2 = w * u + d * al - s * q, t = b2 * b2 - 4.0f * a2 * c2;
+            t = t > 0.0f ? toc_sqrtf(t) : 0.0f;
+            k = 2.0f * c2 / (-t - b2);
+            if (!(k >= 0.0f)) k = 2.0f * c2 / (t - b2);
+        }
+    } else {
+        k = s / ff_fmaxf(1.0e-10f, d * (mode == TOC_FF_HSY_LOG_TO_RGB ? 4.0f : 1.25f));
+    }
+    px[0] = l + k * (r - l);
+    px[1] = l + k * (g - l);
+    px[2] = l + k * (b - l);
+}
+
+/* ---- gamma + log and log + linear + log curves (params as in tocio.h) ----- */
+static float gamma_log_encode(const float p[14], float x) {
+    float d = x - p[0], e = ff_fabsf(d) + p[0];
+    float y = e < p[1] ? p[3] * ff_powz(e + p[4], p[2]) : log_seg(p + 5, e);
+    return d < 0.0f ? -y : y;
+}
+static float gamma_log_decode(const float p[14], float y) {
+    float d = y - p[10], e = ff_fabsf(d) + p[10];
+    float x = e < p[9] ? ff_powz(e / p[3], 1.0f / p[2]) - p[4] : exp_seg(p + 5, e);
+    return d < 0.0f ? -x : x;
+}
+static float double_log_encode(const float p[14], float x) {
+    if (x <= p[0]) return log_seg(p + 2, x);
+    return x < p[1] ? p[10] * x + p[11] : log_seg(p + 6, x);
+}
+static float double_log_decode(const float p[14], float y) {
+    if (y <= p[12]) return exp_seg(p + 2, y);
+    return y < p[13] ? (y - p[11]) / p[10] : exp_seg(p + 6, y);
+}
+
 void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
+    const float *p = op->u.fixedfunc.params;
+    int i;
     (void)ch;
     switch (op->u.fixedfunc.style) {
         case TOC_FF_LIN_TO_PQ:
@@ -1823,6 +1980,26 @@ void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int
         case TOC_FF_ADX_TO_LIN:
             px[0] = adx_decode(px[0]); px[1] = adx_decode(px[1]);
             px[2] = adx_decode(px[2]); return;
+        case TOC_FF_RGB_TO_HSY_LIN:
+        case TOC_FF_RGB_TO_HSY_LOG:
+        case TOC_FF_RGB_TO_HSY_VID:
+            rgb_to_hsy(px, op->u.fixedfunc.style); return;
+        case TOC_FF_HSY_LIN_TO_RGB:
+        case TOC_FF_HSY_LOG_TO_RGB:
+        case TOC_FF_HSY_VID_TO_RGB:
+            hsy_to_rgb(px, op->u.fixedfunc.style); return;
+        case TOC_FF_LIN_TO_GAMMA_LOG:
+            for (i = 0; i < 3; ++i) px[i] = gamma_log_encode(p, px[i]);
+            return;
+        case TOC_FF_GAMMA_LOG_TO_LIN:
+            for (i = 0; i < 3; ++i) px[i] = gamma_log_decode(p, px[i]);
+            return;
+        case TOC_FF_LIN_TO_DOUBLE_LOG:
+            for (i = 0; i < 3; ++i) px[i] = double_log_encode(p, px[i]);
+            return;
+        case TOC_FF_DOUBLE_LOG_TO_LIN:
+            for (i = 0; i < 3; ++i) px[i] = double_log_decode(p, px[i]);
+            return;
         case TOC_FF_LIN_TO_ACESCC:
             px[0] = acescc_encode(px[0]); px[1] = acescc_encode(px[1]);
             px[2] = acescc_encode(px[2]); return;

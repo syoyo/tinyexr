@@ -149,7 +149,7 @@ static int m3_inv(const float m[9], float o[9]) {
     return 1;
 }
 /* RGB->XYZ normalized primary matrix (row-major), white = the space's own. */
-static void npm_from_prims(const float p[8], float M[9]) {
+static int npm_from_prims(const float p[8], float M[9]) {
     float C[9], Cinv[9], W[3], S[3];
     int i;
     for (i = 0; i < 3; ++i) {
@@ -161,13 +161,14 @@ static void npm_from_prims(const float p[8], float M[9]) {
     W[0] = p[6] / p[7];
     W[1] = 1.0f;
     W[2] = (1.0f - p[6] - p[7]) / p[7];
-    m3_inv(C, Cinv);
+    if (!m3_inv(C, Cinv)) return 0;
     m3_vec(Cinv, W, S);
     for (i = 0; i < 3; ++i) {
         M[0 + i] = C[0 + i] * S[i];
         M[3 + i] = C[3 + i] * S[i];
         M[6 + i] = C[6 + i] * S[i];
     }
+    return 1;
 }
 
 /* ---- CAM core (Transform.cpp) ------------------------------------------- */
@@ -243,7 +244,13 @@ static float model_gamma(void) {
     return A2_SURROUND[1] * (1.48f + toc_sqrtf(A2_Y_B / A2_REF_LUM));
 }
 
-static void init_jmh(toc_jmh *p, const float prims[8]) {
+static int all_finite(const float m[9]) {
+    int i;
+    for (i = 0; i < 9; ++i) if (!(a2_absf(m[i]) < 1.0e30f)) return 0;
+    return 1;
+}
+/* 0 if the primaries do not span a usable space. */
+static int init_jmh(toc_jmh *p, const float prims[8]) {
     static const float base_cone_to_aab[9] = {
         2.0f, 1.0f, 1.0f / 20.0f,
         1.0f, -12.0f / 11.0f, 1.0f / 11.0f,
@@ -255,9 +262,9 @@ static void init_jmh(toc_jmh *p, const float prims[8]) {
     float K, K4, F_L, Y_W, A_w;
     int i;
 
-    npm_from_prims(CAM16_PRIM, npm_cam);
-    m3_inv(npm_cam, M16);
-    npm_from_prims(prims, npm_prim);
+    if (!npm_from_prims(CAM16_PRIM, npm_cam) || !m3_inv(npm_cam, M16) ||
+        !npm_from_prims(prims, npm_prim))
+        return 0;
     { float ones[3] = {A2_REF_LUM, A2_REF_LUM, A2_REF_LUM};
       m3_vec(npm_prim, ones, XYZ_w); }
     Y_W = XYZ_w[1];
@@ -287,12 +294,14 @@ static void init_jmh(toc_jmh *p, const float prims[8]) {
     /* MATRIX_RGB_to_CAM16_c = diag(D_RGB) * rgb_to_cam (scale rows) */
     for (i = 0; i < 9; ++i) rgb_to_cam_c[i] = rgb_to_cam[i] * D_RGB[i / 3];
     for (i = 0; i < 9; ++i) p->rgb_to_cam[i] = rgb_to_cam_c[i];
-    m3_inv(rgb_to_cam_c, p->cam_to_rgb);
+    if (!m3_inv(rgb_to_cam_c, p->cam_to_rgb)) return 0;
 
     /* final cone_response_to_Aab: row0 /A_w, rows 1,2 *43*surround[2] */
     for (i = 0; i < 3; ++i) p->cone_to_aab[i] = crta[i] / A_w;
     for (i = 3; i < 9; ++i) p->cone_to_aab[i] = crta[i] * 43.0f * A2_SURROUND[2];
-    m3_inv(p->cone_to_aab, p->aab_to_cone);
+    return m3_inv(p->cone_to_aab, p->aab_to_cone) && all_finite(p->rgb_to_cam) &&
+           all_finite(p->cam_to_rgb) && all_finite(p->cone_to_aab) &&
+           all_finite(p->aab_to_cone);
 }
 
 /* ---- tonescale ---------------------------------------------------------- */
@@ -335,6 +344,11 @@ static float tonescale_A_to_J_fwd(float A, const toc_jmh *p, const toc_aces2 *a)
     float Y_out = aces_tonescale_fwd(Y_in, a);
     return a2_copysign(Y_to_J_(a2_absf(Y_out), p), A);
 }
+/* The same from J, which may be negative. */
+static float tonescale_J_fwd(float J, const toc_jmh *p, const toc_aces2 *a) {
+    float A = J_to_achromatic_n(a2_absf(J), p->inv_cz);
+    return a2_copysign(tonescale_A_to_J_fwd(A, p, a), J);
+}
 static float tonescale_J_inv(float J, const toc_jmh *p, const toc_aces2 *a) {
     float Y = cone_inv_abs(p->A_w_J * J_to_achromatic_n(a2_absf(J), p->inv_cz)) /
               p->F_L_n;
@@ -370,7 +384,7 @@ static void chroma_compress_fwd(float JMh[3], float J_ts, float Mnorm,
                                 float reachMaxM, const toc_aces2 *a) {
     float J = JMh[0], M = JMh[1];
     float M_cp = M;
-    if (M != 0.0f) {
+    if (M != 0.0f && J > 0.0f) {
         float nJ = J_ts / limit_J_max;
         float snJ = a2_maxf(0.0f, 1.0f - nJ);
         float limit = toc_powf(nJ, model_gamma_inv) * reachMaxM / Mnorm;
@@ -467,6 +481,15 @@ static void unit_cube_corner(unsigned corner, float o[3]) {
     o[1] = (float)(((corner + 5) % A2_CUSP_CORNERS) < 3);
     o[2] = (float)(((corner + 3) % A2_CUSP_CORNERS) < 3);
 }
+/* The table builders below index by these hues: they must be finite and rising. */
+static int hues_ascend(const float JMhc[A2_TOTAL_CORNERS][3]) {
+    unsigned i;
+    for (i = 0; i < A2_TOTAL_CORNERS; ++i) {
+        if (!(a2_absf(JMhc[i][2]) <= 2.0f * A2_HUE_LIMIT)) return 0;
+        if (i && !(JMhc[i - 1][2] < JMhc[i][2])) return 0;
+    }
+    return 1;
+}
 /* RGB_corners + JMh_corners for limiting gamut at peak luminance. */
 static void build_limiting_corners(float RGBc[A2_TOTAL_CORNERS][3],
                                    float JMhc[A2_TOTAL_CORNERS][3],
@@ -551,7 +574,7 @@ static void hue_sample_interval(unsigned samples, float lower, float upper,
     float delta = (upper - lower) / (float)samples;
     for (i = 0; i < samples; ++i) hue_table[base + i] = lower + (float)i * delta;
 }
-static void build_hue_table(float hue_table[TOC_ACES2_TSIZE],
+static int build_hue_table(float hue_table[TOC_ACES2_TSIZE],
                             const float sorted[A2_MAX_SORTED], unsigned uniq) {
     float ideal = (float)A2_NOMINAL / A2_HUE_LIMIT;
     unsigned samples_count[2 * A2_CUSP_CORNERS + 2];
@@ -581,6 +604,7 @@ static void build_hue_table(float hue_table[TOC_ACES2_TSIZE],
     total += samples_count[0];
     for (i = 1; i < uniq; ++i) {
         unsigned samples = samples_count[i] - samples_count[i - 1];
+        if (samples_count[i] < samples_count[i - 1]) return 0;
         hue_sample_interval(samples, sorted[i - 1], sorted[i], hue_table, total + 1);
         total += samples;
     }
@@ -589,6 +613,7 @@ static void build_hue_table(float hue_table[TOC_ACES2_TSIZE],
     hue_table[A2_LOWER] = hue_table[A2_LASTNOM] - A2_HUE_LIMIT;
     hue_table[A2_UPPER] = hue_table[A2_BASE] + A2_HUE_LIMIT;
     hue_table[A2_UPPER + 1] = hue_table[A2_BASE + 1] + A2_HUE_LIMIT;
+    return 1;
 }
 static void find_display_cusp(float hue, const float RGBc[A2_TOTAL_CORNERS][3],
                               const float JMhc[A2_TOTAL_CORNERS][3],
@@ -840,69 +865,97 @@ static void determine_search_range(toc_aces2 *a) {
 #include "toc_aces2_trust.h"
 
 toc_aces2 *_Nullable toc_aces2_init(const toc_allocator *_Nullable a, float peak,
-                                    const float *__counted_by(8) lim) {
+                                    const float *__counted_by(8) lim, int stage,
+                                    int *bad) {
     toc_aces2 *_Nullable t;
     toc_jmh reach;
     float RGBc[A2_TOTAL_CORNERS][3], JMhc[A2_TOTAL_CORNERS][3];
     float reachJMh[A2_TOTAL_CORNERS][3];
     float sorted[A2_MAX_SORTED];
     unsigned uniq;
+    *bad = 0;
     t = a2_alloc_blob(a);
     if (!t) return NULL;
-    init_jmh(&t->in, AP0_PRIM);
-    init_jmh(&t->out, lim);
-    init_jmh(&reach, AP1_PRIM);
+    *bad = !init_jmh(&t->in, AP0_PRIM) || !init_jmh(&t->out, lim) ||
+           !init_jmh(&reach, AP1_PRIM);
+    if (*bad) return t;
     init_tonescale(t, peak);
     init_chroma(t, peak);
     t->limit_J_max = Y_to_J(peak, &t->in);
     t->model_gamma_inv = 1.0f / model_gamma();
-    make_reach_m_table(t->reach_m, &reach, t->limit_J_max);
     t->mid_J = Y_to_J(t->ts_c_t * A2_REF_LUM, &t->in);
     t->focus_dist = A2_FOCUS_DISTANCE +
                     A2_FOCUS_DISTANCE * A2_FOCUS_DISTANCE_SCALING * t->ts_log_peak;
     t->lower_hull_gamma_inv = 1.0f / (1.14f + 0.07f * t->ts_log_peak);
+    if (stage == TOC_ACES2_RGB_TO_JMH) return t;
+    make_reach_m_table(t->reach_m, &reach, t->limit_J_max);
+    if (stage == TOC_ACES2_TONESCALE) return t;
     /* gamut cusp tables: hue table from merged reach+limiting corners */
     build_reach_corners(reachJMh, &reach, t->limit_J_max, t->ts_fwd_limit);
     build_limiting_corners(RGBc, JMhc, &t->out, peak);
+    *bad = !hues_ascend(reachJMh) || !hues_ascend(JMhc);
+    if (*bad) return t;
     uniq = extract_sorted_hues(sorted, reachJMh, JMhc);
-    build_hue_table(t->hue_table, sorted, uniq);
+    *bad = !build_hue_table(t->hue_table, sorted, uniq);
+    if (*bad) return t;
     build_cusp_table(t, RGBc, JMhc, &t->out);
     determine_search_range(t);
     make_upper_hull_gamma(t, &t->out, peak);
     return t;
 }
 
+/* A hue in degrees brought into [0, 360); not finite or absurd ones become 0. */
+static float wrap_hue(float h) {
+    if (!(a2_absf(h) < 8.0e6f)) return 0.0f;
+    h -= A2_HUE_LIMIT * (float)(int)(h / A2_HUE_LIMIT);
+    return h < 0.0f ? h + A2_HUE_LIMIT : h;
+}
+
 void toc_aces2_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
     const toc_aces2 *_Nullable a = toc_sc_aces2(op);
-    float RGB[3], Aab[3], JMh[3], tone[3], comp[3], Aabout[3], out[3];
-    float reachMaxM, h_rad, cos1, sin1, Mnorm, J_ts;
-    const toc_jmh *pin, *pout;
-    int inv;
+    float v[3], Aab[3] = {0.0f, 0.0f, 0.0f}, JMh[3], comp[3], out[3];
+    float reachMaxM, h_rad, cos1, sin1, Mnorm;
+    int inv, stage;
     (void)ch;
     if (!a) return;
-    RGB[0] = px[0]; RGB[1] = px[1]; RGB[2] = px[2];
+    v[0] = px[0]; v[1] = px[1]; v[2] = px[2];
     inv = op->aces.inverse;
-    pin = inv ? &a->out : &a->in;
-    pout = inv ? &a->in : &a->out;
-    rgb_to_aab(RGB, pin, Aab);
-    aab_to_jmh(Aab, pin, JMh);
-    reachMaxM = reach_m_from_table(JMh[2], a->reach_m);
+    stage = op->aces.stage;
+    if (stage == TOC_ACES2_OUTPUT || (stage == TOC_ACES2_RGB_TO_JMH && !inv)) {
+        const toc_jmh *pin = stage || inv ? &a->out : &a->in;
+        rgb_to_aab(v, pin, Aab);
+        aab_to_jmh(Aab, pin, JMh);
+    } else {
+        JMh[0] = v[0]; JMh[1] = v[1]; JMh[2] = wrap_hue(v[2]);
+    }
     h_rad = A2_PI * JMh[2] / 180.0f;
     cos1 = a2_cosf(h_rad);
     sin1 = a2_sinf(h_rad);
-    Mnorm = chroma_compress_norm(cos1, sin1, a->cc_scale);
-    if (!inv) {
-        J_ts = tonescale_A_to_J_fwd(Aab[0], &a->in, a);
-        tone[0] = JMh[0]; tone[1] = JMh[1]; tone[2] = JMh[2];
-        chroma_compress_fwd(tone, J_ts, Mnorm, a->limit_J_max, a->model_gamma_inv,
-                            reachMaxM, a);
-        gamut_compress(tone, a, reachMaxM, 0, comp);
-    } else {
-        gamut_compress(JMh, a, reachMaxM, 1, comp);
-        chroma_compress_inv(comp, tonescale_J_inv(comp[0], &a->in, a), Mnorm,
-                            reachMaxM, a);
+    comp[0] = JMh[0]; comp[1] = JMh[1]; comp[2] = JMh[2];
+    if (stage != TOC_ACES2_RGB_TO_JMH) {
+        reachMaxM = reach_m_from_table(JMh[2], a->reach_m);
+        Mnorm = chroma_compress_norm(cos1, sin1, a->cc_scale);
+        if (inv && stage != TOC_ACES2_TONESCALE) gamut_compress(JMh, a, reachMaxM, 1, comp);
+        if (stage != TOC_ACES2_GAMUT_COMPRESS) {
+            if (inv)
+                chroma_compress_inv(comp, tonescale_J_inv(comp[0], &a->in, a), Mnorm,
+                                    reachMaxM, a);
+            else
+                chroma_compress_fwd(comp, stage ? tonescale_J_fwd(comp[0], &a->in, a)
+                                                : tonescale_A_to_J_fwd(Aab[0], &a->in, a),
+                                    Mnorm, a->limit_J_max, a->model_gamma_inv, reachMaxM, a);
+        }
+        if (!inv && stage != TOC_ACES2_TONESCALE) {
+            v[0] = comp[0]; v[1] = comp[1]; v[2] = comp[2];
+            gamut_compress(v, a, reachMaxM, 0, comp);
+        }
     }
-    jmh_to_aab(comp, cos1, sin1, pout, Aabout);
-    aab_to_rgb(Aabout, pout, out);
-    px[0] = out[0]; px[1] = out[1]; px[2] = out[2];
+    if (stage == TOC_ACES2_OUTPUT || (stage == TOC_ACES2_RGB_TO_JMH && inv)) {
+        const toc_jmh *pout = stage || !inv ? &a->out : &a->in;
+        jmh_to_aab(comp, cos1, sin1, pout, Aab);
+        aab_to_rgb(Aab, pout, out);
+        px[0] = out[0]; px[1] = out[1]; px[2] = out[2];
+    } else {
+        px[0] = comp[0]; px[1] = comp[1]; px[2] = comp[2];
+    }
 }

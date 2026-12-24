@@ -352,10 +352,12 @@ typedef struct toc_aces2 {
 /* Build the parameter+table blob for `peak_luminance` (nits) and limiting
  * primaries (8 chromaticities: rx,ry,gx,gy,bx,by,wx,wy). Allocated with `a`;
  * register it in the op list's owned[] so it is freed with the list. */
+/* Only what `stage` (toc_aces2_stage) reads is filled in. *bad is set when the
+ * primaries cannot be used; the blob, if any, is still the caller's to free. */
 toc_aces2 *toc_aces2_init(const toc_allocator *a, float peak_luminance,
-                          const float *__counted_by(8) lim_prims);
-/* Apply the output transform, or its inverse when op->aces.inverse is set, to
- * one pixel (RGB in px[0..2]). */
+                          const float *__counted_by(8) lim_prims, int stage, int *bad);
+/* Apply the op's stage, or its inverse when op->aces.inverse is set, to one
+ * pixel (RGB or JMh in px[0..2]). */
 void toc_aces2_apply_pixel(const toc_op *op, float *px, int ch);
 
 #endif /* TOCIO_INTERNAL_H_ */

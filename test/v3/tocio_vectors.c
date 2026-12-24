@@ -455,17 +455,27 @@ int main(int argc, char **argv) {
         toc_op op;
         memset(&op, 0, sizeof(op));
         op.kind = TOC_OP_FIXEDFUNC;
-        int style = (int)(splitmix64() % 40u);  /* 0..39 */
+        int style = (int)(splitmix64() % 50u);  /* 0..49 */
         op.u.fixedfunc.style = style;
         int np = 0;
         /* baked defaults used by the node parser */
-        float p[8] = {0}; /* up to 7 params (GamutComp13); params[8] in toc_op */
+        float p[14] = {0};
         if (style >= TOC_FF_ACES_GLOW03 && style <= TOC_FF_ACES_GLOW10_INV) { np = 2; p[0] = 0.05f; p[1] = 0.08f; if (style == TOC_FF_ACES_GLOW03 || style == TOC_FF_ACES_GLOW03_INV) { p[0] = 0.075f; p[1] = 0.1f; } }
         else if (style >= TOC_FF_ACES_DARKTODIM10 && style <= TOC_FF_ACES_DARKTODIM10_INV) { np = 1; p[0] = (style & 1) ? 1.0192640913260627f : 0.9811f; }
         else if (style >= TOC_FF_ACES_GAMUTCOMP13 && style <= TOC_FF_ACES_GAMUTCOMP13_INV) { np = 7; for (int k = 0; k < 6; k++) p[k] = randf(); p[6] = 1.0f + randf(); }
         else if (style >= TOC_FF_REC2100_SURROUND && style <= TOC_FF_REC2100_SURROUND_INV) { np = 1; p[0] = 0.9f + randf(); }
         else if (style == TOC_FF_ACES_TONECURVE10 || style == TOC_FF_ACES_TONECURVE10_INV) { static const float nits[5] = {48, 108, 1000, 2000, 4000}; np = 1; p[0] = nits[splitmix64() % 5u]; }
         else if (style == TOC_FF_ACES_ROLLWHITE10 || style == TOC_FF_ACES_ROLLWHITE10_INV) { np = 1; p[0] = (splitmix64() & 1u) ? 0.918f : 0.908f; }
+        else if (style == TOC_FF_LIN_TO_GAMMA_LOG || style == TOC_FF_GAMMA_LOG_TO_LIN) {
+            static const float q[2][11] = {
+                {0, 0.25f, 0.5f, 1, 0, 0.1239574f, 0.80782559f, 1, -0.07116723f, 0.5f, 0},
+                {-0.1f, 0.2f, 0.6f, 0.9f, 0.15f, 0.2f, 0.7f, 1.1f, 0.05f, 0.48f, 0.15f}};
+            np = 11; memcpy(p, q[splitmix64() & 1u], sizeof(q[0]));
+        } else if (style == TOC_FF_LIN_TO_DOUBLE_LOG || style == TOC_FF_DOUBLE_LOG_TO_LIN) {
+            static const float q[14] = {0.1f, 0.5f, -0.30103f, -1, -1, 0.2f, 0.30103f, 1, 1, 0.1f,
+                                        1.2f, 0.05f, 0, 0.8f};
+            np = 14; memcpy(p, q, sizeof(q));
+        }
         for (int k = 0; k < np; k++) op.u.fixedfunc.params[k] = p[k];
         op.u.fixedfunc.nparams = np;
         float img4[4];

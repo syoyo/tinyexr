@@ -108,8 +108,13 @@ The same two targets then read `tests/golden/transform_golden.tsv`, written by
 and inverse, exactly as OpenColorIO 2.5.2 writes it in a config. This catches keys,
 style names and defaults that tocio reads differently, not only wrong maths.
 
-`tests/golden/transform_unsupported.txt` names the ones tocio cannot do yet. They
-must be rejected as UNSUPPORTED, and the check fails when one starts to work, so
+The grading tone, RGB curve and hue curve transforms become one op, a list of
+piecewise quadratics (`toc_grading.c`). `lean/Tocio/Grading.lean` lowers them the
+same way, compared with the C code bit for bit by `make tocio-proc-diff`, and
+`lean/Tocio/GradingProofs.lean` proves in exact arithmetic that the pieces join up.
+
+`tests/golden/transform_unsupported.txt` names the ones tocio cannot do yet; it is
+empty now. Transforms on it must be rejected as UNSUPPORTED, and the check fails when one starts to work, so
 the list stays true. Transforms that need a file, a look or a display are not in
 there; `make tocio-validate` and the unit tests cover those tocio has.
 
@@ -119,6 +124,11 @@ forward transform produced).
 
 ## Known limitations (reported, not failed)
 
+- **ExposureContrast, `style: log`**: OCIO's CPU inverse ignores
+  `log_exposure_step`. tocio's inverse uses it and undoes the forward transform, so
+  that case is compared forward only.
+- **Unreadable numbers** in a list count as 0 instead of being an error, as in
+  `[0, abc, 1]`.
 - **CDL**: no clamp unless `style: asc`, as in OCIO 2 (tocio used to clamp by
   default). In a version 1 config a CDL clamps below 0 before the power, and its
   style is ignored.

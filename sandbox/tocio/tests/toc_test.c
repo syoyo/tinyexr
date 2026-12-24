@@ -431,7 +431,7 @@ static void test_cdl_inverse(void) {
 
 /* One transform as a config's to_reference: the result code, or its op count. */
 static int lower_one(const char *version, const char *transform, float px[3]) {
-    char yaml[1024];
+    char yaml[4096];
     toc_config *cfg = NULL;
     toc_op_list *l = NULL;
     int rc;
@@ -481,6 +481,36 @@ static void test_transform_spellings(void) {
           TOC_ERROR_UNSUPPORTED, "unknown fixed function is an error");
 #undef SAME
 #undef SET
+    { /* ACES 2.0 stages: a grey has no colourfulness, and primaries that enclose
+       * nothing must be refused before any table is built from them */
+#define A2S(style, params) "FixedFunctionTransform> {style: " style ", params: [" params "]}"
+        static const char *const bad[] = {
+            A2S("ACES2_OutputTransform", "1000, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3127, 0.329"),
+            A2S("ACES2_GamutCompress", "1000, 0.15, 0.06, 0.3, 0.6, 0.64, 0.33, 0.3127, 0.329"),
+            A2S("ACES2_GamutCompress", "1000, 1e30, 1e-30, 0.3, 0.6, 0.64, 0.33, 0.3127, 0.329"),
+            A2S("ACES2_RGB_TO_JMh", "0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3127, 0.329"),
+            A2S("ACES2_OutputTransform", "1000, 0.64, 0.33"),
+            A2S("ACES2_TonescaleCompress", "100000")};
+        float px[3] = {0.18f, 0.18f, 0.18f};
+        size_t i;
+        CHECK(lower_one("2.5", A2S("ACES2_RGB_TO_JMh",
+                                   "0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329"), px) == 1 &&
+              approx(px[0], 44.9386f, 1e-2f) && approx(px[1], 0.0f, 1e-3f), "JMh of a grey");
+        for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+            CHECK(lower_one("2.5", bad[i], px) < 0, bad[i]);
+#undef A2S
+    }
+    { /* OpenColorIO's own inverse forgets log_exposure_step */
+        static const char *const ec = "ExposureContrastTransform> {style: log, exposure: 2, "
+                                      "contrast: 1.3, log_exposure_step: 0.1";
+        char fwd[256], inv[256];
+        float px[3] = {0.4f, 0.1f, 0.9f};
+        snprintf(fwd, sizeof(fwd), "%s}", ec);
+        snprintf(inv, sizeof(inv), "%s, direction: inverse}", ec);
+        CHECK(lower_one("2", fwd, px) == 1 && lower_one("2", inv, px) == 1 &&
+              approx(px[0], 0.4f, 1e-5f) && approx(px[1], 0.1f, 1e-5f) &&
+              approx(px[2], 0.9f, 1e-5f), "exposure/contrast log step round-trip");
+    }
 }
 
 /* ---- looks + active_displays --------------------------------------------- */
@@ -693,6 +723,86 @@ static void load_and_check(const char *name, const char *txt, float in,
         CHECK(0, msg);
     }
     toc_op_list_free(l);
+}
+
+/* The grading curves (toc_grading.c): what is refused, what counts as nothing to do, and
+ * that the inverse undoes the transform. The values are checked against OpenColorIO's
+ * by tocio-builtin-check. */
+static void test_grading_curves(void) {
+#define TONE "GradingToneTransform> "
+#define RGBC "GradingRGBCurveTransform> "
+#define HUEC "GradingHueCurveTransform> "
+#define ONES "rgb: [1, 1, 1], master: 1"
+    static const char *const bad[] = {
+        TONE "{style: other}", TONE "{s_contrast: 0}", TONE "{s_contrast: 2}", TONE "{whites: 3}",
+        TONE "{whites: {" ONES ", start: 0.5}}",
+        TONE "{whites: {" ONES ", start: 0.5, width: 0}}",
+        TONE "{blacks: {rgb: [0.05, 1, 1], master: 1, start: 0.4, width: 0.4}}",
+        TONE "{midtones: {rgb: [1, 1], master: 1, center: 0.4, width: 0.4}}",
+        TONE "{shadows: {" ONES ", start: 0.2, pivot: 0.3}}",
+        TONE "{highlights: {" ONES ", start: 0.4, pivot: 0.3}}",
+        RGBC "{style: other}", RGBC "{red: 1}", RGBC "{red: {slopes: [1, 1]}}",
+        RGBC "{red: {control_points: [0, 0.1]}}",
+        RGBC "{red: {control_points: [0, 0.1, 1]}}",
+        RGBC "{red: {control_points: [0, 0.1, 0, 1]}}",
+        RGBC "{red: {control_points: [1, 0.1, 0, 1]}}",
+        RGBC "{red: {control_points: [0, 1, 1, 0]}}",
+        RGBC "{red: {control_points: [0, 0.1, 1, 1], slopes: [1, 1, 1]}}",
+        RGBC "{red: {control_points: [0, 0.4, 1e-30, 1e30]}}",
+        HUEC "{style: other}", HUEC "{hsy_transform: 1}",
+        HUEC "{hue_sat: {control_points: [0, 1, 1, 1.1]}}",
+        HUEC "{hue_hue: {control_points: [-0.1, 0, 0.9, 1]}}",
+        HUEC "{hue_hue: {control_points: [0.1, 0, 0.9, 1.3]}}"};
+    static const char *const nothing[] = {
+        TONE "{style: linear}",
+        TONE "{whites: {" ONES ", start: 0.5, width: 0.3}, blacks: null}",
+        RGBC "{style: linear}", RGBC "{red: {control_points: [0, 0, 1, 1]}, green: null}",
+        HUEC "{hue_sat: {control_points: [0.1, 1, 0.6, 1]}}"};
+    static const char *const body[] = {
+        TONE "{style: %s, s_contrast: 1.4, midtones: {rgb: [1.3, 0.7, 1], master: 1.1, center: "
+             "0.4, width: 0.6}, whites: {rgb: [1.4, 0.6, 1], master: 1.2, start: 0.4, width: 0.5}",
+        RGBC "{style: %s, red: {control_points: [0, 0.1, 0.5, 0.45, 1, 1.1]}, master: "
+             "{control_points: [-1, -0.9, 0.2, 0.15, 0.22, 0.4, 0.9, 0.95]}",
+        HUEC "{style: %s, hue_hue: {control_points: [0, 0.05, 0.4, 0.42, 0.8, 0.75]}, hue_sat: "
+             "{control_points: [0.1, 1.2, 0.5, 0.8]}, hue_lum: {control_points: [0.1, 1.1, 0.6, "
+             "0.9]}, sat_sat: {control_points: [0, 0, 0.5, 0.6, 1, 1.1]}, lum_lum: "
+             "{control_points: [0, 0.05, 0.5, 0.45, 1, 1.1]}"};
+    static const char *const styles[] = {"log", "Linear", "video"};
+    char text[4096];
+    size_t i, k, n;
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        float px[3] = {0.4f, 0.3f, 0.2f};
+        CHECK(lower_one("2.5", bad[i], px) < 0, bad[i]);
+    }
+    for (i = 0; i < sizeof(nothing) / sizeof(nothing[0]); ++i) {
+        float px[3] = {-3.0f, 0.3f, 7e4f};
+        CHECK(lower_one("2.5", nothing[i], px) == 0 && px[0] == -3.0f && px[1] == 0.3f &&
+              px[2] == 7e4f, nothing[i]);
+    }
+    for (i = 0; i < 9; ++i) {
+        float px[3] = {0.7f, 0.35f, 0.2f};
+        int moved;
+        n = (size_t)snprintf(text, sizeof(text), body[i / 3], styles[i % 3]);
+        snprintf(text + n, sizeof(text) - n, "}");
+        CHECK(lower_one("2.5", text, px) > 0, text);
+        moved = !approx(px[0], 0.7f, 1e-2f) || !approx(px[1], 0.35f, 1e-2f);
+        snprintf(text + n, sizeof(text) - n, ", direction: inverse}");
+        CHECK(moved && lower_one("2.5", text, px) > 0 && approx(px[0], 0.7f, 2e-3f) &&
+              approx(px[1], 0.35f, 2e-3f) && approx(px[2], 0.2f, 2e-3f), text);
+    }
+    for (k = 120; k <= 121; ++k) { /* as many points as OpenColorIO takes, and one more */
+        float px[3] = {0.4f, 0.3f, 0.2f};
+        n = (size_t)snprintf(text, sizeof(text), RGBC "{red: {control_points: [0, 0");
+        for (i = 1; i < k; ++i)
+            n += (size_t)snprintf(text + n, sizeof(text) - n, ", %d, %d", (int)i, (int)(2 * i));
+        snprintf(text + n, sizeof(text) - n, "]}}");
+        CHECK((lower_one("2.5", text, px) > 0) == (k == 120), "number of control points");
+        if (k == 120) CHECK(approx(px[0], 0.8f, 1e-4f), "a straight curve of 120 points");
+    }
+#undef TONE
+#undef RGBC
+#undef HUEC
+#undef ONES
 }
 
 static void test_lutfile(void) {
@@ -2084,7 +2194,7 @@ static void test_negative_styles(void) {
  * calls must come with it. */
 static void test_fixedfunc_emit_alone(void) {
     int s, ok = 1;
-    for (s = 0; s <= TOC_FF_ACESCC_TO_LIN; ++s) {
+    for (s = 0; s <= TOC_FF_DOUBLE_LOG_TO_LIN; ++s) {
         toc_op_list *l = newlist();
         toc_op *o = toc_op_list_push(l, TOC_OP_FIXEDFUNC);
         char *src = NULL;
@@ -2092,8 +2202,8 @@ static void test_fixedfunc_emit_alone(void) {
         FILE *f;
         int k;
         o->u.fixedfunc.style = s;
-        o->u.fixedfunc.nparams = 7;
-        for (k = 0; k < 7; ++k) o->u.fixedfunc.params[k] = k < 3 || k == 6 ? 1.2f : 0.8f;
+        o->u.fixedfunc.nparams = 14;
+        for (k = 0; k < 14; ++k) o->u.fixedfunc.params[k] = k < 3 || k == 6 ? 1.2f : 0.8f;
         f = TOC_OK(toc_emit_c(l, NULL, NULL, &src, &len)) && src
                 ? fopen("build/toc_gen_alone.c", "w") : NULL;
         if (f) { fwrite(src, 1, len, f); fclose(f); }
@@ -3553,6 +3663,7 @@ int main(void) {
     test_display_view();
     test_looks();
     printf("== tocio file LUTs ==\n");
+    test_grading_curves();
     test_lutfile();
     test_filetransform();
     printf("== tocio edge cases ==\n");

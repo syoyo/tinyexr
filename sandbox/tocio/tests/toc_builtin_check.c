@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #define MAX_PIXELS 64
+#define MAX_ROWS 1024
 #define TOL 2e-3f   /* of the largest reference channel, at least 0.001 */
 typedef void (*apply_fn)(float *, size_t);
 enum { INTERP, JIT, GEN_C, GLSL, METAL, N_BACKENDS };
@@ -222,7 +223,7 @@ static int run_row(const row *r, int id, const char *dir) {
 }
 
 int main(int argc, char **argv) {
-    static row rows[2 * OCIO_NUM_BUILTINS + 1];
+    static row rows[MAX_ROWS];
     static char line[1 << 16];
     const char *dir = argc > 2 ? argv[2] : "build/builtin-check";
     int jobs = argc > 3 ? atoi(argv[3]) : 4, n = 0, i, j, failed = 0, pixels = 0, skipped = 0;
@@ -239,7 +240,7 @@ int main(int argc, char **argv) {
     }
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#') continue;
-        if (n == 2 * OCIO_NUM_BUILTINS || !parse_row(line, &rows[n])) {
+        if (n == MAX_ROWS || !parse_row(line, &rows[n])) {
             fprintf(stderr, "bad golden row %d\n", n);
             fclose(f);
             return 2;

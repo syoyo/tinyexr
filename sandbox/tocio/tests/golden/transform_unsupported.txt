@@ -1,28 +1,2 @@
 # Transforms of transform_golden.tsv that tocio rejects as unsupported, one name a
 # line. The checkers fail when one of these is accepted: take it off the list then.
-FixedFunction ACES_GAMUT_COMPRESS_20
-FixedFunction ACES_OUTPUT_TRANSFORM_20
-FixedFunction ACES_RGB_TO_JMH_20
-FixedFunction ACES_TONESCALE_COMPRESS_20
-FixedFunction LIN_TO_DOUBLE_LOG
-FixedFunction LIN_TO_GAMMA_LOG
-FixedFunction RGB_TO_HSY_LIN
-FixedFunction RGB_TO_HSY_LOG
-FixedFunction RGB_TO_HSY_VID
-ExposureContrast LINEAR
-ExposureContrast VIDEO
-ExposureContrast LOGARITHMIC
-Allocation uniform
-Allocation lg2
-GradingPrimary LOG
-GradingPrimary LIN
-GradingPrimary VIDEO
-GradingTone LOG
-GradingTone LIN
-GradingTone VIDEO
-GradingRGBCurve LOG
-GradingRGBCurve LIN
-GradingRGBCurve VIDEO
-GradingHueCurve LOG
-GradingHueCurve LIN
-GradingHueCurve VIDEO

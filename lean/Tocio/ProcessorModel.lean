@@ -25,6 +25,8 @@
 -/
 
 import Tocio.Builtins
+import Tocio.FixedFunc
+import Tocio.Grading
 import Tocio.SpiFile
 import Tocio.Clf
 import Tocio.CubeFile
@@ -51,6 +53,15 @@ def ffStyleIdLower : String → Option Nat
   | "xyz_to_uvy" => some 18
   | "xyz_to_luv" => some 20
   | "lin_to_pq" => some 22
+  | "rgb_to_hsy_lin" => some 40
+  | "rgb_to_hsy_log" => some 42
+  | "rgb_to_hsy_vid" => some 44
+  | "lin_to_gammalog" => some 46
+  | "lin_to_doublelog" => some 48
+  | "aces2_outputtransform" => some 100 -- 100 + 2 * stage of the ACES 2.0 op
+  | "aces2_rgb_to_jmh" => some 102
+  | "aces2_tonescalecompress" => some 104
+  | "aces2_gamutcompress" => some 106
   | "aces_red_mod_03" => some 10
   | "aces_red_mod_10" => some 12
   | "aces_glow_03" => some 8
@@ -117,11 +128,6 @@ def csTransformNode (cs : YTree) (wantToRef : Bool) : Option (YTree × Bool) :=
 /-! ## Numeric lowering (`toc_lower_transform`, `toc_lower_fixedfunc`) -/
 
 /-- `read_scalar`-based Range parameter. -/
-def scalarNumeric (o : Option YTree) : Bool :=
-  match o with
-  | some (.scalar _ s) => (parseCfgFloat s).isSome
-  | _ => false
-
 def scalarFloat (o : Option YTree) : Float :=
   match o with
   | some (.scalar _ s) => (parseCfgFloat s).getD 0.0
@@ -318,6 +324,26 @@ def paramAt (params : Option YTree) (idx : Nat) (dflt : Float32) : FB :=
     else fconst dflt
   | _ => fconst dflt
 
+/-- `gamma_log_params`. -/
+def gammaLogParams (count : Nat) (v : Nat → Float32) : Option (List Float32) :=
+  let base := v 5
+  if count != 10 || !(base > 0.0) || base == 1.0 || v 0 >= v 1 || v 2 == 0.0 then none
+  else
+    let ls : Float32 := v 6 / log2f base
+    if v 3 == 0.0 || ls == 0.0 || v 8 == 0.0 then none
+    else some [v 0, v 1, v 2, v 3, v 4, ls, v 7, v 8, v 9,
+      v 3 * powz (v 1 + v 4) (v 2), v 3 * powz (v 0 + v 4) (v 2)]
+
+/-- `double_log_params`. -/
+def doubleLogParams (count : Nat) (v : Nat → Float32) : Option (List Float32) :=
+  let base := v 0
+  if count != 13 || !(base > 0.0) || base == 1.0 || v 1 > v 2 then none
+  else
+    let lb := log2f base
+    let p : List Float32 := [v 1, v 2, v 3 / lb, v 4, v 5, v 6, v 7 / lb, v 8, v 9, v 10, v 11, v 12]
+    if [2, 4, 6, 8].any (fun i => p.getD i 0.0 == 0.0) then none
+    else some (p ++ [logSeg p 2 (v 1), logSeg p 6 (v 2)])
+
 def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
   match getScalar node "style" with
   | none => .error "PARSE"
@@ -328,7 +354,21 @@ def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
       let st := if invert then ffInvert id else id
       let params := node.mapGet "params"
       let p (i : Nat) (d : Float32) : FB := paramAt params i d
-      if st == 6 || st == 7 then
+      if st >= 100 then
+        let stage := (st - 100) / 2
+        let count := match params with
+          | some (.seq _ xs) => xs.length
+          | _ => 0
+        let skip := if stage == 1 then 0 else 1
+        let peak : FB := if stage == 1 then fconst 100 else p 0 0
+        let lim : List FB := if stage == 2 then a2Rec709
+          else (List.range 8).map (fun i => p (skip + i) 0)
+        let pk : Float32 := f32of peak
+        if count != skip + (if stage == 2 then 0 else 8) || !(pk >= 1.0 && pk <= 10000.0) ||
+            pk != floorf pk || [1, 3, 5, 7].any (fun i => fzero (fuget lim i)) then
+          .error "PARSE"
+        else .ok [.aces2 (aces2Scalars peak lim) (st % 2 == 1) stage]
+      else if st == 6 || st == 7 then
         .ok [.fixed st 1 ([p 0 0.78] ++ zeros 7)]
       else if st == 8 || st == 9 then
         .ok [.fixed st 2 ([fconst 0.075, fconst 0.1] ++ zeros 6)]
@@ -338,8 +378,188 @@ def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
         .ok [.fixed st 1 (fconst 0.9811 :: zeros 7)]
       else if st == 4 || st == 5 then
         .ok [.fixed st 7 ([p 0 0, p 1 0, p 2 0, p 3 0, p 4 0, p 5 0, p 6 1, 0])]
+      else if st >= 46 && st <= 49 then
+        let count := match params with
+          | some (.seq _ xs) => xs.length
+          | _ => 0
+        let v (i : Nat) : Float32 := f32of (p i 0)
+        match if st <= 47 then gammaLogParams count v else doubleLogParams count v with
+        | some ps => .ok [.fixed st ps.length (ps.map fbits)]
+        | none => .error "PARSE"
       else
         .ok [.fixed st 0 (zeros 8)]
+
+/-! ## Exposure/contrast, allocation, grading primary -/
+
+def splat3 (x : FB) : List FB := [x, x, x]
+def fgt (a b : FB) : Bool := f32of a > f32of b
+def feq (a b : FB) : Bool := f32of a == f32of b
+def fexp2 (a : FB) : FB := fbits (exp2f (f32of a))
+def zip3 (f : FB → FB → FB) (a b : List FB) : List FB :=
+  (List.range 3).map (fun i => f (fuget a i) (fuget b i))
+
+/-- `affine_then`: the scale and offset of one RGB * s + o after another. -/
+def affThen (a : List FB × List FB) (s o : List FB) : List FB × List FB :=
+  (zip3 fmul a.1 s, zip3 fadd (zip3 fmul a.2 s) o)
+
+def affId : List FB × List FB := (splat3 (fconst 1), zeros 3)
+
+/-- `affine_flush`: no op for the identity. -/
+def affOps (a : List FB × List FB) : List COp :=
+  if a.1.all (fun x => feq x (fconst 1)) && a.2.all fzero then []
+  else [slopeOffsetOp a.1 a.2 false]
+
+def log2Op (offset : FB) (invert : Bool) : COp :=
+  .log (splat3 (fconst 1)) (zeros 3) (splat3 (fconst 1)) (splat3 offset) (fconst 2) invert
+
+def powerOp (p : List FB) (negative : Nat) : COp := .exponent (rgbx p (fconst 1)) negative
+
+def lowerAllocation (node : YTree) (invert : Bool) : Except String (List COp) :=
+  let go (lg2 : Bool) : Except String (List COp) :=
+    let d : List FB := if lg2 then [fconst (-10), fconst 6, 0] else [0, fconst 1, 0]
+    let (v, n) := match node.mapGet "vars" with
+      | some (.seq _ xs) => if xs.length ≥ 2 then readVec node "vars" 3 d else (d, 0)
+      | _ => (d, 0)
+    let span := fsub (fuget v 1) (fuget v 0)
+    if fzero span then .error "PARSE"
+    else
+      let fit := if invert then slopeOffsetOp (splat3 span) (splat3 (fuget v 0)) false
+        else slopeOffsetOp (splat3 (fdiv (fconst 1) span))
+          (splat3 (fdiv (fneg (fuget v 0)) span)) false
+      let off : FB := if n < 3 then 0 else fuget v 2
+      .ok (if !lg2 then [fit]
+        else if invert then [fit, log2Op off true] else [log2Op off false, fit])
+  match (getScalar node "allocation").map String.toLower with
+  | none | some "uniform" => go false
+  | some "lg2" => go true
+  | some _ => .error "UNSUPPORTED"
+
+/-- `lower_exposure_contrast`. -/
+def lowerExposureContrast (node : YTree) (invert : Bool) : Except String (List COp) :=
+  let exposure := readScalarD node "exposure" 0
+  let contrast := fmul (readScalarD node "contrast" (fconst 1))
+    (readScalarD node "gamma" (fconst 1))
+  let atLeast (x lo : FB) : FB := if fgt x lo then x else lo
+  let pivot := atLeast (readScalarD node "pivot" (fconst 0.18)) (fconst 0.001)
+  let step := readScalarD node "log_exposure_step" (fconst 0.088)
+  let gray := readScalarD node "log_midway_gray" (fconst 0.435)
+  let scale (s : FB) : COp := slopeOffsetOp (splat3 s) (zeros 3) false
+  let light (pivot exposure : FB) : List COp :=
+    let contrast := atLeast contrast (fconst 0.001)
+    let exposure := fexp2 exposure
+    if feq contrast (fconst 1) then
+      [scale (if invert then fdiv (fconst 1) exposure else exposure)]
+    else
+      [scale (if invert then fdiv (fconst 1) pivot else fdiv exposure pivot),
+       powerOp (splat3 (if invert then fdiv (fconst 1) contrast else contrast)) 0,
+       scale (if invert then fdiv pivot exposure else pivot)]
+  match (getScalar node "style").map String.toLower with
+  | none | some "linear" => .ok (light pivot exposure)
+  | some "video" =>
+    let oetf : FB := fconst 0.54644808743169393
+    .ok (light (fbits (powf (f32of pivot) (f32of oetf))) (fmul exposure oetf))
+  | some "log" =>
+    let pivot := atLeast
+      (fadd (fmul (fbits (log2f (f32of (fdiv pivot (fconst 0.18))))) step) gray) 0
+    let exposure := fmul exposure step
+    let contrast := if invert then (if fzero contrast then 0 else fdiv (fconst 1) contrast)
+      else contrast
+    let contrast := atLeast contrast (fconst 0.001)
+    let o := if invert then fsub (fsub pivot (fmul pivot contrast)) exposure
+      else fadd (fmul (fsub exposure pivot) contrast) pivot
+    .ok [slopeOffsetOp (splat3 contrast) (splat3 o) false]
+  | some _ => .error "UNSUPPORTED"
+
+/-- `read_rgbm`: red, green, blue, master; `none` for a malformed control. -/
+def readRgbm (node : YTree) (key : String) (dflt : FB) : Option (List FB) :=
+  match node.mapGet key with
+  | none => some [dflt, dflt, dflt, dflt]
+  | some m =>
+    let (v, n) := readVec m "rgb" 3 (zeros 3)
+    if n == 3 && scalarNumeric (m.mapGet "master") then some (v ++ [nodeFloat (m.mapGet "master")])
+    else none
+
+/-- `push_clamp`. -/
+def clampOp (lo hi : Option FB) : COp :=
+  let l := lo.getD (fconst (-3.4e38))
+  let h := hi.getD (fconst 3.4e38)
+  .range (rgbx (splat3 (fconst 1)) (fconst 1)) (zeros 4) [l, l, l, fconst (-3.4e38)]
+    [h, h, h, fconst 3.4e38] lo.isSome hi.isSome
+
+/-- `lower_grading_primary`: offset, scale about a point, power, saturation, clamp. -/
+def lowerGradingPrimary (node : YTree) (invert : Bool) : Except String (List COp) := do
+  let style := ((getScalar node "style").map String.toLower).getD "log"
+  if style != "log" && style != "linear" && style != "video" then throw "UNSUPPORTED"
+  let lin := style == "linear"
+  let video := style == "video"
+  let one : FB := fconst 1
+  let ctl (key : String) (d : FB) : Except String (List FB) :=
+    match readRgbm node key d with
+    | some v => .ok v
+    | none => .error "PARSE"
+  let bright ← ctl "brightness" 0
+  let contrast ← ctl "contrast" one
+  let gamma ← ctl "gamma" one
+  let offset ← ctl "offset" 0
+  let expo ← ctl "exposure" 0
+  let lift ← ctl "lift" 0
+  let gain ← ctl "gain" one
+  let sat := readScalarD node "saturation" one
+  let part (key sub : String) : Option FB :=
+    let v := (node.mapGet key).bind (·.mapGet sub)
+    if scalarNumeric v then some (nodeFloat v) else none
+  let isMap (key : String) : Bool := match node.mapGet key with
+    | none => true
+    | some (.map ..) => true
+    | _ => false
+  let pivot := (part "pivot" "contrast").getD (fconst (if lin then 0.18 else -0.2))
+  let black := (part "pivot" "black").getD 0
+  let white := (part "pivot" "white").getD one
+  let lo := part "clamp" "black"
+  let hi := part "clamp" "white"
+  if !(isMap "pivot" && isMap "clamp") then throw "PARSE"
+  let enough (x : FB) : Bool := f32of x >= (0.00999 : Float32)
+  let crossed : Bool := match lo, hi with
+    | some l, some h => fgt l h
+    | _, _ => false
+  if !(enough (fsub white black)) || crossed then throw "PARSE"
+  if !((if lin then contrast else gamma).all enough) then throw "PARSE"
+  let base : FB := if lin then 0 else black
+  let span := if lin then fmul (fconst 0.18) (fexp2 pivot) else fsub white black
+  let center : FB := if lin then 0 else if video then black
+    else fadd (fconst 0.5) (fmul pivot (fconst 0.5))
+  let sum (c : List FB) (i : Nat) : FB := fadd (fuget c 3) (fuget c i)
+  let prod (c : List FB) (i : Nat) : FB := fmul (fuget c 3) (fuget c i)
+  let or1 (x : FB) : FB := if fzero x then one else x
+  let rgb (f : Nat → FB) : List FB := (List.range 3).map f
+  let power := rgb (fun i =>
+    let p := if lin then prod contrast i else fdiv one (prod gamma i)
+    if invert then fdiv one p else p)
+  let powered := power.any (fun p => !feq p one)
+  let den (i : Nat) : FB := fsub (fadd (fdiv white (or1 (prod gain i))) (sum lift i)) black
+  let off := rgb (fun i =>
+    if lin then sum offset i
+    else if video then fadd (sum offset i) (sum lift i)
+    else fdiv (fmul (sum bright i) (fconst 6.25)) (fconst 1023))
+  let scale := rgb (fun i =>
+    if lin then
+      let e := fexp2 (sum expo i)
+      if invert then fdiv one e else e
+    else if video then
+      if invert then fdiv (den i) span else fdiv span (or1 (den i))
+    else if invert then fdiv one (or1 (prod contrast i)) else prod contrast i)
+  let about := scale.map (fun s => fsub center (fmul center s))
+  let clampOps : List COp := if lo.isSome || hi.isSome then [clampOp lo hi] else []
+  let satOps (s : FB) : List COp := if feq s one then [] else [saturationOp s]
+  let start := if invert then affId else affThen (affThen affId (splat3 one) off) scale about
+  let (mid, a) := if powered then
+      (affOps (affThen start (splat3 (fdiv one span)) (splat3 (fdiv (fneg base) span))) ++
+        [powerOp power 1], affThen affId (splat3 span) (splat3 base))
+    else ([], start)
+  if invert then
+    let a := affThen (affThen a scale about) (splat3 one) (off.map fneg)
+    return clampOps ++ satOps (if fzero sat then one else fdiv one sat) ++ mid ++ affOps a
+  return mid ++ affOps a ++ satOps sat ++ clampOps
 
 /-- `toc_lower_transform`. -/
 def pLowerTransform (root node : YTree) (invert : Bool) : Except String (List COp) :=
@@ -353,6 +573,15 @@ def pLowerTransform (root node : YTree) (invert : Bool) : Except String (List CO
     else if tag = "LogCameraTransform" then lowerLogCamera node invert
     else if tag = "CDLTransform" then lowerCdl root node invert
     else if tag = "RangeTransform" then lowerRange node invert
+    else if tag = "AllocationTransform" then lowerAllocation node invert
+    else if tag = "ExposureContrastTransform" then lowerExposureContrast node invert
+    else if tag = "GradingPrimaryTransform" then lowerGradingPrimary node invert
+    else if tag = "GradingToneTransform" then
+      (Cv.lowerTone node invert).map (fun r => match r with
+        | none => []
+        | some ops => ops ++ [clampOp none (some (fconst 65504))])
+    else if tag = "GradingRGBCurveTransform" then Cv.lowerRgb node invert
+    else if tag = "GradingHueCurveTransform" then Cv.lowerHue node invert
     else .error "UNSUPPORTED"
 
 /-! ## FileTransform support (`toc_load_lutfile` + the reader hook) -/
@@ -444,11 +673,6 @@ def loadLutFile (name data : String) (invert : Bool) : Except String (List COp) 
 def walkMaxDepth : Nat := 64
 
 def procFuel : Nat := 100000
-
-/-- `is_null_node`: an empty scalar or YAML's null. -/
-def isNullNode : YTree → Bool
-  | .scalar _ s => s == "" || s == "~" || s == "null"
-  | _ => false
 
 mutual
 /-- `walk` with its depth cap and one fuel unit. -/
@@ -741,6 +965,7 @@ def copKindName : COp → String
   | .lut3d .. => "LUT3D"
   | .fixed s .. => "FIXEDFUNC(" ++ toString s ++ ")"
   | .aces2 .. => "ACES_OUTPUT"
+  | .curve .. => "CURVE"
 
 /-- `ok:K1,K2,...` or `err:CODE`. -/
 def renderProcResult (r : Except String (List COp)) : String :=
@@ -776,7 +1001,10 @@ def copRecipe : COp → String
   | .lut3d size dmin dmax tet data =>
     "lut3d " ++ toString size ++ " " ++ flag tet ++ fmtBits (dmin ++ dmax ++ data)
   | .fixed style nparams params =>
-    "fixed " ++ toString style ++ " " ++ toString nparams ++ fmtBits params
-  | .aces2 sc inv => "aces2" ++ fmtBits sc ++ " " ++ flag inv
+    "fixed " ++ toString style ++ " " ++ toString nparams ++ fmtBits ((params ++ zeros 14).take 14)
+  | .aces2 sc inv st => "aces2" ++ fmtBits sc ++ " " ++ flag inv ++ " " ++ toString st
+  | .curve c => "curve " ++ toString c.data.length ++
+    String.join ((c.off ++ c.n).map (fun i => " " ++ toString i)) ++
+    String.join (c.rev.map (fun r => " " ++ flag r)) ++ " " ++ toString c.mode ++ fmtBits c.data
 
 end Tocio

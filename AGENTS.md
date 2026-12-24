@@ -560,7 +560,8 @@ Build / test:
   checked files read their pointer fields through the audited `toc_sc_*`
   accessors in `toc_safec.h`, and module contracts live in non-legacy headers
   (`toc_string.h`, `toc_math.h`, `toc_lut.h`, `toc_interp.h`, `toc_jit.h`,
-  `toc_lutfile.h`, `toc_config.h`, `toc_processor.h`, `toc_codegen.h`).
+  `toc_lutfile.h`, `toc_config.h`, `toc_processor.h`, `toc_codegen.h`,
+  `toc_grading.h`).
   `toc_core.c` is the trust base (allocator, arena, op list). Entry points
   with `T **` parameters or the `toc_file_reader` callback live in plain-C
   forwarders (`toc_*_api.c`) over checked cores; the JIT is strict too
@@ -663,17 +664,26 @@ Phase 6 (file LUTs)        █████████████████�
   every backend. `make tocio-builtin-check` compares them with
   `tests/golden/builtin_golden.tsv` (from `scripts/gen_builtin_golden.py`, needs
   PyOpenColorIO); `make tocio-builtin-lean-check` does so for the Lean model and
-  builds the proofs (`lean/Tocio/BuiltinProofs.lean`). CI runs both.
+  builds the proofs (`lean/Tocio/BuiltinProofs.lean`, `GradingProofs.lean`). CI runs
+  both.
 - The same target checks every other stand-alone transform, as OpenColorIO writes it
   in a config, against `tests/golden/transform_golden.tsv` (from
   `scripts/gen_transform_golden.py`). `transform_unsupported.txt` beside it names the
-  ones tocio must reject; when you add support for one, take it off the list.
+  ones tocio must reject (none now); when you add support for one, take it off the list.
 - `toc_codegen_common.c` holds the text that the C, GLSL and Metal emitters share
-  (ACES 1.x curves, ACEScc, ACES 2.0, log ops); `lean/Tocio/CodegenCommon.lean`
+  (ACES 1.x curves, ACEScc, HSY, gamma/double log, ACES 2.0, log ops, grading curves); `lean/Tocio/CodegenCommon.lean`
   mirrors it. An op a backend cannot emit must be an error, never skipped.
 - FixedFunction styles 34-39 are the ACES 1.x tone curve, white roll-off and
   ACEScc; the spline tables are in `toc_aces1_tables.h` and
-  `lean/Tocio/Aces1Tables.lean`.
+  `lean/Tocio/Aces1Tables.lean`. Styles 40-49 are HSY (linear, log, video), the
+  gamma-log and the double-log curve.
+- `toc_grading.c` lowers GradingTone, GradingRGBCurve and GradingHueCurve to
+  `TOC_OP_CURVE`: piecewise quadratics whose floats live in the op's `lut1d` data.
+  The Lean mirror is `Grading.lean` (lowering) and `Curve.lean` (evaluation).
+  GradingPrimary, ExposureContrast and Allocation become range, exponent and log ops
+  in `toc_processor.c`.
+- An `ACES_OUTPUT` op has a stage (`toc_aces2_stage`): the whole output transform, or
+  one of the ACES 2.0 fixed functions.
 - `toc_yaml.c` joins flow collections that span lines before parsing
   (`join_flow_lines`).
 

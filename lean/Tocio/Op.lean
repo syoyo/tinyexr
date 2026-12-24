@@ -25,6 +25,7 @@ inductive OpKind where
   | fixedfunc
   | acesOutput
   | noop
+  | curve
   deriving Repr, DecidableEq, Inhabited
 
 /-- FixedFunction style ids (mirrors toc_ff_style). _INV variants are forward+1. -/
@@ -69,6 +70,16 @@ inductive FfStyle where
   | acesRollWhite10Inv
   | linToAcescc
   | acesccToLin
+  | rgbToHsyLin
+  | hsyLinToRgb
+  | rgbToHsyLog
+  | hsyLogToRgb
+  | rgbToHsyVid
+  | hsyVidToRgb
+  | linToGammaLog
+  | gammaLogToLin
+  | linToDoubleLog
+  | doubleLogToLin
   deriving Repr, DecidableEq, Inhabited
 
 /-- A style is an inverse variant iff its tag is odd (the _INV slots). -/
@@ -79,7 +90,8 @@ def FfStyle.isInv (s : FfStyle) : Bool :=
   | .acesRedMod10Inv | .pqToLin | .hlgToLin | .hsvToRgb
   | .xyYToXyz | .uvYToXyz | .luvToXyz | .appleLogToLin
   | .canonLog2ToLin | .canonLog3ToLin | .adxToLin
-  | .acesToneCurve10Inv | .acesRollWhite10Inv | .acesccToLin => true
+  | .acesToneCurve10Inv | .acesRollWhite10Inv | .acesccToLin
+  | .hsyLinToRgb | .hsyLogToRgb | .hsyVidToRgb | .gammaLogToLin | .doubleLogToLin => true
   | _ => false
 
 /-- Forward counterpart of an inverse style is the preceding tag. -/
@@ -102,6 +114,11 @@ def FfStyle.forwardOf (s : FfStyle) : FfStyle :=
     | .acesToneCurve10Inv => .acesToneCurve10
     | .acesRollWhite10Inv => .acesRollWhite10
     | .acesccToLin => .linToAcescc
+    | .hsyLinToRgb => .rgbToHsyLin
+    | .hsyLogToRgb => .rgbToHsyLog
+    | .hsyVidToRgb => .rgbToHsyVid
+    | .gammaLogToLin => .linToGammaLog
+    | .doubleLogToLin => .linToDoubleLog
     | .hsvToRgb => .rgbToHsv
     | .xyYToXyz => .xyzToXyY
     | .uvYToXyz => .xyzToUvY

@@ -14,6 +14,7 @@
 #include "toc_safec.h"
 #include "toc_processor.h"
 #include "toc_config.h"
+#include "toc_grading.h"
 #include "toc_processor_trust.h"
 
 /* ---- audited adapters over legacy (toc_internal.h) functions -------------
@@ -76,7 +77,7 @@ static int scalar_to_float(const char *_Nullable __null_terminated s, float *out
 
 /* Read up to maxn floats from a SEQ value, or broadcast a single SCALAR.
  * Returns the number written (0 if absent). */
-static int read_vec(const toc_node *parent, const char *__null_terminated key,
+int toc_read_vec(const toc_node *parent, const char *__null_terminated key,
                     float *__counted_by(maxn) out, int maxn) {
     const toc_node *v = pl_map_get(parent, key);
     int i;
@@ -97,7 +98,7 @@ static int read_vec(const toc_node *parent, const char *__null_terminated key,
     return 0;
 }
 
-static int read_scalar(const toc_node *parent, const char *__null_terminated key,
+int toc_read_scalar(const toc_node *parent, const char *__null_terminated key,
                        float *out) {
     const toc_node *v = pl_map_get(parent, key);
     if (!v || v->kind != TOC_NODE_SCALAR) return 0;
@@ -107,7 +108,7 @@ static int read_scalar(const toc_node *parent, const char *__null_terminated key
 /* The same under either of two names. */
 static int read_scalar2(const toc_node *parent, const char *__null_terminated name,
                         const char *__null_terminated alias, float *out) {
-    return read_scalar(parent, name, out) || read_scalar(parent, alias, out);
+    return toc_read_scalar(parent, name, out) || toc_read_scalar(parent, alias, out);
 }
 
 /* Log/LogCamera params are named with snake_case in OCIO YAML configs
@@ -115,12 +116,12 @@ static int read_scalar2(const toc_node *parent, const char *__null_terminated na
 static int read_vec2(const toc_node *parent, const char *__null_terminated snake,
                      const char *__null_terminated camel,
                      float *__counted_by(maxn) out, int maxn) {
-    int n = read_vec(parent, snake, out, maxn);
-    return n ? n : read_vec(parent, camel, out, maxn);
+    int n = toc_read_vec(parent, snake, out, maxn);
+    return n ? n : toc_read_vec(parent, camel, out, maxn);
 }
 
 /* ASCII case-insensitive compare of a YAML scalar with a lowercase word. */
-static int style_is(const char *__null_terminated s,
+int toc_style_is(const char *__null_terminated s,
                     const char *__null_terminated word) {
     for (; *s && *word; ++s, ++word) {
         char c = *s;
@@ -137,9 +138,9 @@ static toc_result read_negative_style(const toc_node *node, int moncurve,
                                       int *out) {
     const char *s = pl_scalar(pl_map_get(node, "style"));
     *out = 0;
-    if (!s || style_is(s, moncurve ? "linear" : "clamp")) return TOC_SUCCESS;
-    if (style_is(s, "mirror")) { *out = 1; return TOC_SUCCESS; }
-    if (!moncurve && style_is(s, "pass_thru")) { *out = 2; return TOC_SUCCESS; }
+    if (!s || toc_style_is(s, moncurve ? "linear" : "clamp")) return TOC_SUCCESS;
+    if (toc_style_is(s, "mirror")) { *out = 1; return TOC_SUCCESS; }
+    if (!moncurve && toc_style_is(s, "pass_thru")) { *out = 2; return TOC_SUCCESS; }
     return TOC_ERROR_UNSUPPORTED;
 }
 
@@ -282,6 +283,22 @@ static toc_result push_slope_offset(toc_op_list *list, const float s[3],
     return TOC_SUCCESS;
 }
 
+/* Clamp RGB below, above or both. */
+toc_result toc_push_clamp(toc_op_list *list, int has_lo, float lo, int has_hi, float hi) {
+    toc_op *r = pl_push(list, TOC_OP_RANGE);
+    int i;
+    if (!r) return TOC_ERROR_OUT_OF_MEMORY;
+    for (i = 0; i < 4; ++i) {
+        r->u.range.scale[i] = 1.0f;
+        r->u.range.offset[i] = 0.0f;
+        r->u.range.min[i] = i < 3 && has_lo ? lo : -TOC_RANGE_UNBOUNDED;
+        r->u.range.max[i] = i < 3 && has_hi ? hi : TOC_RANGE_UNBOUNDED;
+    }
+    r->u.range.clamp_lo = has_lo;
+    r->u.range.clamp_hi = has_hi;
+    return TOC_SUCCESS;
+}
+
 /* `negative` as in read_negative_style. */
 static toc_result push_power(toc_op_list *list, const float p[3], int negative) {
     toc_op *e = pl_push(list, TOC_OP_EXPONENT);
@@ -367,6 +384,224 @@ static toc_result push_cdl_v1(toc_op_list *list, const float sl[3], const float 
     return rc;
 }
 
+/* ---- exposure/contrast, allocation, grading primary ----------------------- */
+
+/* RGB * s + o steps, folded until something else has to follow. */
+typedef struct affine { float s[3], o[3]; } affine;
+
+static void affine_reset(affine *a) {
+    int i;
+    for (i = 0; i < 3; ++i) { a->s[i] = 1.0f; a->o[i] = 0.0f; }
+}
+static void affine_then(affine *a, const float s[3], const float o[3]) {
+    int i;
+    for (i = 0; i < 3; ++i) {
+        a->s[i] = a->s[i] * s[i];
+        a->o[i] = a->o[i] * s[i] + o[i];
+    }
+}
+static toc_result affine_flush(toc_op_list *list, affine *a) {
+    int i, identity = 1;
+    toc_result rc = TOC_SUCCESS;
+    for (i = 0; i < 3; ++i) if (a->s[i] != 1.0f || a->o[i] != 0.0f) identity = 0;
+    if (!identity) rc = push_slope_offset(list, a->s, a->o, 0);
+    affine_reset(a);
+    return rc;
+}
+static void splat3(float v[3], float x) { v[0] = v[1] = v[2] = x; }
+
+/* log2(RGB + offset), or its inverse. */
+static toc_result push_log2(toc_op_list *list, float offset, int invert) {
+    toc_op *op = pl_push(list, TOC_OP_LOG);
+    int i;
+    if (!op) return TOC_ERROR_OUT_OF_MEMORY;
+    op->u.log.base = 2.0f;
+    for (i = 0; i < 3; ++i) {
+        op->u.log.log_slope[i] = op->u.log.lin_slope[i] = 1.0f;
+        op->u.log.log_offset[i] = 0.0f;
+        op->u.log.lin_offset[i] = offset;
+    }
+    op->u.log.inverse = invert;
+    return TOC_SUCCESS;
+}
+
+/* The Fit of an allocation, and the log before it for lg2. */
+static toc_result lower_allocation(toc_op_list *list, const toc_node *node, int invert) {
+    const char *st = pl_scalar(pl_map_get(node, "allocation"));
+    const toc_node *vars = pl_map_get(node, "vars");
+    int lg2 = st && toc_style_is(st, "lg2"), n = 0;
+    float v[3] = {0.0f, 1.0f, 0.0f}, s[3], o[3], span;
+    toc_result rc;
+    if (st && !lg2 && !toc_style_is(st, "uniform")) return TOC_ERROR_UNSUPPORTED;
+    if (lg2) { v[0] = -10.0f; v[1] = 6.0f; }
+    if (vars && vars->kind == TOC_NODE_SEQ && vars->n_items >= 2)
+        n = toc_read_vec(node, "vars", v, 3);
+    span = v[1] - v[0];
+    if (span == 0.0f) return TOC_ERROR_PARSE;
+    if (invert) { splat3(s, span); splat3(o, v[0]); }
+    else { splat3(s, 1.0f / span); splat3(o, -v[0] / span); }
+    if (n < 3) v[2] = 0.0f;
+    if (!lg2) return push_slope_offset(list, s, o, 0);
+    rc = invert ? push_slope_offset(list, s, o, 0) : push_log2(list, v[2], 0);
+    if (!TOC_OK(rc)) return rc;
+    return invert ? push_log2(list, v[2], 1) : push_slope_offset(list, s, o, 0);
+}
+
+/* OCIO's dynamic properties start from the same values, so a missing key only
+ * takes its default here. */
+static toc_result lower_exposure_contrast(toc_op_list *list, const toc_node *node,
+                                          int invert) {
+    const char *st = pl_scalar(pl_map_get(node, "style"));
+    float exposure = 0.0f, contrast = 1.0f, gamma = 1.0f, pivot = 0.18f;
+    float step = 0.088f, gray = 0.435f, s[3], o[3], p[3];
+    int video = st && toc_style_is(st, "video"), log = st && toc_style_is(st, "log");
+    toc_result rc;
+    if (st && !video && !log && !toc_style_is(st, "linear")) return TOC_ERROR_UNSUPPORTED;
+    toc_read_scalar(node, "exposure", &exposure);
+    toc_read_scalar(node, "contrast", &contrast);
+    toc_read_scalar(node, "gamma", &gamma);
+    toc_read_scalar(node, "pivot", &pivot);
+    toc_read_scalar(node, "log_exposure_step", &step);
+    toc_read_scalar(node, "log_midway_gray", &gray);
+    contrast = contrast * gamma;
+    if (!(pivot > 0.001f)) pivot = 0.001f;
+    splat3(o, 0.0f);
+    if (log) {
+        pivot = toc_log2f(pivot / 0.18f) * step + gray;
+        if (!(pivot > 0.0f)) pivot = 0.0f;
+        exposure = exposure * step;
+        if (invert) contrast = contrast != 0.0f ? 1.0f / contrast : 0.0f;
+        if (!(contrast > 0.001f)) contrast = 0.001f;
+        splat3(s, contrast);
+        splat3(o, invert ? pivot - pivot * contrast - exposure
+                         : (exposure - pivot) * contrast + pivot);
+        return push_slope_offset(list, s, o, 0);
+    }
+    if (!(contrast > 0.001f)) contrast = 0.001f;
+    if (video) { /* both act on the light behind a 1/1.83 power */
+        pivot = toc_powf(pivot, 0.54644808743169393f);
+        exposure = exposure * 0.54644808743169393f;
+    }
+    exposure = toc_exp2f(exposure);
+    if (contrast == 1.0f) {
+        splat3(s, invert ? 1.0f / exposure : exposure);
+        return push_slope_offset(list, s, o, 0);
+    }
+    splat3(s, invert ? 1.0f / pivot : exposure / pivot);
+    splat3(p, invert ? 1.0f / contrast : contrast);
+    rc = push_slope_offset(list, s, o, 0);
+    if (TOC_OK(rc)) rc = push_power(list, p, 0);
+    splat3(s, invert ? pivot / exposure : pivot);
+    if (TOC_OK(rc)) rc = push_slope_offset(list, s, o, 0);
+    return rc;
+}
+
+/* A grading control `{rgb: [r, g, b], master: m}`; both are required. */
+static int read_rgbm(const toc_node *node, const char *__null_terminated key, float v[4]) {
+    const toc_node *m = pl_map_get(node, key);
+    if (!m) return 1;
+    return toc_read_vec(m, "rgb", v, 3) == 3 && toc_read_scalar(m, "master", &v[3]);
+}
+
+/* Each style is the same five steps: add an offset, scale about a point, raise to a
+ * power the distance from `base` in units of `span` (keeping its sign), saturate,
+ * clamp. The inverse undoes them last to first. */
+static toc_result lower_grading_primary(toc_op_list *list, const toc_node *node,
+                                        int invert) {
+    const char *st = pl_scalar(pl_map_get(node, "style"));
+    const toc_node *pv = pl_map_get(node, "pivot"), *cl = pl_map_get(node, "clamp");
+    int lin = st && toc_style_is(st, "linear"), video = st && toc_style_is(st, "video");
+    float bright[4] = {0, 0, 0, 0}, contrast[4] = {1, 1, 1, 1}, gamma[4] = {1, 1, 1, 1};
+    float offset[4] = {0, 0, 0, 0}, expo[4] = {0, 0, 0, 0}, lift[4] = {0, 0, 0, 0};
+    float gain[4] = {1, 1, 1, 1}, sat = 1.0f, pivot = lin ? 0.18f : -0.2f;
+    float black = 0.0f, white = 1.0f, lo = 0.0f, hi = 0.0f, base, span, center;
+    float off[3], scale[3], power[3], s[3], o[3];
+    int has_lo = 0, has_hi = 0, powered = 0, i;
+    affine a;
+    toc_result rc = TOC_SUCCESS;
+
+    if (st && !lin && !video && !toc_style_is(st, "log")) return TOC_ERROR_UNSUPPORTED;
+    if (!read_rgbm(node, "brightness", bright) || !read_rgbm(node, "contrast", contrast) ||
+        !read_rgbm(node, "gamma", gamma) || !read_rgbm(node, "offset", offset) ||
+        !read_rgbm(node, "exposure", expo) || !read_rgbm(node, "lift", lift) ||
+        !read_rgbm(node, "gain", gain))
+        return TOC_ERROR_PARSE;
+    toc_read_scalar(node, "saturation", &sat);
+    if (pv) {
+        toc_read_scalar(pv, "contrast", &pivot);
+        toc_read_scalar(pv, "black", &black);
+        toc_read_scalar(pv, "white", &white);
+    }
+    if (cl) {
+        has_lo = toc_read_scalar(cl, "black", &lo);
+        has_hi = toc_read_scalar(cl, "white", &hi);
+    }
+    if ((pv && pv->kind != TOC_NODE_MAP) || (cl && cl->kind != TOC_NODE_MAP))
+        return TOC_ERROR_PARSE;
+    /* the bounds OCIO's validation sets */
+    if (!(white - black >= 0.00999f) || (has_lo && has_hi && lo > hi)) return TOC_ERROR_PARSE;
+    for (i = 0; i < 4; ++i)
+        if (!((lin ? contrast[i] : gamma[i]) >= 0.00999f)) return TOC_ERROR_PARSE;
+
+    base = lin ? 0.0f : black;
+    span = lin ? 0.18f * toc_exp2f(pivot) : white - black;
+    center = lin ? 0.0f : video ? black : 0.5f + pivot * 0.5f;
+    for (i = 0; i < 3; ++i) {
+        power[i] = lin ? contrast[3] * contrast[i] : 1.0f / (gamma[3] * gamma[i]);
+        if (invert) power[i] = 1.0f / power[i];
+        if (power[i] != 1.0f) powered = 1;
+        if (lin) {
+            off[i] = offset[3] + offset[i];
+            scale[i] = toc_exp2f(expo[3] + expo[i]);
+            if (invert) scale[i] = 1.0f / scale[i];
+        } else if (video) {
+            float g = gain[3] * gain[i], l = lift[3] + lift[i], den;
+            den = white / (g == 0.0f ? 1.0f : g) + l - black;
+            off[i] = offset[3] + offset[i] + l;
+            scale[i] = invert ? den / span : span / (den == 0.0f ? 1.0f : den);
+        } else {
+            off[i] = (bright[3] + bright[i]) * 6.25f / 1023.0f;
+            scale[i] = contrast[3] * contrast[i];
+            if (invert) scale[i] = 1.0f / (scale[i] == 0.0f ? 1.0f : scale[i]);
+        }
+    }
+
+    affine_reset(&a);
+    if (invert) {
+        if (has_lo || has_hi) rc = toc_push_clamp(list, has_lo, lo, has_hi, hi);
+        sat = sat == 0.0f ? 1.0f : 1.0f / sat;
+        if (TOC_OK(rc) && sat != 1.0f) rc = push_saturation(list, sat);
+    } else {
+        splat3(s, 1.0f);
+        affine_then(&a, s, off);
+        for (i = 0; i < 3; ++i) o[i] = center - center * scale[i];
+        affine_then(&a, scale, o);
+    }
+    if (powered) {
+        splat3(s, 1.0f / span);
+        splat3(o, -base / span);
+        affine_then(&a, s, o);
+        if (TOC_OK(rc)) rc = affine_flush(list, &a);
+        if (TOC_OK(rc)) rc = push_power(list, power, 1);
+        splat3(s, span);
+        splat3(o, base);
+        affine_then(&a, s, o);
+    }
+    if (invert) {
+        for (i = 0; i < 3; ++i) o[i] = center - center * scale[i];
+        affine_then(&a, scale, o);
+        splat3(s, 1.0f);
+        for (i = 0; i < 3; ++i) o[i] = -off[i];
+        affine_then(&a, s, o);
+    }
+    if (TOC_OK(rc)) rc = affine_flush(list, &a);
+    if (!invert) {
+        if (TOC_OK(rc) && sat != 1.0f) rc = push_saturation(list, sat);
+        if (TOC_OK(rc) && (has_lo || has_hi)) rc = toc_push_clamp(list, has_lo, lo, has_hi, hi);
+    }
+    return rc;
+}
+
 /* ---- lower a primitive transform into an op ------------------------------ */
 toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
                                const toc_node *node, int invert) {
@@ -378,8 +613,8 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float rm[16], off[4] = {0, 0, 0, 0};
         int i;
         float ident[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        if (read_vec(node, "matrix", rm, 16) != 16) __builtin_memcpy(rm, ident, sizeof(rm));
-        read_vec(node, "offset", off, 4);
+        if (toc_read_vec(node, "matrix", rm, 16) != 16) __builtin_memcpy(rm, ident, sizeof(rm));
+        toc_read_vec(node, "offset", off, 4);
         if (invert) {
             float inv[16], noff[4], tmp[4];
             if (!toc_inv4x4(rm, inv)) return TOC_ERROR_NONINVERTIBLE;
@@ -404,7 +639,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         int i, neg;
         toc_result rc = read_negative_style(node, 0, &neg);
         if (!TOC_OK(rc)) return rc;
-        read_vec(node, "value", e, 4);
+        toc_read_vec(node, "value", e, 4);
         op = pl_push(list, TOC_OP_EXPONENT);
         if (!op) return TOC_ERROR_OUT_OF_MEMORY;
         for (i = 0; i < 4; ++i)
@@ -419,8 +654,8 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         int neg;
         toc_result rc = read_negative_style(node, 1, &neg);
         if (!TOC_OK(rc)) return rc;
-        read_vec(node, "gamma", gamma, 4);
-        read_vec(node, "offset", offset, 4);
+        toc_read_vec(node, "gamma", gamma, 4);
+        toc_read_vec(node, "offset", offset, 4);
         return toc_push_exp_linear(list, gamma, offset, invert, neg);
     }
 
@@ -430,7 +665,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float ls[3] = {1, 1, 1}, lo[3] = {0, 0, 0};
         float ns[3] = {1, 1, 1}, no[3] = {0, 0, 0};
         int i;
-        read_scalar(node, "base", &base);
+        toc_read_scalar(node, "base", &base);
         read_vec2(node, "log_side_slope", "logSideSlope", ls, 3);
         read_vec2(node, "log_side_offset", "logSideOffset", lo, 3);
         read_vec2(node, "lin_side_slope", "linSideSlope", ns, 3);
@@ -455,7 +690,7 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float ns[3] = {1, 1, 1}, no[3] = {0, 0, 0};
         float brk[3] = {0, 0, 0}, lslope[3];
         int has_lslope;
-        read_scalar(node, "base", &base);
+        toc_read_scalar(node, "base", &base);
         read_vec2(node, "log_side_slope", "logSideSlope", ls, 3);
         read_vec2(node, "log_side_offset", "logSideOffset", lo, 3);
         read_vec2(node, "lin_side_slope", "linSideSlope", ns, 3);
@@ -472,14 +707,14 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         float sat = 1.0f;
         const char *_Nullable __null_terminated style;
         int clamp_val = 0; /* OCIO's default is noClamp */
-        read_vec(node, "slope", sl, 3);
-        read_vec(node, "offset", of, 3);
-        read_vec(node, "power", pw, 3);
+        toc_read_vec(node, "slope", sl, 3);
+        toc_read_vec(node, "offset", of, 3);
+        toc_read_vec(node, "power", pw, 3);
         read_scalar2(node, "saturation", "sat", &sat);
         style = pl_scalar(pl_map_get(node, "style"));
         if (style) {
-            if (style_is(style, "asc")) clamp_val = 1;
-            else if (!style_is(style, "noclamp")) return TOC_ERROR_UNSUPPORTED;
+            if (toc_style_is(style, "asc")) clamp_val = 1;
+            else if (!toc_style_is(style, "noclamp")) return TOC_ERROR_UNSUPPORTED;
         }
         if (profile_is_v1(cfg)) return push_cdl_v1(list, sl, of, pw, sat, invert);
         return toc_push_cdl(list, sl, of, pw, sat, clamp_val, invert);
@@ -495,8 +730,8 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         int noclamp = 0;
         toc_result rc;
         if (st) {
-            if (style_is(st, "noclamp")) noclamp = 1;
-            else if (!style_is(st, "clamp")) return TOC_ERROR_UNSUPPORTED;
+            if (toc_style_is(st, "noclamp")) noclamp = 1;
+            else if (!toc_style_is(st, "clamp")) return TOC_ERROR_UNSUPPORTED;
         }
         if (hasIn != hasOut || hasInH != hasOutH) return TOC_ERROR_PARSE;
         rc = toc_push_range(list, hasIn, minIn, minOut, hasInH, maxIn, maxOut,
@@ -506,6 +741,18 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
         return rc;
     }
 
+    if (toc_strcmp(tag, "AllocationTransform") == 0)
+        return lower_allocation(list, node, invert);
+    if (toc_strcmp(tag, "ExposureContrastTransform") == 0)
+        return lower_exposure_contrast(list, node, invert);
+    if (toc_strcmp(tag, "GradingPrimaryTransform") == 0)
+        return lower_grading_primary(list, node, invert);
+    if (toc_strcmp(tag, "GradingToneTransform") == 0)
+        return toc_lower_grading_tone(list, node, invert);
+    if (toc_strcmp(tag, "GradingRGBCurveTransform") == 0)
+        return toc_lower_grading_rgb(list, node, invert);
+    if (toc_strcmp(tag, "GradingHueCurveTransform") == 0)
+        return toc_lower_grading_hue(list, node, invert);
     return TOC_ERROR_UNSUPPORTED;
 }
 
@@ -790,6 +1037,9 @@ toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op) {
         case TOC_OP_ACES_OUTPUT:
             op->aces.inverse = !op->aces.inverse;
             return TOC_SUCCESS;
+        case TOC_OP_CURVE:
+            for (i = 0; i < 3; ++i) op->u.curve.rev[i] = !op->u.curve.rev[i];
+            return TOC_SUCCESS;
         case TOC_OP_CDL:
             /* ASC CDL is analytically invertible (saturation preserves luma). */
             op->u.cdl.inverse = !op->u.cdl.inverse;
@@ -836,7 +1086,7 @@ static toc_result walk(const toc_config *cfg, toc_op_list *list,
 }
 
 /* No value: an empty scalar or YAML's null. */
-static int is_null_node(const toc_node *n) {
+int toc_is_null_node(const toc_node *n) {
     const char *_Nullable __null_terminated s;
     if (n->kind != TOC_NODE_SCALAR) return 0;
     s = pl_scalar(n);
@@ -859,12 +1109,12 @@ static toc_result walk_node(const toc_config *cfg, toc_op_list *list,
     }
     /* Anything else without a tag is not a transform: an error, as in OCIO,
      * rather than a silent identity. */
-    if (!tag) return is_null_node(node) ? TOC_SUCCESS : TOC_ERROR_PARSE;
+    if (!tag) return toc_is_null_node(node) ? TOC_SUCCESS : TOC_ERROR_PARSE;
 
     if (toc_strcmp(tag, "GroupTransform") == 0) {
         const toc_node *ch = pl_map_get(node, "children");
         size_t i;
-        if (!ch || is_null_node(ch)) return TOC_SUCCESS;
+        if (!ch || toc_is_null_node(ch)) return TOC_SUCCESS;
         if (ch->kind != TOC_NODE_SEQ) return TOC_ERROR_PARSE;
         if (!dir_inv) {
             for (i = 0; i < ch->n_items; ++i) {

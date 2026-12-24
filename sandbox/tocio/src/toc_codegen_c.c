@@ -605,7 +605,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
         switch (opv[k].kind) {
             case TOC_OP_EXPONENT: case TOC_OP_EXP_LINEAR: case TOC_OP_LOG:
             case TOC_OP_LOG_CAMERA: case TOC_OP_CDL: need_math = 1; break;
-            case TOC_OP_ACES_OUTPUT: need_math = 1; break;
+            case TOC_OP_ACES_OUTPUT: case TOC_OP_CURVE: need_math = 1; break;
             case TOC_OP_LUT1D: need_lut1d = 1; break;
             case TOC_OP_LUT3D: need_lut3d = 1; break;
             case TOC_OP_FIXEDFUNC: {
@@ -721,7 +721,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 int s = op->u.fixedfunc.style;
                 int n = op->u.fixedfunc.nparams;
                 if (toc_is_aces_emit_op(op)) {
-                    toc_emit_aces_op(&sb, TOC_DIALECT_C, op, k);
+                    toc_emit_aces_op(&sb, TOC_DIALECT_C, opv, k);
                 } else if (s == TOC_FF_REC2100_SURROUND ||
                     s == TOC_FF_REC2100_SURROUND_INV) {
                     float g = op->u.fixedfunc.params[0];
@@ -822,8 +822,9 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 }
                 break;
             }
+            case TOC_OP_CURVE:
             case TOC_OP_ACES_OUTPUT:
-                toc_emit_aces_op(&sb, TOC_DIALECT_C, op, k);
+                toc_emit_aces_op(&sb, TOC_DIALECT_C, opv, k);
                 break;
             case TOC_OP_NOOP: break;
             default: /* never leave an op out silently */
