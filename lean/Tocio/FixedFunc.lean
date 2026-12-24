@@ -434,6 +434,81 @@ def hlgDecode (ep : Float32) : Float32 :=
       (v + b) / 12.0
   if ep < 0.0 then -r else r
 
+/-- Apple Log encode: square-root toe, log segment; 0 below the toe. -/
+def appleLogEncode (x : Float32) : Float32 :=
+  let p : Float32 := x + 0.05641088
+  if p <= 0.0 then 0.0
+  else if x < 0.01 then 47.28711236 * p * p
+  else
+    let l : Float32 := log2f (x + 0.00964052)
+    0.08550479 * l + 0.69336945
+
+/-- Apple Log decode; the exponent stops at 120. -/
+def appleLogDecode (y : Float32) : Float32 :=
+  if y <= 0.0 then -0.05641088
+  else if y < 0.208555316 then sqrtf (y / 47.28711236) - 0.05641088
+  else
+    let t : Float32 := (y - 0.69336945) / 0.08550479
+    exp2f (if t > 120.0 then 120.0 else t) - 0.00964052
+
+/-- Canon Log 2 encode, mirrored about black. -/
+def canonLog2Encode (x : Float32) : Float32 :=
+  let a : Float32 := if x < 0.0 then -x else x
+  let r : Float32 := 0.0726568315 * log2f (1.0 + a * 96.7770833)
+  if x < 0.0 then 0.092864125 - r else 0.092864125 + r
+
+/-- Canon Log 2 decode. -/
+def canonLog2Decode (y : Float32) : Float32 :=
+  let d : Float32 := y - 0.092864125
+  let a : Float32 := if d < 0.0 then -d else d
+  let r : Float32 := (exp2f (a * 13.7633307) - 1.0) / 96.7770833
+  if d < 0.0 then -r else r
+
+/-- Canon Log 3 encode, mirrored about black, linear in the middle. -/
+def canonLog3Encode (x : Float32) : Float32 :=
+  let a : Float32 := if x < 0.0 then -x else x
+  let r : Float32 :=
+    if a <= 0.0126 then a * 2.19497756
+    else 0.11055882 * log2f (1.0 + a * 16.6480556) - 0.00271682
+  if x < 0.0 then 0.12512219 - r else 0.12512219 + r
+
+/-- Canon Log 3 decode. -/
+def canonLog3Decode (y : Float32) : Float32 :=
+  let d : Float32 := y - 0.12512219
+  let a : Float32 := if d < 0.0 then -d else d
+  let r : Float32 :=
+    if a <= 0.02765672 then a / 2.19497756
+    else (exp2f ((a + 0.00271682) * 9.04495906) - 1.0) / 16.6480556
+  if d < 0.0 then -r else r
+
+/-- `ADX_LINE`: density, log10 exposure and slope of each segment. -/
+def adxLines : List (Float32 × Float32 × Float32) :=
+  [(-0.19, -6.0, 16.3914068),
+   (0.01, -2.72171865, 11.1111111),
+   (0.028, -2.52171864, 7.69230769),
+   (0.054, -2.32171864, 4.87804878),
+   (0.095, -2.12171865, 4.0),
+   (0.145, -1.92171864, 2.66666667),
+   (0.22, -1.72171864, 2.5),
+   (0.3, -1.52171864, 2.0),
+   (0.5, -1.12171865, 1.95172968),
+   (0.6, -0.926545677, 1.81818182)]
+
+/-- ADX encode: relative exposure to channel independent density. -/
+def adxEncode (x : Float32) : Float32 :=
+  let y0 : Float32 := if x > 1e-10 then log2f x * 0.301029996 else -10.0
+  let y : Float32 := if y0 > 4.8162678 then 4.8162678 else y0
+  adxLines.foldl (fun d l =>
+    let t : Float32 := l.1 + (y - l.2.1) / l.2.2
+    if t > d then t else d) (-1.0)
+
+/-- ADX decode: the lowest of the segments' lines. -/
+def adxDecode (d : Float32) : Float32 :=
+  let y : Float32 := adxLines.foldl (fun y l =>
+    let t : Float32 := l.2.1 + (d - l.1) * l.2.2
+    if t < y then t else y) 4.8162678
+  exp2f ((if y < -10.0 then -10.0 else y) * 3.32192809)
+
 /-- Per-channel transfer dispatch. -/
 def applyTransfer (style : FfStyle) (px : Float32 × Float32 × Float32) :
     Float32 × Float32 × Float32 :=
@@ -488,6 +563,14 @@ def applyFixedFunc (style : FfStyle) (params : List Float32)
   | .pqToLin => (pqDecode r0, pqDecode g0, pqDecode b0)
   | .linToHlg => (hlgEncode r0, hlgEncode g0, hlgEncode b0)
   | .hlgToLin => (hlgDecode r0, hlgDecode g0, hlgDecode b0)
+  | .linToAppleLog => (appleLogEncode r0, appleLogEncode g0, appleLogEncode b0)
+  | .appleLogToLin => (appleLogDecode r0, appleLogDecode g0, appleLogDecode b0)
+  | .linToCanonLog2 => (canonLog2Encode r0, canonLog2Encode g0, canonLog2Encode b0)
+  | .canonLog2ToLin => (canonLog2Decode r0, canonLog2Decode g0, canonLog2Decode b0)
+  | .linToCanonLog3 => (canonLog3Encode r0, canonLog3Encode g0, canonLog3Encode b0)
+  | .canonLog3ToLin => (canonLog3Decode r0, canonLog3Decode g0, canonLog3Decode b0)
+  | .linToAdx => (adxEncode r0, adxEncode g0, adxEncode b0)
+  | .adxToLin => (adxDecode r0, adxDecode g0, adxDecode b0)
   | .rgbToHsv => rgbToHsv r0 g0 b0
   | .hsvToRgb => hsvToRgb r0 g0 b0
   | .xyzToXyY => xyzToXyy r0 g0 b0

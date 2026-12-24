@@ -140,6 +140,10 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
       | 14 => .rgbToHsv | 15 => .hsvToRgb | 16 => .xyzToXyY | 17 => .xyYToXyz
       | 18 => .xyzToUvY | 19 => .uvYToXyz | 20 => .xyzToLuv | 21 => .luvToXyz
       | 22 => .linToPq | 23 => .pqToLin | 24 => .linToHlg | 25 => .hlgToLin
+      | 26 => .linToAppleLog | 27 => .appleLogToLin
+      | 28 => .linToCanonLog2 | 29 => .canonLog2ToLin
+      | 30 => .linToCanonLog3 | 31 => .canonLog3ToLin
+      | 32 => .linToAdx | 33 => .adxToLin
       | _ => .acesGlow10
     for k in List.range 1 do
       let r := f32 (ip.getD 0 "")

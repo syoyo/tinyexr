@@ -816,8 +816,8 @@ static toc_op *_Nullable push_camera_logcam(toc_op_list *list, float base, float
 }
 
 /* Camera "<X>_to_ACES2065-1" builtins: LogCamera decode + gamut->AP0 matrix.
- * (Canon/Apple use baked LUTs upstream and are not covered here.) Returns 1 if
- * `style` named a supported camera builtin, 0 otherwise. */
+ * (Canon, Apple and ADX: push_log_curve.) Returns 1 if `style` named a supported
+ * camera builtin, 0 otherwise. */
 static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
     /* Sony Venice gamuts use OCIO's explicit camera->AP0 matrices (row-major). */
     static const float SVEN[9] = {
@@ -883,6 +883,65 @@ static int push_camera(toc_op_list *list, const char *style, toc_result *rc) {
             if (!cam_to_ap0(C[i].prim, C[i].cat02, M) || !push_mat3(list, M))
                 *rc = TOC_ERROR_OUT_OF_MEMORY;
         }
+        return 1;
+    }
+    return 0;
+}
+
+/* Builtins whose curve is a fixed function: Apple Log, Canon Log 2 / 3 and ADX,
+ * each as "<X>_to_ACES2065-1" and, but for ADX, "CURVE - <X>_to_LINEAR". */
+static int push_log_curve(toc_op_list *list, const char *style, toc_result *rc) {
+    static const float REC2020[8] = {0.708f, 0.292f, 0.170f, 0.797f,
+                                     0.131f, 0.046f, 0.3127f, 0.329f};
+    static const float CGAMUT[8] = {0.740f, 0.270f, 0.170f, 1.140f,
+                                    0.080f, -0.100f, 0.3127f, 0.329f};
+    /* Channel dependent -> independent density; exposure -> ACES. */
+    static const float CDD_TO_CID[9] = {0.75573f, 0.22197f, 0.02230f,
+                                        0.05901f, 0.96928f, -0.02829f,
+                                        0.16134f, 0.07406f, 0.76460f};
+    static const float EXP_TO_AP0[9] = {0.72286f, 0.12630f, 0.15084f,
+                                        0.11923f, 0.76418f, 0.11659f,
+                                        0.01427f, 0.08213f, 0.90359f};
+    static const struct {
+        const char *_Static name;
+        int ff;
+        const float (*_Static _Nullable prim)[8]; /* NULL: the curve alone */
+        int cat02;
+        int unit;    /* OCIO's table covers code values 0..1 only */
+        float dens;  /* ADX: density per unit of code value, else 0 */
+    } L[] = {
+        {"APPLE_LOG_to_ACES2065-1", TOC_FF_APPLE_LOG_TO_LIN, &REC2020, 0, 0, 0.0f},
+        {"CURVE - APPLE_LOG_to_LINEAR", TOC_FF_APPLE_LOG_TO_LIN, NULL, 0, 0, 0.0f},
+        {"CANON_CLOG2-CGAMUT_to_ACES2065-1", TOC_FF_CANON_LOG2_TO_LIN, &CGAMUT, 1, 1, 0.0f},
+        {"CURVE - CANON_CLOG2_to_LINEAR", TOC_FF_CANON_LOG2_TO_LIN, NULL, 0, 1, 0.0f},
+        {"CANON_CLOG3-CGAMUT_to_ACES2065-1", TOC_FF_CANON_LOG3_TO_LIN, &CGAMUT, 1, 1, 0.0f},
+        {"CURVE - CANON_CLOG3_to_LINEAR", TOC_FF_CANON_LOG3_TO_LIN, NULL, 0, 1, 0.0f},
+        {"ADX10_to_ACES2065-1", TOC_FF_ADX_TO_LIN, NULL, 0, 0, 1023.0f / 500.0f},
+        {"ADX16_to_ACES2065-1", TOC_FF_ADX_TO_LIN, NULL, 0, 0, 65535.0f / 8000.0f},
+    };
+    size_t i;
+    int c, ok;
+    for (i = 0; i < sizeof(L) / sizeof(L[0]); ++i) {
+        float M[9];
+        if (toc_strcmp(style, L[i].name) != 0) continue;
+        ok = 1;
+        if (L[i].dens != 0.0f) {
+            /* Code value -> density (d*x - 0.19) and CDD_TO_CID in one matrix;
+             * its rows sum to 1, so the offset stays the same. */
+            toc_op *_Nullable op;
+            for (c = 0; c < 9; ++c) M[c] = CDD_TO_CID[c] * L[i].dens;
+            op = push_mat3(list, M);
+            if (op)
+                for (c = 0; c < 3; ++c) op->u.matrix.off[c] = -0.19f;
+            else
+                ok = 0;
+        }
+        if (ok && L[i].unit) ok = push_range_clamp(list, 0.0f, 1.0f) != NULL;
+        if (ok) ok = push_ff_style(list, L[i].ff) != NULL;
+        if (ok && L[i].dens != 0.0f) ok = push_mat3(list, EXP_TO_AP0) != NULL;
+        if (ok && L[i].prim)
+            ok = cam_to_ap0(*L[i].prim, L[i].cat02, M) && push_mat3(list, M);
+        if (!ok) *rc = TOC_ERROR_OUT_OF_MEMORY;
         return 1;
     }
     return 0;
@@ -959,6 +1018,8 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
         }
     } else if (push_camera(list, style, &rc)) {
         /* handled: a camera-log "<X>_to_ACES2065-1" builtin */
+    } else if (push_log_curve(list, style, &rc)) {
+        /* handled: Apple Log, Canon Log 2 / 3, ADX */
     } else if (push_display_xform(list, style, &rc)) {
         /* handled: a composed CIE-XYZ-D65 -> display output transform */
     } else if (push_cspace_convert(list, style, &rc)) {
@@ -1483,6 +1544,88 @@ static float hlg_decode(float Ep) {
     return Ep < 0.0f ? -r : r;
 }
 
+/* ---- Camera and film log curves (per-channel) --------------------------- */
+/* Apple Log: a square-root toe under a log segment. Codes below 0 decode to the
+ * bottom of the toe, and anything below that encodes to 0. The exponent stops
+ * at 2^120 so that a wild code value cannot turn into inf - inf in the gamut
+ * matrix that follows. */
+static float apple_log_encode(float x) {
+    float p = x + 0.05641088f;
+    if (p <= 0.0f) return 0.0f;
+    if (x < 0.01f) return 47.28711236f * p * p;
+    return 0.08550479f * toc_log2f(x + 0.00964052f) + 0.69336945f;
+}
+static float apple_log_decode(float y) {
+    float t;
+    if (y <= 0.0f) return -0.05641088f;
+    if (y < 0.208555316f) return toc_sqrtf(y / 47.28711236f) - 0.05641088f;
+    t = (y - 0.69336945f) / 0.08550479f;
+    if (t > 120.0f) t = 120.0f;
+    return toc_exp2f(t) - 0.00964052f;
+}
+/* Canon Log 2 / 3: log curves mirrored about the code value of black, Log 3
+ * with a linear segment in the middle. Linear 1.0 is 0.9 on Canon's scale. */
+static float canon_log2_encode(float x) {
+    float a = x < 0.0f ? -x : x;
+    float r = 0.0726568315f * toc_log2f(1.0f + a * 96.7770833f);
+    return x < 0.0f ? 0.092864125f - r : 0.092864125f + r;
+}
+static float canon_log2_decode(float y) {
+    float d = y - 0.092864125f, a = d < 0.0f ? -d : d;
+    float r = (toc_exp2f(a * 13.7633307f) - 1.0f) / 96.7770833f;
+    return d < 0.0f ? -r : r;
+}
+static float canon_log3_encode(float x) {
+    float a = x < 0.0f ? -x : x, r;
+    if (a <= 0.0126f) r = a * 2.19497756f;
+    else r = 0.11055882f * toc_log2f(1.0f + a * 16.6480556f) - 0.00271682f;
+    return x < 0.0f ? 0.12512219f - r : 0.12512219f + r;
+}
+static float canon_log3_decode(float y) {
+    float d = y - 0.12512219f, a = d < 0.0f ? -d : d, r;
+    if (a <= 0.02765672f) r = a / 2.19497756f;
+    else r = (toc_exp2f((a + 0.00271682f) * 9.04495906f) - 1.0f) / 16.6480556f;
+    return d < 0.0f ? -r : r;
+}
+/* ADX: channel independent density <-> relative exposure. The Academy's table
+ * of log10 exposure is concave, so it is the lowest of the lines through its
+ * segments {density, log10 exposure, slope}, and its inverse the highest.
+ * The ends (-10 and log10(65504)) are where OCIO's table for it saturates. */
+#define TOC_ADX_LINES 10
+#define TOC_ADX_LOG_MAX 4.8162678f
+static const float ADX_LINE[TOC_ADX_LINES][3] = {
+    {-0.19f, -6.0f, 16.3914068f},
+    {0.01f, -2.72171865f, 11.1111111f},
+    {0.028f, -2.52171864f, 7.69230769f},
+    {0.054f, -2.32171864f, 4.87804878f},
+    {0.095f, -2.12171865f, 4.0f},
+    {0.145f, -1.92171864f, 2.66666667f},
+    {0.22f, -1.72171864f, 2.5f},
+    {0.3f, -1.52171864f, 2.0f},
+    {0.5f, -1.12171865f, 1.95172968f},
+    {0.6f, -0.926545677f, 1.81818182f}};
+static float adx_encode(float x) {
+    float y = x > 1e-10f ? toc_log2f(x) * 0.301029996f : -10.0f, d;
+    int i;
+    if (y > TOC_ADX_LOG_MAX) y = TOC_ADX_LOG_MAX;
+    d = -1.0f;
+    for (i = 0; i < TOC_ADX_LINES; ++i) {
+        float t = ADX_LINE[i][0] + (y - ADX_LINE[i][1]) / ADX_LINE[i][2];
+        if (t > d) d = t;
+    }
+    return d;
+}
+static float adx_decode(float d) {
+    float y = TOC_ADX_LOG_MAX;
+    int i;
+    for (i = 0; i < TOC_ADX_LINES; ++i) {
+        float t = ADX_LINE[i][1] + (d - ADX_LINE[i][0]) * ADX_LINE[i][2];
+        if (t < y) y = t;
+    }
+    if (y < -10.0f) y = -10.0f;
+    return toc_exp2f(y * 3.32192809f);
+}
+
 void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
     (void)ch;
     switch (op->u.fixedfunc.style) {
@@ -1498,6 +1641,30 @@ void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int
         case TOC_FF_HLG_TO_LIN:
             px[0] = hlg_decode(px[0]); px[1] = hlg_decode(px[1]);
             px[2] = hlg_decode(px[2]); return;
+        case TOC_FF_LIN_TO_APPLE_LOG:
+            px[0] = apple_log_encode(px[0]); px[1] = apple_log_encode(px[1]);
+            px[2] = apple_log_encode(px[2]); return;
+        case TOC_FF_APPLE_LOG_TO_LIN:
+            px[0] = apple_log_decode(px[0]); px[1] = apple_log_decode(px[1]);
+            px[2] = apple_log_decode(px[2]); return;
+        case TOC_FF_LIN_TO_CANON_LOG2:
+            px[0] = canon_log2_encode(px[0]); px[1] = canon_log2_encode(px[1]);
+            px[2] = canon_log2_encode(px[2]); return;
+        case TOC_FF_CANON_LOG2_TO_LIN:
+            px[0] = canon_log2_decode(px[0]); px[1] = canon_log2_decode(px[1]);
+            px[2] = canon_log2_decode(px[2]); return;
+        case TOC_FF_LIN_TO_CANON_LOG3:
+            px[0] = canon_log3_encode(px[0]); px[1] = canon_log3_encode(px[1]);
+            px[2] = canon_log3_encode(px[2]); return;
+        case TOC_FF_CANON_LOG3_TO_LIN:
+            px[0] = canon_log3_decode(px[0]); px[1] = canon_log3_decode(px[1]);
+            px[2] = canon_log3_decode(px[2]); return;
+        case TOC_FF_LIN_TO_ADX:
+            px[0] = adx_encode(px[0]); px[1] = adx_encode(px[1]);
+            px[2] = adx_encode(px[2]); return;
+        case TOC_FF_ADX_TO_LIN:
+            px[0] = adx_decode(px[0]); px[1] = adx_decode(px[1]);
+            px[2] = adx_decode(px[2]); return;
         case TOC_FF_REC2100_SURROUND:
         case TOC_FF_REC2100_SURROUND_INV: {
             float g = op->u.fixedfunc.params[0];

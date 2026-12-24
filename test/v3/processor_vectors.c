@@ -838,6 +838,30 @@ int main(int argc, char **argv) {
         "    name: b70\n"
         "    to_scene_reference: !<BuiltinTransform> {style: CURVE - HLG-OETF-INVERSE}\n"
         "  - !<ColorSpace>\n"
+        "    name: l0\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: APPLE_LOG_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l1\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CURVE - APPLE_LOG_to_LINEAR}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l2\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CANON_CLOG2-CGAMUT_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l3\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CURVE - CANON_CLOG2_to_LINEAR}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l4\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CANON_CLOG3-CGAMUT_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l5\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: CURVE - CANON_CLOG3_to_LINEAR}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l6\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: ADX10_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: l7\n"
+        "    to_scene_reference: !<BuiltinTransform> {style: ADX16_to_ACES2065-1}\n"
+        "  - !<ColorSpace>\n"
         "    name: g0\n"
         "    to_scene_reference: !<GroupTransform> {children: [!<BuiltinTransform> {style: ACEScg_to_ACES2065-1}, !<BuiltinTransform> {style: CURVE - HLG-OETF}]}\n"
         "  - !<ColorSpace>\n"
@@ -981,6 +1005,23 @@ int main(int argc, char **argv) {
         {0, "b2", "b2", NULL},
         {0, "b4", "b0", NULL},
         {0, "b0", "b1", NULL},
+        /* Log curves that are fixed functions. */
+        {0, "l0", "plain", NULL},
+        {0, "plain", "l0", NULL},
+        {0, "l1", "plain", NULL},
+        {0, "plain", "l1", NULL},
+        {0, "l2", "plain", NULL},
+        {0, "plain", "l2", NULL},
+        {0, "l3", "plain", NULL},
+        {0, "plain", "l3", NULL},
+        {0, "l4", "plain", NULL},
+        {0, "plain", "l4", NULL},
+        {0, "l5", "plain", NULL},
+        {0, "plain", "l5", NULL},
+        {0, "l6", "plain", NULL},
+        {0, "plain", "l6", NULL},
+        {0, "l7", "plain", NULL},
+        {0, "plain", "l7", NULL},
         /* Groups on one line, and values that are not transforms. */
         {0, "g0", "plain", NULL},
         {0, "plain", "g0", NULL},

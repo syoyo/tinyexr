@@ -335,10 +335,18 @@ def emitFixed (style : Nat) (nparams : Nat) (p : List FB) :
       | _, true => "tc_luv2xyz(c)"
       | _, false => "tc_xyz2luv(c)"
     .ok ("  { float c[3]={r,g,b};" ++ fn ++ "; r=c[0];g=c[1];b=c[2];}\n")
-  else if style >= 22 && style <= 25 then
+  else if style >= 22 && style <= 33 then
     let fn := if style == 22 then "tc_pq_enc"
               else if style == 23 then "tc_pq_dec"
-              else if style == 24 then "tc_hlg_enc" else "tc_hlg_dec"
+              else if style == 24 then "tc_hlg_enc"
+              else if style == 25 then "tc_hlg_dec"
+              else if style == 26 then "tc_apple_enc"
+              else if style == 27 then "tc_apple_dec"
+              else if style == 28 then "tc_clog2_enc"
+              else if style == 29 then "tc_clog2_dec"
+              else if style == 30 then "tc_clog3_enc"
+              else if style == 31 then "tc_clog3_dec"
+              else if style == 32 then "tc_adx_enc" else "tc_adx_dec"
     .ok ("  r=" ++ fn ++ "(r); g=" ++ fn ++ "(g); b=" ++ fn ++ "(b);\n")
   else
     .ok ""
@@ -364,6 +372,7 @@ structure Needs where
   rgbhsv : Bool := false
   xyz : Bool := false
   hdr : Bool := false
+  camlog : Bool := false
   aces : Bool := false
   deriving Repr
 
@@ -383,6 +392,7 @@ def Needs.forOp (n : Needs) (op : COp) : Needs :=
     let n := if style == 14 || style == 15 then { n with rgbhsv := true } else n
     let n := if style >= 16 && style <= 21 then { n with math := true, xyz := true } else n
     let n := if style >= 22 && style <= 25 then { n with hdr := true, math := true } else n
+    let n := if style >= 26 && style <= 33 then { n with camlog := true, math := true } else n
     n
   | _ => n
 
@@ -451,6 +461,7 @@ def emitC (fname : String) (ops : List COp) : Except String String :=
       (if needs.rgbhsv then FIXEDFUNC_SRC_RGB2HSV else "") ++
       (if needs.xyz then FIXEDFUNC_SRC_XYZ else "") ++
       (if needs.hdr then FIXEDFUNC_SRC_HDR else "") ++
+      (if needs.camlog then FIXEDFUNC_SRC_CAMLOG else "") ++
       (if needs.aces then FIXEDFUNC_SRC_ACES else "") ++
       emitLutArrays ops
     let head := "void " ++ fname ++ "(float *rgba, size_t npix){\n  size_t i;\n" ++

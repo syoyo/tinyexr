@@ -97,6 +97,11 @@ of a silently-wrong matrix.
   in every backend, and its display transform ends at 65504 like OCIO's table.
   PQ (ST 2084) mirrors in every backend, and decoding saturates at 65504,
   the end of OCIO's half-domain PQ display tables.
+- **Camera and film log curves**: Apple Log, Canon Log 2 / 3 and ADX10 / ADX16 are
+  closed-form curves with the limits of OCIO's tables: Canon code values stop at
+  0 and 1, Apple Log codes below 0 give the bottom of its toe, and ADX exposure
+  stays within 1e-10..65504. Close to that upper end OCIO's ADX table rounds the
+  corner by up to 0.2%.
 - **ACEScc above 1.5** saturates (96618 linear), where OCIO's table for the curve
   ends; ACEScct has no upper limit in either. Neighbouring matrices that undo
   each other are dropped when a processor is built, as OCIO's optimizer does, so

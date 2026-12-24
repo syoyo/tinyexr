@@ -472,6 +472,72 @@ def pushCamera (style : String) : Option (Except String (List COp)) :=
       | some m => some (.ok [lc, pushMat3 m])
       | none => some (.error "UNSUPPORTED")
 
+/-! ## Log curves that are fixed functions (`push_log_curve`) -/
+
+def rec2020Prim : List FB :=
+  [fconst 0.708, fconst 0.292, fconst 0.170, fconst 0.797,
+   fconst 0.131, fconst 0.046, fconst 0.3127, fconst 0.329]
+
+def cgamutPrim : List FB :=
+  [fconst 0.740, fconst 0.270, fconst 0.170, fconst 1.140,
+   fconst 0.080, fconst (-0.100), fconst 0.3127, fconst 0.329]
+
+/-- Channel dependent to channel independent density. -/
+def cddToCid : List FB :=
+  [fconst 0.75573, fconst 0.22197, fconst 0.02230,
+   fconst 0.05901, fconst 0.96928, fconst (-0.02829),
+   fconst 0.16134, fconst 0.07406, fconst 0.76460]
+
+/-- Relative exposure to ACES. -/
+def expToAp0 : List FB :=
+  [fconst 0.72286, fconst 0.12630, fconst 0.15084,
+   fconst 0.11923, fconst 0.76418, fconst 0.11659,
+   fconst 0.01427, fconst 0.08213, fconst 0.90359]
+
+structure LogCurve where
+  name : String
+  ff : Nat
+  /-- Camera primaries, or none for the curve alone. -/
+  prim : Option (List FB)
+  cat02 : Bool
+  /-- Code values are limited to 0..1. -/
+  unit : Bool
+  /-- ADX: density per unit of code value. -/
+  dens : Option FB
+
+def logCurves : List LogCurve :=
+  [⟨"APPLE_LOG_to_ACES2065-1", 27, some rec2020Prim, false, false, none⟩,
+   ⟨"CURVE - APPLE_LOG_to_LINEAR", 27, none, false, false, none⟩,
+   ⟨"CANON_CLOG2-CGAMUT_to_ACES2065-1", 29, some cgamutPrim, true, true, none⟩,
+   ⟨"CURVE - CANON_CLOG2_to_LINEAR", 29, none, false, true, none⟩,
+   ⟨"CANON_CLOG3-CGAMUT_to_ACES2065-1", 31, some cgamutPrim, true, true, none⟩,
+   ⟨"CURVE - CANON_CLOG3_to_LINEAR", 31, none, false, true, none⟩,
+   ⟨"ADX10_to_ACES2065-1", 33, none, false, false,
+     some (fdiv (fconst 1023) (fconst 500))⟩,
+   ⟨"ADX16_to_ACES2065-1", 33, none, false, false,
+     some (fdiv (fconst 65535) (fconst 8000))⟩]
+
+/-- `push_log_curve`: Apple Log, Canon Log 2 / 3 and ADX. -/
+def pushLogCurve (style : String) : Option (Except String (List COp)) :=
+  match logCurves.find? (fun c => c.name == style) with
+  | none => none
+  | some c =>
+    let (pre, post) : List COp × List COp :=
+      match c.dens with
+      | none => ([], [])
+      | some d =>
+        ((match pushMat3 (cddToCid.map (fun v => fmul v d)) with
+          | .matrix m _ => [.matrix m (List.replicate 3 (fconst (-0.19)) ++ [0])]
+          | o => [o]), [pushMat3 expToAp0])
+    let lim : List COp := if c.unit then [pushRangeClamp 0 (fconst 1)] else []
+    let head := pre ++ lim ++ [pushFfStyle c.ff] ++ post
+    match c.prim with
+    | none => some (.ok head)
+    | some p =>
+      match camToAp0 p c.cat02 with
+      | some m => some (.ok (head ++ [pushMat3 m]))
+      | none => some (.error "UNSUPPORTED")
+
 /-! ## ACES AP0 / AP1 matrices -/
 
 def ap1ToAp0 : List FB :=
@@ -915,9 +981,12 @@ def builtinExpand (style : String) (invert : Bool) : Except String (List COp) :=
         match pushCamera style with
         | some r => some r
         | none =>
-          match pushDisplayXform style with
+          match pushLogCurve style with
           | some r => some r
-          | none => pushCspaceConvert style
+          | none =>
+            match pushDisplayXform style with
+            | some r => some r
+            | none => pushCspaceConvert style
   match res with
   | none => .error "UNSUPPORTED"
   | some (.error e) => .error e

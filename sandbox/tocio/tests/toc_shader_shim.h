@@ -71,6 +71,9 @@ static inline float4 operator*(const float4x4 &m, float4 v) {
 static inline float3 log(float3 x) {
     return float3(logf(x.r), logf(x.g), logf(x.b));
 }
+static inline float3 exp2(float3 x) {
+    return float3(exp2f(x.r), exp2f(x.g), exp2f(x.b));
+}
 static inline float3 exp(float3 x) {
     return float3(expf(x.r), expf(x.g), expf(x.b));
 }

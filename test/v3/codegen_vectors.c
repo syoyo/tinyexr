@@ -447,6 +447,10 @@ int main(int argc, char **argv) {
         c->i[0] = 19; c->i[1] = 0;
         c = add(4, TOC_OP_FIXEDFUNC);
         c->i[0] = 22; c->i[1] = 0;
+        for (int i = 26; i <= 33; i++) {
+            c = add(4, TOC_OP_FIXEDFUNC);
+            c->i[0] = i; c->i[1] = 0;
+        }
     }
     /* 5: empty op list */
     /* 6: log-camera (emits nothing) + matrix + exponent */

@@ -451,11 +451,11 @@ int main(int argc, char **argv) {
     }
 
     /* FixedFunc vectors: random pixels per style. */
-    for (int s = 0; s < 1024; s++) {
+    for (int s = 0; s < 2048; s++) {
         toc_op op;
         memset(&op, 0, sizeof(op));
         op.kind = TOC_OP_FIXEDFUNC;
-        int style = (int)(splitmix64() % 26u) + 0;  /* 0..25 */
+        int style = (int)(splitmix64() % 34u) + 0;  /* 0..33 */
         op.u.fixedfunc.style = style;
         int np = 0;
         /* baked defaults used by the node parser */
@@ -468,6 +468,11 @@ int main(int argc, char **argv) {
         op.u.fixedfunc.nparams = np;
         float img4[4];
         for (int k = 0; k < 4; k++) img4[k] = randf();
+        /* reach every segment of the log curves, and beyond both ends */
+        if (style >= TOC_FF_LIN_TO_APPLE_LOG) {
+            static const float mag[4] = {0.03f, 1.0f, 8.0f, 1e6f};
+            for (int k = 0; k < 3; k++) img4[k] = (img4[k] - 0.25f) * mag[splitmix64() % 4u];
+        }
         float img_copy[4];
         memcpy(img_copy, img4, sizeof(img4));
         toc_fixedfunc_apply_pixel(&op, img4, 4);

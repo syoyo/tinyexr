@@ -113,7 +113,16 @@ typedef enum toc_ff_style {
     TOC_FF_LIN_TO_PQ = 22,  /* SMPTE ST 2084 (PQ) inverse-EOTF */
     TOC_FF_PQ_TO_LIN = 23,
     TOC_FF_LIN_TO_HLG = 24, /* Rec.2100 HLG OETF (per-channel; no OOTF) */
-    TOC_FF_HLG_TO_LIN = 25
+    TOC_FF_HLG_TO_LIN = 25,
+    /* Camera and film log curves (per-channel). Forward = linear->code value. */
+    TOC_FF_LIN_TO_APPLE_LOG = 26,
+    TOC_FF_APPLE_LOG_TO_LIN = 27,
+    TOC_FF_LIN_TO_CANON_LOG2 = 28,
+    TOC_FF_CANON_LOG2_TO_LIN = 29,
+    TOC_FF_LIN_TO_CANON_LOG3 = 30,
+    TOC_FF_CANON_LOG3_TO_LIN = 31,
+    TOC_FF_LIN_TO_ADX = 32, /* relative exposure -> ADX density */
+    TOC_FF_ADX_TO_LIN = 33
 } toc_ff_style;
 
 typedef struct toc_lut1d {

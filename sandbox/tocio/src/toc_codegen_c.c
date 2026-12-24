@@ -458,6 +458,39 @@ static const char *const FIXEDFUNC_SRC_HDR =
     "r=(tc_exp2f(((x-c)/a)*1.4426950408889634f)+b)/12.0f;"
     "return E<0.0f?-r:r;}\n";
 
+/* Apple Log, Canon Log 2 / 3, ADX (same as the interpreter). */
+static const char *const FIXEDFUNC_SRC_CAMLOG =
+    "static float tc_apple_enc(float x){float p=x+0.05641088f;if(p<=0.0f)re"
+    "turn 0.0f;if(x<0.01f)return 47.28711236f*p*p;return 0.08550479f*tc_log"
+    "2f(x+0.00964052f)+0.69336945f;}\n"
+    "static float tc_apple_dec(float y){float t;if(y<=0.0f)return -0.056410"
+    "88f;if(y<0.208555316f)return tc_exp2f(0.5f*tc_log2f(y/47.28711236f))-0"
+    ".05641088f;t=(y-0.69336945f)/0.08550479f;if(t>120.0f)t=120.0f;return t"
+    "c_exp2f(t)-0.00964052f;}\n"
+    "static float tc_clog2_enc(float x){float a=x<0.0f?-x:x,r=0.0726568315f"
+    "*tc_log2f(1.0f+a*96.7770833f);return x<0.0f?0.092864125f-r:0.092864125"
+    "f+r;}\n"
+    "static float tc_clog2_dec(float y){float d=y-0.092864125f,a=d<0.0f?-d:"
+    "d,r=(tc_exp2f(a*13.7633307f)-1.0f)/96.7770833f;return d<0.0f?-r:r;}\n"
+    "static float tc_clog3_enc(float x){float a=x<0.0f?-x:x,r;if(a<=0.0126f"
+    ")r=a*2.19497756f;else r=0.11055882f*tc_log2f(1.0f+a*16.6480556f)-0.002"
+    "71682f;return x<0.0f?0.12512219f-r:0.12512219f+r;}\n"
+    "static float tc_clog3_dec(float y){float d=y-0.12512219f,a=d<0.0f?-d:d"
+    ",r;if(a<=0.02765672f)r=a/2.19497756f;else r=(tc_exp2f((a+0.00271682f)*"
+    "9.04495906f)-1.0f)/16.6480556f;return d<0.0f?-r:r;}\n"
+    "static const float tc_adx[10][3]={{-0.19f,-6.0f,16.3914068f},{0.01f,-2"
+    ".72171865f,11.1111111f},{0.028f,-2.52171864f,7.69230769f},{0.054f,-2.3"
+    "2171864f,4.87804878f},{0.095f,-2.12171865f,4.0f},{0.145f,-1.92171864f,"
+    "2.66666667f},{0.22f,-1.72171864f,2.5f},{0.3f,-1.52171864f,2.0f},{0.5f,"
+    "-1.12171865f,1.95172968f},{0.6f,-0.926545677f,1.81818182f}};\n"
+    "static float tc_adx_enc(float x){float y=x>1e-10f?tc_log2f(x)*0.301029"
+    "996f:-10.0f,d=-1.0f;int i;if(y>4.8162678f)y=4.8162678f;for(i=0;i<10;++"
+    "i){float t=tc_adx[i][0]+(y-tc_adx[i][1])/tc_adx[i][2];if(t>d)d=t;}retu"
+    "rn d;}\n"
+    "static float tc_adx_dec(float d){float y=4.8162678f;int i;for(i=0;i<10"
+    ";++i){float t=tc_adx[i][1]+(d-tc_adx[i][0])*tc_adx[i][2];if(t<y)y=t;}i"
+    "f(y<-10.0f)y=-10.0f;return tc_exp2f(y*3.32192809f);}\n";
+
 static const char *const LUT3D_SRC =
     "static void tc_lut3d(const float*d,int N,const float*dn,const float*dx,int"
     " tet,float*c){int ic[3],k;float f[3];for(k=0;k<3;++k){float den=dx[k]-dn[k"
@@ -546,6 +579,25 @@ static const char *_Static __null_terminated xyz_call(int idx, int inv) {
     }
 }
 
+/* Emitted per-channel transfer function for style s, or NULL. */
+static const char *_Static _Nullable __null_terminated transfer_fn(int s) {
+    switch (s) {
+        case TOC_FF_LIN_TO_PQ: return "tc_pq_enc";
+        case TOC_FF_PQ_TO_LIN: return "tc_pq_dec";
+        case TOC_FF_LIN_TO_HLG: return "tc_hlg_enc";
+        case TOC_FF_HLG_TO_LIN: return "tc_hlg_dec";
+        case TOC_FF_LIN_TO_APPLE_LOG: return "tc_apple_enc";
+        case TOC_FF_APPLE_LOG_TO_LIN: return "tc_apple_dec";
+        case TOC_FF_LIN_TO_CANON_LOG2: return "tc_clog2_enc";
+        case TOC_FF_CANON_LOG2_TO_LIN: return "tc_clog2_dec";
+        case TOC_FF_LIN_TO_CANON_LOG3: return "tc_clog3_enc";
+        case TOC_FF_CANON_LOG3_TO_LIN: return "tc_clog3_dec";
+        case TOC_FF_LIN_TO_ADX: return "tc_adx_enc";
+        case TOC_FF_ADX_TO_LIN: return "tc_adx_dec";
+        default: return NULL;
+    }
+}
+
 /* opts->func_name: a NUL-terminated caller string (legacy struct field). */
 #include "toc_codegen_trust.h"
 
@@ -575,7 +627,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
         }
     }
     int need_glow = 0, need_darktodim = 0, need_rgbhsv = 0, need_xyz = 0;
-    int need_hdr = 0, need_aces = 0;
+    int need_hdr = 0, need_camlog = 0, need_aces = 0;
     size_t k;
     const toc_op *opv = toc_sc_ops(ops, toc_sc_op_count(ops));
     for (k = 0; k < ops->count; ++k) {
@@ -603,6 +655,8 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 if (s >= TOC_FF_LIN_TO_PQ && s <= TOC_FF_HLG_TO_LIN) {
                     need_hdr = 1; need_math = 1;
                 }
+                if (s >= TOC_FF_LIN_TO_APPLE_LOG && s <= TOC_FF_ADX_TO_LIN)
+                    need_math = need_camlog = 1;
                 if (s == TOC_FF_REC2100_SURROUND ||
                     s == TOC_FF_REC2100_SURROUND_INV)
                     need_math = 1;
@@ -624,6 +678,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
     if (need_rgbhsv) cg_sb_puts(&sb, FIXEDFUNC_SRC_RGB2HSV);
     if (need_xyz) cg_sb_puts(&sb, FIXEDFUNC_SRC_XYZ);
     if (need_hdr) cg_sb_puts(&sb, FIXEDFUNC_SRC_HDR);
+    if (need_camlog) cg_sb_puts(&sb, FIXEDFUNC_SRC_CAMLOG);
     if (need_aces) cg_sb_puts(&sb, FIXEDFUNC_SRC_ACES);
     /* embed LUT arrays */
     for (k = 0; k < ops->count; ++k) {
@@ -780,15 +835,14 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                     cg_sb_puts(&sb, "  { float c[3]={r,g,b};");
                     cg_sb_puts(&sb, xyz_call(idx, inv));
                     cg_sb_puts(&sb, "; r=c[0];g=c[1];b=c[2];}\n");
-                } else if (s >= TOC_FF_LIN_TO_PQ && s <= TOC_FF_HLG_TO_LIN) {
-                    const char *fn = s == TOC_FF_LIN_TO_PQ ? "tc_pq_enc"
-                                   : s == TOC_FF_PQ_TO_LIN ? "tc_pq_dec"
-                                   : s == TOC_FF_LIN_TO_HLG ? "tc_hlg_enc"
-                                                            : "tc_hlg_dec";
-                    cg_sb_puts(&sb, "  r=");  cg_sb_puts(&sb, fn);
-                    cg_sb_puts(&sb, "(r); g="); cg_sb_puts(&sb, fn);
-                    cg_sb_puts(&sb, "(g); b="); cg_sb_puts(&sb, fn);
-                    cg_sb_puts(&sb, "(b);\n");
+                } else {
+                    const char *_Nullable fn = transfer_fn(s);
+                    if (fn) {
+                        cg_sb_puts(&sb, "  r=");  cg_sb_puts(&sb, fn);
+                        cg_sb_puts(&sb, "(r); g="); cg_sb_puts(&sb, fn);
+                        cg_sb_puts(&sb, "(g); b="); cg_sb_puts(&sb, fn);
+                        cg_sb_puts(&sb, "(b);\n");
+                    }
                 }
                 break;
             }

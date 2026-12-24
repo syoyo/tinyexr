@@ -328,8 +328,9 @@ int main(int argc, char **argv) {
     }
     /* 5: HSV/XYZ/PQ/HLG + REC2100, ES3.0 */
     {
-        int styles[] = {14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25};
-        for (int i = 0; i < 12; i++) {
+        int styles[] = {14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                        26, 27, 28, 29, 30, 31, 32, 33};
+        for (int i = 0; i < 20; i++) {
             cop *c = add(5, TOC_OP_FIXEDFUNC);
             c->i[0] = styles[i]; c->i[1] = 0;
         }
