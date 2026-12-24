@@ -123,6 +123,36 @@ Not covered: Apple's Metal compiler, a GPU, and inputs far outside the display's
 range for an inverse output transform (the golden file feeds each inverse what the
 forward transform produced).
 
+## The inverse LUT nodes in a CLF/CTF file
+
+`InverseLUT1D` and `InverseLUT3D` hold the array of a forward LUT and mean "apply
+that LUT backwards". OpenColorIO inverts them once, when the processor is built: a
+1D inverse is resampled to the LUT's file depth (8i 256 entries, 10i 1024, 12i 4096,
+16i and half-float 65536, and half-float for an extended-range array), a 3D inverse
+is sampled on a fixed 48^3 grid by solving the forward map. tocio does the same at
+load time and bakes the result into an ordinary forward `LUT1D` / `LUT3D` op, so
+every backend (interpreter, JIT, generated C, GLSL, Metal) runs it unchanged.
+
+The 1D rule follows OpenColorIO's `initializeFromForward`: a channel is increasing
+or decreasing by its ends, reversals are flattened to keep the curve single-valued,
+a flat spot at either end narrows the domain to its centre, and an output outside
+the effective range clamps to that end. The 3D inverse walks its grid in
+red-fastest order and seeds each solve from the previous point, so it follows one
+branch of the inverse; a target outside the reachable gamut keeps the closest
+input it reached. The bake costs about 80 ms for a 48^3 inverse, once per load.
+
+`scripts/gen_clf_inv_golden.py` writes `tests/golden/clf_inv_golden.h`: eleven CTF
+fixtures (forward LUT1D/LUT3D controls, an inverse 1D ramp in 32f and in 8i/16i,
+a decreasing curve, a single-component curve, a flat start, a 1024-entry curve,
+and three inverse 3D grids including a curved tetrahedral one) with what
+OpenColorIO 2.5.2 makes of four pixels each. OpenColorIO cannot write these nodes
+back out, so the fixtures are hand-built text. `make tocio-test` checks that tocio
+agrees within 2e-3 on every value.
+
+What the nodes still refuse, as UNSUPPORTED: `halfDomain="true"`, `rawHalfs="true"`
+and `hueAdjust` (they change how a LUT1D is indexed or evaluated, and no tocio
+kernel does that), and a LUT with no inverse (a constant one).
+
 ## Known limitations (reported, not failed)
 
 - **ExposureContrast, `style: log`**: OCIO's CPU inverse ignores
@@ -131,6 +161,11 @@ forward transform produced).
 - **Looks** separated by `|` are alternatives for when a file is missing. tocio uses the
   first one and reports the missing file. A look without a `process_space` is applied in
   the scene reference; OCIO refuses it.
+- **`InverseLUT1D` / `InverseLUT3D`** are baked into a forward LUT at load time, so
+  the result is a resample of the true inverse: within 2e-3, not bit-exact, and the
+  cost is paid once per load. `lean/Tocio/Clf.lean` does not model the bake and
+  reports both nodes as UNSUPPORTED; the C side is checked against OpenColorIO
+  instead.
 - **Numbers** in a transform must be plain decimals: `abc`, `1x` and `[0, ~, 1]` are
   parse errors, as in OCIO. YAML's `.inf` and `.nan`, which OCIO takes, are errors
   too. A list of the wrong length is an error, as in OCIO.

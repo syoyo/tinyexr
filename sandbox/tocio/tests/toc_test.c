@@ -6,6 +6,7 @@
  */
 
 #include "toc_internal.h"
+#include "golden/clf_inv_golden.h"
 #include "golden/look_golden.h"
 #include "toc_shader_cpp.h"
 
@@ -1732,6 +1733,118 @@ static void test_edge_cases(void) {
     }
 }
 
+/* The InverseLUT1D / InverseLUT3D nodes against OpenColorIO's own results for
+ * the same CTF text (golden/clf_inv_golden.h, made by
+ * scripts/gen_clf_inv_golden.py). An inverse LUT is baked into a forward LUT on
+ * load, so the values come from a resampled curve: compare within 2e-3. */
+static void test_clf_inverse_golden(void) {
+    size_t i;
+    int k, c;
+    for (i = 0; i < sizeof(CLF_INV_GOLDEN) / sizeof(CLF_INV_GOLDEN[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "inv_golden.ctf", CLF_INV_GOLDEN[i].ctf,
+                                         strlen(CLF_INV_GOLDEN[i].ctf), 0);
+        int ok = 1;
+        char msg[96];
+        if (!TOC_OK(rc) || !CLF_INV_GOLDEN[i].ok) {
+            ok = 0;
+        } else {
+            float px[4][3];
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c) px[k][c] = CLF_INV_PIXEL[k][c];
+            toc_apply(l, &px[0][0], 4, 3);
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c)
+                    if (fabsf(px[k][c] - CLF_INV_GOLDEN[i].rgb[k][c]) > 2e-3f)
+                        ok = 0;
+        }
+        snprintf(msg, sizeof(msg), "CLF inverse golden #%d matches OpenColorIO",
+                 (int)i);
+        CHECK(ok, msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* The InverseLUT1D / InverseLUT3D nodes on their own: what is loaded, what is
+ * refused, and what has no inverse. */
+static void test_clf_inverse_nodes(void) {
+    {   /* identity InverseLUT1D inverts back to the identity */
+        const char *ctf =
+            "<ProcessList version=\"2.0\">\n<InverseLUT1D inBitDepth=\"32f\" "
+            "outBitDepth=\"32f\">\n<Array dim=\"2 3\">0 0 0 1 1 1</Array>\n"
+            "</InverseLUT1D>\n</ProcessList>\n";
+        toc_op_list *l = newlist();
+        float px[3] = {0.25f, 0.5f, 0.75f};
+        toc_result rc = toc_load_lutfile(l, "inv1d.ctf", ctf, strlen(ctf), 0);
+        CHECK(TOC_OK(rc), "InverseLUT1D loads");
+        if (TOC_OK(rc)) {
+            toc_apply(l, px, 1, 3);
+            CHECK(approx(px[0], 0.25f, 1e-3f) && approx(px[2], 0.75f, 1e-3f),
+                  "InverseLUT1D identity inverts the identity");
+        }
+        toc_op_list_free(l);
+    }
+    {   /* half-domain and hue-adjust LUTs index/evaluate differently: no kernel */
+        const char *hd =
+            "<ProcessList>\n<InverseLUT1D halfDomain=\"true\">\n"
+            "<Array dim=\"2 3\">0 0 0 1 1 1</Array>\n</InverseLUT1D>\n</ProcessList>\n";
+        const char *hu =
+            "<ProcessList>\n<InverseLUT1D hueAdjust=\"dw3\">\n"
+            "<Array dim=\"2 3\">0 0 0 1 1 1</Array>\n</InverseLUT1D>\n</ProcessList>\n";
+        toc_op_list *l = newlist();
+        CHECK(toc_load_lutfile(l, "hd.ctf", hd, strlen(hd), 0) == TOC_ERROR_UNSUPPORTED,
+              "InverseLUT1D halfDomain -> UNSUPPORTED");
+        CHECK(toc_load_lutfile(l, "hu.ctf", hu, strlen(hu), 0) == TOC_ERROR_UNSUPPORTED,
+              "InverseLUT1D hueAdjust -> UNSUPPORTED");
+        toc_op_list_free(l);
+    }
+    {   /* identity InverseLUT3D (corners of the unit cube) */
+        const char *ctf =
+            "<ProcessList version=\"2.0\">\n<InverseLUT3D>\n"
+            /* red slowest, blue fastest: (r,g,b) runs 000 001 010 011 100 ... */
+            "<Array dim=\"2 2 2 3\">0 0 0 0 0 1 0 1 0 0 1 1 1 0 0 1 0 1 "
+            "1 1 0 1 1 1</Array>\n</InverseLUT3D>\n</ProcessList>\n";
+        toc_op_list *l = newlist();
+        float px[3] = {0.2f, 0.5f, 0.8f};
+        toc_result rc = toc_load_lutfile(l, "inv3d.ctf", ctf, strlen(ctf), 0);
+        CHECK(TOC_OK(rc), "InverseLUT3D loads");
+        if (TOC_OK(rc)) {
+            toc_apply(l, px, 1, 3);
+            CHECK(approx(px[0], 0.2f, 2e-3f) && approx(px[1], 0.5f, 2e-3f) &&
+                      approx(px[2], 0.8f, 2e-3f),
+                  "InverseLUT3D identity inverts the identity");
+        }
+        toc_op_list_free(l);
+    }
+    {   /* a constant LUT has no inverse */
+        const char *c1 =
+            "<ProcessList>\n<InverseLUT1D>\n"
+            "<Array dim=\"3 3\">0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5</Array>\n"
+            "</InverseLUT1D>\n</ProcessList>\n";
+        const char *c3 =
+            "<ProcessList>\n<InverseLUT3D>\n<Array dim=\"2 2 2 3\">"
+            "0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 "
+            "0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5 0.5</Array>\n"
+            "</InverseLUT3D>\n</ProcessList>\n";
+        toc_op_list *l = newlist();
+        CHECK(toc_load_lutfile(l, "c1.ctf", c1, strlen(c1), 0) ==
+                  TOC_ERROR_NONINVERTIBLE,
+              "constant InverseLUT1D -> NONINVERTIBLE");
+        CHECK(toc_load_lutfile(l, "c3.ctf", c3, strlen(c3), 0) ==
+                  TOC_ERROR_NONINVERTIBLE,
+              "constant InverseLUT3D -> NONINVERTIBLE");
+        toc_op_list_free(l);
+    }
+    {   /* an inverse node still needs its Array */
+        const char *e =
+            "<ProcessList>\n<InverseLUT1D>\n</InverseLUT1D>\n</ProcessList>\n";
+        toc_op_list *l = newlist();
+        CHECK(toc_load_lutfile(l, "e.ctf", e, strlen(e), 0) == TOC_ERROR_PARSE,
+              "InverseLUT1D without Array -> PARSE");
+        toc_op_list_free(l);
+    }
+}
+
 static void test_codegen_c(void) {
     toc_op_list *l = newlist();
     char *src = NULL;
@@ -2976,12 +3089,30 @@ static void test_lut1d_inverse(void) {
     {
         toc_op_list *l2 = newlist();
         toc_op *o2 = toc_op_list_push(l2, TOC_OP_LUT1D);
-        static float nm[4] = {0.0f, 1.0f, 0.5f, 1.0f}; /* dips -> non-monotonic */
+        static float nm[4] = {0.5f, 0.5f, 0.5f, 0.5f}; /* constant */
         o2->lut1d.length = 4; o2->lut1d.channels = 1;
         o2->lut1d.domain_min = 0.0f; o2->lut1d.domain_max = 1.0f;
         o2->lut1d.data = nm; o2->lut1d.interp = TOC_INTERP_LINEAR;
         CHECK(toc_invert_op(l2, &l2->ops[0]) == TOC_ERROR_NONINVERTIBLE,
-              "non-monotonic LUT1D rejected");
+              "constant LUT1D rejected");
+        toc_op_list_free(l2);
+    }
+    {   /* a dip is not a rejection: the curve is held flat there, as
+         * OpenColorIO does (initializeFromForward), so it stays invertible */
+        toc_op_list *l2 = newlist();
+        toc_op *o2 = toc_op_list_push(l2, TOC_OP_LUT1D);
+        static float nm[4] = {0.0f, 1.0f, 0.5f, 1.0f}; /* dips then rises */
+        float px[3] = {0.4f, 0.7f, 1.0f};
+        int k2, mono = 1;
+        o2->lut1d.length = 4; o2->lut1d.channels = 1;
+        o2->lut1d.domain_min = 0.0f; o2->lut1d.domain_max = 1.0f;
+        o2->lut1d.data = nm; o2->lut1d.interp = TOC_INTERP_LINEAR;
+        CHECK(TOC_OK(toc_invert_op(l2, &l2->ops[0])),
+              "LUT1D reversal is flattened, not rejected");
+        toc_apply(l2, px, 1, 3);
+        for (k2 = 1; k2 < 3; ++k2)
+            if (px[k2] < px[k2 - 1]) mono = 0;
+        CHECK(mono, "flattened LUT1D inverse is monotone");
         toc_op_list_free(l2);
     }
     toc_op_list_free(l);
@@ -3770,6 +3901,8 @@ int main(void) {
     test_edge_cases();
     test_hostile();
     test_clf_conformance();
+    test_clf_inverse_golden();
+    test_clf_inverse_nodes();
     printf("== tocio AOT-C codegen ==\n");
     test_codegen_c();
     test_codegen_c_hdr();

@@ -3,7 +3,149 @@ Copyright (c) 2014-2026 Syoyo Fujita and TinyEXR authors
 SPDX-License-Identifier: BSD-3-Clause
 -->
 
-# TinyEXR v3 checkpoint and resumption prompt
+# TinyEXR: current state, remaining items and resuming prompt
+
+Updated 2026-12-24. The older checkpoints below this first part are a record; where
+they disagree with it, this part is right.
+
+## State
+
+Branch `release` at `0ca891f`, six tocio commits ahead of `origin/release`
+(`973cb2c`). **None of them is audited or pushed.**
+
+| Commit | Contents |
+|---|---|
+| `0bbfcc4` | ADX10/ADX16, Apple Log, Canon Log 2/3 |
+| `6677cd1` | the remaining OpenColorIO built-ins, Lean proofs, tocio CI jobs, wrapped flow lists |
+| `604929d` | CDL, Range and fixed functions as OpenColorIO writes them; comparison test |
+| `72ce6b2` | grading, exposure/contrast, allocation, the last fixed functions |
+| `9e44eeb` | numbers that cannot be read are errors |
+| `0ca891f` | nested look and display/view transforms, list lengths, scene/display bridge |
+
+Last results, on the content of `0ca891f`:
+
+| Check | Result |
+|---|---|
+| `tocio-test` with gcc, clang and strict Safe C | 850 pass each |
+| `tocio-builtin-check` (interpreter, JIT, C, GLSL, Metal) | 98 built-ins both ways, 163 other rows, all match |
+| `tocio-validate` | 377/377 transforms, 3016/3016 samples |
+| tocio Lean comparisons, `lean-check`, `lean-axiom-check` | 0 mismatches, pass |
+| `tocio-c11-gate`, freestanding (plain and strict), `safe-c-abi-check`, NEON cross-check | pass |
+| strict fuzz corpus; 282,173 new fuzz runs | no crash |
+
+TinyEXR's core, texcomp and tir were not changed by these commits, and their suites
+were not rerun for them.
+
+## Work in progress (uncommitted)
+
+`InverseLUT1D` and `InverseLUT3D` in `toc_clf.c`, plus a rewrite of the two invert
+kernels in `toc_processor.c`:
+
+- A node is parsed with its array scaled by `inBitDepth` (OpenColorIO's rule for an
+  inverse LUT), then baked into an ordinary forward `LUT1D` / `LUT3D` op by
+  `toc_invert_op`, so no backend changed: the interpreter, the JIT, generated C,
+  GLSL and Metal all run the op they already have.
+- `lut1d_invert` now follows OpenColorIO's `initializeFromForward`: increasing or
+  decreasing by the ends, reversals flattened, a flat end narrowing the domain to
+  its centre, and the sample count from OpenColorIO's depth heuristic (256 / 1024 /
+  4096 / 65536, 65536 for an extended-range array, 4096 for anything else).
+- `lut3d_invert` samples the inverse on OpenColorIO's fixed 48^3 grid instead of the
+  forward size, drops the coarse candidate scan, and seeds each Newton solve from
+  the previous grid point. The finite-difference step now stays inside the input
+  box, so the Jacobian no longer looks singular at the edges. About 80 ms per LUT.
+- `halfDomain`, `rawHalfs` and `hueAdjust` are still UNSUPPORTED, now for the
+  inverse nodes too; a constant LUT is still NONINVERTIBLE.
+- `tests/golden/clf_inv_golden.h` (made by `scripts/gen_clf_inv_golden.py` with
+  PyOpenColorIO 2.5.2) holds eleven CTF fixtures and OpenColorIO's answer for four
+  pixels each; `make tocio-test` compares within 2e-3. OpenColorIO cannot write the
+  inverse nodes out, so the fixtures are hand-built.
+- The Lean CLF model does not model the bake: both nodes stay UNSUPPORTED there and
+  the boundary is written down in `lean/README.md`, `lean/Tocio/Clf.lean` and
+  `sandbox/tocio/tests/VALIDATION.md`.
+- The bake goes through `clf_invert_last(list)` (`toc_sc_invert_at` on the last op)
+  instead of `toc_invert_op(list, op)`: strict Safe C rejects two arguments that reach
+  the same owner.
+- Results, all green on this change: `tocio-c11-gate`, `tocio-freestanding-gate`,
+  `tocio-test` (873 tests), `tocio-safe-c-check`, `tocio-safe-c-test` (873),
+  `tocio-safe-c-freestanding-gate`, `safe-c-abi-check`, `tocio-neon-safe-c-check`,
+  `tocio-safe-c-fuzz-corpus`, 47,193 strict fuzz runs over the OpenColorIO CTF corpus
+  (no crash, 48^3 bake included), `tocio-clf-diff` (0 mismatches), `tocio-lean-diff`,
+  `tocio-bounds-diff`, `tocio-builtin-check`, `tocio-validate`, `lean-check`,
+  `lean-axiom-check`.
+
+## Remaining items
+
+Before a push:
+1. Run the AGENTS.md pre-push audit on all six commits, then ask. Approval counts for
+   one push only.
+2. The push runs the tocio CI jobs (Linux x64 and ARM, macOS) for the first time.
+   macOS jobs have been cancelled before for lack of runners; `gh run rerun <id>
+   --failed` retries them.
+
+tocio, in the suggested order:
+1. **CLF process nodes** that `toc_clf.c` refuses as UNSUPPORTED: `Gamma`,
+   `ExposureContrast`, `FixedFunction`, `Function`, the `Grading*` nodes and
+   `Reference`; also half-domain LUT1D. (`InverseLUT1D` and `InverseLUT3D` are done,
+   uncommitted; see "Work in progress" below.) The maths for most others exists.
+2. **Named transforms**: a config's `named_transforms` are not read, so using one as
+   a colorspace or view transform is NOT_FOUND.
+3. **Look alternatives** (`a | b`): only the first is used, and a missing file is an
+   error. OpenColorIO tries the next one.
+4. `.inf` and `.nan` are refused as numbers; OpenColorIO takes them.
+5. **Lean**: ACES 2.0 hue tables (its transforms are expanded, not evaluated), the SIMD
+   text in generated C, and general rounding bounds. The proofs use exact arithmetic.
+   The 100,000-step build limit (`TOC_MAX_WALK_STEPS`) is not modelled.
+6. **Never run**: Apple's Metal compiler, a real GPU, real ARM hardware. The shaders
+   are run as C++, and glslangValidator accepts the GLSL.
+
+TinyEXR core (all optional): faster HTJ2K entropy decoding (owned separately), tuning
+for very small NONE blocks, wider benchmarks. Not formalized: the HTJ2K entropy decoder
+and full round trips for compressed deep data. DWA stays unsupported by policy.
+
+texcomp (optional): ASTC LDR trails astcenc-medium by 1.7-4.2 dB on photographs.
+BasisLZ and the Basis UASTC wire format are out of scope (`doc/texcomp.md`).
+
+tir: nothing open is known.
+
+## How to work on it
+
+- Every tocio behaviour change goes into the C code, the Lean model
+  (`lean/Tocio/`), the vector generators (`test/v3/*_vectors.c`) and the unit tests.
+  OpenColorIO's own answer decides; the source is in `sandbox/tocio/ref/OpenColorIO`
+  after `make tocio-fetch-ref`, and PyOpenColorIO 2.5.2 regenerates the files in
+  `sandbox/tocio/tests/golden/` (`sandbox/tocio/scripts/gen_*_golden.py`).
+- The strict gates need `SAFE_C_DIR` set to the installed Safe C toolchain, and
+  the NEON one `C_INCLUDE_PATH=/usr/aarch64-linux-gnu/include`. Compile strict early:
+  Safe C rejects borrowed strings that come from different owners on different paths,
+  so pass config nodes rather than names.
+- Never run two `make`s in one `build/`; use a copy of the tree for the strict or
+  clang runs. Do not run `make clean`, `lake clean` or `lake update`.
+
+```sh
+make tocio-c11-gate tocio-freestanding-gate tocio-test tocio-builtin-check tocio-validate
+make tocio-lean-diff lean-check lean-axiom-check
+make tocio-model-diff tocio-bounds-diff tocio-codegen-semantics-diff tocio-jit-diff tocio-simd-diff
+make tocio-safe-c-check tocio-safe-c-test tocio-safe-c-freestanding-gate safe-c-abi-check
+make tocio-safe-c-fuzz-corpus tocio-neon-safe-c-check
+make tocio-safe-c-fuzz   # then ./build/toc_fuzz_safec -max_total_time=60 <new dir> <seeds>
+```
+
+## Resuming prompt
+
+> Read AGENTS.md and the first part of doc/resume.md, then check `git status` and
+> `git log origin/release..HEAD` against it. Continue with the first open tocio item,
+> the CLF `InverseLUT1D` and `InverseLUT3D` nodes: read how OpenColorIO 2.5.2 evaluates
+> them, record its results as reference data, implement them in every backend (a
+> backend that cannot emit an op must return an error), mirror them in Lean, and add unit
+> tests and vectors. Run the gates listed in doc/resume.md, splitting independent ones
+> into separate tree copies. Update sandbox/tocio/tests/VALIDATION.md and
+> doc/resume.md. Leave untracked scratch files and `handoff/` out of commits. Commit
+> only when asked. Before any push, run the full AGENTS.md audit on every commit and
+> ask for approval. Do not implement DWA or refactor HTJ2K/JPH.
+
+# Earlier checkpoints
+
+## Photographic PIZ loads and security audit (2026-11-04)
 
 This file checkpoints the completed photographic-PIZ repeated-load work, the
 follow-up hardening pass, and a second security audit (TinyEXR core + tocio).
@@ -16,8 +158,9 @@ fd9a284 Harden scratch block allocation and document plane ownership
 (+ the security-audit commits listed below)
 ```
 
-Nothing is pushed. The previously outstanding "bounded input is slower than the
-whole-file loader" item is closed; the only remaining work is optional.
+These hashes are from before the history was reorganized and may not exist in this
+repository; the work itself is in the tree. The "bounded input is slower than the whole-file loader" item is
+closed.
 
 ## Security audit, second pass (2026-11-04)
 
@@ -95,7 +238,7 @@ Follow-up (same day): both open findings resolved, plus file-LUT conformance.
   Exponent (basic/mirror/monCurve styles via attributes) and Log (log10, log2,
   anti*, linToLog, logToLin, camera*) and ASC_CDL; comments inside value lists;
   1M-entry LUT1D. Unimplemented nodes/styles (halfDomain LUT1D, basicPassThru,
-  ExposureContrast, FixedFunction, Grading*) return UNSUPPORTED instead of
+  ExposureContrast, FixedFunction, Grading*) returned UNSUPPORTED instead of
   being dropped. OCIO's own CLF test files: 31/34 identical, the other 3 are
   those deliberate UNSUPPORTED cases.
 - **CSP** (`toc_csp.c`) rewritten to the real Cinespace format ("CSPLUTV100",
@@ -119,7 +262,7 @@ Follow-up (same day): both open findings resolved, plus file-LUT conformance.
   (`dim=3`), and `strlen` ran off the stack. Fixed; input in
   `sandbox/tocio/tests/fuzz-regression/clf-unquoted-attr-overread`.
 
-## Current status
+## Status at that checkpoint
 
 - Flat whole-image loads allocate all channel planes for a part from **one
   zeroed block** (`exr_part.images_block`) when the planes total at most
@@ -197,7 +340,7 @@ Follow-up (same day): both open findings resolved, plus file-LUT conformance.
   scanline).
 - Fresh-worktree build of HEAD: `make lib`, `make c11-gate`, plain tests pass.
 
-## Validation matrix (current)
+## Validation matrix (2026-11-04)
 
 | Check | Result |
 |---|---|
@@ -248,17 +391,6 @@ Notes:
   before restarting.
 - Do not implement DWA (DWAA/DWAB stays `EXR_ERROR_UNSUPPORTED`); HTJ2K/JPH
   internals are owned separately.
-
-## Remaining optional work (no required item)
-
-- Profile parallel file decoding of very small NONE blocks (queueing can cost
-  more than it saves).
-- Expand platform/performance sweeps; re-measure the full table in
-  benchmark/README-source.md on a quiet host (the values there were taken before
-  the allocation change; peaks are unchanged, timings shift with host noise).
-- Consider whether the 16 MiB `EXR_FLAT_PLANES_BLOCK_MAX` (`src/exr_internal.h`)
-  should be configurable; correctness does not depend on it.
-- DWA/HTJ2K items above are out of scope by policy.
 
 ## Useful commands
 
@@ -323,23 +455,15 @@ gitleaks detect --source /mnt/nvme02/work/tinyexr-tocio --log-opts="$RANGE" \
 - `/tmp/exr-interop/piz.exr` (660x440 photographic PIZ fixture)
 - `/tmp/tinyexr-license-audit-20261103` (baseline `ef203db` checkout/library)
 
-## Resuming prompt
+## Rules from that work
 
-> Read AGENTS.md and resume.md, then inspect the worktree and goal state.
-> The photographic PIZ repeated-load item is closed (commits `2225a87`,
-> `fd9a284`); do not reopen it without new evidence. Preserve the single-block
-> plane allocation and its ownership rules (`exr_part.images_block`, 16 MiB cap,
-> block freed once by `exr_part_free`, channel pointers never freed
-> individually), the 64 KiB bounded input window, the condition-variable worker
-> queue, multipart spectral support, and viewer level support. ASan is the
-> default native gate; keep `SAN=` only for timing runs and run native
-> configurations sequentially. Do not implement DWA or refactor JPH internals.
-> If you change allocation or codec behaviour, re-run
-> the validation matrix above (both plain and sanitized configurations, TSan,
-> gates, ASan pixel parity, and a short libFuzzer session), refresh
-> benchmark/README-source.md and this file, and run gitleaks plus trufflehog
-> before committing from the parent repo path. Do not commit or push unless
-> requested.
+- Do not reopen the PIZ repeated-load item without new evidence. Keep the single-block
+  plane allocation and its ownership (`exr_part.images_block`, 16 MiB cap, freed once by
+  `exr_part_free`, channel pointers never freed one by one), the 64 KiB input window,
+  the condition-variable worker queue, and multipart spectral and viewer level support.
+- After an allocation or codec change, rerun the validation matrix above (plain,
+  sanitized, TSan, gates, pixel parity, short libFuzzer run) and refresh
+  `benchmark/README-source.md`.
 
 ## Safe C ratchet: link and ABI fixes (2026-12-23)
 

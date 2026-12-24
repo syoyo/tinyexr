@@ -235,6 +235,14 @@ parser vectors are proved/gated by `tocio-yaml-diff`. A literal total-calls ≤
 branch-local-fuel theorem would not match the current sibling-fuel semantics.
 CDL emitted-statement equivalence is proved (`eval_compile_cdl`).
 
+The CLF `InverseLUT1D` / `InverseLUT3D` nodes are not modelled: the C loader
+inverts them at load time (a 1D curve resampled to its file depth, a 3D grid
+solved by Newton iteration) and keeps an ordinary forward `LUT1D` / `LUT3D` op,
+so the result is a numerical resample rather than a closed-form rule.
+`Tocio/Clf.lean` reports both nodes as UNSUPPORTED, which is a known divergence
+from the C loader; the C side is checked against OpenColorIO 2.5.2 instead
+(`sandbox/tocio/tests/golden/clf_inv_golden.h`, `make tocio-test`).
+
 ## Legacy APIs
 
 `exr_resize_float` (`src/exr_resize.c`) is kept for compatibility but is not

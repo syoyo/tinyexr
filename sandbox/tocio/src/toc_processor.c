@@ -777,57 +777,136 @@ static void proc_set_lut3d_data(toc_lut3d *lut, const float *data) {
     toc_sc_lut3d_set_data(lut, data);
 }
 
-/* Build the inverse of a monotonic (non-decreasing) LUT1D into newly-allocated
- * owned storage. Per channel f maps the input domain to [omin_c, omax_c]; the
- * inverse is sampled on a common output domain [min omin_c, max omax_c] and, for
- * each target, the input is found by binary search + linear interpolation on the
- * forward curve. Non-monotonic or degenerate curves are not invertible. */
+/* Entry count of a baked inverse LUT1D. OpenColorIO sizes its fast inverse LUT
+ * from the forward LUT's file bit depth (8i -> 256, 10i -> 1024, 12i -> 4096,
+ * 16i / 16f -> 65536) and uses a half-float sized domain for an extended-range
+ * LUT (MakeFastLut1DFromInverse in Lut1DOpData.cpp). tocio keeps no bit depth
+ * on the op, so the forward density stands in for it: a standard size is kept,
+ * anything else gets OpenColorIO's 12i default (4096). */
+static int lut1d_inv_length(const float *__counted_by(cnt) fwd, size_t cnt, int N) {
+    size_t i;
+    for (i = 0; i < cnt; ++i) {
+        float v = fwd[i];
+        if (v < -1e-5f || v > 1.0f + 1e-5f) return 65536; /* extended range */
+    }
+    if (N == 256 || N == 1024 || N == 4096 || N == 65536) return N;
+    return 4096;
+}
+
+/* Inverse of one channel at output value t: clamp t to the channel's effective
+ * (flat-spot free) range, binary search the monotone forward curve and
+ * interpolate the input domain. Follows OpenColorIO's FindLutInv
+ * (Lut1DOpCPU.cpp): the search runs over the increasing sequence f (or -f for
+ * a decreasing channel) restricted to [start, end], and a flat spot leaves the
+ * fractional part at 0 instead of dividing by zero. */
+static float lut1d_inv_eval(const float *__counted_by(cnt) f, size_t cnt, int N,
+                            int ch, int c, int increasing, int start, int end,
+                            float dmin, float dmax, float t) {
+    float v, s0, s1, frac;
+    int lo, hi;
+    (void)cnt;
+    v = increasing ? t : -t;
+    s0 = increasing ? f[(size_t)start * ch + c] : -f[(size_t)start * ch + c];
+    s1 = increasing ? f[(size_t)end * ch + c] : -f[(size_t)end * ch + c];
+    if (v < s0) v = s0;
+    if (v > s1) v = s1;
+    {   /* first index in [start, end] whose value is >= v */
+        int a = start, b = end;
+        while (a < b) {
+            int mid = a + (b - a) / 2;
+            float m = increasing ? f[(size_t)mid * ch + c] : -f[(size_t)mid * ch + c];
+            if (m < v) a = mid + 1; else b = mid;
+        }
+        hi = a;
+        lo = a;
+        if (lo > start) --lo;
+    }
+    {
+        float y0 = increasing ? f[(size_t)lo * ch + c] : -f[(size_t)lo * ch + c];
+        float y1 = increasing ? f[(size_t)hi * ch + c] : -f[(size_t)hi * ch + c];
+        frac = (y1 > y0) ? (v - y0) / (y1 - y0) : 0.0f;
+    }
+    return dmin + (dmax - dmin) * ((float)lo + frac) / (float)(N - 1);
+}
+
+/* Build the inverse of a monotonic LUT1D into newly-allocated owned storage.
+ * Follows OpenColorIO's inverse preparation (initializeFromForward in
+ * Lut1DOpData.cpp): a channel is increasing or decreasing by its ends,
+ * reversals are flattened to keep the curve single-valued, and a flat spot at
+ * either end narrows the effective domain to its centre. The inverse is sampled
+ * on the common output box of all channels. A constant curve is not
+ * invertible. */
 static toc_result lut1d_invert(toc_op_list *_Nullable list, toc_lut1d *lut) {
     toc_allocator av; /* inv is handed to the list */
-    int N = lut->length, ch = lut->channels, c, j;
+    int N = lut->length, ch = lut->channels, c, j, M;
     size_t cnt = toc_sc_lut1d_count(lut);
     const float *_Nullable fwd = toc_sc_lut1d_data(lut, cnt);
     float dmin = lut->domain_min, dmax = lut->domain_max;
     float omin = 1e30f, omax = -1e30f, *inv;
-    if (!list || N < 2 || (ch != 1 && ch != 3) || !fwd)
+    float *_Nullable work = NULL;
+    int inc[3], start[3], end[3];
+    if (!list || ch < 1 || ch > 3 || N < 2 || (ch != 1 && ch != 3) || !fwd)
         return TOC_ERROR_NONINVERTIBLE;
     av = list->alloc;
+    M = lut1d_inv_length(fwd, cnt, N);
+    /* flatten reversals on a private copy: the forward array stays owned by
+     * the list and must not change if this fails */
+    work = toc_sc_alloc_f32(&av, cnt);
+    if (!work) return TOC_ERROR_OUT_OF_MEMORY;
+    for (j = 0; j < (int)cnt; ++j) work[j] = fwd[j];
     for (c = 0; c < ch; ++c) {
         int i;
-        for (i = 0; i + 1 < N; ++i)
-            if (fwd[(i + 1) * ch + c] < fwd[i * ch + c])
-                return TOC_ERROR_NONINVERTIBLE; /* not non-decreasing */
-        if (fwd[c] < omin) omin = fwd[c];
-        if (fwd[(N - 1) * ch + c] > omax) omax = fwd[(N - 1) * ch + c];
-    }
-    if (!(omax > omin)) return TOC_ERROR_NONINVERTIBLE; /* flat / degenerate */
-    inv = toc_sc_alloc_f32(&av, cnt);
-    if (!inv) return TOC_ERROR_OUT_OF_MEMORY;
-    for (c = 0; c < ch; ++c) {
-        for (j = 0; j < N; ++j) {
-            float t = omin + (omax - omin) * (float)j / (float)(N - 1);
-            float x;
-            if (t <= fwd[c]) {
-                x = dmin;
-            } else if (t >= fwd[(N - 1) * ch + c]) {
-                x = dmax;
-            } else {
-                int lo = 0, hi = N - 1;
-                float y0, y1, x0, x1, frac;
-                while (hi - lo > 1) {
-                    int mid = (lo + hi) / 2;
-                    if (fwd[mid * ch + c] <= t) lo = mid; else hi = mid;
+        inc[c] = work[c] < work[(size_t)(N - 1) * ch + c]; /* flat: not increasing */
+        {
+            float prev = work[c];
+            for (i = 1; i < N; ++i) {
+                float v = work[(size_t)i * ch + c];
+                if (inc[c] != (v > prev)) {
+                    work[(size_t)i * ch + c] = prev; /* reversal: hold flat */
+                } else {
+                    prev = v;
                 }
-                y0 = fwd[lo * ch + c]; y1 = fwd[hi * ch + c];
-                x0 = dmin + (dmax - dmin) * (float)lo / (float)(N - 1);
-                x1 = dmin + (dmax - dmin) * (float)hi / (float)(N - 1);
-                frac = (y1 != y0) ? (t - y0) / (y1 - y0) : 0.0f;
-                x = x0 + frac * (x1 - x0);
             }
-            inv[j * ch + c] = x;
+        }
+        {   /* effective domain: skip flat spots at the ends */
+            int sd = 0, ed = N - 1;
+            float ev = work[(size_t)ed * ch + c];
+            while (ed > 0 && work[(size_t)(ed - 1) * ch + c] == ev) --ed;
+            {
+                float sv = work[c];
+                while (sd < ed && work[(size_t)(sd + 1) * ch + c] == sv) ++sd;
+            }
+            start[c] = sd;
+            end[c] = ed;
+        }
+        {
+            float a = work[(size_t)start[c] * ch + c];
+            float b = work[(size_t)end[c] * ch + c];
+            if (a < omin) omin = a;
+            if (b < omin) omin = b;
+            if (a > omax) omax = a;
+            if (b > omax) omax = b;
         }
     }
+    if (!(omax > omin)) { /* flat / degenerate */
+        proc_free_f32(list, work);
+        return TOC_ERROR_NONINVERTIBLE;
+    }
+    inv = toc_sc_alloc_f32(&av, (size_t)M * (size_t)ch);
+    if (!inv) {
+        proc_free_f32(list, work);
+        return TOC_ERROR_OUT_OF_MEMORY;
+    }
+    for (c = 0; c < ch; ++c)
+        for (j = 0; j < M; ++j) {
+            float t = omin + (omax - omin) * (float)j / (float)(M - 1);
+            inv[(size_t)j * ch + c] = lut1d_inv_eval(work, cnt, N, ch, c, inc[c],
+                                                     start[c], end[c],
+                                                     dmin, dmax, t);
+        }
+    proc_free_f32(list, work);
     if (!proc_own_lut(list, inv)) return TOC_ERROR_OUT_OF_MEMORY;
+    lut->length = M;
     proc_set_lut1d_data(lut, inv);
     lut->domain_min = omin;
     lut->domain_max = omax;
@@ -843,22 +922,26 @@ static void lut3d_eval(const toc_op *op, const float in[3], float out[3]) {
     out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
 }
 
-/* Build the inverse of a LUT3D by, for each point of a regular grid over the
- * forward output box, solving f(x)=y: a coarse nearest-output search seeds
- * Newton's method (finite-difference Jacobian, solved via toc_inv4x4). The
- * result samples the inverse map and is stored as a new owned LUT3D whose domain
- * is the forward output box. Targets outside the achievable gamut converge to
- * the nearest reachable input. Capped at size 64 (the search is O(M^3*N) and
- * runs once at processor-build time). */
+/* Inverse grid size of a baked LUT3D. OpenColorIO's fast inverse always
+ * samples the inverse on a 48^3 grid (MakeFastLut3DFromInverse in
+ * Lut3DOpData.cpp), whatever the forward size. */
+#define LUT3D_INV_GRID 48
+
+/* Build the inverse of a LUT3D on a regular grid over the forward output box.
+ * For each grid point y the input x with f(x)=y is found by Newton's method
+ * (finite-difference Jacobian, solved via toc_inv4x4). The grid is walked in
+ * red-fastest order and the previous solution seeds the next point: the
+ * inverse is continuous, so the walk follows one branch and converges in a few
+ * steps. Targets outside the achievable gamut keep the best point reached.
+ * Runs once at processor-build time. */
 static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
     toc_lut3d *L = &op->lut3d;
-    int N = L->size, M, Kc, ncand, k, it;
+    int N = L->size, M = LUT3D_INV_GRID, k, it;
     float idmin[3], idmax[3], omin[3], omax[3], eps[3];
-    float *_Nullable cand_out = NULL, *_Nullable cand_in = NULL, *_Nullable inv = NULL;
+    float *_Nullable inv = NULL;
     const float *_Nullable data = toc_sc_lut3d_data(L, toc_sc_lut3d_count(L));
-    if (!list || N < 2 || N > 64 || !data) return TOC_ERROR_NONINVERTIBLE;
-    toc_allocator av = list->alloc; /* the arrays are handed to or freed via list */
-    M = N;
+    if (!list || N < 2 || !data) return TOC_ERROR_NONINVERTIBLE;
+    toc_allocator av = list->alloc; /* the array is handed to or freed via list */
     for (k = 0; k < 3; ++k) {
         idmin[k] = L->domain_min[k];
         idmax[k] = L->domain_max[k];
@@ -878,52 +961,36 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
     for (k = 0; k < 3; ++k)
         if (!(omax[k] > omin[k])) return TOC_ERROR_NONINVERTIBLE;
 
-    Kc = N < 16 ? N : 16; /* coarse seed grid for the initial guess */
-    ncand = Kc * Kc * Kc;
-    cand_out = toc_sc_alloc_f32(&av, (size_t)ncand * 3);
-    cand_in = toc_sc_alloc_f32(&av, (size_t)ncand * 3);
     inv = toc_sc_alloc_f32(&av, (size_t)M * M * M * 3);
-    if (!cand_out || !cand_in || !inv) {
-        proc_free_f32(list, cand_out);
-        proc_free_f32(list, cand_in);
-        proc_free_f32(list, inv);
-        return TOC_ERROR_OUT_OF_MEMORY;
-    }
-    {   /* sample the forward map on the coarse seed grid */
-        int a, b, c, q = 0;
-        for (c = 0; c < Kc; ++c)
-            for (b = 0; b < Kc; ++b)
-                for (a = 0; a < Kc; ++a, ++q) {
-                    float in[3];
-                    in[0] = idmin[0] + (idmax[0] - idmin[0]) * (float)a / (float)(Kc - 1);
-                    in[1] = idmin[1] + (idmax[1] - idmin[1]) * (float)b / (float)(Kc - 1);
-                    in[2] = idmin[2] + (idmax[2] - idmin[2]) * (float)c / (float)(Kc - 1);
-                    cand_in[q * 3] = in[0]; cand_in[q * 3 + 1] = in[1]; cand_in[q * 3 + 2] = in[2];
-                    lut3d_eval(op, in, &cand_out[q * 3]);
-                }
-    }
+    if (!inv) return TOC_ERROR_OUT_OF_MEMORY;
     for (k = 0; k < 3; ++k)
-        eps[k] = (idmax[k] - idmin[k]) / (float)(N - 1) * 0.5f;
+        eps[k] = (idmax[k] - idmin[k]) / (float)(N - 1) * 0.125f;
 
     {   /* solve f(x)=y for every inverse grid point */
-        int gr, gg, gb, gi = 0, ci;
+        int gr, gg, gb, gi = 0;
+        float seed[3], tol2 = 0.0f;
+        for (k = 0; k < 3; ++k) {
+            float d = 1e-6f * (omax[k] - omin[k]);
+            tol2 += d * d;
+            seed[k] = 0.5f * (idmin[k] + idmax[k]);
+        }
         for (gb = 0; gb < M; ++gb)
             for (gg = 0; gg < M; ++gg)
                 for (gr = 0; gr < M; ++gr, ++gi) {
-                    float y[3], x[3], bestx[3], bestr = 1e30f, bd = 1e30f;
-                    int besti = 0;
+                    float y[3], x[3], bestx[3], bestr = 1e30f;
                     y[0] = omin[0] + (omax[0] - omin[0]) * (float)gr / (float)(M - 1);
                     y[1] = omin[1] + (omax[1] - omin[1]) * (float)gg / (float)(M - 1);
                     y[2] = omin[2] + (omax[2] - omin[2]) * (float)gb / (float)(M - 1);
-                    for (ci = 0; ci < ncand; ++ci) {
-                        float ex = cand_out[ci * 3] - y[0];
-                        float ey = cand_out[ci * 3 + 1] - y[1];
-                        float ez = cand_out[ci * 3 + 2] - y[2];
-                        float d = ex * ex + ey * ey + ez * ez;
-                        if (d < bd) { bd = d; besti = ci; }
+                    if (gr == 0 && gi > 0) {
+                        /* A row start is a full red range away from the last
+                         * solution: seed from the nearest solved point one grid
+                         * step back (in green, or in blue at a green edge). */
+                        int back = (gb > 0) ? M * M : M;
+                        seed[0] = inv[(size_t)(gi - back) * 3];
+                        seed[1] = inv[(size_t)(gi - back) * 3 + 1];
+                        seed[2] = inv[(size_t)(gi - back) * 3 + 2];
                     }
-                    x[0] = cand_in[besti * 3]; x[1] = cand_in[besti * 3 + 1];
-                    x[2] = cand_in[besti * 3 + 2];
+                    x[0] = seed[0]; x[1] = seed[1]; x[2] = seed[2];
                     bestx[0] = x[0]; bestx[1] = x[1]; bestx[2] = x[2];
                     for (it = 0; it < 12; ++it) {
                         float fx[3], r[3], rr, J[9], Mm[16], Mi[16], dxv[3];
@@ -934,15 +1001,23 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
                             bestr = rr;
                             bestx[0] = x[0]; bestx[1] = x[1]; bestx[2] = x[2];
                         }
-                        if (rr < 1e-12f) break;
+                        if (rr <= tol2) break;
                         for (k = 0; k < 3; ++k) {
-                            float xp[3], fp[3];
+                            float xp[3], fp[3], d = eps[k];
+                            float lo = idmin[k] < idmax[k] ? idmin[k] : idmax[k];
+                            float hi = idmin[k] < idmax[k] ? idmax[k] : idmin[k];
                             xp[0] = x[0]; xp[1] = x[1]; xp[2] = x[2];
-                            xp[k] += eps[k];
+                            /* Step inside the box: the forward LUT clamps its
+                             * input, so a step past an edge would flatten the
+                             * difference quotient and make the Jacobian look
+                             * singular. */
+                            if (xp[k] + d > hi) { xp[k] -= d; d = -d; }
+                            else xp[k] += d;
+                            if (xp[k] < lo) xp[k] = lo;
                             lut3d_eval(op, xp, fp);
-                            J[0 * 3 + k] = (fp[0] - fx[0]) / eps[k];
-                            J[1 * 3 + k] = (fp[1] - fx[1]) / eps[k];
-                            J[2 * 3 + k] = (fp[2] - fx[2]) / eps[k];
+                            J[0 * 3 + k] = (fp[0] - fx[0]) / d;
+                            J[1 * 3 + k] = (fp[1] - fx[1]) / d;
+                            J[2 * 3 + k] = (fp[2] - fx[2]) / d;
                         }
                         __builtin_memset(Mm, 0, sizeof(Mm));
                         Mm[0] = J[0]; Mm[1] = J[1]; Mm[2] = J[2];
@@ -963,10 +1038,9 @@ static toc_result lut3d_invert(toc_op_list *_Nullable list, toc_op *op) {
                     }
                     inv[gi * 3] = bestx[0]; inv[gi * 3 + 1] = bestx[1];
                     inv[gi * 3 + 2] = bestx[2];
+                    seed[0] = bestx[0]; seed[1] = bestx[1]; seed[2] = bestx[2];
                 }
     }
-    proc_free_f32(list, cand_out);
-    proc_free_f32(list, cand_in);
     if (!proc_own_lut(list, inv)) return TOC_ERROR_OUT_OF_MEMORY;
     L->size = M;
     L->data = NULL;

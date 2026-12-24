@@ -3,7 +3,8 @@
  *
  * Parses the XML-based Common LUT Format (SMPTE ST 2065-4 / Academy standard)
  * into a flat op list.  Supports Matrix, Range, Exponent, Log, LUT1D, LUT3D,
- * and Reference process nodes.  Does NOT build a DOM tree — single-pass
+ * InverseLUT1D and InverseLUT3D process nodes (an inverse LUT is baked into a
+ * forward LUT at load time).  Does NOT build a DOM tree — single-pass
  * streaming parser using a minimal XML subset reader.
  *
  * Reimplemented from the Academy CLF reference (BSD-3-Clause compatible).
@@ -25,6 +26,13 @@
  * this is sufficient.  Supports: <tag>, key="val", <!-- comment -->, <?xml?>,
  * self-close, </close>.  The text is a (s, len) span read at index p.
  * ========================================================================== */
+
+/* Invert the last op in place (an inverse LUT node is baked into the forward
+ * LUT it was just pushed as). The op lives in the list, so re-fetching it by
+ * index is the audited ownership boundary (see toc_builtins.c). */
+static toc_result clf_invert_last(toc_op_list *list) {
+    return toc_sc_invert_at(list, toc_sc_op_count(list) - 1u);
+}
 
 typedef struct _View xr {
     const char *__counted_by(len) s;
@@ -610,8 +618,12 @@ static int clf_array_dims(xr *r, int *__counted_by(4) dims) {
     return nd;
 }
 
-/* --- <LUT1D> --------------------------------------------------------------- */
-static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
+/* --- <LUT1D> / <InverseLUT1D> ---------------------------------------------- */
+/* scale normalizes the array: outBitDepth for a forward LUT, inBitDepth for an
+ * inverse one (OpenColorIO's CTF reader scales an inverse LUT array by its
+ * input bit depth). invert builds the forward LUT and then bakes its inverse in
+ * place with toc_invert_op. */
+static toc_result clf_lut1d(toc_op_list *list, xr *r, float scale, int invert) {
     toc_allocator av = list->alloc; /* data is handed to the list */
     int length = 0, channels = 3;
     float *_Nullable data = NULL;
@@ -649,7 +661,7 @@ static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
                     for (c = 0; c < 3; ++c)
                         data[i * 3 + c] =
                             ((c < nch) ? tmp[i * nch + c]
-                                       : tmp[i * nch + nch - 1]) / out_s;
+                                       : tmp[i * nch + nch - 1]) / scale;
                 }
                 toc_lutfile_free(&list->alloc, tmp);
             }
@@ -670,6 +682,7 @@ static toc_result clf_lut1d(toc_op_list *list, xr *r, float out_s) {
         op->lut1d.domain_min = 0.0f;
         op->lut1d.domain_max = 1.0f;
         op->lut1d.interp = TOC_INTERP_LINEAR;
+        if (invert) return clf_invert_last(list);
     }
     return TOC_SUCCESS;
 parse_fail:
@@ -677,8 +690,9 @@ parse_fail:
     return TOC_ERROR_PARSE;
 }
 
-/* --- <LUT3D> --------------------------------------------------------------- */
-static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
+/* --- <LUT3D> / <InverseLUT3D> ---------------------------------------------- */
+static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float scale,
+                            int invert) {
     toc_allocator av = list->alloc; /* data is handed to the list */
     int size = 0;
     float *_Nullable data = NULL;
@@ -710,9 +724,9 @@ static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
                         for (ib = 0; ib < N; ++ib) {
                             size_t si = ((ir * N + ig) * N + ib) * 3;
                             size_t di = ((ib * N + ig) * N + ir) * 3;
-                            data[di + 0] = file[si + 0] / out_s;
-                            data[di + 1] = file[si + 1] / out_s;
-                            data[di + 2] = file[si + 2] / out_s;
+                            data[di + 0] = file[si + 0] / scale;
+                            data[di + 1] = file[si + 1] / scale;
+                            data[di + 2] = file[si + 2] / scale;
                         }
                 toc_lutfile_free(&list->alloc, file);
             }
@@ -734,6 +748,7 @@ static toc_result clf_lut3d(toc_op_list *list, xr *r, int interp, float out_s) {
         op->lut3d.domain_max[0] = op->lut3d.domain_max[1] =
             op->lut3d.domain_max[2] = 1.0f;
         op->lut3d.interp = interp;
+        if (invert) return clf_invert_last(list);
     }
     return TOC_SUCCESS;
 parse_fail:
@@ -771,7 +786,6 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
             if (xeq(tag, sizeof(tag), "ExposureContrast") ||
                 xeq(tag, sizeof(tag), "FixedFunction") ||
                 clf_prefix(tag, sizeof(tag), 0, "Grading") || xeq(tag, sizeof(tag), "Function") ||
-                xeq(tag, sizeof(tag), "InverseLUT1D") || xeq(tag, sizeof(tag), "InverseLUT3D") ||
                 xeq(tag, sizeof(tag), "Reference") || xeq(tag, sizeof(tag), "Gamma")) {
                 /* real process nodes tocio does not implement: fail loudly
                  * rather than silently dropping a transform step */
@@ -780,12 +794,19 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
             if (xeq(tag, sizeof(tag), "Matrix") || xeq(tag, sizeof(tag), "Range") ||
                 xeq(tag, sizeof(tag), "Exponent") || xeq(tag, sizeof(tag), "Log") ||
                 xeq(tag, sizeof(tag), "LUT1D") || xeq(tag, sizeof(tag), "LUT3D") ||
+                xeq(tag, sizeof(tag), "InverseLUT1D") ||
+                xeq(tag, sizeof(tag), "InverseLUT3D") ||
                 xeq(tag, sizeof(tag), "ASC_CDL")) {
                 /* Op attributes: bit depths for Matrix/Range/LUT value
                  * normalization; LUT3D interpolation "trilinear" (default)
                  * or "tetrahedral". */
                 float in_s = 1.0f, out_s = 1.0f;
                 int interp = TOC_INTERP_TRILINEAR, noclamp = 0, halfdom = 0, empty;
+                int hueadj = 0, is_inv, is_l1;
+                is_inv = xeq(tag, sizeof(tag), "InverseLUT1D") ||
+                         xeq(tag, sizeof(tag), "InverseLUT3D");
+                is_l1 = xeq(tag, sizeof(tag), "LUT1D") ||
+                        xeq(tag, sizeof(tag), "InverseLUT1D");
                 char style[64];
                 style[0] = 0;
                 while (xa(&r, key, sizeof(key), val, sizeof(val))) {
@@ -802,6 +823,9 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
                          xeq(key, sizeof(key), "rawHalfs")) &&
                         xeq(val, sizeof(val), "true"))
                         halfdom = 1;
+                    /* hueAdjust (dw3) changes how a LUT1D is evaluated:
+                     * no kernel for it, so fail loudly */
+                    if (xeq(key, sizeof(key), "hueAdjust")) hueadj = 1;
                     if (xeq(key, sizeof(key), "inBitDepth"))
                         in_s = clf_depth_scale(val, sizeof(val));
                     else if (xeq(key, sizeof(key), "outBitDepth"))
@@ -811,7 +835,7 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
                         interp = TOC_INTERP_TETRAHEDRAL;
                 }
                 empty = xc(&r);
-                if (halfdom && tag[0] == 'L' && tag[3] == '1') {
+                if (is_l1 && (halfdom || hueadj)) {
                     rc = TOC_ERROR_UNSUPPORTED;
                 } else if (empty && tag[1] == 'o') {
                     rc = clf_log(list, &r, style, sizeof(style), 1);
@@ -822,8 +846,8 @@ toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, s
                 else if (tag[0] == 'E') rc = clf_exponent(list, &r, style, sizeof(style));
                 else if (tag[1] == 'o') rc = clf_log(list, &r, style, sizeof(style), 0);
                 else if (tag[0] == 'A') rc = clf_cdl(list, &r, style, sizeof(style));
-                else if (tag[3] == '1') rc = clf_lut1d(list, &r, out_s);
-                else rc = clf_lut3d(list, &r, interp, out_s);
+                else if (is_l1) rc = clf_lut1d(list, &r, is_inv ? in_s : out_s, is_inv);
+                else rc = clf_lut3d(list, &r, interp, is_inv ? in_s : out_s, is_inv);
             }
             else {
                 /* unknown node: skip entire element (content + closing tag) */
