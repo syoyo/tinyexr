@@ -28,6 +28,9 @@ int toc_is_aces_emit_op(const toc_op *op);
 void toc_emit_aces_op(toc_sb *sb, toc_dialect d, const toc_op *op, size_t k);
 /* A TOC_OP_LOG or TOC_OP_LOG_CAMERA op as a GLSL or Metal statement. */
 void toc_emit_shader_log(toc_sb *sb, toc_dialect d, const toc_op *op);
+/* The HSV, xyY, uvY and Luv conversions as a GLSL or Metal statement; 0 if `style`
+ * is not one of them. */
+int toc_emit_shader_color(toc_sb *sb, int style);
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

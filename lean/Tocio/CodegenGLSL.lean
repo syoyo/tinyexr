@@ -211,7 +211,7 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       .ok ("  { vec3 c = v.rgb;\n  float L = dot(c, " ++
         emitVec3 lr lg lb ++ ");\n  c = L + (c - L) * " ++ emitF invSat ++ ";\n" ++
         (if clamp then "  c = clamp(c, 0.0, 1.0);\n" else "") ++
-        "  c = pow(c, " ++ emitVec3 (ip 0) (ip 1) (ip 2) ++ ");\n  c = (c - " ++
+        (if clamp then "  c = pow(c, " else "  c = mix(c, pow(max(c, vec3(0.0)), ") ++ emitVec3 (ip 0) (ip 1) (ip 2) ++ (if clamp then ");\n" else "), greaterThan(c, vec3(0.0)));\n") ++ "  c = (c - " ++
         emitVec3 (fget off 0) (fget off 1) (fget off 2) ++ ") * " ++
         emitVec3 (isl 0) (isl 1) (isl 2) ++ ";\n  v.rgb = c; }\n", texIdx)
     else
@@ -219,8 +219,8 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         emitVec3 (fget slope 0) (fget slope 1) (fget slope 2) ++ " + " ++
         emitVec3 (fget off 0) (fget off 1) (fget off 2) ++ ";\n" ++
         (if clamp then "  c = clamp(c, 0.0, 1.0);\n" else "") ++
-        "  c = pow(c, " ++
-        emitVec3 (fget power 0) (fget power 1) (fget power 2) ++ ");\n" ++
+        (if clamp then "  c = pow(c, " else "  c = mix(c, pow(max(c, vec3(0.0)), ") ++
+        emitVec3 (fget power 0) (fget power 1) (fget power 2) ++ (if clamp then ");\n" else "), greaterThan(c, vec3(0.0)));\n") ++
         "  float L = dot(c, " ++ emitVec3 lr lg lb ++ ");\n  c = L + " ++
         emitF sat ++ " * (c - L);\n" ++
         (if clamp then "  c = clamp(c, 0.0, 1.0);\n" else "") ++
@@ -306,46 +306,8 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         emitF (fbits (glslGcScale (f32of (fget p 1)) (f32of (fget p 4)) pw)) ++ "," ++
         emitF (fbits (glslGcScale (f32of (fget p 2)) (f32of (fget p 5)) pw)) ++
         "), " ++ emitF (fget p 6) ++ (if inv then ", true);\n" else ", false);\n"))
-    else if style == 14 then
-      h ("  { float mn=min(v.r,min(v.g,v.b));float mx=max(v.r,max(v.g,v.b));\n" ++
-        "  float h=0,s=0,vv=mx;if(mn!=mx){float d=mx-mn;\n" ++
-        "  if(mx!=0.0)s=d/mx;\n" ++
-        "  if(v.r==mx)h=(v.g-v.b)/d;else if(v.g==mx)h=2.0+(v.b-v.r)/d;else h=4.0+(v.r-v.g)/d;\n" ++
-        "  if(h<0)h+=6.0;h*=0.16666667;}\n" ++
-        "  if(mn<0)vv+=mn;if(-mn>mx)s=(mx-mn)/-mn;\n" ++
-        "  v=vec4(h,s,vv,v.a);}\n")
-    else if style == 15 then
-      h ("  { float h=(v.r-floor(v.r))*6.0,s=clamp(v.g,0.0,1.999),vv=v.b;\n" ++
-        "  float rp=clamp(abs(h-3.0)-1.0,0.0,1.0);\n" ++
-        "  float gp=1.0-clamp(abs(h-2.0),0.0,1.0);\n" ++
-        "  float bp=1.0-clamp(abs(h-4.0),0.0,1.0);\n" ++
-        "  float mx=vv,mn=vv*(1.0-s);\n" ++
-        "  if(s>1.0){mn=vv*(1.0-s)/(2.0-s);mx=vv-mn;}\n" ++
-        "  if(vv<0.0){mn=vv/(2.0-s);mx=vv-mn;}float d=mx-mn;\n" ++
-        "  v=vec4(rp*d+mn,gp*d+mn,bp*d+mn,v.a);}\n")
-    else if style == 16 then
-      h ("  { float d=1.0/max(v.r+v.g+v.b,1e-10);v=vec4(v.r*d,v.g*d,v.b,v.a);}\n")
-    else if style == 17 then
-      h ("  { float d=1.0/max(v.g,1e-10);\n" ++
-        "  v=vec4(v.b*v.r*d,v.b,v.b*(1.0-v.r-v.g)*d,v.a);}\n")
-    else if style == 18 then
-      h ("  { float d=1.0/max(v.r+15.0*v.g+3.0*v.b,1e-10);\n" ++
-        "  v=vec4(4.0*v.r*d,9.0*v.g*d,v.b,v.a);}\n")
-    else if style == 19 then
-      h ("  { float d=1.0/max(v.g,1e-10);\n" ++
-        "  v=vec4(2.25*v.b*v.r*d,v.b,0.75*v.b*(4.0-v.r-6.66667*v.g)*d,v.a);}\n")
-    else if style == 20 then
-      h ("  { float d=1.0/max(v.r+15.0*v.g+3.0*v.b,1e-10);\n" ++
-        "  float u=4.0*v.r*d,vv=9.0*v.g*d;\n" ++
-        "  float ls=v.b<=0.008856?9.03296*v.b:1.16*pow(v.b,0.33333)-0.16;\n" ++
-        "  v=vec4(ls,13.0*ls*(u-0.19783),13.0*ls*(vv-0.46832),v.a);}\n")
-    else if style == 21 then
-      h ("  { float d=0.076923/max(v.r,1e-10);\n" ++
-        "  float u=v.g*d+0.19783,vv=v.b*d+0.46832;\n" ++
-        "  float t=(v.r+0.16)*0.862069;\n" ++
-        "  float Y=v.r<=0.08?0.110706*v.r:t*t*t;\n" ++
-        "  float dd=0.25/max(vv,1e-10);\n" ++
-        "  v=vec4(9.0*Y*u*dd,Y,Y*(12.0-3.0*u-20.0*vv)*dd,v.a);}\n")
+    else if 14 ≤ style && style ≤ 21 then
+      h (shaderColor style)
     else if style == 22 then
       h ("  { vec3 Lm=pow(abs(v.rgb)*0.01,vec3(0.1593017578125));\n" ++
         "  v.rgb=sign(v.rgb)*pow((0.8359375+18.8515625*Lm)/(1.0+18.6875*Lm),vec3(78.84375)); }\n")

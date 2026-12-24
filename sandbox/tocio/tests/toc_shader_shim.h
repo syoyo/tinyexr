@@ -127,6 +127,9 @@ static inline float3 min(float3 x, float3 y) {
 static inline float3 max(float3 x, float3 y) {
     return float3(fmaxf(x.r, y.r), fmaxf(x.g, y.g), fmaxf(x.b, y.b));
 }
+static inline float3 clamp(float3 x, float lo, float hi) {
+    return min(max(x, float3(lo)), float3(hi));
+}
 static inline float3 abs(float3 x) {
     return float3(fabsf(x.r), fabsf(x.g), fabsf(x.b));
 }

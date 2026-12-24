@@ -426,7 +426,7 @@ int main(int argc, char **argv) {
         "  - !<ColorSpace>\n"
         "    name: bad5\n"
         "    to_scene_reference: !<ColorSpaceTransform> {src: a}\n",
-        /* 3: inverted CDL decomposes; inverted group; singular-free matrices */
+        /* 3: inverted CDL decomposes (three ops: no clamp by default); inverted group; singular-free matrices */
         "colorspaces:\n"
         "  - !<ColorSpace>\n"
         "    name: cdlinv\n"
@@ -898,6 +898,130 @@ int main(int argc, char **argv) {
         "  - !<ColorSpace>\n"
         "    name: binv\n"
         "    to_scene_reference: !<BuiltinTransform> {style: ACEScg_to_ACES2065-1, direction: inverse}\n",
+        /* CDL styles, names in either case, OpenColorIO's spellings */
+        "ocio_profile_version: 2.5\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: plain\n"
+        "  - !<ColorSpace>\n"
+        "    name: c0\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.8}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c1\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.8, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c2\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], saturation: 1.4, style: asc}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c3\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], saturation: 1.4, style: asc, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c4\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], saturation: 0.8, style: noClamp}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c5\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], saturation: 0.8, style: noClamp, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c6\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.004, style: ASC}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c7\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.004, style: ASC, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c8\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 1, style: wrong}\n"
+        "  - !<ColorSpace>\n"
+        "    name: c9\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 1, style: wrong, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: r10\n"
+        "    to_scene_reference: !<RangeTransform> {min_in_value: 0.1, max_in_value: 0.8, min_out_value: 0, max_out_value: 1}\n"
+        "  - !<ColorSpace>\n"
+        "    name: r11\n"
+        "    to_scene_reference: !<RangeTransform> {min_in_value: 0.1, max_in_value: 0.8, min_out_value: 0, max_out_value: 1, style: noclamp}\n"
+        "  - !<ColorSpace>\n"
+        "    name: r12\n"
+        "    to_scene_reference: !<RangeTransform> {min_in_value: 0.1, min_out_value: 0.1, style: Clamp}\n"
+        "  - !<ColorSpace>\n"
+        "    name: r13\n"
+        "    to_scene_reference: !<RangeTransform> {max_in_value: 0.8, maxOutValue: 0.8}\n"
+        "  - !<ColorSpace>\n"
+        "    name: r14\n"
+        "    to_scene_reference: !<RangeTransform> {min_in_value: 0, min_out_value: 0, style: wrong}\n",
+        /* fixed functions by OpenColorIO's names; its version 1 CDL */
+        "ocio_profile_version: 1\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: plain\n"
+        "  - !<ColorSpace>\n"
+        "    name: f15\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_RedMod03}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f16\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_RedMod03, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f17\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_RedMod10}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f18\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_RedMod10, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f19\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_Glow03}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f20\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_Glow03, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f21\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_Glow10}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f22\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_Glow10, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f23\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_DarkToDim10}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f24\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_DarkToDim10, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f25\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_GamutComp13}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f26\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES_GamutComp13, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f27\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: REC2100_Surround, params: [0.78]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f28\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: REC2100_Surround, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f29\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_PQ}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f30\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: Lin_TO_PQ, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f31\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: lin_to_pq}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f32\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: lin_to_pq, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f33\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh}\n"
+        "  - !<ColorSpace>\n"
+        "    name: f34\n"
+        "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: v35\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.8, style: asc}\n"
+        "  - !<ColorSpace>\n"
+        "    name: v36\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0.8, direction: inverse}\n"
+        "  - !<ColorSpace>\n"
+        "    name: v37\n"
+        "    to_scene_reference: !<CDLTransform> {slope: [1.2, 0.9, 1], offset: [0.05, -0.1, 0], power: [1.1, 1, 0.005], sat: 0, direction: inverse}\n",
     };
 
     static const pquery q0[] = {
@@ -1141,7 +1265,30 @@ int main(int argc, char **argv) {
         {0, "b0", "b1", NULL},
     };
 
-    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13};
+    static const pquery q14[] = {
+        {0, "c0", "plain", NULL}, {0, "c1", "plain", NULL}, {0, "c2", "plain", NULL},
+        {0, "c3", "plain", NULL}, {0, "c4", "plain", NULL}, {0, "c5", "plain", NULL},
+        {0, "c6", "plain", NULL}, {0, "c7", "plain", NULL}, {0, "c8", "plain", NULL},
+        {0, "c9", "plain", NULL}, {0, "r10", "plain", NULL}, {0, "r11", "plain", NULL},
+        {0, "r12", "plain", NULL}, {0, "r13", "plain", NULL}, {0, "r14", "plain", NULL},
+        {0, "plain", "c0", NULL}, {0, "plain", "c3", NULL}, {0, "plain", "c6", NULL},
+        {0, "plain", "c9", NULL}, {0, "plain", "r12", NULL},
+    };
+    static const pquery q15[] = {
+        {0, "f15", "plain", NULL}, {0, "f16", "plain", NULL}, {0, "f17", "plain", NULL},
+        {0, "f18", "plain", NULL}, {0, "f19", "plain", NULL}, {0, "f20", "plain", NULL},
+        {0, "f21", "plain", NULL}, {0, "f22", "plain", NULL}, {0, "f23", "plain", NULL},
+        {0, "f24", "plain", NULL}, {0, "f25", "plain", NULL}, {0, "f26", "plain", NULL},
+        {0, "f27", "plain", NULL}, {0, "f28", "plain", NULL}, {0, "f29", "plain", NULL},
+        {0, "f30", "plain", NULL}, {0, "f31", "plain", NULL}, {0, "f32", "plain", NULL},
+        {0, "f33", "plain", NULL}, {0, "f34", "plain", NULL}, {0, "v35", "plain", NULL},
+        {0, "v36", "plain", NULL}, {0, "v37", "plain", NULL}, {0, "plain", "f15", NULL},
+        {0, "plain", "f18", NULL}, {0, "plain", "f21", NULL}, {0, "plain", "f24", NULL},
+        {0, "plain", "f27", NULL}, {0, "plain", "f30", NULL}, {0, "plain", "f33", NULL},
+        {0, "plain", "v36", NULL},
+    };
+
+    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15};
     static const size_t qcounts[] = {sizeof(q0) / sizeof(q0[0]),
                                      sizeof(q1) / sizeof(q1[0]),
                                      sizeof(q2) / sizeof(q2[0]),
@@ -1155,7 +1302,9 @@ int main(int argc, char **argv) {
                                      sizeof(q10) / sizeof(q10[0]),
                                      sizeof(q11) / sizeof(q11[0]),
                                      sizeof(q12) / sizeof(q12[0]),
-                                     sizeof(q13) / sizeof(q13[0])};
+                                     sizeof(q13) / sizeof(q13[0]),
+                                     sizeof(q14) / sizeof(q14[0]),
+                                     sizeof(q15) / sizeof(q15[0])};
 
     /* Under-cap probe: a 30-level nested GroupTransform chain stays inside
      * both the YAML depth cap (128) and the walk cap (64). Deep chains cannot

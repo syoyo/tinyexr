@@ -15,6 +15,10 @@
 #include "toc_codegen_sb.h"
 #include "toc_codegen_common.h"
 
+/* A CDL that does not clamp leaves negative values out of the power. */
+#define CDL_POW "  c = mix(c, pow(max(c, vec3(0.0)), "
+#define CDL_POW_END "), greaterThan(c, vec3(0.0)));\n"
+
 static void emit_f(toc_sb *sb, float v) { cg_sb_decfloat(sb, v); }
 
 static void emit_vec3(toc_sb *sb, float a, float b, float c) {
@@ -279,11 +283,12 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                     cg_sb_puts(&sb, ";\n");
                     if (op->u.cdl.clamp)
                         cg_sb_puts(&sb, "  c = clamp(c, 0.0, 1.0);\n");
-                    cg_sb_puts(&sb, "  c = pow(c, ");
+                    cg_sb_puts(&sb, op->u.cdl.clamp ? "  c = pow(c, " : CDL_POW);
                     emit_vec3(&sb, p0 != 0.0f ? 1.0f / p0 : 1.0f,
                               p1 != 0.0f ? 1.0f / p1 : 1.0f,
                               p2 != 0.0f ? 1.0f / p2 : 1.0f);
-                    cg_sb_puts(&sb, ");\n  c = (c - ");
+                    cg_sb_puts(&sb, op->u.cdl.clamp ? ");\n" : CDL_POW_END);
+                    cg_sb_puts(&sb, "  c = (c - ");
                     emit_vec3(&sb, op->u.cdl.offset[0], op->u.cdl.offset[1],
                               op->u.cdl.offset[2]);
                     cg_sb_puts(&sb, ") * ");
@@ -302,10 +307,11 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                 cg_sb_puts(&sb, ";\n");
                 if (op->u.cdl.clamp)
                     cg_sb_puts(&sb, "  c = clamp(c, 0.0, 1.0);\n");
-                cg_sb_puts(&sb, "  c = pow(c, ");
+                cg_sb_puts(&sb, op->u.cdl.clamp ? "  c = pow(c, " : CDL_POW);
                 emit_vec3(&sb, op->u.cdl.power[0], op->u.cdl.power[1],
                           op->u.cdl.power[2]);
-                cg_sb_puts(&sb, ");\n  float L = dot(c, ");
+                cg_sb_puts(&sb, op->u.cdl.clamp ? ");\n" : CDL_POW_END);
+                cg_sb_puts(&sb, "  float L = dot(c, ");
                 emit_vec3(&sb, lr, lg, lb);
                 cg_sb_puts(&sb, ");\n  c = L + ");
                 emit_f(&sb, op->u.cdl.saturation);
@@ -448,46 +454,8 @@ toc_result toc_emit_glsl(const toc_op_list *_Nullable ops, toc_glsl_target targe
                     emit_f(&sb, glsl_gc_scale(pp[2], pp[5], pw)); cg_sb_puts(&sb, "), ");
                     emit_f(&sb, pw);
                     cg_sb_puts(&sb, inv ? ", true);\n" : ", false);\n");
-                } else if (s == TOC_FF_RGB_TO_HSV) {
-                    cg_sb_puts(&sb, "  { float mn=min(v.r,min(v.g,v.b));float mx=max(v.r,max(v.g,v.b));\n"
-                                     "  float h=0,s=0,vv=mx;if(mn!=mx){float d=mx-mn;\n"
-                                     "  if(mx!=0.0)s=d/mx;\n"
-                                     "  if(v.r==mx)h=(v.g-v.b)/d;else if(v.g==mx)h=2.0+(v.b-v.r)/d;else h=4.0+(v.r-v.g)/d;\n"
-                                     "  if(h<0)h+=6.0;h*=0.16666667;}\n"
-                                     "  if(mn<0)vv+=mn;if(-mn>mx)s=(mx-mn)/-mn;\n"
-                                     "  v=vec4(h,s,vv,v.a);}\n");
-                } else if (s == TOC_FF_HSV_TO_RGB) {
-                    cg_sb_puts(&sb, "  { float h=(v.r-floor(v.r))*6.0,s=clamp(v.g,0.0,1.999),vv=v.b;\n"
-                                     "  float rp=clamp(abs(h-3.0)-1.0,0.0,1.0);\n"
-                                     "  float gp=1.0-clamp(abs(h-2.0),0.0,1.0);\n"
-                                     "  float bp=1.0-clamp(abs(h-4.0),0.0,1.0);\n"
-                                     "  float mx=vv,mn=vv*(1.0-s);\n"
-                                     "  if(s>1.0){mn=vv*(1.0-s)/(2.0-s);mx=vv-mn;}\n"
-                                     "  if(vv<0.0){mn=vv/(2.0-s);mx=vv-mn;}float d=mx-mn;\n"
-                                     "  v=vec4(rp*d+mn,gp*d+mn,bp*d+mn,v.a);}\n");
-                } else if (s == TOC_FF_XYZ_TO_xyY) {
-                    cg_sb_puts(&sb, "  { float d=1.0/max(v.r+v.g+v.b,1e-10);v=vec4(v.r*d,v.g*d,v.b,v.a);}\n");
-                } else if (s == TOC_FF_xyY_TO_XYZ) {
-                    cg_sb_puts(&sb, "  { float d=1.0/max(v.g,1e-10);\n"
-                                     "  v=vec4(v.b*v.r*d,v.b,v.b*(1.0-v.r-v.g)*d,v.a);}\n");
-                } else if (s == TOC_FF_XYZ_TO_uvY) {
-                    cg_sb_puts(&sb, "  { float d=1.0/max(v.r+15.0*v.g+3.0*v.b,1e-10);\n"
-                                     "  v=vec4(4.0*v.r*d,9.0*v.g*d,v.b,v.a);}\n");
-                } else if (s == TOC_FF_uvY_TO_XYZ) {
-                    cg_sb_puts(&sb, "  { float d=1.0/max(v.g,1e-10);\n"
-                                     "  v=vec4(2.25*v.b*v.r*d,v.b,0.75*v.b*(4.0-v.r-6.66667*v.g)*d,v.a);}\n");
-                } else if (s == TOC_FF_XYZ_TO_LUV) {
-                    cg_sb_puts(&sb, "  { float d=1.0/max(v.r+15.0*v.g+3.0*v.b,1e-10);\n"
-                                     "  float u=4.0*v.r*d,vv=9.0*v.g*d;\n"
-                                     "  float ls=v.b<=0.008856?9.03296*v.b:1.16*pow(v.b,0.33333)-0.16;\n"
-                                     "  v=vec4(ls,13.0*ls*(u-0.19783),13.0*ls*(vv-0.46832),v.a);}\n");
-                } else if (s == TOC_FF_LUV_TO_XYZ) {
-                    cg_sb_puts(&sb, "  { float d=0.076923/max(v.r,1e-10);\n"
-                                     "  float u=v.g*d+0.19783,vv=v.b*d+0.46832;\n"
-                                     "  float t=(v.r+0.16)*0.862069;\n"
-                                     "  float Y=v.r<=0.08?0.110706*v.r:t*t*t;\n"
-                                     "  float dd=0.25/max(vv,1e-10);\n"
-                                     "  v=vec4(9.0*Y*u*dd,Y,Y*(12.0-3.0*u-20.0*vv)*dd,v.a);}\n");
+                } else if (toc_emit_shader_color(&sb, s)) {
+                    /* done */
                 } else if (s == TOC_FF_LIN_TO_PQ) {
                     cg_sb_puts(&sb,
                         "  { vec3 Lm=pow(abs(v.rgb)*0.01,vec3(0.1593017578125));\n"

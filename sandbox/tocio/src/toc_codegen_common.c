@@ -526,6 +526,59 @@ static void emit_channels(toc_sb *sb, toc_dialect d, const char *__null_terminat
     }
     cg_sb_puts(sb, d == TOC_DIALECT_C ? "\n" : ");\n");
 }
+
+/* TOC_FF_RGB_TO_HSV .. TOC_FF_LUV_TO_XYZ, the same text in GLSL and Metal. */
+static const char *__null_terminated const SHADER_COLOR[] = {
+    /* RGB_TO_HSV */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float mn=min(x,min(y,z)),mx=max(x,max(y,z)),d=mx-mn,h=0.0,s=0.0;\n"
+    "  if(d!=0.0){if(mx!=0.0)s=d/mx;\n"
+    "  if(x==mx)h=(y-z)/d;else if(y==mx)h=2.0+(z-x)/d;else h=4.0+(x-y)/d;\n"
+    "  if(h<0.0)h+=6.0;h*=0.16666667;}\n"
+    "  if(-mn>mx)s=d/-mn;\n"
+    "  v.r=h;v.g=s;v.b=mn<0.0?mx+mn:mx; }\n",
+    /* HSV_TO_RGB */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float h=(x-floor(x))*6.0,s=clamp(y,0.0,1.999),mn=z*(1.0-s),mx=z;\n"
+    "  if(s>1.0){mn=z*(1.0-s)/(2.0-s);mx=z-mn;}\n"
+    "  if(z<0.0){mn=z/(2.0-s);mx=z-mn;}\n"
+    "  v.r=clamp(abs(h-3.0)-1.0,0.0,1.0)*(mx-mn)+mn;\n"
+    "  v.g=clamp(2.0-abs(h-2.0),0.0,1.0)*(mx-mn)+mn;\n"
+    "  v.b=clamp(2.0-abs(h-4.0),0.0,1.0)*(mx-mn)+mn; }\n",
+    /* XYZ_TO_xyY */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=x+y+z;d=d==0.0?0.0:1.0/d;\n"
+    "  v.r=x*d;v.g=y*d;v.b=y; }\n",
+    /* xyY_TO_XYZ */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=y==0.0?0.0:1.0/y;\n"
+    "  v.r=z*x*d;v.g=z;v.b=z*(1.0-x-y)*d; }\n",
+    /* XYZ_TO_uvY */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=x+15.0*y+3.0*z;d=d==0.0?0.0:1.0/d;\n"
+    "  v.r=4.0*x*d;v.g=9.0*y*d;v.b=y; }\n",
+    /* uvY_TO_XYZ */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=y==0.0?0.0:1.0/y;\n"
+    "  v.r=2.25*z*x*d;v.g=z;v.b=0.75*z*(4.0-x-6.6666667*y)*d; }\n",
+    /* XYZ_TO_LUV */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=x+15.0*y+3.0*z;d=d==0.0?0.0:1.0/d;\n"
+    "  float l=y<=0.008856452?9.032963*y:1.16*pow(y,0.33333333)-0.16;\n"
+    "  v.r=l;v.g=13.0*l*(4.0*x*d-0.19783001);v.b=13.0*l*(9.0*y*d-0.46831999); }\n",
+    /* LUV_TO_XYZ */
+    "  { float x=v.r,y=v.g,z=v.b;\n"
+    "  float d=x==0.0?0.0:0.076923077/x,p=y*d+0.19783001,q=z*d+0.46831999;\n"
+    "  float t=(x+0.16)*0.86206897,l=x<=0.08?0.11070565*x:t*t*t;\n"
+    "  d=q==0.0?0.0:0.25/q;\n"
+    "  v.r=9.0*l*p*d;v.g=l;v.b=l*(12.0-3.0*p-20.0*q)*d; }\n"};
+
+int toc_emit_shader_color(toc_sb *sb, int style) {
+    if (style < TOC_FF_RGB_TO_HSV || style > TOC_FF_LUV_TO_XYZ) return 0;
+    cg_sb_puts(sb, SHADER_COLOR[style - TOC_FF_RGB_TO_HSV]);
+    return 1;
+}
+
 void toc_emit_aces_op(toc_sb *sb, toc_dialect d, const toc_op *op, size_t k) {
     if (op->kind == TOC_OP_ACES_OUTPUT) {
         cg_sb_puts(sb, d == TOC_DIALECT_C ? "  { float c[3]={r,g,b};tocAces2_"

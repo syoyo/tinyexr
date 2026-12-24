@@ -3,7 +3,8 @@
 
   Models the tocio approach: CDL inverse is decomposed at lowering time into
   MatrixTransform (inverse saturation) + ExponentTransform (inverse power) +
-  RangeTransform (inverse slope/offset).
+  RangeTransform (inverse slope/offset). That is the `noClamp` style; `asc` adds
+  a 0..1 clamp (another Range op) before the matrix and before the exponent.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause

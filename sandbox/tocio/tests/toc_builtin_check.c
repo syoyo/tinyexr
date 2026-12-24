@@ -2,11 +2,18 @@
  * tocio tests - compare every OpenColorIO built-in transform, in both
  * directions and in every backend, with values from OpenColorIO itself.
  *
- *   toc_builtin_check <golden.tsv> [work dir] [jobs]
+ *   toc_builtin_check <golden.tsv> [work dir] [jobs] [unsupported.txt]
  *
  * The golden file comes from scripts/gen_builtin_golden.py. Each line is
  *   <fwd|inv> TAB <style> TAB <pixel> ...
- * where a pixel is six float bit patterns: RGB in, RGB out. The generated C,
+ * where a pixel is six float bit patterns: RGB in, RGB out.
+ *
+ * With a fourth argument the golden file is the one of
+ * scripts/gen_transform_golden.py instead: configs holding each other kind of
+ * transform, as OpenColorIO writes them. Its lines are
+ *   <fwd|inv> TAB <name> TAB <config version> TAB <YAML, \n escaped> TAB <pixel> ...
+ * and the names listed in unsupported.txt must be rejected as unsupported: a
+ * transform that starts to work has to be taken off that list. The generated C,
  * GLSL and Metal are compiled with $CC / $CXX (the shaders as C++).
  *
  * Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
@@ -32,11 +39,33 @@ static const char *const TAG[N_BACKENDS] = {"interp", "jit", "c", "glsl", "metal
 
 typedef struct row {
     int inverse, n;
-    char style[128];
+    char style[128];        /* or the name of the transform */
+    char version[8], *yaml; /* transform rows only */
     float in[MAX_PIXELS][3], want[MAX_PIXELS][3];
 } row;
 
 static float absf(float v) { return v < 0 ? -v : v; }
+
+static int with_yaml; /* reading transform rows */
+static char *unsupported;
+
+static int is_unsupported(const char *name) {
+    size_t n = strlen(name);
+    const char *p = unsupported;
+    while (p && (p = strstr(p, name)) != NULL) {
+        if ((p == unsupported || p[-1] == '\n') && p[n] == '\n') return 1;
+        p += n;
+    }
+    return 0;
+}
+
+static char *read_text(const char *path) {
+    FILE *f = fopen(path, "rb");
+    char *s = f ? (char *)calloc(1, 1 << 16) : NULL;
+    if (s) (void)!fread(s, 1, (1 << 16) - 1, f);
+    if (f) fclose(f);
+    return s;
+}
 
 static int parse_row(char *line, row *r) {
     char *p = strtok(line, "\t"), *q;
@@ -45,6 +74,19 @@ static int parse_row(char *line, row *r) {
     p = strtok(NULL, "\t");
     if (!p || strlen(p) >= sizeof(r->style)) return 0;
     strcpy(r->style, p);
+    if (with_yaml) {
+        char *o;
+        p = strtok(NULL, "\t");
+        if (!p || strlen(p) >= sizeof(r->version)) return 0;
+        strcpy(r->version, p);
+        p = strtok(NULL, "\t");
+        o = r->yaml = p ? (char *)malloc(strlen(p) + 1) : NULL;
+        if (!o) return 0;
+        for (; *p; ++p)
+            if (p[0] == '\\' && p[1] == 'n') { *o++ = '\n'; ++p; }
+            else *o++ = *p;
+        *o = 0;
+    }
     for (r->n = 0; (p = strtok(NULL, "\t\n")) != NULL; ++r->n) {
         int k;
         if (r->n == MAX_PIXELS) return 0;
@@ -105,7 +147,9 @@ static int check_source(const row *r, const char *tag, const char *cc,
 /* One transform in every backend. Bit b of the result: backend b failed. */
 static int run_row(const row *r, int id, const char *dir) {
     const char *cc = getenv("CC"), *cxx = getenv("CXX");
-    char yaml[512], src[512], so[512];
+    static char yaml[1 << 15];
+    char src[512], so[512];
+    int from_enc = with_yaml || !r->inverse; /* the YAML has its own direction */
     toc_config *cfg = NULL;
     toc_op_list *l = NULL;
     toc_shader sh;
@@ -116,14 +160,27 @@ static int run_row(const row *r, int id, const char *dir) {
 
     if (!cc || !*cc) cc = "cc";
     if (!cxx || !*cxx) cxx = "c++";
-    snprintf(yaml, sizeof(yaml),
+    if (with_yaml)
+        snprintf(yaml, sizeof(yaml),
+                 "ocio_profile_version: %s\n"
+                 "colorspaces:\n  - !<ColorSpace>\n    name: ref\n"
+                 "  - !<ColorSpace>\n    name: enc\n"
+                 "    to_reference: %s\n", r->version, r->yaml);
+    else snprintf(yaml, sizeof(yaml),
              "colorspaces:\n  - !<ColorSpace>\n    name: ref\n"
              "  - !<ColorSpace>\n    name: enc\n"
              "    to_scene_reference: !<BuiltinTransform> {style: %s}\n", r->style);
     rc = toc_config_parse(yaml, strlen(yaml), NULL, &cfg);
     if (TOC_OK(rc))
-        rc = toc_processor_from_colorspaces(cfg, r->inverse ? "ref" : "enc",
-                                            r->inverse ? "enc" : "ref", NULL, &l);
+        rc = toc_processor_from_colorspaces(cfg, from_enc ? "enc" : "ref",
+                                            from_enc ? "ref" : "enc", NULL, &l);
+    if (is_unsupported(r->style)) {
+        toc_op_list_free(l);
+        toc_config_free(cfg);
+        if (rc == TOC_ERROR_UNSUPPORTED) return 0;
+        printf("FAIL %s: listed as unsupported, but the result is %d\n", r->style, rc);
+        return 1;
+    }
     if (!TOC_OK(rc)) {
         printf("FAIL %s %s: error %d\n", r->inverse ? "inv" : "fwd", r->style, rc);
         toc_config_free(cfg);
@@ -166,12 +223,20 @@ static int run_row(const row *r, int id, const char *dir) {
 
 int main(int argc, char **argv) {
     static row rows[2 * OCIO_NUM_BUILTINS + 1];
-    static char line[MAX_PIXELS * 64 + 256];
+    static char line[1 << 16];
     const char *dir = argc > 2 ? argv[2] : "build/builtin-check";
-    int jobs = argc > 3 ? atoi(argv[3]) : 4, n = 0, i, j, failed = 0, pixels = 0;
+    int jobs = argc > 3 ? atoi(argv[3]) : 4, n = 0, i, j, failed = 0, pixels = 0, skipped = 0;
     FILE *f = argc > 1 ? fopen(argv[1], "r") : NULL;
 
-    if (!f) { fprintf(stderr, "usage: %s golden.tsv [dir] [jobs]\n", argv[0]); return 2; }
+    if (!f) {
+        fprintf(stderr, "usage: %s golden.tsv [dir] [jobs] [unsupported.txt]\n", argv[0]);
+        return 2;
+    }
+    if (argc > 4) {
+        with_yaml = 1;
+        unsupported = read_text(argv[4]);
+        if (!unsupported) { perror(argv[4]); fclose(f); return 2; }
+    }
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#') continue;
         if (n == 2 * OCIO_NUM_BUILTINS || !parse_row(line, &rows[n])) {
@@ -179,10 +244,13 @@ int main(int argc, char **argv) {
             fclose(f);
             return 2;
         }
-        pixels += rows[n++].n;
+        if (with_yaml && is_unsupported(rows[n].style)) ++skipped;
+        else pixels += rows[n].n;
+        ++n;
     }
     fclose(f);
-    for (i = 0; i < 2 * OCIO_NUM_BUILTINS; ++i)
+    if (!n) { fprintf(stderr, "no golden rows\n"); return 2; }
+    for (i = 0; !with_yaml && i < 2 * OCIO_NUM_BUILTINS; ++i)
         if (i >= n || rows[i].inverse != (i & 1) ||
             strcmp(rows[i].style, OCIO_BUILTIN_NAMES[i / 2])) {
             fprintf(stderr, "golden row %d should be %s\n", i, OCIO_BUILTIN_NAMES[i / 2]);
@@ -207,7 +275,11 @@ int main(int argc, char **argv) {
         int st = 0;
         if (wait(&st) < 0 || !WIFEXITED(st) || WEXITSTATUS(st)) failed = 1;
     }
-    printf("%d built-in transforms x 2 directions, %d pixels, interpreter + JIT + C + "
+    if (with_yaml)
+        printf("%d transforms written by OpenColorIO, %d pixels, interpreter + JIT + C + "
+               "GLSL + Metal: %s; %d more are known to be unsupported\n", n - skipped,
+               pixels, failed ? "FAILED" : "all match", skipped);
+    else printf("%d built-in transforms x 2 directions, %d pixels, interpreter + JIT + C + "
            "GLSL + Metal: %s\n", OCIO_NUM_BUILTINS, pixels, failed ? "FAILED" : "all match");
     return failed;
 }

@@ -664,6 +664,10 @@ Phase 6 (file LUTs)        █████████████████�
   `tests/golden/builtin_golden.tsv` (from `scripts/gen_builtin_golden.py`, needs
   PyOpenColorIO); `make tocio-builtin-lean-check` does so for the Lean model and
   builds the proofs (`lean/Tocio/BuiltinProofs.lean`). CI runs both.
+- The same target checks every other stand-alone transform, as OpenColorIO writes it
+  in a config, against `tests/golden/transform_golden.tsv` (from
+  `scripts/gen_transform_golden.py`). `transform_unsupported.txt` beside it names the
+  ones tocio must reject; when you add support for one, take it off the list.
 - `toc_codegen_common.c` holds the text that the C, GLSL and Metal emitters share
   (ACES 1.x curves, ACEScc, ACES 2.0, log ops); `lean/Tocio/CodegenCommon.lean`
   mirrors it. An op a backend cannot emit must be an error, never skipped.

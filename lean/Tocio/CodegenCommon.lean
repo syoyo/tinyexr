@@ -184,4 +184,53 @@ def shLogCam (d : Dialect) (ls lo ns no brk sl off : List UInt32) (base : UInt32
   (if d.isGlsl then ", greaterThan(v.rgb, " else ", v.rgb > ") ++ shVec d bk ++
   (if d.isGlsl then "))" else ")") ++ ";\n"
 
+/-- `SHADER_COLOR`: the HSV, xyY, uvY and Luv conversions (styles 14-21), the same
+text in GLSL and Metal. -/
+def shaderColor (style : Nat) : String :=
+  match style with
+  | 14 => -- RGB_TO_HSV
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float mn=min(x,min(y,z)),mx=max(x,max(y,z)),d=mx-mn,h=0.0,s=0.0;\n" ++
+    "  if(d!=0.0){if(mx!=0.0)s=d/mx;\n" ++
+    "  if(x==mx)h=(y-z)/d;else if(y==mx)h=2.0+(z-x)/d;else h=4.0+(x-y)/d;\n" ++
+    "  if(h<0.0)h+=6.0;h*=0.16666667;}\n" ++
+    "  if(-mn>mx)s=d/-mn;\n" ++
+    "  v.r=h;v.g=s;v.b=mn<0.0?mx+mn:mx; }\n"
+  | 15 => -- HSV_TO_RGB
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float h=(x-floor(x))*6.0,s=clamp(y,0.0,1.999),mn=z*(1.0-s),mx=z;\n" ++
+    "  if(s>1.0){mn=z*(1.0-s)/(2.0-s);mx=z-mn;}\n" ++
+    "  if(z<0.0){mn=z/(2.0-s);mx=z-mn;}\n" ++
+    "  v.r=clamp(abs(h-3.0)-1.0,0.0,1.0)*(mx-mn)+mn;\n" ++
+    "  v.g=clamp(2.0-abs(h-2.0),0.0,1.0)*(mx-mn)+mn;\n" ++
+    "  v.b=clamp(2.0-abs(h-4.0),0.0,1.0)*(mx-mn)+mn; }\n"
+  | 16 => -- XYZ_TO_xyY
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=x+y+z;d=d==0.0?0.0:1.0/d;\n" ++
+    "  v.r=x*d;v.g=y*d;v.b=y; }\n"
+  | 17 => -- xyY_TO_XYZ
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=y==0.0?0.0:1.0/y;\n" ++
+    "  v.r=z*x*d;v.g=z;v.b=z*(1.0-x-y)*d; }\n"
+  | 18 => -- XYZ_TO_uvY
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=x+15.0*y+3.0*z;d=d==0.0?0.0:1.0/d;\n" ++
+    "  v.r=4.0*x*d;v.g=9.0*y*d;v.b=y; }\n"
+  | 19 => -- uvY_TO_XYZ
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=y==0.0?0.0:1.0/y;\n" ++
+    "  v.r=2.25*z*x*d;v.g=z;v.b=0.75*z*(4.0-x-6.6666667*y)*d; }\n"
+  | 20 => -- XYZ_TO_LUV
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=x+15.0*y+3.0*z;d=d==0.0?0.0:1.0/d;\n" ++
+    "  float l=y<=0.008856452?9.032963*y:1.16*pow(y,0.33333333)-0.16;\n" ++
+    "  v.r=l;v.g=13.0*l*(4.0*x*d-0.19783001);v.b=13.0*l*(9.0*y*d-0.46831999); }\n"
+  | 21 => -- LUV_TO_XYZ
+    "  { float x=v.r,y=v.g,z=v.b;\n" ++
+    "  float d=x==0.0?0.0:0.076923077/x,p=y*d+0.19783001,q=z*d+0.46831999;\n" ++
+    "  float t=(x+0.16)*0.86206897,l=x<=0.08?0.11070565*x:t*t*t;\n" ++
+    "  d=q==0.0?0.0:0.25/q;\n" ++
+    "  v.r=9.0*l*p*d;v.g=l;v.b=l*(12.0-3.0*p-20.0*q)*d; }\n"
+  | _ => ""
+
 end Tocio

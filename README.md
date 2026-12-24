@@ -325,7 +325,7 @@ Build & test:
 ```sh
 make tocio-lib         # build/libtocio.a
 make tocio-test        # unit tests
-make tocio-builtin-check  # all 98 OCIO built-ins, every backend (no download)
+make tocio-builtin-check  # all 98 OCIO built-ins and the other transforms, every backend (no download)
 make tocio-fetch-ref   # fetch the ACES OCIO configs (once)
 make tocio-validate    # numerical validation vs PyOpenColorIO
 make wasm-tocio-demo   # web/tocio/ browser demo (needs Emscripten)

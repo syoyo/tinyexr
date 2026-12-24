@@ -100,12 +100,28 @@ and the generated C, GLSL and Metal, compiling the last three with `$CC` / `$CXX
 builds the proofs in `lean/Tocio/BuiltinProofs.lean`. The ACES 2.0 output
 transforms are only expanded there: the model has no hue tables.
 
+## Every other transform
+
+The same two targets then read `tests/golden/transform_golden.tsv`, written by
+`scripts/gen_transform_golden.py`: every kind of transform that stands on its own
+(fixed functions, CDL, Range, Log, exponents, Matrix, Group, grading, ...), forward
+and inverse, exactly as OpenColorIO 2.5.2 writes it in a config. This catches keys,
+style names and defaults that tocio reads differently, not only wrong maths.
+
+`tests/golden/transform_unsupported.txt` names the ones tocio cannot do yet. They
+must be rejected as UNSUPPORTED, and the check fails when one starts to work, so
+the list stays true. Transforms that need a file, a look or a display are not in
+there; `make tocio-validate` and the unit tests cover those tocio has.
+
 Not covered: Apple's Metal compiler, a GPU, and inputs far outside the display's
 range for an inverse output transform (the golden file feeds each inverse what the
 forward transform produced).
 
 ## Known limitations (reported, not failed)
 
+- **CDL**: no clamp unless `style: asc`, as in OCIO 2 (tocio used to clamp by
+  default). In a version 1 config a CDL clamps below 0 before the power, and its
+  style is ignored.
 - **RedMod10** (ACES 1.x red modifier): the inverse is approximate, as in OCIO.
 - **Wrapped flow lists**: `[...]` and `{...}` may span lines, with comments. A
   quoted string or a tag broken over two lines is an error.

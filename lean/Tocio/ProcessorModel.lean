@@ -36,26 +36,36 @@ set_option linter.unusedVariables false
 
 /-! ## Fixed-function styles (`toc_lower_fixedfunc`) -/
 
-/-- Forward style id per OCIO style name; inverses are the odd partners,
-as the C's `toc_invert_op` toggles the low bit. -/
-def ffStyleId : String → Option Nat
-  | "REC2100_SURROUND" => some 6
-  | "Rec2100Surround" => some 6
-  | "ACES_Glow_03" => some 8
-  | "ACES_Glow_10" => some 0
-  | "ACES_Dark_To_Dim_10" => some 2
-  | "ACES_Gamut_Comp_13" => some 4
-  | "ACES_Red_Mod_03" => some 10
-  | "ACES_Red_Mod_10" => some 12
-  | "RGB_TO_HSV" => some 14
-  | "HSV_TO_RGB" => some 15
-  | "XYZ_TO_xyY" => some 16
-  | "xyY_TO_XYZ" => some 17
-  | "XYZ_TO_uvY" => some 18
-  | "uvY_TO_XYZ" => some 19
-  | "XYZ_TO_LUV" => some 20
-  | "LUV_TO_XYZ" => some 21
+/-- Style id per lower-case style name (`FF_NAMES`): OCIO's own spellings, then
+the ones only tocio accepts. -/
+def ffStyleIdLower : String → Option Nat
+  | "aces_redmod03" => some 10
+  | "aces_redmod10" => some 12
+  | "aces_glow03" => some 8
+  | "aces_glow10" => some 0
+  | "aces_darktodim10" => some 2
+  | "aces_gamutcomp13" => some 4
+  | "rec2100_surround" => some 6
+  | "rgb_to_hsv" => some 14
+  | "xyz_to_xyy" => some 16
+  | "xyz_to_uvy" => some 18
+  | "xyz_to_luv" => some 20
+  | "lin_to_pq" => some 22
+  | "aces_red_mod_03" => some 10
+  | "aces_red_mod_10" => some 12
+  | "aces_glow_03" => some 8
+  | "aces_glow_10" => some 0
+  | "aces_dark_to_dim_10" => some 2
+  | "aces_gamut_comp_13" => some 4
+  | "rec2100surround" => some 6
+  | "hsv_to_rgb" => some 15
+  | "xyy_to_xyz" => some 17
+  | "uvy_to_xyz" => some 19
+  | "luv_to_xyz" => some 21
   | _ => none
+
+/-- OCIO compares style names without case. -/
+def ffStyleId (s : String) : Option Nat := ffStyleIdLower s.toLower
 
 def ffInvert (id : Nat) : Nat := if id % 2 == 0 then id + 1 else id - 1
 
@@ -189,47 +199,93 @@ def lowerLogCamera (node : YTree) (invert : Bool) : Except String (List COp) :=
     let loff := pairs.map (·.2)
     .ok [.logCamera ls lo ns no brk lsl loff base invert]
 
-def lowerCdl (node : YTree) (invert : Bool) : Except String (List COp) :=
+/-- `push_saturation`: about Rec.709 luma, as a matrix (col-major). -/
+def saturationOp (sat : FB) : COp :=
+  let luma : List FB := [fconst 0.2126, fconst 0.7152, fconst 0.0722]
+  .matrix ((List.range 16).map (fun idx =>
+    let i := idx % 4
+    let j := idx / 4
+    if i < 3 && j < 3 then
+      fadd (if i == j then sat else 0) (fmul (fsub (fconst 1) sat) (fuget luma j))
+    else if idx == 15 then fconst 1 else 0)) (zeros 4)
+
+def rgbx (v : List FB) (alpha : FB) : List FB := v.take 3 ++ [alpha]
+
+/-- `push_slope_offset`: RGB * s + o, clamped to 0..1 if `clampv`. -/
+def slopeOffsetOp (s o : List FB) (clampv : Bool) : COp :=
+  let lo : FB := if clampv then 0 else fconst (-3.4e38)
+  let hi : FB := if clampv then fconst 1 else fconst 3.4e38
+  .range (rgbx s (fconst 1)) (rgbx o 0) [lo, lo, lo, fconst (-3.4e38)]
+    [hi, hi, hi, fconst 3.4e38] clampv clampv
+
+/-- `cdl_rcp`: divisors below 0.01 count as 0.01. -/
+def cdlRcp (v : FB) : FB :=
+  fdiv (fconst 1) (if f32of v > f32of (fconst 0.01) then v else fconst 0.01)
+
+/-- `toc_push_cdl`. -/
+def pushCdlOps (sl of pw : List FB) (sat : FB) (clampv invert : Bool) : List COp :=
+  if !invert then [.cdl sl of pw sat (zeros 3) clampv false]
+  else
+    let one : List FB := [fconst 1, fconst 1, fconst 1]
+    let clamp01 : List COp := if clampv then [slopeOffsetOp one (zeros 3) true] else []
+    let s := sl.map cdlRcp
+    let o := (List.zip of s).map (fun (a, b) => fmul (fneg a) b)
+    clamp01 ++ [saturationOp (cdlRcp sat)] ++ clamp01 ++
+      [.exponent (rgbx (pw.map cdlRcp) (fconst 1)) (if clampv then 0 else 2),
+       slopeOffsetOp s o clampv]
+
+/-- `push_cdl_v1`: a version 1 config clamps only below 0, before the power. -/
+def pushCdlV1 (sl of pw : List FB) (sat : FB) (invert : Bool) : Except String (List COp) :=
+  if !invert then
+    .ok [slopeOffsetOp sl of false, .exponent (rgbx pw (fconst 1)) 0, saturationOp sat]
+  else if fzero sat || sl.any fzero || pw.any fzero then .error "NONINVERTIBLE"
+  else
+    let s := sl.map finv
+    let o := (List.zip of s).map (fun (a, b) => fmul (fneg a) b)
+    .ok [saturationOp (finv sat), .exponent (rgbx (pw.map finv) (fconst 1)) 0,
+      slopeOffsetOp s o false]
+
+/-- `profile_is_v1`. -/
+def profileIsV1 (root : YTree) : Bool :=
+  match (getScalar root "ocio_profile_version").map String.toList with
+  | some ('1' :: rest) => rest.head?.all (· == '.')
+  | _ => false
+
+/-- `read_scalar2`. -/
+def scalarNode2 (node : YTree) (name alias : String) : Option YTree :=
+  if scalarNumeric (node.mapGet name) then node.mapGet name else node.mapGet alias
+
+def lowerCdl (root node : YTree) (invert : Bool) : Except String (List COp) :=
   let (sl, _) := readVec node "slope" 3 [fconst 1, fconst 1, fconst 1]
   let (of, _) := readVec node "offset" 3 (zeros 3)
   let (pw, _) := readVec node "power" 3 [fconst 1, fconst 1, fconst 1]
-  let sat := readScalarD node "sat" (fconst 1)
-  let clampv := match getScalar node "style" with
-    | some s => s != "noclamp"
-    | none => true
-  if !invert then .ok [.cdl sl of pw sat (zeros 3) clampv false]
-  else
-    let ny := finv sat
-    let luma : List FB := [fconst 0.2126, fconst 0.7152, fconst 0.0722]
-    let m := (List.range 16).map (fun idx =>
-      let i := idx % 4
-      let j := idx / 4
-      if i < 3 && j < 3 then
-        fadd (if i == j then ny else 0) (fmul (fsub (fconst 1) ny) (fuget luma j))
-      else if idx == 15 then fconst 1 else 0)
-    let e := (List.range 4).map (fun i => if i < 3 then finv (fuget pw i) else fconst 1)
-    let rscale := (List.range 4).map (fun i => if i < 3 then finv (fuget sl i) else fconst 1)
-    let roff := (List.range 4).map (fun i =>
-      if i < 3 then fmul (fneg (fuget of i)) (fuget rscale i) else 0)
-    .ok [.matrix m (zeros 4), .exponent e 0,
-      .range rscale roff (zeros 4) [fconst 1, fconst 1, fconst 1, fconst 1] clampv clampv]
+  let sat := readScalarD node "saturation" (readScalarD node "sat" (fconst 1))
+  let go (clampv : Bool) : Except String (List COp) :=
+    if profileIsV1 root then pushCdlV1 sl of pw sat invert
+    else .ok (pushCdlOps sl of pw sat clampv invert)
+  match (getScalar node "style").map String.toLower with
+  | none | some "noclamp" => go false
+  | some "asc" => go true
+  | some _ => .error "UNSUPPORTED"
 
 /-- `toc_push_range` plus the in-place inverse (`toc_invert_op`). -/
 def lowerRange (node : YTree) (invert : Bool) : Except String (List COp) :=
-  let hasMinIn := scalarNumeric (node.mapGet "minInValue")
-  let hasMaxIn := scalarNumeric (node.mapGet "maxInValue")
-  let hasMinOut := scalarNumeric (node.mapGet "minOutValue")
-  let hasMaxOut := scalarNumeric (node.mapGet "maxOutValue")
-  if hasMinIn != hasMinOut || hasMaxIn != hasMaxOut then .error "PARSE"
+  let style := (getScalar node "style").map String.toLower
+  let hasMinIn := scalarNumeric (scalarNode2 node "min_in_value" "minInValue")
+  let hasMaxIn := scalarNumeric (scalarNode2 node "max_in_value" "maxInValue")
+  let hasMinOut := scalarNumeric (scalarNode2 node "min_out_value" "minOutValue")
+  let hasMaxOut := scalarNumeric (scalarNode2 node "max_out_value" "maxOutValue")
+  if style.any (fun s => s != "noclamp" && s != "clamp") then .error "UNSUPPORTED"
+  else if hasMinIn != hasMinOut || hasMaxIn != hasMaxOut then .error "PARSE"
   else if !hasMinIn && !hasMaxIn then .error "PARSE"
   else if hasMinIn && hasMaxIn &&
-          !(scalarFloat (node.mapGet "maxInValue") >
-            scalarFloat (node.mapGet "minInValue")) then .error "PARSE"
+          !(scalarFloat (scalarNode2 node "max_in_value" "maxInValue") >
+            scalarFloat (scalarNode2 node "min_in_value" "minInValue")) then .error "PARSE"
   else
-    let minIn := nodeFloat (node.mapGet "minInValue")
-    let maxIn := nodeFloat (node.mapGet "maxInValue")
-    let minOut := nodeFloat (node.mapGet "minOutValue")
-    let maxOut := nodeFloat (node.mapGet "maxOutValue")
+    let minIn := nodeFloat (scalarNode2 node "min_in_value" "minInValue")
+    let maxIn := nodeFloat (scalarNode2 node "max_in_value" "maxInValue")
+    let minOut := nodeFloat (scalarNode2 node "min_out_value" "minOutValue")
+    let maxOut := nodeFloat (scalarNode2 node "max_out_value" "maxOutValue")
     let full := hasMinIn && hasMaxIn
     let scale : FB :=
       if full then fdiv (fsub maxOut minOut) (fsub maxIn minIn) else fconst 1
@@ -242,10 +298,7 @@ def lowerRange (node : YTree) (invert : Bool) : Except String (List COp) :=
     let mkOff := (List.range 4).map (fun i => if i < 3 then offset else 0)
     let mkMin := (List.range 4).map (fun i => if i < 3 && hasMinIn then minOut else negUnb)
     let mkMax := (List.range 4).map (fun i => if i < 3 && hasMaxIn then maxOut else unb)
-    let style := getScalar node "style"
-    let noclamp := match style with
-      | some s => s == "noClamp"
-      | none => false
+    let noclamp := style == some "noclamp"
     let clampv := !(noclamp && full)
     if !invert then
       .ok [.range mkScale mkOff mkMin mkMax clampv clampv]
@@ -282,15 +335,14 @@ def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
       else if st == 0 || st == 1 then
         .ok [.fixed st 2 ([fconst 0.05, fconst 0.08] ++ zeros 6)]
       else if st == 2 || st == 3 then
-        .ok [.fixed st 1 ((if st == 3 then fconst 1.0192640913260627
-                           else fconst 0.9811) :: zeros 7)]
+        .ok [.fixed st 1 (fconst 0.9811 :: zeros 7)]
       else if st == 4 || st == 5 then
         .ok [.fixed st 7 ([p 0 0, p 1 0, p 2 0, p 3 0, p 4 0, p 5 0, p 6 1, 0])]
       else
         .ok [.fixed st 0 (zeros 8)]
 
 /-- `toc_lower_transform`. -/
-def pLowerTransform (node : YTree) (invert : Bool) : Except String (List COp) :=
+def pLowerTransform (root node : YTree) (invert : Bool) : Except String (List COp) :=
   match tagOf node with
   | none => .ok []
   | some tag =>
@@ -299,7 +351,7 @@ def pLowerTransform (node : YTree) (invert : Bool) : Except String (List COp) :=
     else if tag = "ExponentWithLinearTransform" then lowerExpLinear node invert
     else if tag = "LogTransform" || tag == "LogAffineTransform" then lowerLog node invert
     else if tag = "LogCameraTransform" then lowerLogCamera node invert
-    else if tag = "CDLTransform" then lowerCdl node invert
+    else if tag = "CDLTransform" then lowerCdl root node invert
     else if tag = "RangeTransform" then lowerRange node invert
     else .error "UNSUPPORTED"
 
@@ -447,7 +499,7 @@ def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree)
         | none => .error "PARSE"
         | some style => builtinExpand style dirInv
       else if tag = "FixedFunctionTransform" then lowerFixed node dirInv
-      else pLowerTransform node dirInv
+      else pLowerTransform root node dirInv
 
 /-- Walk a child list forward. -/
 def pWalkAll (files : FileMap) (root : YTree) (depth fuel : Nat) (xs : List YTree) (invert : Bool) :

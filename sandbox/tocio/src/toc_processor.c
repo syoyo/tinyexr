@@ -104,6 +104,12 @@ static int read_scalar(const toc_node *parent, const char *__null_terminated key
     return scalar_to_float(pl_scalar(v), out);
 }
 
+/* The same under either of two names. */
+static int read_scalar2(const toc_node *parent, const char *__null_terminated name,
+                        const char *__null_terminated alias, float *out) {
+    return read_scalar(parent, name, out) || read_scalar(parent, alias, out);
+}
+
 /* Log/LogCamera params are named with snake_case in OCIO YAML configs
  * (log_side_slope) but camelCase in CLF/CTF (logSideSlope). Accept either. */
 static int read_vec2(const toc_node *parent, const char *__null_terminated snake,
@@ -244,56 +250,74 @@ toc_result toc_push_logcam(toc_op_list *list, float base, const float ls[3],
     return TOC_SUCCESS;
 }
 
+/* Saturation about Rec.709 luma, as a matrix (col-major). */
+static toc_result push_saturation(toc_op_list *list, float sat) {
+    static const float luma[3] = {0.2126f, 0.7152f, 0.0722f};
+    toc_op *m = pl_push(list, TOC_OP_MATRIX);
+    int i, j;
+    if (!m) return TOC_ERROR_OUT_OF_MEMORY;
+    __builtin_memset(m->u.matrix.m, 0, sizeof(m->u.matrix.m));
+    __builtin_memset(m->u.matrix.off, 0, sizeof(m->u.matrix.off));
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < 3; ++j)
+            m->u.matrix.m[j * 4 + i] = (i == j ? sat : 0.0f) + (1.0f - sat) * luma[j];
+    m->u.matrix.m[15] = 1.0f;
+    return TOC_SUCCESS;
+}
+
+/* RGB * s + o, clamped to 0..1 if `clamp`; alpha passes through. */
+static toc_result push_slope_offset(toc_op_list *list, const float s[3],
+                                    const float o[3], int clamp) {
+    toc_op *r = pl_push(list, TOC_OP_RANGE);
+    int i;
+    if (!r) return TOC_ERROR_OUT_OF_MEMORY;
+    for (i = 0; i < 4; ++i) {
+        int rgb = i < 3;
+        r->u.range.scale[i] = rgb ? s[i] : 1.0f;
+        r->u.range.offset[i] = rgb ? o[i] : 0.0f;
+        r->u.range.min[i] = rgb && clamp ? 0.0f : -TOC_RANGE_UNBOUNDED;
+        r->u.range.max[i] = rgb && clamp ? 1.0f : TOC_RANGE_UNBOUNDED;
+    }
+    r->u.range.clamp_lo = r->u.range.clamp_hi = clamp;
+    return TOC_SUCCESS;
+}
+
+/* `negative` as in read_negative_style. */
+static toc_result push_power(toc_op_list *list, const float p[3], int negative) {
+    toc_op *e = pl_push(list, TOC_OP_EXPONENT);
+    int i;
+    if (!e) return TOC_ERROR_OUT_OF_MEMORY;
+    for (i = 0; i < 3; ++i) e->u.exponent.e[i] = p[i];
+    e->u.exponent.e[3] = 1.0f;
+    e->u.exponent.mirror = negative;
+    return TOC_SUCCESS;
+}
+
+/* OCIO's CDL reciprocal: divisors below 0.01 count as 0.01. */
+static float cdl_rcp(float v) { return 1.0f / (v > 0.01f ? v : 0.01f); }
+
 /* ASC CDL. Forward is one CDL op; the inverse is decomposed into basic ops
- * (inverse saturation matrix -> inverse power -> inverse slope/offset) so every
- * backend supports it. */
+ * (inverse saturation -> inverse power -> inverse slope/offset) so every
+ * backend supports it. With `clamp_val` OCIO clamps to 0..1 around each step;
+ * without it, negative values skip the power. */
 toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
                         const float pw[3], float sat, int clamp_val, int invert) {
     toc_op *op;
     int i;
     if (invert) {
-        /* ASC CDL saturation uses Rec.709 luma (as the forward kernel) */
-        float luma[3] = {0.2126f, 0.7152f, 0.0722f};
-        float ny = (sat != 0.0f) ? 1.0f / sat : 1.0f;
-        /* 1. Inverse saturation as a matrix:
-         *    c' = c/s - ((1-s)/s)*broadcast(luma.c)
-         *  => M[i][j] = delta(i,j)/s + (1-1/s)*luma[j]   (col-major). */
-        {
-            toc_op *m = pl_push(list, TOC_OP_MATRIX);
-            if (!m) return TOC_ERROR_OUT_OF_MEMORY;
-            __builtin_memset(m->u.matrix.m, 0, sizeof(m->u.matrix.m));
-            for (i = 0; i < 3; ++i) {
-                int j;
-                for (j = 0; j < 3; ++j)
-                    m->u.matrix.m[j * 4 + i] =
-                        (i == j ? ny : 0.0f) + (1.0f - ny) * luma[j];
-            }
-            m->u.matrix.m[15] = 1.0f;
-            __builtin_memset(m->u.matrix.off, 0, sizeof(m->u.matrix.off));
+        float s[3], o[3], p[3];
+        toc_result rc = TOC_SUCCESS;
+        for (i = 0; i < 3; ++i) {
+            s[i] = cdl_rcp(sl[i]);
+            o[i] = -of[i] * s[i];
+            p[i] = cdl_rcp(pw[i]);
         }
-        /* 2. Inverse power: pow(c, 1/power) */
-        {
-            toc_op *e = pl_push(list, TOC_OP_EXPONENT);
-            if (!e) return TOC_ERROR_OUT_OF_MEMORY;
-            for (i = 0; i < 3; ++i)
-                e->u.exponent.e[i] = (pw[i] != 0.0f) ? 1.0f / pw[i] : 1.0f;
-            e->u.exponent.e[3] = 1.0f;
-        }
-        /* 3. Inverse (slope,offset): (c - offset) / slope */
-        {
-            toc_op *r = pl_push(list, TOC_OP_RANGE);
-            if (!r) return TOC_ERROR_OUT_OF_MEMORY;
-            for (i = 0; i < 4; ++i) {
-                float s = (i < 3 && sl[i] != 0.0f) ? 1.0f / sl[i] : 1.0f;
-                r->u.range.scale[i] = s;
-                r->u.range.offset[i] = (i < 3) ? -of[i] * s : 0.0f;
-                r->u.range.min[i] = 0.0f;
-                r->u.range.max[i] = 1.0f;
-            }
-            r->u.range.clamp_lo = clamp_val;
-            r->u.range.clamp_hi = clamp_val;
-        }
-        return TOC_SUCCESS;
+        if (clamp_val) rc = toc_push_range(list, 1, 0, 0, 1, 1, 1, 0);
+        if (TOC_OK(rc)) rc = push_saturation(list, cdl_rcp(sat));
+        if (TOC_OK(rc) && clamp_val) rc = toc_push_range(list, 1, 0, 0, 1, 1, 1, 0);
+        if (TOC_OK(rc)) rc = push_power(list, p, clamp_val ? 0 : 2);
+        if (TOC_OK(rc)) rc = push_slope_offset(list, s, o, clamp_val);
+        return rc;
     }
     op = pl_push(list, TOC_OP_CDL);
     if (!op) return TOC_ERROR_OUT_OF_MEMORY;
@@ -307,12 +331,47 @@ toc_result toc_push_cdl(toc_op_list *list, const float sl[3], const float of[3],
     return TOC_SUCCESS;
 }
 
+/* `ocio_profile_version: 1` or 1.x. */
+static int profile_is_v1(const toc_config *cfg) {
+    const toc_node *_Nullable root = toc_sc_cfg_root(cfg);
+    const char *_Nullable __null_terminated v =
+        root ? pl_scalar(pl_map_get(root, "ocio_profile_version")) : NULL;
+    if (!v || *v != '1') return 0;
+    ++v;
+    return *v == 0 || *v == '.';
+}
+
+/* The CDL of a version 1 config has no style: it clamps only below 0, and only
+ * before the power. */
+static toc_result push_cdl_v1(toc_op_list *list, const float sl[3], const float of[3],
+                              const float pw[3], float sat, int invert) {
+    float s[3], o[3], p[3];
+    toc_result rc;
+    int i;
+    if (!invert) {
+        rc = push_slope_offset(list, sl, of, 0);
+        if (TOC_OK(rc)) rc = push_power(list, pw, 0);
+        if (TOC_OK(rc)) rc = push_saturation(list, sat);
+        return rc;
+    }
+    if (sat == 0.0f) return TOC_ERROR_NONINVERTIBLE;
+    for (i = 0; i < 3; ++i) {
+        if (sl[i] == 0.0f || pw[i] == 0.0f) return TOC_ERROR_NONINVERTIBLE;
+        s[i] = 1.0f / sl[i];
+        o[i] = -of[i] * s[i];
+        p[i] = 1.0f / pw[i];
+    }
+    rc = push_saturation(list, 1.0f / sat);
+    if (TOC_OK(rc)) rc = push_power(list, p, 0);
+    if (TOC_OK(rc)) rc = push_slope_offset(list, s, o, 0);
+    return rc;
+}
+
 /* ---- lower a primitive transform into an op ------------------------------ */
 toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
                                const toc_node *node, int invert) {
     const char *_Nullable __null_terminated tag = toc_sc_node_tag(node);
     toc_op *op;
-    (void)cfg;
     if (!tag) return TOC_SUCCESS;
 
     if (toc_strcmp(tag, "MatrixTransform") == 0) {
@@ -411,29 +470,34 @@ toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
     if (toc_strcmp(tag, "CDLTransform") == 0) {
         float sl[3] = {1, 1, 1}, of[3] = {0, 0, 0}, pw[3] = {1, 1, 1};
         float sat = 1.0f;
-        const toc_node *style;
-        int clamp_val = 1;
+        const char *_Nullable __null_terminated style;
+        int clamp_val = 0; /* OCIO's default is noClamp */
         read_vec(node, "slope", sl, 3);
         read_vec(node, "offset", of, 3);
         read_vec(node, "power", pw, 3);
-        read_scalar(node, "sat", &sat);
-        style = pl_map_get(node, "style");
+        read_scalar2(node, "saturation", "sat", &sat);
+        style = pl_scalar(pl_map_get(node, "style"));
         if (style) {
-            const char *s = pl_scalar(style);
-            if (s && toc_strcmp(s, "noclamp") == 0) clamp_val = 0;
+            if (style_is(style, "asc")) clamp_val = 1;
+            else if (!style_is(style, "noclamp")) return TOC_ERROR_UNSUPPORTED;
         }
+        if (profile_is_v1(cfg)) return push_cdl_v1(list, sl, of, pw, sat, invert);
         return toc_push_cdl(list, sl, of, pw, sat, clamp_val, invert);
     }
 
     if (toc_strcmp(tag, "RangeTransform") == 0) {
         float minIn = 0, maxIn = 0, minOut = 0, maxOut = 0;
-        int hasIn = read_scalar(node, "minInValue", &minIn);
-        int hasInH = read_scalar(node, "maxInValue", &maxIn);
-        int hasOut = read_scalar(node, "minOutValue", &minOut);
-        int hasOutH = read_scalar(node, "maxOutValue", &maxOut);
+        int hasIn = read_scalar2(node, "min_in_value", "minInValue", &minIn);
+        int hasInH = read_scalar2(node, "max_in_value", "maxInValue", &maxIn);
+        int hasOut = read_scalar2(node, "min_out_value", "minOutValue", &minOut);
+        int hasOutH = read_scalar2(node, "max_out_value", "maxOutValue", &maxOut);
         const char *st = pl_scalar(pl_map_get(node, "style"));
-        int noclamp = st && toc_strcmp(st, "noClamp") == 0;
+        int noclamp = 0;
         toc_result rc;
+        if (st) {
+            if (style_is(st, "noclamp")) noclamp = 1;
+            else if (!style_is(st, "clamp")) return TOC_ERROR_UNSUPPORTED;
+        }
         if (hasIn != hasOut || hasInH != hasOutH) return TOC_ERROR_PARSE;
         rc = toc_push_range(list, hasIn, minIn, minOut, hasInH, maxIn, maxOut,
                             noclamp);

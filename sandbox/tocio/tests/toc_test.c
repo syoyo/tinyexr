@@ -429,6 +429,60 @@ static void test_cdl_inverse(void) {
     toc_config_free(cfg);
 }
 
+/* One transform as a config's to_reference: the result code, or its op count. */
+static int lower_one(const char *version, const char *transform, float px[3]) {
+    char yaml[1024];
+    toc_config *cfg = NULL;
+    toc_op_list *l = NULL;
+    int rc;
+    snprintf(yaml, sizeof(yaml),
+             "ocio_profile_version: %s\ncolorspaces:\n  - !<ColorSpace>\n    name: ref\n"
+             "  - !<ColorSpace>\n    name: enc\n    to_reference: !<%s\n", version, transform);
+    rc = toc_config_parse(yaml, strlen(yaml), NULL, &cfg);
+    if (TOC_OK(rc)) rc = toc_processor_from_colorspaces(cfg, "enc", "ref", NULL, &l);
+    if (TOC_OK(rc)) {
+        rc = (int)l->count;
+        toc_apply(l, px, 1, 3);
+    }
+    toc_op_list_free(l);
+    toc_config_free(cfg);
+    return rc;
+}
+
+/* What tests/golden/transform_golden.tsv cannot show: tocio's own spellings,
+ * styles OpenColorIO rejects, and a version 1 CDL. */
+static void test_transform_spellings(void) {
+    float a[3], b[3];
+#define SET(p) ((p)[0] = 1.5f, (p)[1] = -0.1f, (p)[2] = 0.6f)
+#define SAME(v, x, y, name) do { SET(a); SET(b); \
+        CHECK(lower_one(v, x, a) > 0 && lower_one(v, y, b) > 0 && \
+              memcmp(a, b, sizeof(a)) == 0, name); } while (0)
+    SAME("2", "CDLTransform> {slope: [2, 2, 2]}",
+         "CDLTransform> {slope: [2, 2, 2], style: noClamp}", "CDL does not clamp by default");
+    CHECK(approx(a[0], 3.0f, 1e-4f) && approx(a[1], -0.2f, 1e-6f), "CDL default keeps values outside 0..1");
+    SAME("2", "CDLTransform> {sat: 0.5, style: asc}",
+         "CDLTransform> {saturation: 0.5, style: ASC}", "CDL saturation key, style case");
+    CHECK(lower_one("2", "CDLTransform> {style: clamp}", a) == TOC_ERROR_UNSUPPORTED,
+          "unknown CDL style is an error");
+    SET(a);
+    CHECK(lower_one("1.0", "CDLTransform> {slope: [2, 2, 2]}", a) == 3 &&
+          approx(a[0], 3.0f, 1e-4f) && a[1] == 0.0f, "version 1 CDL clamps below 0 only");
+    CHECK(lower_one("1", "CDLTransform> {sat: 0, direction: inverse}", a) ==
+          TOC_ERROR_NONINVERTIBLE, "version 1 CDL without saturation has no inverse");
+    SAME("2", "RangeTransform> {min_in_value: 0, min_out_value: 0}",
+         "RangeTransform> {minInValue: 0, minOutValue: 0}", "Range keys in either spelling");
+    CHECK(lower_one("2", "RangeTransform> {min_in_value: 0, min_out_value: 0, style: x}", a) ==
+          TOC_ERROR_UNSUPPORTED, "unknown Range style is an error");
+    SAME("2", "FixedFunctionTransform> {style: ACES_RedMod10}",
+         "FixedFunctionTransform> {style: ACES_Red_Mod_10}", "fixed-function name in either spelling");
+    SAME("2", "FixedFunctionTransform> {style: lin_to_pq}",
+         "FixedFunctionTransform> {style: Lin_TO_PQ}", "fixed-function name in either case");
+    CHECK(lower_one("2", "FixedFunctionTransform> {style: ACES_RedMod1}", a) ==
+          TOC_ERROR_UNSUPPORTED, "unknown fixed function is an error");
+#undef SAME
+#undef SET
+}
+
 /* ---- looks + active_displays --------------------------------------------- */
 static const char *g_look_cfg =
     "ocio_profile_version: 2\n"
@@ -3495,6 +3549,7 @@ int main(void) {
     printf("== tocio processor ==\n");
     test_processor();
     test_cdl_inverse();
+    test_transform_spellings();
     test_display_view();
     test_looks();
     printf("== tocio file LUTs ==\n");

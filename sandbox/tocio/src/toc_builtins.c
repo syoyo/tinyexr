@@ -1214,169 +1214,80 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
 }
 
 /* ---- FixedFunction lowering: parse YAML style + params -> op ------------- */
+
+/* Style names in lower case: OpenColorIO's own (compared without case, as it
+ * does), then the spellings only tocio accepts. */
+#define FF_NAME_MAX 20
+typedef struct ff_name { char name[FF_NAME_MAX]; int style; } ff_name;
+static const ff_name FF_NAMES[] = {
+    {"aces_redmod03", TOC_FF_ACES_RED_MOD_03},
+    {"aces_redmod10", TOC_FF_ACES_RED_MOD_10},
+    {"aces_glow03", TOC_FF_ACES_GLOW03},
+    {"aces_glow10", TOC_FF_ACES_GLOW10},
+    {"aces_darktodim10", TOC_FF_ACES_DARKTODIM10},
+    {"aces_gamutcomp13", TOC_FF_ACES_GAMUTCOMP13},
+    {"rec2100_surround", TOC_FF_REC2100_SURROUND},
+    {"rgb_to_hsv", TOC_FF_RGB_TO_HSV},
+    {"xyz_to_xyy", TOC_FF_XYZ_TO_xyY},
+    {"xyz_to_uvy", TOC_FF_XYZ_TO_uvY},
+    {"xyz_to_luv", TOC_FF_XYZ_TO_LUV},
+    {"lin_to_pq", TOC_FF_LIN_TO_PQ},
+    {"aces_red_mod_03", TOC_FF_ACES_RED_MOD_03},
+    {"aces_red_mod_10", TOC_FF_ACES_RED_MOD_10},
+    {"aces_glow_03", TOC_FF_ACES_GLOW03},
+    {"aces_glow_10", TOC_FF_ACES_GLOW10},
+    {"aces_dark_to_dim_10", TOC_FF_ACES_DARKTODIM10},
+    {"aces_gamut_comp_13", TOC_FF_ACES_GAMUTCOMP13},
+    {"rec2100surround", TOC_FF_REC2100_SURROUND},
+    {"hsv_to_rgb", TOC_FF_HSV_TO_RGB},
+    {"xyy_to_xyz", TOC_FF_xyY_TO_XYZ},
+    {"uvy_to_xyz", TOC_FF_uvY_TO_XYZ},
+    {"luv_to_xyz", TOC_FF_LUV_TO_XYZ}};
+
+static int ff_name_is(const char *__null_terminated s,
+                      const char lower[FF_NAME_MAX]) {
+    int i;
+    for (i = 0; i < FF_NAME_MAX && *s && lower[i]; ++s, ++i) {
+        char c = *s;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != lower[i]) return 0;
+    }
+    return i < FF_NAME_MAX && *s == lower[i];
+}
+
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node,
                                int invert) {
     const char *_Nullable style = bi_scalar(bi_map_get(node, "style"));
     const toc_node *_Nullable params = bi_map_get(node, "params");
     toc_op *_Nullable op;
+    int id = -1, n = 0, k;
+    size_t i;
+    float p[7] = {0, 0, 0, 0, 0, 0, 0};
 
     if (!style) return TOC_ERROR_PARSE;
+    for (i = 0; id < 0 && i < sizeof(FF_NAMES) / sizeof(FF_NAMES[0]); ++i)
+        if (ff_name_is(style, FF_NAMES[i].name)) id = FF_NAMES[i].style;
+    if (id < 0) return TOC_ERROR_UNSUPPORTED;
+    if (invert) id ^= 1; /* styles come in forward/inverse pairs */
 
-    /* REC2100_SURROUND: one param (gamma, default 0.78). */
-    if (toc_strcmp(style, "REC2100_SURROUND") == 0 ||
-        toc_strcmp(style, "Rec2100Surround") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style =
-            invert ? TOC_FF_REC2100_SURROUND_INV : TOC_FF_REC2100_SURROUND;
-        op->u.fixedfunc.params[0] = parse_param(params, 0, 0.78f);
-        op->u.fixedfunc.nparams = 1;
-        return TOC_SUCCESS;
+    switch (id & ~1) {
+        case TOC_FF_REC2100_SURROUND:
+            p[0] = parse_param(params, 0, 0.78f); n = 1; break;
+        case TOC_FF_ACES_GLOW03: p[0] = 0.075f; p[1] = 0.1f; n = 2; break;
+        case TOC_FF_ACES_GLOW10: p[0] = 0.05f; p[1] = 0.08f; n = 2; break;
+        case TOC_FF_ACES_DARKTODIM10: /* the inverse style divides by it */
+            p[0] = 0.9811f; n = 1; break;
+        case TOC_FF_ACES_GAMUTCOMP13: /* limits CMY, thresholds CMY, power */
+            for (n = 0; n < 7; ++n) p[n] = parse_param(params, n, n == 6 ? 1.0f : 0.0f);
+            break;
+        default: break;
     }
-
-    /* ACES_Glow_03: baked glowGain=0.075, glowMid=0.1 */
-    if (toc_strcmp(style, "ACES_Glow_03") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_ACES_GLOW03_INV : TOC_FF_ACES_GLOW03;
-        op->u.fixedfunc.params[0] = 0.075f;
-        op->u.fixedfunc.params[1] = 0.1f;
-        op->u.fixedfunc.nparams = 2;
-        return TOC_SUCCESS;
-    }
-
-    /* ACES_Glow_10: baked glowGain=0.05, glowMid=0.08 */
-    if (toc_strcmp(style, "ACES_Glow_10") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_ACES_GLOW10_INV : TOC_FF_ACES_GLOW10;
-        op->u.fixedfunc.params[0] = 0.05f;
-        op->u.fixedfunc.params[1] = 0.08f;
-        op->u.fixedfunc.nparams = 2;
-        return TOC_SUCCESS;
-    }
-
-    /* ACES_Dark_To_Dim_10: baked gamma */
-    if (toc_strcmp(style, "ACES_Dark_To_Dim_10") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style =
-            invert ? TOC_FF_ACES_DARKTODIM10_INV : TOC_FF_ACES_DARKTODIM10;
-        op->u.fixedfunc.params[0] = invert ? 1.0192640913260627f : 0.9811f;
-        op->u.fixedfunc.nparams = 1;
-        return TOC_SUCCESS;
-    }
-
-    /* ACES_Gamut_Comp_13: 7 params [limC,limM,limY, thrC,thrM,thrY, power] */
-    if (toc_strcmp(style, "ACES_Gamut_Comp_13") == 0) {
-        float limC = parse_param(params, 0, 0.0f);
-        float limM = parse_param(params, 1, 0.0f);
-        float limY = parse_param(params, 2, 0.0f);
-        float thrC = parse_param(params, 3, 0.0f);
-        float thrM = parse_param(params, 4, 0.0f);
-        float thrY = parse_param(params, 5, 0.0f);
-        float pwr  = parse_param(params, 6, 1.0f);
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style =
-            invert ? TOC_FF_ACES_GAMUTCOMP13_INV : TOC_FF_ACES_GAMUTCOMP13;
-        op->u.fixedfunc.params[0] = limC;
-        op->u.fixedfunc.params[1] = limM;
-        op->u.fixedfunc.params[2] = limY;
-        op->u.fixedfunc.params[3] = thrC;
-        op->u.fixedfunc.params[4] = thrM;
-        op->u.fixedfunc.params[5] = thrY;
-        op->u.fixedfunc.params[6] = pwr;
-        op->u.fixedfunc.nparams = 7;
-        return TOC_SUCCESS;
-    }
-
-    /* ACES_Red_Mod_03: no params (baked constants) */
-    if (toc_strcmp(style, "ACES_Red_Mod_03") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style =
-            invert ? TOC_FF_ACES_RED_MOD_03_INV : TOC_FF_ACES_RED_MOD_03;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    /* ACES_Red_Mod_10: no params (baked constants) */
-    if (toc_strcmp(style, "ACES_Red_Mod_10") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style =
-            invert ? TOC_FF_ACES_RED_MOD_10_INV : TOC_FF_ACES_RED_MOD_10;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    /* Colorspace conversions: no params. */
-    if (toc_strcmp(style, "RGB_TO_HSV") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_HSV_TO_RGB : TOC_FF_RGB_TO_HSV;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "HSV_TO_RGB") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_RGB_TO_HSV : TOC_FF_HSV_TO_RGB;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "XYZ_TO_xyY") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_xyY_TO_XYZ : TOC_FF_XYZ_TO_xyY;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "xyY_TO_XYZ") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_xyY : TOC_FF_xyY_TO_XYZ;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "XYZ_TO_uvY") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_uvY_TO_XYZ : TOC_FF_XYZ_TO_uvY;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "uvY_TO_XYZ") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_uvY : TOC_FF_uvY_TO_XYZ;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "XYZ_TO_LUV") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_LUV_TO_XYZ : TOC_FF_XYZ_TO_LUV;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    if (toc_strcmp(style, "LUV_TO_XYZ") == 0) {
-        op = bi_push(list, TOC_OP_FIXEDFUNC);
-        if (!op) return TOC_ERROR_OUT_OF_MEMORY;
-        op->u.fixedfunc.style = invert ? TOC_FF_XYZ_TO_LUV : TOC_FF_LUV_TO_XYZ;
-        op->u.fixedfunc.nparams = 0;
-        return TOC_SUCCESS;
-    }
-
-    return TOC_ERROR_UNSUPPORTED;
+    op = bi_push(list, TOC_OP_FIXEDFUNC);
+    if (!op) return TOC_ERROR_OUT_OF_MEMORY;
+    op->u.fixedfunc.style = id;
+    for (k = 0; k < n; ++k) op->u.fixedfunc.params[k] = p[k];
+    op->u.fixedfunc.nparams = n;
+    return TOC_SUCCESS;
 }
 
 /* ---- Per-style private helpers ------------------------------------------- */

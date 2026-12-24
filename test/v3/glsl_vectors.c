@@ -280,6 +280,15 @@ int main(int argc, char **argv) {
             }
             c->f[9] = 0.8f; c->i[0] = 1; c->i[1] = 1;
         }
+        for (int inv = 0; inv < 2; inv++) { /* no clamp: negatives skip the power */
+            float sl[3] = {1.1f, 0.9f, 0.8f}, of[3] = {0.01f, -0.02f, 0.03f};
+            float pw[3] = {0.9f, 1.0f, 1.2f};
+            c = add(2, TOC_OP_CDL);
+            for (int j = 0; j < 3; j++) {
+                c->f[j] = sl[j]; c->f[3 + j] = of[j]; c->f[6 + j] = pw[j];
+            }
+            c->f[9] = 0.8f; c->i[1] = inv;
+        }
         c = add(2, TOC_OP_LUT1D);
         {
             float d[2 + 9] = {0.25f, 1.5f, 0, 0, 0, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f};

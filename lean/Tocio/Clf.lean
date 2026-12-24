@@ -490,27 +490,31 @@ def clfLog (cs0 : List Char) (style : String) (empty : Bool) :
       | Except.error e => Except.error e
       | Except.ok (p, rest) => finish p rest
 
-/-- `toc_push_cdl`: forward is one CDL op; the inverse is three
-  basic ops (inverse saturation matrix, inverse power, inverse
-  slope/offset). -/
+/-- `toc_push_cdl`: forward is one CDL op; the inverse is basic ops (inverse
+  saturation, inverse power, inverse slope/offset), with a 0..1 clamp before
+  each step when the style clamps. -/
 def pushCdl (sl of pw : List Float32) (sat : Float32) (clampVal inverse : Bool) :
     List ClfOp :=
   if inverse then
-    let ny : Float32 := if sat != 0.0 then 1.0 / sat else 1.0
+    let rcp (v : Float32) : Float32 := 1.0 / (if v > 0.01 then v else 0.01)
+    let unb : Float32 := 3.4e38
+    let slopeOffset (s o : List Float32) : ClfOp :=
+      let lo : Float32 := if clampVal then 0.0 else -unb
+      let hi : Float32 := if clampVal then 1.0 else unb
+      .range (s ++ [1.0]) (o ++ [0.0]) [lo, lo, lo, -unb] [hi, hi, hi, unb] clampVal clampVal
+    let clamp01 : List ClfOp :=
+      if clampVal then [slopeOffset [1.0, 1.0, 1.0] [0.0, 0.0, 0.0]] else []
+    let ny : Float32 := rcp sat
     let luma : List Float32 := [0.2126, 0.7152, 0.0722]
     let m : List Float32 := (List.range 16).map (fun idx =>
       let i := idx % 4
       let j := idx / 4
       if i < 3 && j < 3 then (if i == j then ny else 0.0) + (1.0 - ny) * luma.getD j 0.0
       else if idx == 15 then 1.0 else 0.0)
-    let e : List Float32 := (List.range 4).map (fun i =>
-      if i < 3 then (let v := pw.getD i 1.0; if v != 0.0 then 1.0 / v else 1.0) else 1.0)
-    let scale : List Float32 := (List.range 4).map (fun i =>
-      if i < 3 && sl.getD i 0.0 != 0.0 then 1.0 / sl.getD i 0.0 else 1.0)
-    let offset : List Float32 := (List.range 4).map (fun i =>
-      if i < 3 then -of.getD i 0.0 * scale.getD i 1.0 else 0.0)
-    [.matrix m [0.0, 0.0, 0.0, 0.0], .exponent e 0,
-     .range scale offset [0.0, 0.0, 0.0, 0.0] [1.0, 1.0, 1.0, 1.0] clampVal clampVal]
+    let s := (sl.take 3).map rcp
+    let o := (List.zip of s).map (fun (a, b) => -a * b)
+    clamp01 ++ [.matrix m [0.0, 0.0, 0.0, 0.0]] ++ clamp01 ++
+      [.exponent ((pw.take 3).map rcp ++ [1.0]) (if clampVal then 0 else 2), slopeOffset s o]
   else [.cdl sl of pw sat clampVal]
 
 /-- `clf_cdl`: ASC_CDL styles and SOP/SatNode children. -/
