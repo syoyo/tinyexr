@@ -347,7 +347,6 @@ typedef struct toc_aces2 {
     float reach_m[TOC_ACES2_TSIZE];
     float hue_table[TOC_ACES2_TSIZE];
     float cusp_J[TOC_ACES2_TSIZE], cusp_M[TOC_ACES2_TSIZE], cusp_g[TOC_ACES2_TSIZE];
-    int inverse; /* 0 forward only (inverse deferred) */
 } toc_aces2;
 
 /* Build the parameter+table blob for `peak_luminance` (nits) and limiting
@@ -355,7 +354,8 @@ typedef struct toc_aces2 {
  * register it in the op list's owned[] so it is freed with the list. */
 toc_aces2 *toc_aces2_init(const toc_allocator *a, float peak_luminance,
                           const float *__counted_by(8) lim_prims);
-/* Apply the forward output transform to one pixel (RGB in px[0..2]). */
+/* Apply the output transform, or its inverse when op->aces.inverse is set, to
+ * one pixel (RGB in px[0..2]). */
 void toc_aces2_apply_pixel(const toc_op *op, float *px, int ch);
 
 #endif /* TOCIO_INTERNAL_H_ */

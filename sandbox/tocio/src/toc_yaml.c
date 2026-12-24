@@ -183,7 +183,7 @@ static toc_node *_Nullable y_flow_tagged(const toc_arena *ar, yparser *y,
     return v;
 }
 
-/* ---- flow parser (single line): {k: v, ...}, [a, b], scalar ------------- */
+/* ---- flow parser: {k: v, ...}, [a, b], scalar --------------------------- */
 /* Positions are offsets into y->text; `end` bounds the flow text. */
 static size_t flow_skip_ws(const yparser *y, size_t p, size_t end) {
     while (p < end && (y->text[p] == ' ' || y->text[p] == '\t')) ++p;
@@ -526,6 +526,115 @@ static int strip_comment(const char *__counted_by(tlen) t, size_t tlen, size_t s
     return len;
 }
 
+/* ---- flow values wrapped over several lines ------------------------------ */
+/* The parser reads a flow value from one line, so a "[a," / "b]" pair is joined
+ * first, with one space for each line break. A quoted string or a tag that is
+ * itself broken over lines is not joined; the parser then reports it as
+ * unclosed. */
+static int is_ws(char c) { return c == ' ' || c == '\t'; }
+
+/* Offset just past the "!<Tag>" at t[p..e), or e when it is not closed. */
+static size_t skip_tag(const char *__counted_by(tlen) t, size_t tlen, size_t p, size_t e) {
+    (void)tlen;
+    while (p < e && t[p] != '>') ++p;
+    return p < e ? p + 1 : e;
+}
+static int at_tag(const char *__counted_by(tlen) t, size_t tlen, size_t p, size_t e) {
+    (void)tlen;
+    return e - p >= 2 && t[p] == '!' && t[p + 1] == '<';
+}
+
+/* Where the value of the line t[p..e) starts, or e. *base is the column of its
+ * key (or value) relative to p, as the parser counts it. */
+static size_t line_value(const yparser *y, size_t p, size_t e, int *base) {
+    const char *t = y->text;
+    size_t bol = p;
+    int colon;
+    *base = 0;
+    for (;;) {
+        while (p < e && t[p] == ' ') ++p;
+        if (p < e && t[p] == '-' && (p + 1 == e || t[p + 1] == ' ')) {
+            ++p;
+            while (p < e && t[p] == ' ') ++p;
+            *base = (int)(p - bol);
+        } else if (at_tag(t, y->tlen, p, e)) {
+            p = skip_tag(t, y->tlen, p, e);
+        } else {
+            break;
+        }
+    }
+    if (p < e && (t[p] == '{' || t[p] == '[')) return p;
+    colon = find_colon(y, p, (int)(e - p));
+    if (colon < 0) return e;
+    p += (size_t)colon + 1;
+    while (p < e && t[p] == ' ') ++p;
+    if (at_tag(t, y->tlen, p, e)) p = skip_tag(t, y->tlen, p, e);
+    while (p < e && is_ws(t[p])) ++p;
+    return p;
+}
+
+/* Follow the brackets of a flow value through t[p..e): 1 if it is still open at
+ * the end, 0 if it closed or cannot go on. *start: a value may start here. */
+static int flow_open(const char *__counted_by(tlen) t, size_t tlen, size_t p, size_t e,
+                     size_t *depth, int *start) {
+    (void)tlen;
+    while (p < e) {
+        char c = t[p];
+        if (is_ws(c)) { ++p; continue; }
+        if (*start && (c == '"' || c == '\'')) {
+            for (++p; p < e && t[p] != c; ++p)
+                if (c == '"' && t[p] == '\\' && p + 1 < e) ++p;
+            if (p >= e) return 0;
+            *start = 0;
+        } else if (*start && at_tag(t, tlen, p, e)) {
+            while (p < e && t[p] != '>') ++p;
+            if (p >= e) return 0;
+        } else if (*start && (c == '{' || c == '[')) {
+            ++*depth;
+        } else if (c == '}' || c == ']') {
+            if (--*depth == 0) return 0;
+            *start = 0;
+        } else if (c == ',') {
+            *start = 1;
+        } else {
+            *start = c == ':' && (p + 1 == e || is_ws(t[p + 1]) || t[p + 1] == ',' ||
+                                  t[p + 1] == '}' || t[p + 1] == ']');
+        }
+        ++p;
+    }
+    return 1;
+}
+
+/* Join wrapped flow values in place; returns the new line count. buf is the
+ * text y views. */
+static int join_flow_lines(const yparser *y, char *__counted_by(blen) buf, size_t blen) {
+    int i = 0, o = 0, k;
+    (void)blen;
+    while (i < y->n) {
+        yline l = y->lines[i++];
+        size_t e = l.off + (size_t)l.len, depth = 0, v;
+        int base, start = 1;
+        v = line_value(y, l.off, e, &base);
+        if (v < e && (buf[v] == '{' || buf[v] == '[')) {
+            while (flow_open(buf, blen, v, e, &depth, &start) && i < y->n) {
+                yline m = y->lines[i++];
+                buf[e] = ' '; /* over the line break */
+                v = ++e;
+                for (k = 0; k < m.len; ++k) buf[e++] = buf[m.off + (size_t)k];
+            }
+            l.len = (int)(e - l.off);
+        }
+        y->lines[o++] = l;
+        if (v < e && (buf[v] == '|' || buf[v] == '>')) {
+            /* a block scalar: its lines are text */
+            int in = i < y->n ? y->lines[i].indent : 0;
+            if (in > l.indent + base)
+                while (i < y->n && y->lines[i].indent >= in) y->lines[o++] = y->lines[i++];
+        }
+    }
+    return o;
+}
+
 toc_node *_Nullable toc_yaml_parse_tree(const toc_arena *ar,
                                         const char *__counted_by(len) text,
                                         size_t len, toc_result *rc,
@@ -536,6 +645,7 @@ toc_node *_Nullable toc_yaml_parse_tree(const toc_arena *ar,
     yline *lines = y_lines_alloc(ar, (size_t)cap);
     int count = 0;
     toc_node *root;
+    char *buf;
     if (len > TOC_YAML_MAX_BYTES) { *rc = TOC_ERROR_PARSE; return NULL; }
     if (!lines) { *rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
     while (p < len) {
@@ -584,8 +694,12 @@ toc_node *_Nullable toc_yaml_parse_tree(const toc_arena *ar,
         lines[count].lineno = ln;
         ++count;
     }
-    y.tlen = len;
-    y.text = text;
+    buf = y_alloc(ar, len + 1);
+    if (!buf) { *rc = TOC_ERROR_OUT_OF_MEMORY; return NULL; }
+    if (len) memcpy(buf, text, len);
+    buf[len] = 0;
+    y.tlen = len + 1;
+    y.text = buf;
     y.cap = cap;
     y.lines = lines;
     y.n = count;
@@ -597,6 +711,7 @@ toc_node *_Nullable toc_yaml_parse_tree(const toc_arena *ar,
         *rc = root ? TOC_SUCCESS : TOC_ERROR_OUT_OF_MEMORY;
         return root;
     }
+    y.n = join_flow_lines(&y, buf, len + 1);
     root = parse_block(ar, &y, lines[0].indent);
     if (!root) {
         if (err_line) *err_line = y.err_line ? y.err_line : -1;

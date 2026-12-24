@@ -135,6 +135,8 @@ def fixedIs (s : Nat) (op : COp) : Bool :=
   | .fixed style .. => style == s
   | _ => false
 
+def dialectGLSL : Dialect := { isC := false, isGlsl := true, lit := emitF }
+
 /-! ## Per-op emission (`vec4 v`) -/
 
 def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
@@ -166,18 +168,9 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       emitVec3 (fget e 0) (fget e 1) (fget e 2) ++
       (if neg = 2 then "), greaterThan(v.rgb, vec3(0.0)));\n" else ");\n"), texIdx)
   | .log ls lo ns no base inv =>
-    if !inv then
-      .ok ("  v.rgb = " ++ emitVec3 (fget ls 0) (fget ls 1) (fget ls 2) ++
-        " * log2(" ++ emitVec3 (fget ns 0) (fget ns 1) (fget ns 2) ++
-        " * v.rgb + " ++ emitVec3 (fget no 0) (fget no 1) (fget no 2) ++
-        ") / log2(" ++ emitF base ++ ") + " ++
-        emitVec3 (fget lo 0) (fget lo 1) (fget lo 2) ++ ";\n", texIdx)
-    else
-      .ok ("  v.rgb = (pow(vec3(" ++ emitF base ++ "), (v.rgb - " ++
-        emitVec3 (fget lo 0) (fget lo 1) (fget lo 2) ++ ") / " ++
-        emitVec3 (fget ls 0) (fget ls 1) (fget ls 2) ++ ") - " ++
-        emitVec3 (fget no 0) (fget no 1) (fget no 2) ++ ") / " ++
-        emitVec3 (fget ns 0) (fget ns 1) (fget ns 2) ++ ";\n", texIdx)
+    .ok (shLog dialectGLSL ls lo ns no base inv, texIdx)
+  | .logCamera ls lo ns no brk sl off base inv =>
+    .ok (shLogCam dialectGLSL ls lo ns no brk sl off base inv, texIdx)
   | .expLinear sc of gm bk sl inv mir =>
     let pre := if mir then "  { vec3 _s = sign(v.rgb); v.rgb = abs(v.rgb);\n" else ""
     let post := if mir then "  v.rgb *= _s; }\n" else ""
@@ -255,7 +248,8 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
       ").rgb; }\n", texIdx + 1)
   | .fixed style nparams p =>
     let h (s : String) : Except String (String × Nat) := .ok (s, texIdx)
-    if style == 6 || style == 7 then
+    if isAcesEmitStyle style then h (acesOp dialectGLSL style (f32of (fget p 0)))
+    else if style == 6 || style == 7 then
       let g := f32of (fget p 0)
       let e := if style == 6 then fbits (g - 1.0) else fbits ((1.0 / g) - 1.0)
       let mn := fbits (if style == 6 then 1.0e-4 else powf 1.0e-4 g)
@@ -300,7 +294,8 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         ", 0.03, " ++
         emitF (fbits (if is03 then (1.9098593171027443 : Float32)
                       else (1.6976527263135504 : Float32))) ++
-        (if inv then ", true);\n" else ", false);\n"))
+        (if inv then ", true" else ", false") ++
+        (if is03 then ", true);\n" else ", false);\n"))
     else if style == 4 || style == 5 then
       let pw := f32of (fget p 6)
       let inv := style == 5
@@ -414,7 +409,7 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         "  y=min(y,(d-(0.6))*1.81818182+(-0.926545677));\n" ++
         "  v.rgb=exp2(max(y,vec3(-10.0))*3.32192809); }\n")
     else h ""
-  | .logCamera .. | .aces2 .. => .ok ("", texIdx)
+  | .aces2 .. => .error "NOT_MODELLED"
 
 /-- `toc_emit_glsl` for the modelled op kinds. -/
 def emitGLSL (target : String) (ops : List COp) : Except String GLSLOut :=
@@ -458,6 +453,7 @@ def emitGLSL (target : String) (ops : List COp) : Except String GLSLOut :=
     bodyGo 0 ops
   bodyOps.map (fun (body, _) =>
     { source := header ++ samplers ++ acesSrc ++
+        acesPrelude dialectGLSL (fixedOps ops) ++
         "vec4 OCIOMain(vec4 inPixel){\n  vec4 v = inPixel;\n" ++ body ++
         "  return v;\n}\n"
       textures := texDescs })

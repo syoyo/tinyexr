@@ -658,6 +658,21 @@ Phase 6 (file LUTs)        █████████████████�
 - FileTransform resolution via `toc_file_reader` hook
 - Round-trip tests for all formats
 
+### Built-in transforms and shared emitters
+- All 98 `BuiltinTransform` styles of OpenColorIO 2.5.2 work in both directions and
+  every backend. `make tocio-builtin-check` compares them with
+  `tests/golden/builtin_golden.tsv` (from `scripts/gen_builtin_golden.py`, needs
+  PyOpenColorIO); `make tocio-builtin-lean-check` does so for the Lean model and
+  builds the proofs (`lean/Tocio/BuiltinProofs.lean`). CI runs both.
+- `toc_codegen_common.c` holds the text that the C, GLSL and Metal emitters share
+  (ACES 1.x curves, ACEScc, ACES 2.0, log ops); `lean/Tocio/CodegenCommon.lean`
+  mirrors it. An op a backend cannot emit must be an error, never skipped.
+- FixedFunction styles 34-39 are the ACES 1.x tone curve, white roll-off and
+  ACEScc; the spline tables are in `toc_aces1_tables.h` and
+  `lean/Tocio/Aces1Tables.lean`.
+- `toc_yaml.c` joins flow collections that span lines before parsing
+  (`join_flow_lines`).
+
 ### Rules
 - `toc_builtins.c` is freestanding core — never use `<math.h>` or libm symbols
 - Every new FixedFunction style must have an inverse pair (`_INV = forward+1`)

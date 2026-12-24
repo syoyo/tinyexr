@@ -723,6 +723,9 @@ toc_result toc_invert_op(toc_op_list *_Nullable list, toc_op *op) {
              * low bit selects the inverse (PQ<->lin, HSV<->RGB, glow fwd<->inv). */
             op->u.fixedfunc.style ^= 1;
             return TOC_SUCCESS;
+        case TOC_OP_ACES_OUTPUT:
+            op->aces.inverse = !op->aces.inverse;
+            return TOC_SUCCESS;
         case TOC_OP_CDL:
             /* ASC CDL is analytically invertible (saturation preserves luma). */
             op->u.cdl.inverse = !op->u.cdl.inverse;

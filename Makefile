@@ -420,6 +420,7 @@ SAFE_C_FILES_TOCIO  ?= sandbox/tocio/src/toc_strbuf.c sandbox/tocio/src/toc_stri
     sandbox/tocio/src/toc_interp_simd_neon.c \
     sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_x86.c sandbox/tocio/src/toc_jit_arm64.c \
     sandbox/tocio/src/toc_processor.c sandbox/tocio/src/toc_codegen_c.c \
+    sandbox/tocio/src/toc_codegen_common.c \
     sandbox/tocio/src/toc_codegen_glsl.c sandbox/tocio/src/toc_codegen_metal.c \
     sandbox/tocio/src/toc_yaml.c sandbox/tocio/src/toc_config.c sandbox/tocio/src/toc_stdio.c
 SAFE_C_FILES_TEXCOMP ?= tools/texcomp/src/texcomp_math.c tools/texcomp/src/texcomp_uni.c \
@@ -1956,7 +1957,21 @@ tocio-glsl-diff: tocio-lib
 	./lean/.lake/build/bin/glslcheck build/lean-gen/glsl_vectors.txt
 
 .PHONY: tocio-lean-diff
-tocio-lean-diff: tocio-test tocio-diff tocio-lut-diff tocio-spi-diff tocio-clf-diff tocio-csp-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff
+# Every OpenColorIO built-in transform against values from OpenColorIO itself:
+# the interpreter, JIT and generated C / GLSL / Metal, then the Lean model.
+.PHONY: tocio-builtin-check tocio-builtin-lean-check
+TOC_BUILTIN_GOLDEN := sandbox/tocio/tests/golden/builtin_golden.tsv
+TOC_CHECK_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+tocio-builtin-check: | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g $(TOC_SAN_JIT) -ffp-contract=off \
+	  sandbox/tocio/tests/toc_builtin_check.c $(TOC_SRC) -lm -ldl -o build/toc_builtin_check
+	./build/toc_builtin_check $(TOC_BUILTIN_GOLDEN) build/builtin-check $(TOC_CHECK_JOBS)
+
+tocio-builtin-lean-check:
+	cd lean && $(LAKE) build builtincheck Tocio.BuiltinProofs
+	./lean/.lake/build/bin/builtincheck $(TOC_BUILTIN_GOLDEN)
+
+tocio-lean-diff: tocio-test tocio-diff tocio-lut-diff tocio-spi-diff tocio-clf-diff tocio-csp-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff tocio-builtin-lean-check
 	@echo "tocio-lean-diff: C tests + Lean differential passed"
 
 PARSE_HARNESS = test/v3/parse_harness
@@ -2989,6 +3004,9 @@ freestanding-zstd-gate:
 # build/gate targets. Mirrors the v3 freestanding discipline.
 TOC_INC      = -Isandbox/tocio/include -Isandbox/tocio/src
 TOC_SRC      = $(wildcard sandbox/tocio/src/*.c)
+# clang's -fsanitize=function reads a type hash just before each function it
+# calls, and nothing is mapped before a JIT page: off where JIT code is called.
+TOC_SAN_JIT  = $(SAN) $(if $(SAN),$(shell echo 'int x;' | $(CC) -fsanitize=undefined -fno-sanitize=function -x c -c - -o /dev/null 2>/dev/null && echo -fno-sanitize=function))
 TOC_OBJ      = $(patsubst sandbox/tocio/src/%.c,build/toc-%.o,$(TOC_SRC))
 TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
 # Freestanding core: everything except the optional hosted stdio loader and the
@@ -3093,7 +3111,7 @@ tocio-freestanding-gate: $(TOC_FS_ARCHIVE) sandbox/tocio/tests/toc_fs_smoke.c | 
 	@echo "tocio freestanding gate: OK"
 
 tocio-test: | build
-	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g $(SAN) -ffp-contract=off \
+	$(CC) $(V3_CSTD) -Wall -Wextra $(TOC_INC) -O1 -g $(TOC_SAN_JIT) -ffp-contract=off \
 	  sandbox/tocio/tests/toc_test.c $(TOC_SRC) -lm -ldl -o build/toc_test
 	./build/toc_test
 

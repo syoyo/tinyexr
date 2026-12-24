@@ -309,19 +309,23 @@ Highlights:
 | **Language** | Pure C11, freestanding-capable (no libc/libm beyond `stdint`/`stddef`; all heap via an allocator hook), zero external dependencies |
 | **Config** | OCIO YAML-subset parser: colorspaces, roles, displays/views, view transforms, looks, scene↔display reference bridging; Iridas `.cube`, Sony `.spi1d`/`.spi3d`, and ACES **CLF** LUT files |
 | **Execution** | CPU interpreter (scalar + **SSE2/AVX2**, **NEON**), AOT **C** source, **GLSL** (WebGL2 / Vulkan) and **Metal** shader generators, and a **JIT** (x86-64 SSE2/AVX + AArch64 NEON machine code; emits GLSL under WASM) |
-| **ACES** | **ACES 2.0** output transforms (CAM16 *JMh* tonescale + chroma / gamut compression) — SDR, HDR, and **D60-simulation** variants; ACEScc / ACEScct / ACEScg / ACES2065-1, the 1.3 RGC gamut-compress LMT, ARRI / Sony / RED / Panasonic camera-log inputs, and sRGB / Rec.1886 / PQ / DCDM / Display-P3 display encodings |
+| **ACES** | Every OpenColorIO 2.5.2 built-in transform, both directions: **ACES 1.x** and **ACES 2.0** output transforms (CAM16 *JMh* tonescale + chroma / gamut compression) — SDR, HDR, and **D60-simulation** variants; ACEScc / ACEScct / ACEScg / ACES2065-1, the 1.3 RGC gamut-compress LMT, ARRI / Sony / RED / Panasonic camera-log inputs, and sRGB / Rec.1886 / PQ / DCDM / Display-P3 display encodings |
 | **Ops** | Matrix, range, exponent / MonCurve, log / log-camera, fixed-function, 1D/3D LUT — invertible where the math allows |
 
 **Validated against the real configs.** `make tocio-validate` parses the
 AcademySoftwareFoundation ACES OCIO configs and compares every transform tocio
 builds against PyOpenColorIO (the C++ reference engine) on fixed samples —
-currently **350 / 377 transforms verified, 0 mismatches** on in-range samples.
+currently **377 / 377 transforms verified, 0 mismatches**. `make tocio-builtin-check`
+does the same for all **98 built-in transforms** of OpenColorIO 2.5.2, forward and
+inverse, in the interpreter, the JIT and the generated C, GLSL and Metal (the shaders
+are run as C++).
 
 Build & test:
 
 ```sh
 make tocio-lib         # build/libtocio.a
 make tocio-test        # unit tests
+make tocio-builtin-check  # all 98 OCIO built-ins, every backend (no download)
 make tocio-fetch-ref   # fetch the ACES OCIO configs (once)
 make tocio-validate    # numerical validation vs PyOpenColorIO
 make wasm-tocio-demo   # web/tocio/ browser demo (needs Emscripten)

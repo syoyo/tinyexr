@@ -35,7 +35,7 @@ typedef struct {
     int i[8];
 } cop;
 
-static cop docs[N_DOCS][16];
+static cop docs[N_DOCS][40];
 static int doc_n[N_DOCS];
 static const char *doc_target[N_DOCS];
 
@@ -329,10 +329,13 @@ int main(int argc, char **argv) {
     /* 5: HSV/XYZ/PQ/HLG + REC2100, ES3.0 */
     {
         int styles[] = {14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-                        26, 27, 28, 29, 30, 31, 32, 33};
-        for (int i = 0; i < 20; i++) {
+                        26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 34, 35, 36, 37, 38, 39,
+                        11, 12};
+        float p0[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                      48, 1000, 2000, 4000, 0.918f, 0.908f, 0, 0, 0, 0};
+        for (int i = 0; i < (int)(sizeof(styles) / sizeof(styles[0])); i++) {
             cop *c = add(5, TOC_OP_FIXEDFUNC);
-            c->i[0] = styles[i]; c->i[1] = 0;
+            c->i[0] = styles[i]; c->i[1] = p0[i] != 0.0f; c->f[0] = p0[i];
         }
         cop *c = add(5, TOC_OP_FIXEDFUNC);
         c->f[0] = 0.78f; c->i[0] = 6; c->i[1] = 1;
@@ -340,10 +343,16 @@ int main(int argc, char **argv) {
         c->f[0] = 0.78f; c->i[0] = 7; c->i[1] = 1;
         doc_target[5] = "es30";
     }
-    /* 6: log-camera (no GLSL case) + empty doc */
+    /* 6: log-camera, both ways */
     {
-        cop *c = add(6, TOC_OP_LOG_CAMERA);
-        (void)c;
+        float v[22] = {1.1f, 1.2f, 1.3f, 0.05f, 0.06f, 0.07f, 0.9f, 0.8f, 0.7f,
+                       0.02f, 0.03f, 0.04f, 0.18f, 0.2f, 0.22f, 1.2f, 1.1f, 1.0f,
+                       -0.01f, -0.02f, -0.03f, 10.0f};
+        for (int i = 0; i < 2; i++) {
+            cop *c = add(6, TOC_OP_LOG_CAMERA);
+            setf(c->f, 22, v);
+            c->i[0] = i;
+        }
         doc_target[6] = "330";
     }
     /* 7: Vulkan with two LUTs (binding indices) */

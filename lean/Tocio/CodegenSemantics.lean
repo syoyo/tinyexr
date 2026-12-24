@@ -86,8 +86,11 @@ def ffStyleOfNat : Nat → FfStyle
   | 26 => .linToAppleLog | 27 => .appleLogToLin
   | 28 => .linToCanonLog2 | 29 => .canonLog2ToLin
   | 30 => .linToCanonLog3 | 31 => .canonLog3ToLin
-  | 32 => .linToAdx
-  | _ => .adxToLin
+  | 32 => .linToAdx | 33 => .adxToLin
+  | 34 => .acesToneCurve10 | 35 => .acesToneCurve10Inv
+  | 36 => .acesRollWhite10 | 37 => .acesRollWhite10Inv
+  | 38 => .linToAcescc
+  | _ => .acesccToLin
 
 /-- Expression tree in the same evaluation order as the emitted C. -/
 inductive CExpr where

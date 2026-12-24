@@ -24,6 +24,7 @@
 #include <string.h>
 #include "tocio.h"
 #include "toc_internal.h"
+#include "../../sandbox/tocio/tests/ocio_builtin_names.h"
 
 static void print_hex(FILE *out, const char *p, size_t n) {
     for (size_t i = 0; i < n; i++) fprintf(out, "%02x", (unsigned char)p[i]);
@@ -1191,8 +1192,25 @@ int main(int argc, char **argv) {
     emit_file_records(out);
 
     size_t ndocs = sizeof(docs) / sizeof(docs[0]);
-    for (size_t id = 0; id < ndocs + 1; id++) {
-        const char *text = id < ndocs ? docs[id] : depth_docs[id - ndocs];
+    /* Every OCIO built-in: a config with one color space per style, queried in
+     * both directions. */
+    static char all_doc[32768], all_names[OCIO_NUM_BUILTINS][8];
+    static pquery qall[2 * OCIO_NUM_BUILTINS];
+    {
+        size_t off = (size_t)snprintf(all_doc, sizeof(all_doc),
+            "colorspaces:\n  - !<ColorSpace>\n    name: plain\n");
+        for (int i = 0; i < OCIO_NUM_BUILTINS; i++) {
+            snprintf(all_names[i], sizeof(all_names[i]), "o%d", i);
+            off += (size_t)snprintf(all_doc + off, sizeof(all_doc) - off,
+                "  - !<ColorSpace>\n    name: o%d\n    to_scene_reference: "
+                "!<BuiltinTransform> {style: %s}\n", i, OCIO_BUILTIN_NAMES[i]);
+            if (off >= sizeof(all_doc)) return 1;
+            qall[2 * i].a = qall[2 * i + 1].b = all_names[i];
+            qall[2 * i].b = qall[2 * i + 1].a = "plain";
+        }
+    }
+    for (size_t id = 0; id < ndocs + 2; id++) {
+        const char *text = id < ndocs ? docs[id] : id == ndocs ? depth_docs[0] : all_doc;
         size_t len = strlen(text);
         toc_config *cfg = NULL;
         toc_result rc;
@@ -1207,6 +1225,8 @@ int main(int argc, char **argv) {
         if (TOC_OK(rc) && cfg) {
             if (id < ndocs) {
                 run_queries(out, id, cfg, qsets[id], qcounts[id]);
+            } else if (id == ndocs + 1) {
+                run_queries(out, id, cfg, qall, 2 * OCIO_NUM_BUILTINS);
             } else {
                 static const pquery qdeep[] = {{0, "deep", "deep", NULL}};
                 run_queries(out, id, cfg, qdeep, 1);

@@ -11,6 +11,7 @@
 #include "toc_internal.h"
 #include "toc_safec.h"
 #include "toc_codegen_sb.h"
+#include "toc_codegen_common.h"
 
 static void emit_hf(toc_sb *sb, float v) { cg_sb_hexfloat(sb, v); }
 
@@ -151,11 +152,11 @@ static void op_log(toc_sb *sb, const toc_op *op) {
         cg_sb_puts(sb, " = ");
         if (!op->u.log.inverse) {
             cg_sb_puts(sb, "("); emit_hf(sb, op->u.log.log_slope[c]);
-            cg_sb_puts(sb, "*tc_log2f((");
+            cg_sb_puts(sb, "*(tc_poslog2(");
             emit_hf(sb, op->u.log.lin_slope[c]); cg_sb_puts(sb, "*");
             cg_sb_puts(sb, cn[c]); cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.log.lin_offset[c]); cg_sb_puts(sb, "))/tc_log2f(");
-            emit_hf(sb, op->u.log.base); cg_sb_puts(sb, ")+");
+            emit_hf(sb, op->u.log.lin_offset[c]); cg_sb_puts(sb, ")/tc_log2f(");
+            emit_hf(sb, op->u.log.base); cg_sb_puts(sb, "))+");
             emit_hf(sb, op->u.log.log_offset[c]); cg_sb_puts(sb, ")");
         } else {
             cg_sb_puts(sb, "(tc_raisef(");
@@ -172,65 +173,34 @@ static void op_log(toc_sb *sb, const toc_op *op) {
 
 static void op_logcam(toc_sb *sb, const toc_op *op) {
     static const char *__null_terminated const cn[3] = {"r", "g", "b"};
-    int c;
-    int inv = op->u.logcam.inverse;
-    float tiny = 1.1754944e-38f;
+    int c, inv = op->u.logcam.inverse;
     for (c = 0; c < 3; ++c) {
         const char *v = cn[c];
-        cg_sb_puts(sb, "  ");
-        cg_sb_puts(sb, v);
-        cg_sb_puts(sb, " = ");
+        float sl = op->u.logcam.linear_slope[c], of = op->u.logcam.linear_offset[c];
+        float bk = op->u.logcam.lin_break[c];
+        cg_sb_puts(sb, "  "); cg_sb_puts(sb, v); cg_sb_puts(sb, " = ");
+        cg_sb_puts(sb, v); cg_sb_puts(sb, "<=");
+        emit_hf(sb, inv ? sl * bk + of : bk);
+        cg_sb_puts(sb, " ? ");
         if (!inv) {
-            cg_sb_puts(sb, "(");
-            emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
+            emit_hf(sb, sl); cg_sb_puts(sb, "*"); cg_sb_puts(sb, v);
+            cg_sb_puts(sb, "+("); emit_hf(sb, of);
+            cg_sb_puts(sb, ") : "); emit_hf(sb, op->u.logcam.log_slope[c]);
+            cg_sb_puts(sb, "*(tc_poslog2("); emit_hf(sb, op->u.logcam.lin_slope[c]);
+            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+(");
             emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, " <= ");
-            emit_hf(sb, op->u.logcam.lin_break[c]);
-            cg_sb_puts(sb, " ? (");
-            emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, ") : (");
-            emit_hf(sb, op->u.logcam.log_slope[c]);
-            cg_sb_puts(sb, "*tc_log2f((");
-            emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, " > 0.0f ? (");
-            emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, ") : ");
-            emit_hf(sb, tiny);
-            cg_sb_puts(sb, "))/tc_log2f(");
-            emit_hf(sb, op->u.logcam.base);
-            cg_sb_puts(sb, ")+");
-            emit_hf(sb, op->u.logcam.log_offset[c]);
-            cg_sb_puts(sb, "))");
+            cg_sb_puts(sb, "))/tc_log2f("); emit_hf(sb, op->u.logcam.base);
+            cg_sb_puts(sb, "))+("); emit_hf(sb, op->u.logcam.log_offset[c]);
+            cg_sb_puts(sb, ")");
         } else {
-            cg_sb_puts(sb, "(");
+            cg_sb_puts(sb, "("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-(");
+            emit_hf(sb, of); cg_sb_puts(sb, "))/"); emit_hf(sb, sl);
+            cg_sb_puts(sb, " : (tc_raisef("); emit_hf(sb, op->u.logcam.base);
+            cg_sb_puts(sb, ",("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-(");
+            emit_hf(sb, op->u.logcam.log_offset[c]); cg_sb_puts(sb, "))/");
+            emit_hf(sb, op->u.logcam.log_slope[c]); cg_sb_puts(sb, ")-(");
+            emit_hf(sb, op->u.logcam.lin_offset[c]); cg_sb_puts(sb, "))/");
             emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "*"); cg_sb_puts(sb, v); cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, " <= ");
-            emit_hf(sb, op->u.logcam.linear_slope[c]);
-            cg_sb_puts(sb, "*");
-            emit_hf(sb, op->u.logcam.lin_break[c]);
-            cg_sb_puts(sb, "+");
-            emit_hf(sb, op->u.logcam.linear_offset[c]);
-            cg_sb_puts(sb, " ? (("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-");
-            emit_hf(sb, op->u.logcam.linear_offset[c]);
-            cg_sb_puts(sb, ")/");
-            emit_hf(sb, op->u.logcam.linear_slope[c]);
-            cg_sb_puts(sb, ") : ((tc_raisef(");
-            emit_hf(sb, op->u.logcam.base);
-            cg_sb_puts(sb, ", ("); cg_sb_puts(sb, v); cg_sb_puts(sb, "-");
-            emit_hf(sb, op->u.logcam.log_offset[c]);
-            cg_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.log_slope[c]);
-            cg_sb_puts(sb, ")-"); emit_hf(sb, op->u.logcam.lin_offset[c]);
-            cg_sb_puts(sb, ")/"); emit_hf(sb, op->u.logcam.lin_slope[c]);
-            cg_sb_puts(sb, "))");
         }
         cg_sb_puts(sb, ";\n");
     }
@@ -340,7 +310,8 @@ static const char *const MATH_SRC =
     "static float tc_powf(float x,float y){if(!(x>0.0f))return "
     "x==0.0f?(y>0.0f?0.0f:1.0f):(0.0f/0.0f);return tc_exp2f(y*tc_log2f(x));}\n"
     "static float tc_raisef(float b,float x){if(!(b>0.0f))return "
-    "0.0f;return tc_exp2f(x*tc_log2f(b));}\n";
+    "0.0f;return tc_exp2f(x*tc_log2f(b));}\n"
+    "static float tc_poslog2(float x){return tc_log2f(x>0.0f?x:1.1754944e-38f);}\n";
 
 static const char *const LUT1D_SRC =
     "static void tc_lut1d(const float*d,int N,int ch,float lo,float hi,float*c)"
@@ -359,7 +330,7 @@ static const char *const FIXEDFUNC_SRC_GLOW =
     "float mn,rng;"
     "mn=r<g?r:g;mn=mn<b?mn:b;rng=(r>g?r:g)>b?(r>g?r:g):b;"
     "rng=rng<1e-10f?1e-10f:rng;"
-    "return((rng<1e-10f?1e-10f:rng)-(mn<1e-10f?1e-10f:mn))/rng;}\n"
+    "return(rng-(mn<1e-10f?1e-10f:mn))/(rng<1e-2f?1e-2f:rng);}\n"
     "static float tc_glow_sig(float s){"
     "float x=(s-0.4f)*5.0f,sg,t,ss;"
     "sg=x>=0?1.0f:-1.0f;t=0.5f*sg*x;t=t>1.0f?1.0f:t;t=t<0.0f?0.0f:t;t=1.0f-t;"
@@ -522,8 +493,8 @@ static const char *const FIXEDFUNC_SRC_ACES =
     "static float tc_sqrtf(float x){return x>0.0f?tc_exp2f(0.5f*tc_log2f(x)):0.0f;}\n"
     "static float tc_atan2f(float y,float x){float ax=x<0.0f?-x:x,ay=y<0.0f?-y:y,"
     "a,r,a2;int q;if(ax+ay==0.0f)return 0.0f;if(ay<ax){a=y/x;q=0;}else{a=x/y;q=2;}"
-    "if(x<0.0f&&ay<ax)q=1;if(y<0.0f&&ay>=ax)q=3;a2=a*a;r=a*(1.0f-a2*(1.0f/3.0f-a2"
-    "*(1.0f/5.0f-a2*(1.0f/7.0f-a2*(1.0f/9.0f)))));if(q==1)r=(r<0.0f?-3.1415926535"
+    "if(x<0.0f&&ay<ax)q=1;if(y<0.0f&&ay>=ax)q=3;a2=a*a;r=a*(0.99997726f+a2*(-0.332"
+    "62347f+a2*(0.19354346f+a2*(-0.11643287f+a2*(0.05265332f+a2*(-0.0117212f))))));if(q==1)r=(r<0.0f?-3.1415926535"
     "89793f:3.141592653589793f)+r;else if(q==2)r=1.5707963267948966f-r;else if(q="
     "=3)r=-1.5707963267948966f-r;return r;}\n"
     "static float tc_rm_hue(float r,float g,float b,float iw){float a=2.0f*r-(g+b)"
@@ -534,11 +505,11 @@ static const char *const FIXEDFUNC_SRC_ACES =
     "static float tc_rm_sat(float r,float g,float b){float mn=r<g?r:g,mx=r>g?r:g;"
     "mn=mn<b?mn:b;mx=mx>b?mx:b;return((mx>1e-10f?mx:1e-10f)-(mn>1e-10f?mn:1e-10f))/"
     "(mx>1e-2f?mx:1e-2f);}\n"
-    "static void tc_redmod(float*px,float scale,float pivot,float iw,int inv){floa"
+    "static void tc_redmod(float*px,float scale,float pivot,float iw,int inv,int hr){floa"
     "t r=px[0],g=px[1],b=px[2],fH=tc_rm_hue(r,g,b,iw);if(fH>0.0f){float nr,oms=1.0"
     "f-scale;if(inv){float mc=g<b?g:b,aa=fH*oms-1.0f,bb=r-fH*(pivot+mc)*oms,cc=fH*"
     "pivot*mc*oms,disc=bb*bb-4.0f*aa*cc;nr=disc>=0.0f?(-bb-tc_sqrtf(disc))/(2.0f*aa"
-    "):r;}else{float fS=tc_rm_sat(r,g,b);nr=r+fH*fS*(pivot-r)*oms;}if(g>=b){float "
+    "):r;}else{float fS=tc_rm_sat(r,g,b);nr=r+fH*fS*(pivot-r)*oms;}if(!hr);else if(g>=b){float "
     "hf=(g-b)/((r-b)>1e-10f?(r-b):1e-10f);g=hf*(nr-b)+b;}else{float hf=(b-g)/((r-g)"
     ">1e-10f?(r-g):1e-10f);b=hf*(nr-g)+g;}r=nr;}px[0]=r;px[1]=g;px[2]=b;}\n"
     "static float tc_gc_one(float dist,float thr,float scale,float power,int inv){"
@@ -634,6 +605,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
         switch (opv[k].kind) {
             case TOC_OP_EXPONENT: case TOC_OP_EXP_LINEAR: case TOC_OP_LOG:
             case TOC_OP_LOG_CAMERA: case TOC_OP_CDL: need_math = 1; break;
+            case TOC_OP_ACES_OUTPUT: need_math = 1; break;
             case TOC_OP_LUT1D: need_lut1d = 1; break;
             case TOC_OP_LUT3D: need_lut3d = 1; break;
             case TOC_OP_FIXEDFUNC: {
@@ -658,7 +630,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 if (s >= TOC_FF_LIN_TO_APPLE_LOG && s <= TOC_FF_ADX_TO_LIN)
                     need_math = need_camlog = 1;
                 if (s == TOC_FF_REC2100_SURROUND ||
-                    s == TOC_FF_REC2100_SURROUND_INV)
+                    s == TOC_FF_REC2100_SURROUND_INV || toc_is_aces_emit_op(&opv[k]))
                     need_math = 1;
                 break;
             }
@@ -680,6 +652,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
     if (need_hdr) cg_sb_puts(&sb, FIXEDFUNC_SRC_HDR);
     if (need_camlog) cg_sb_puts(&sb, FIXEDFUNC_SRC_CAMLOG);
     if (need_aces) cg_sb_puts(&sb, FIXEDFUNC_SRC_ACES);
+    toc_emit_aces_prelude(&sb, TOC_DIALECT_C, opv, toc_sc_op_count(ops));
     /* embed LUT arrays */
     for (k = 0; k < ops->count; ++k) {
         const toc_op *op = &opv[k];
@@ -747,7 +720,9 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
             case TOC_OP_FIXEDFUNC: {
                 int s = op->u.fixedfunc.style;
                 int n = op->u.fixedfunc.nparams;
-                if (s == TOC_FF_REC2100_SURROUND ||
+                if (toc_is_aces_emit_op(op)) {
+                    toc_emit_aces_op(&sb, TOC_DIALECT_C, op, k);
+                } else if (s == TOC_FF_REC2100_SURROUND ||
                     s == TOC_FF_REC2100_SURROUND_INV) {
                     float g = op->u.fixedfunc.params[0];
                     float Yc[3] = {0.2627f, 0.6780f, 0.0593f};
@@ -813,7 +788,8 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                     cg_sb_puts(&sb, "  { float c[3]={r,g,b};tc_redmod(c,");
                     emit_hf(&sb, is03 ? 0.85f : 0.82f); cg_sb_puts(&sb, ",0.03f,");
                     emit_hf(&sb, is03 ? 1.9098593171027443f : 1.6976527263135504f);
-                    cg_sb_puts(&sb, inv ? ",1);" : ",0);");
+                    cg_sb_puts(&sb, inv ? ",1" : ",0");
+                    cg_sb_puts(&sb, is03 ? ",1);" : ",0);");
                     cg_sb_puts(&sb, " r=c[0];g=c[1];b=c[2];}\n");
                 } else if (s == TOC_FF_RGB_TO_HSV ||
                            s == TOC_FF_HSV_TO_RGB) {
@@ -846,7 +822,13 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 }
                 break;
             }
-            default: break;
+            case TOC_OP_ACES_OUTPUT:
+                toc_emit_aces_op(&sb, TOC_DIALECT_C, op, k);
+                break;
+            case TOC_OP_NOOP: break;
+            default: /* never leave an op out silently */
+                cg_sb_free(&sb);
+                return TOC_ERROR_UNSUPPORTED;
         }
     }
     cg_sb_puts(&sb, "  px[0]=r;px[1]=g;px[2]=b;px[3]=a;\n  }\n}\n");

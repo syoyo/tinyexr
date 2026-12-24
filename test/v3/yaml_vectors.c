@@ -204,6 +204,29 @@ int main(int argc, char **argv) {
         "k: [\"a\"b]\n",
         "k: [a: b]\n",
         "!<G> {c: [!<A> {x: 1}}\n",
+        /* flow values wrapped over several lines */
+        "k: [a,\n  b]\nx: 1\n",
+        "k: [\n  a, # one\n\n  b,\n]\nx: 1\n",
+        "k: {a: 1,\nb: [2,\n    3], c: }\nx: 1\n",
+        "- !<A> {x: 1,\n        c: [!<B> {y: 2},\n            !<C>\n            v]}\n- z\n",
+        "- k: !<T> [a\n  b,\n  c]\n  m: 1\n",
+        "- - [1,\n     2]\n  - 3\n",
+        "[a,\nb]\n",
+        "!<T>\n[a,\n b]\n",
+        "k: [\"a, ]\",\n  'it''s', don't,\n  x[y, u:v, w: \n  z]\n",
+        "k:\n  {a: 1,\n   b: 2}\n",
+        /* brackets in plain text and block scalars do not open a flow value */
+        "k: see [1, 2\nx: 1\n",
+        "k: |\n  a: [1,\n  b: {\nx: [1,\n 2]\n",
+        "- k: >\n    [1,\n  m: {a: 1,\n    b: 2}\n",
+        "k: |\nx: [1,\n 2]\n",
+        "a [b,\nc: 1\n",
+        /* never closed, or a string or tag broken over lines: errors */
+        "k: [a,\n  b\nx: 1\n",
+        "k: [\"a\n  b\"]\n",
+        "k: [!<A\n  > b]\n",
+        "k: [a,\n  b]]\nx: 1\n",
+        "k: [a,\n  b}\nx: 1]\n",
     };
 
     size_t ndocs = sizeof(docs) / sizeof(docs[0]);

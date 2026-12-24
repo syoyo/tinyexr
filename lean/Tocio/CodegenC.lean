@@ -18,6 +18,7 @@
 -/
 
 import Tocio.CodegenSnippets
+import Tocio.CodegenCommon
 import Tocio.Math
 
 namespace Tocio
@@ -165,10 +166,10 @@ def emitLog (logSlope logOffset linSlope linOffset : List FB) (base : FB)
     let v := chanName c
     "  " ++ v ++ " = " ++
       (if !inverse then
-        "(" ++ hexFloat (fget logSlope c) ++ "*tc_log2f((" ++
+        "(" ++ hexFloat (fget logSlope c) ++ "*(tc_poslog2(" ++
           hexFloat (fget linSlope c) ++ "*" ++ v ++ "+" ++
-          hexFloat (fget linOffset c) ++ "))/tc_log2f(" ++ hexFloat base ++
-          ")+" ++ hexFloat (fget logOffset c) ++ ")"
+          hexFloat (fget linOffset c) ++ ")/tc_log2f(" ++ hexFloat base ++
+          "))+" ++ hexFloat (fget logOffset c) ++ ")"
        else
         "(tc_raisef(" ++ hexFloat base ++ ", (" ++ v ++ "-" ++
           hexFloat (fget logOffset c) ++ ")/" ++ hexFloat (fget logSlope c) ++
@@ -178,26 +179,21 @@ def emitLog (logSlope logOffset linSlope linOffset : List FB) (base : FB)
 
 def emitLogCam (ls lo ns no brk lslope loff : List FB) (base : FB)
     (inverse : Bool) : String :=
-  let tiny : FB := fbits (1.1754944e-38 : Float32)
   let one (c : Nat) : String :=
     let v := chanName c
-    "  " ++ v ++ " = " ++
+    let h (l : List FB) : String := hexFloat (fget l c)
+    let bk := if inverse then
+        fbits (f32of (fget lslope c) * f32of (fget brk c) + f32of (fget loff c))
+      else fget brk c
+    "  " ++ v ++ " = " ++ v ++ "<=" ++ hexFloat bk ++ " ? " ++
     (if !inverse then
-      "(" ++ hexFloat (fget ns c) ++ "*" ++ v ++ "+" ++ hexFloat (fget no c) ++
-      " <= " ++ hexFloat (fget brk c) ++ " ? (" ++
-      hexFloat (fget ns c) ++ "*" ++ v ++ "+" ++ hexFloat (fget no c) ++
-      ") : (" ++ hexFloat (fget ls c) ++ "*tc_log2f((" ++
-      hexFloat (fget ns c) ++ "*" ++ v ++ "+" ++ hexFloat (fget no c) ++
-      " > 0.0f ? (" ++ hexFloat (fget ns c) ++ "*" ++ v ++ "+" ++
-      hexFloat (fget no c) ++ ") : " ++ hexFloat tiny ++
-      "))/tc_log2f(" ++ hexFloat base ++ ")+" ++ hexFloat (fget lo c) ++ "))"
+      h lslope ++ "*" ++ v ++ "+(" ++ h loff ++ ") : " ++ h ls ++ "*(tc_poslog2(" ++
+      h ns ++ "*" ++ v ++ "+(" ++ h no ++ "))/tc_log2f(" ++ hexFloat base ++ "))+(" ++
+      h lo ++ ")"
      else
-      "(" ++ hexFloat (fget ns c) ++ "*" ++ v ++ "+" ++ hexFloat (fget no c) ++
-      " <= " ++ hexFloat (fget lslope c) ++ "*" ++ hexFloat (fget brk c) ++ "+" ++
-      hexFloat (fget loff c) ++ " ? ((" ++ v ++ "-" ++ hexFloat (fget loff c) ++
-      ")/" ++ hexFloat (fget lslope c) ++ ") : ((tc_raisef(" ++ hexFloat base ++
-      ", (" ++ v ++ "-" ++ hexFloat (fget lo c) ++ ")/" ++ hexFloat (fget ls c) ++
-      ")-" ++ hexFloat (fget no c) ++ ")/" ++ hexFloat (fget ns c) ++ "))") ++ ";\n"
+      "(" ++ v ++ "-(" ++ h loff ++ "))/" ++ h lslope ++ " : (tc_raisef(" ++
+      hexFloat base ++ ",(" ++ v ++ "-(" ++ h lo ++ "))/" ++ h ls ++ ")-(" ++ h no ++
+      "))/" ++ h ns) ++ ";\n"
   String.join ((List.range 3).map one)
 
 def isZero (b : FB) : Bool := f32of b == 0.0
@@ -275,10 +271,19 @@ def cgGcScale (lim thr power : Float32) : Float32 :=
     let d : Float32 := powf (powf t power - 1.0) ip
     if d != 0.0 then (lim - thr) / d else 1.0
 
+def dialectC : Dialect := { isC := true, isGlsl := false, lit := hexFloat }
+
+/-- The (style, first parameter) of the fixed-function ops. -/
+def fixedOps (ops : List COp) : List (Nat × Float32) :=
+  ops.filterMap (fun op => match op with
+    | .fixed style _ p => some (style, f32of (fget p 0))
+    | _ => none)
+
 /-- A fixed-function op's emitted statement. -/
 def emitFixed (style : Nat) (nparams : Nat) (p : List FB) :
     Except String String :=
-  if style == 6 || style == 7 then
+  if isAcesEmitStyle style then .ok (acesOp dialectC style (f32of (fget p 0)))
+  else if style == 6 || style == 7 then
     let g := f32of (fget p 0)
     let inv := style == 7
     let e := if inv then fbits (1.0 / g - 1.0) else fbits (g - 1.0)
@@ -316,7 +321,8 @@ def emitFixed (style : Nat) (nparams : Nat) (p : List FB) :
       ",0.03f," ++
       hexFloat (fbits (if is03 then (1.9098593171027443 : Float32)
                        else (1.6976527263135504 : Float32))) ++
-      (if inv then ",1);" else ",0);") ++ " r=c[0];g=c[1];b=c[2];}\n")
+      (if inv then ",1" else ",0") ++ (if is03 then ",1);" else ",0);") ++
+      " r=c[0];g=c[1];b=c[2];}\n")
   else if style == 14 || style == 15 then
     .ok ("  { float c[3]={r,g,b};" ++
       (if style == 14 then "tc_rgb2hsv(c);" else "tc_hsv2rgb(c);") ++
@@ -378,7 +384,7 @@ structure Needs where
 
 def Needs.forOp (n : Needs) (op : COp) : Needs :=
   match op with
-  | .exponent .. | .expLinear .. | .log .. | .cdl .. => { n with math := true }
+  | .exponent .. | .expLinear .. | .log .. | .logCamera .. | .cdl .. => { n with math := true }
   | .lut1d .. => { n with lut1d := true }
   | .lut3d .. => { n with lut3d := true }
   | .fixed style .. =>
@@ -388,7 +394,7 @@ def Needs.forOp (n : Needs) (op : COp) : Needs :=
     let n := if style == 2 || style == 3 then { n with math := true, darktodim := true } else n
     let n := if style == 4 || style == 5 then { n with math := true, aces := true } else n
     let n := if style >= 10 && style <= 13 then { n with math := true, aces := true } else n
-    let n := if style == 6 || style == 7 then { n with math := true } else n
+    let n := if style == 6 || style == 7 || isAcesEmitStyle style then { n with math := true } else n
     let n := if style == 14 || style == 15 then { n with rgbhsv := true } else n
     let n := if style >= 16 && style <= 21 then { n with math := true, xyz := true } else n
     let n := if style >= 22 && style <= 25 then { n with hdr := true, math := true } else n
@@ -411,7 +417,7 @@ def emitOp (k : Nat) (op : COp) : Except String String :=
   | .log ls lo ns no base inv => .ok (emitLog ls lo ns no base inv)
   | .logCamera ls lo ns no brk lslope loff base inv =>
     .ok (emitLogCam ls lo ns no brk lslope loff base inv)
-  | .aces2 .. => .ok "" -- the C AOT-C emitter has no ACES_OUTPUT case
+  | .aces2 .. => .error "NOT_MODELLED" -- needs the hue tables
   | .cdl slope off power sat luma clamp inv =>
     .ok (emitCdl slope off power sat luma clamp inv)
   | .lut1d len ch dmin dmax _ =>
@@ -463,6 +469,7 @@ def emitC (fname : String) (ops : List COp) : Except String String :=
       (if needs.hdr then FIXEDFUNC_SRC_HDR else "") ++
       (if needs.camlog then FIXEDFUNC_SRC_CAMLOG else "") ++
       (if needs.aces then FIXEDFUNC_SRC_ACES else "") ++
+      acesPrelude dialectC (fixedOps ops) ++
       emitLutArrays ops
     let head := "void " ++ fname ++ "(float *rgba, size_t npix){\n  size_t i;\n" ++
       "  for(i=0;i<npix;++i){\n  float *px=rgba+i*4;\n" ++

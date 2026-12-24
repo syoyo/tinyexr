@@ -13,13 +13,13 @@ import Tocio.Op
 namespace Tocio
 
 /-- Count of forward (non-inverse) styles. -/
-def ffNumForward : Nat := 13
+def ffNumForward : Nat := 20
 
 /-- Count of inverse styles. -/
-def ffNumInverse : Nat := 13
+def ffNumInverse : Nat := 20
 
 /-- Total styles. -/
-def ffNumTotal : Nat := 26
+def ffNumTotal : Nat := 40
 
 theorem ff_counts : ffNumForward + ffNumInverse = ffNumTotal := by
   unfold ffNumForward ffNumInverse ffNumTotal

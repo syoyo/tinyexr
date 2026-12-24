@@ -459,6 +459,10 @@ lean_exe configcheck where
 lean_exe proccheck where
   root := `ProcessorCheck
 
+/-- OpenColorIO built-in transforms: Lean model vs golden values. -/
+lean_exe builtincheck where
+  root := `BuiltinCheck
+
 /-- Tocio AOT-C codegen differential checker (C vectors vs Lean model). -/
 lean_exe codegencheck where
   root := `CodegenCheck

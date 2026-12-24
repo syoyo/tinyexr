@@ -13,9 +13,9 @@
 
 #include "toc_internal.h"
 #include "toc_safec.h"
+#include "toc_aces1_tables.h"
 
-/* Freestanding-friendly approx_atan2f (the RedMod hue weight doesn't need
- * high precision; the B-spline kernel is approximate anyway). */
+/* Freestanding atan2f, about 1e-5 rad (same polynomial as toc_aces2.c). */
 static float ff_atan2f(float y, float x) {
     float ax = x < 0.0f ? -x : x, ay = y < 0.0f ? -y : y;
     float a, r, a2;
@@ -26,8 +26,8 @@ static float ff_atan2f(float y, float x) {
     if (x < 0.0f && ay < ax) q = 1;
     if (y < 0.0f && ay >= ax) q = 3;
     a2 = a * a;
-    r = a * (1.0f - a2 * (1.0f / 3.0f - a2 * (1.0f / 5.0f - a2 *
-           (1.0f / 7.0f - a2 * (1.0f / 9.0f)))));
+    r = a * (0.99997726f + a2 * (-0.33262347f + a2 * (0.19354346f +
+        a2 * (-0.11643287f + a2 * (0.05265332f + a2 * (-0.0117212f))))));
     switch (q) {
         case 1: r = (r < 0.0f ? -3.141592653589793f : 3.141592653589793f) + r; break;
         case 2: r = 1.5707963267948966f - r; break;
@@ -283,6 +283,7 @@ static const struct { const char *_Static name; toc_cspace cs; } TOC_CSPACES[] =
     {"Linear-Display-P3", {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, TOC_WP_D65, 0}},
     {"Linear-P3-DCI", {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, TOC_WP_DCI, 0}},
     {"Linear-DCI-P3", {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, TOC_WP_DCI, 0}},
+    {"Linear-P3-D60", {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, TOC_WP_D60, 0}},
     {"Linear-Rec2020", {0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f, TOC_WP_D65, 0}},
     {"Linear-Rec2100", {0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f, TOC_WP_D65, 0}},
     {"Linear-AdobeRGB", {0.640f, 0.330f, 0.210f, 0.710f, 0.150f, 0.060f, TOC_WP_D65, 0}},
@@ -502,6 +503,8 @@ static int push_display_xform(toc_op_list *list, const char *style,
         {"CIE-XYZ-D65_to_G2.2-REC.709",      "Linear-Rec709",     1, 2.2f, 0.0f, 0},
         {"CIE-XYZ-D65_to_G2.6-P3-D65",       "Linear-P3-D65",     1, 2.6f, 0.0f, 0},
         {"CIE-XYZ-D65_to_DCI-P3",            "Linear-DCI-P3",     1, 2.6f, 0.0f, 0},
+        {"CIE-XYZ-D65_to_G2.6-P3-DCI-BFD",   "Linear-P3-DCI",     1, 2.6f, 0.0f, 0},
+        {"CIE-XYZ-D65_to_G2.6-P3-D60-BFD",   "Linear-P3-D60",     1, 2.6f, 0.0f, 0},
         {"CIE-XYZ-D65_to_REC.1886-REC.709",  "Linear-Rec709",     1, 2.4f, 0.0f, 0},
         {"CIE-XYZ-D65_to_Rec.1886-Rec.709",  "Linear-Rec709",     1, 2.4f, 0.0f, 0},
         {"CIE-XYZ-D65_to_REC.1886-REC.2020", "Linear-Rec2020",    1, 2.4f, 0.0f, 0},
@@ -649,9 +652,8 @@ static int push_scale_white(toc_op_list *list, const float lim[8],
 
 /* Build the OCIO ACES 2.0 output-transform op chain (ACES2065-1 -> CIE-XYZ-D65)
  * for a known builtin variant. Returns 1 if `style` named a supported variant
- * (op chain built, or *rc set on inverse/OOM), 0 if not an ACES-OUTPUT style. */
-static int push_aces_output(toc_op_list *list, const char *style, int invert,
-                            toc_result *rc) {
+ * (op chain built, or *rc set on OOM), 0 if not an ACES-OUTPUT style. */
+static int push_aces_output(toc_op_list *list, const char *style, toc_result *rc) {
     /* lim: limiting primaries (drive both the tonescale/gamut fixed function and
      * the final RGB->XYZ matrix). enc: encoding primaries used by the D60 white-
      * point simulation scale, or NULL when there is no white-point scale. */
@@ -732,7 +734,6 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
     for (i = 0; i < sizeof(V) / sizeof(V[0]); ++i) {
         float U;
         if (toc_strcmp(style, V[i].name) != 0) continue;
-        if (invert) { *rc = TOC_ERROR_UNSUPPORTED; return 1; }
         /* upperBound = 8*(128 + 768*log(peak/100)/log(100)) */
         U = 8.0f * (128.0f + 768.0f *
                     (toc_log2f(V[i].peak / 100.0f) / toc_log2f(100.0f)));
@@ -767,27 +768,10 @@ static int push_aces_output(toc_op_list *list, const char *style, int invert,
     return 0;
 }
 
-/* Largest ACEScc code value, the end of OCIO's table for the curve. */
+/* The ACEScc code values OCIO's table covers: -5.7e-7 (black is -0.3584) to
+ * 96618. */
+#define ACESCC_MIN -0.36f
 #define ACESCC_MAX 1.5f
-/* ACEScc is a pure affine log2 (no linear toe; the 2^-16 toe only affects
- * lin < 2^-15, treated as extended-domain). Same slope/offset as ACEScct but
- * with no linear-segment break, so a plain LOG op suffices and inverts by flag.
- * log_to_lin=1: ACEScc->linear (decode); 0: linear->ACEScc (encode). */
-static toc_op *_Nullable push_acescc_log(toc_op_list *list, int log_to_lin) {
-    toc_op *_Nullable op = bi_push(list, TOC_OP_LOG);
-    int i;
-    if (!op) return NULL;
-    op->u.log.base = 2.0f;
-    for (i = 0; i < 3; ++i) {
-        op->u.log.log_slope[i] = 1.0f / 17.52f;
-        op->u.log.log_offset[i] = 9.72f / 17.52f;
-        op->u.log.lin_slope[i] = 1.0f;
-        op->u.log.lin_offset[i] = 0.0f;
-    }
-    op->u.log.inverse = log_to_lin ? 1 : 0;
-    return op;
-}
-
 /* Push a camera LogCamera curve as log->lin (decode), computing the linear
  * segment for C0 continuity exactly like toc_lower_transform's LogCamera path. */
 static toc_op *_Nullable push_camera_logcam(toc_op_list *list, float base, float ls,
@@ -947,6 +931,183 @@ static int push_log_curve(toc_op_list *list, const char *style, toc_result *rc) 
     return 0;
 }
 
+/* ACESproxy: 10-bit legal range -> log2 exposure -> linear AP1 -> AP0. */
+static int push_acesproxy(toc_op_list *list) {
+    toc_op *_Nullable op = bi_push(list, TOC_OP_RANGE);
+    int c;
+    if (!op) return 0;
+    for (c = 0; c < 4; ++c) {
+        op->u.range.scale[c] = c < 3 ? 1023.0f / 50.0f : 1.0f;
+        op->u.range.offset[c] = c < 3 ? -425.0f / 50.0f - 2.5f : 0.0f;
+        op->u.range.min[c] = c < 3 ? (64.0f - 425.0f) / 50.0f - 2.5f : -3.4e38f;
+        op->u.range.max[c] = c < 3 ? (940.0f - 425.0f) / 50.0f - 2.5f : 3.4e38f;
+    }
+    op->u.range.clamp_lo = op->u.range.clamp_hi = 1;
+    op = bi_push(list, TOC_OP_LOG);
+    if (!op) return 0;
+    op->u.log.base = 2.0f;
+    for (c = 0; c < 3; ++c) {
+        op->u.log.log_slope[c] = op->u.log.lin_slope[c] = 1.0f;
+        op->u.log.log_offset[c] = op->u.log.lin_offset[c] = 0.0f;
+    }
+    op->u.log.inverse = 1;
+    return push_mat3(list, AP1_TO_AP0) != NULL;
+}
+
+/* REDLogFilm: the Cineon curve (white 685, black 95, gamma 0.6) -> RWG -> AP0. */
+static int push_redlogfilm(toc_op_list *list) {
+    static const float RWG[8] = {0.780308f, 0.304253f, 0.121595f, 1.493994f,
+                                 0.095612f, -0.084589f, 0.3127f, 0.329f};
+    toc_op *_Nullable op = bi_push(list, TOC_OP_LOG);
+    float M[9], black;
+    int c;
+    if (!op) return 0;
+    black = toc_exp2f(3.41f * (95.0f - 685.0f) / 1023.0f * 3.32192809f);
+    op->u.log.base = 10.0f;
+    for (c = 0; c < 3; ++c) {
+        op->u.log.log_slope[c] = 1.0f / 3.41f; /* 0.6 / (0.002 * 1023) */
+        op->u.log.log_offset[c] = 685.0f / 1023.0f;
+        op->u.log.lin_slope[c] = 1.0f - black;
+        op->u.log.lin_offset[c] = black;
+    }
+    op->u.log.inverse = 1;
+    return cam_to_ap0(RWG, 0, M) && push_mat3(list, M);
+}
+
+/* ---- ACES 1.x output transforms ------------------------------------------ */
+/* Clamp RGB on one side only. */
+static int push_clamp_one(toc_op_list *list, float v, int upper) {
+    toc_op *_Nullable op = push_range_clamp(list, upper ? -3.4e38f : v,
+                                            upper ? v : 3.4e38f);
+    if (!op) return 0;
+    op->u.range.clamp_lo = !upper;
+    op->u.range.clamp_hi = upper;
+    return 1;
+}
+static int push_ff_1(toc_op_list *list, int style, float p) {
+    toc_op *_Nullable op = push_ff_style(list, style);
+    if (!op) return 0;
+    op->u.fixedfunc.params[0] = p;
+    op->u.fixedfunc.nparams = 1;
+    return 1;
+}
+static int push_a1_glow(toc_op_list *list) {
+    toc_op *_Nullable op = push_ff_style(list, TOC_FF_ACES_GLOW10);
+    if (!op) return 0;
+    op->u.fixedfunc.params[0] = 0.05f;
+    op->u.fixedfunc.params[1] = 0.08f;
+    op->u.fixedfunc.nparams = 2;
+    return 1;
+}
+/* nits -> 0..1 between the curve's black and peak luminance */
+static int push_a1_nits(toc_op_list *list, float black, float peak) {
+    toc_op *_Nullable op = push_scale3(list, 1.0f / (peak - black));
+    int c;
+    if (!op) return 0;
+    for (c = 0; c < 3; ++c) op->u.range.offset[c] = -black / (peak - black);
+    return 1;
+}
+/* Bradford adaptation of XYZ between two whites */
+static int push_a1_cat(toc_op_list *list, float sx, float sy, float dx, float dy) {
+    float M[9];
+    bradford_cat(sx, sy, dx, dy, M);
+    return push_mat3(list, M) != NULL;
+}
+/* AP1 -> XYZ-D65: adapted from D60, or as is to simulate the D60 white */
+static int push_a1_to_xyz(toc_op_list *list, int adapt) {
+    static const float AP1P[8] = {0.713f, 0.293f, 0.165f, 0.830f,
+                                  0.128f, 0.044f, 0.32168f, 0.33767f};
+    float M[9];
+    return aces2_rgb2xyz(AP1P, M) && push_mat3(list, M) &&
+           (!adapt || push_a1_cat(list, TOC_WP_D60, TOC_WP_D65));
+}
+/* Clamp to a display gamut on the way to XYZ-D65. The SDR transforms adapt the
+ * white before the clamp, the HDR ones after it. */
+static int push_a1_limit(toc_op_list *list, const float lim[8], int hdr) {
+    float P[9], Pinv[9], M[9], A[9], cat[9], cA[9];
+    static const float AP1P[8] = {0.713f, 0.293f, 0.165f, 0.830f,
+                                  0.128f, 0.044f, 0.32168f, 0.33767f};
+    if (!aces2_rgb2xyz(lim, P) || !mat3_inv(P, Pinv) || !aces2_rgb2xyz(AP1P, A))
+        return 0;
+    if (!hdr) {
+        bradford_cat(TOC_WP_D60, TOC_WP_D65, cat);
+        mat3_mul(cat, A, cA);
+        mat3_mul(Pinv, cA, M);
+    } else {
+        mat3_mul(Pinv, A, M);
+    }
+    return push_mat3(list, M) && push_range_clamp(list, 0.0f, 1.0f) &&
+           push_mat3(list, P) &&
+           (!hdr || push_a1_cat(list, TOC_WP_D60, TOC_WP_D65));
+}
+/* Returns 1 if `style` named an ACES 1.x output transform (*rc set on OOM). */
+static int push_aces1_output(toc_op_list *list, const char *style, toc_result *rc) {
+    static const float RRT_SAT[9] = {
+        0.970889148671f, 0.026963270632f, 0.002147580696f,
+        0.010889148671f, 0.986963270632f, 0.002147580696f,
+        0.010889148671f, 0.026963270632f, 0.962147580696f};
+    static const float ODT_SAT[9] = {
+        0.949056010175f, 0.047185723607f, 0.003758266219f,
+        0.019056010175f, 0.977185723607f, 0.003758266219f,
+        0.019056010175f, 0.047185723607f, 0.933758266219f};
+    static const struct {
+        const char *_Static name;
+        float peak;  /* nits; 48 for every SDR transform */
+        int video;   /* dim-surround adjustment */
+        const float (*_Static _Nullable lim)[8];
+        int d60;     /* keep the D60 white */
+        float roll, white, scale; /* white simulation: roll-off, clamp, scale */
+        int dci;     /* the display's white is DCI's */
+    } T[] = {
+        {"SDR-CINEMA_1.0", 48.0f, 0, NULL, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"SDR-VIDEO_1.0", 48.0f, 1, NULL, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"SDR-CINEMA-REC709lim_1.1", 48.0f, 0, &ACES2_REC709, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"SDR-VIDEO-REC709lim_1.1", 48.0f, 1, &ACES2_REC709, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"SDR-VIDEO-P3lim_1.1", 48.0f, 1, &ACES2_P3D65, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"SDR-CINEMA-D60sim-D65_1.1", 48.0f, 0, NULL, 1, 0.0f, 1.0f, 0.964f, 0},
+        {"SDR-VIDEO-D60sim-D65_1.0", 48.0f, 1, NULL, 1, 0.0f, 1.0f, 0.955f, 0},
+        {"SDR-CINEMA-D60sim-DCI_1.0", 48.0f, 0, NULL, 1, 0.918f, 0.918f, 0.96f, 1},
+        {"SDR-CINEMA-D65sim-DCI_1.1", 48.0f, 0, NULL, 0, 0.908f, 0.908f, 0.9575f, 1},
+        {"HDR-VIDEO-1000nit-15nit-REC2020lim_1.1", 1000.0f, 0, &ACES2_REC2020, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-VIDEO-1000nit-15nit-P3lim_1.1", 1000.0f, 0, &ACES2_P3D65, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-VIDEO-2000nit-15nit-REC2020lim_1.1", 2000.0f, 0, &ACES2_REC2020, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-VIDEO-2000nit-15nit-P3lim_1.1", 2000.0f, 0, &ACES2_P3D65, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-VIDEO-4000nit-15nit-REC2020lim_1.1", 4000.0f, 0, &ACES2_REC2020, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-VIDEO-4000nit-15nit-P3lim_1.1", 4000.0f, 0, &ACES2_P3D65, 0, 0.0f, 0.0f, 0.0f, 0},
+        {"HDR-CINEMA-108nit-7.2nit-P3lim_1.1", 108.0f, 0, &ACES2_P3D65, 0, 0.0f, 0.0f, 0.0f, 0},
+    };
+    static const char *const PFX = "ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - ";
+    size_t i, n = toc_strlen(style), np = toc_strlen(PFX);
+    const char *sp = __null_terminated_to_indexable(style);
+    if (n <= np || !span_eq_z(sp, np, PFX)) return 0;
+    for (i = 0; i < sizeof(T) / sizeof(T[0]); ++i) {
+        int hdr = T[i].peak != 48.0f, ok;
+        if (!span_eq_z(sp + np, n - np, T[i].name)) continue;
+        /* RRT */
+        ok = push_a1_glow(list) && push_ff_style(list, TOC_FF_ACES_RED_MOD_10) &&
+             push_clamp_one(list, 0.0f, 0) && push_mat3(list, AP0_TO_AP1) &&
+             push_clamp_one(list, 0.0f, 0) && push_mat3(list, RRT_SAT) &&
+             push_ff_1(list, TOC_FF_ACES_TONECURVE10, T[i].peak) &&
+             push_a1_nits(list, hdr ? 0.0001f : 0.02f, T[i].peak);
+        /* ODT */
+        if (ok && T[i].roll != 0.0f)
+            ok = push_ff_1(list, TOC_FF_ACES_ROLLWHITE10, T[i].roll);
+        if (ok && T[i].white != 0.0f)
+            ok = push_clamp_one(list, T[i].white, 1) && push_scale3(list, T[i].scale);
+        if (ok && T[i].video)
+            ok = push_ff_1(list, TOC_FF_ACES_DARKTODIM10, 0.9811f) &&
+                 push_mat3(list, ODT_SAT);
+        if (ok)
+            ok = T[i].lim ? push_a1_limit(list, *T[i].lim, hdr)
+                          : push_a1_to_xyz(list, !T[i].d60);
+        if (ok && T[i].dci) ok = push_a1_cat(list, TOC_WP_DCI, TOC_WP_D65);
+        if (ok && hdr) ok = push_scale3(list, T[i].peak * 0.01f) != NULL;
+        if (!ok) *rc = TOC_ERROR_OUT_OF_MEMORY;
+        return 1;
+    }
+    return 0;
+}
+
 static toc_result reverse_invert(toc_op_list *list, size_t start) {
     size_t i, j;
     for (i = start, j = list->count; i < j; ++i, --j) {
@@ -966,10 +1127,9 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
     size_t start = list->count;
     toc_result rc = TOC_SUCCESS;
     int matched = 1;
-    /* ACES 2.0 output transforms build their own (non-trivially-invertible)
-     * chain and must not flow through reverse_invert below. */
-    if (push_aces_output(list, style, invert, &rc)) return rc;
-    if (toc_strcmp(style, "ACEScg_to_ACES2065-1") == 0) {
+    if (toc_strcmp(style, "IDENTITY") == 0) {
+        /* no ops */
+    } else if (toc_strcmp(style, "ACEScg_to_ACES2065-1") == 0) {
         if (!push_mat3(list, AP1_TO_AP0)) rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "ACES2065-1_to_ACEScg") == 0) {
         if (!push_mat3(list, AP0_TO_AP1)) rc = TOC_ERROR_OUT_OF_MEMORY;
@@ -980,24 +1140,40 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
         if (!push_mat3(list, AP0_TO_AP1) || !push_acescct_log(list, 0))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "ACEScc_to_ACES2065-1") == 0) {
-        /* Clamp the ACEScc input to its minimum ACEScc(0)=(log2(2^-16)+9.72)/
-         * 17.52. Forward this is a no-op for valid codes; when this builtin is
-         * inverted (lin->ACEScc, the config's ACEScg->ACEScc path) the clamp
-         * reverses to floor the encode output, matching OCIO for black/negatives.
-         * Exact for lin >= 2^-15; only the tiny toe (lin < 2^-15) differs.
-         * The top is where OCIO's ACEScc table ends (1.5 -> 96618). */
-        if (!push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, ACESCC_MAX) ||
-            !push_acescc_log(list, 1) || !push_mat3(list, AP1_TO_AP0))
+        /* No negative ACES2065-1 values either way, as in OCIO and the CTL. */
+        if (!push_range_clamp(list, ACESCC_MIN, ACESCC_MAX) ||
+            !push_ff_style(list, TOC_FF_ACESCC_TO_LIN) ||
+            !push_mat3(list, AP1_TO_AP0) || !push_clamp_one(list, 0.0f, 0))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "ACES2065-1_to_ACEScc") == 0) {
-        if (!push_mat3(list, AP0_TO_AP1) || !push_acescc_log(list, 0) ||
-            !push_range_clamp(list, (-16.0f + 9.72f) / 17.52f, ACESCC_MAX))
+        if (!push_clamp_one(list, 0.0f, 0) || !push_mat3(list, AP0_TO_AP1) ||
+            !push_ff_style(list, TOC_FF_LIN_TO_ACESCC) ||
+            !push_range_clamp(list, ACESCC_MIN, ACESCC_MAX))
             rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "CURVE - HLG-OETF") == 0) {
         if (!push_hlg_oetf(list)) rc = TOC_ERROR_OUT_OF_MEMORY;
     } else if (toc_strcmp(style, "CURVE - HLG-OETF-INVERSE") == 0) {
         if (!push_ff_style(list, TOC_FF_HLG_TO_LIN) || !push_scale3(list, 3.0f))
             rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "CURVE - ST-2084_to_LINEAR") == 0) {
+        if (!push_ff_style(list, TOC_FF_PQ_TO_LIN)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "CURVE - LINEAR_to_ST-2084") == 0) {
+        if (!push_ff_style(list, TOC_FF_LIN_TO_PQ)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "CURVE - ACEScct-LOG_to_LINEAR") == 0) {
+        if (!push_acescct_log(list, 1)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "ACESproxy10i_to_ACES2065-1") == 0) {
+        if (!push_acesproxy(list)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "RED_REDLOGFILM-RWG_to_ACES2065-1") == 0) {
+        if (!push_redlogfilm(list)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "ACES-LMT - BLUE_LIGHT_ARTIFACT_FIX") == 0) {
+        static const float M[9] = {0.9404372683f, -0.0183068787f, 0.0778696104f,
+                                   0.0083786969f, 0.8286599939f, 0.1629613092f,
+                                   0.0005471261f, -0.0008833746f, 1.0003362486f};
+        if (!push_mat3(list, M)) rc = TOC_ERROR_OUT_OF_MEMORY;
+    } else if (toc_strcmp(style, "UTILITY - ACES-AP1_to_CIE-XYZ-D65_BFD") == 0) {
+        push_cspace_named(list, "Linear-AP1", "CIE-XYZ-D65", &rc);
+    } else if (toc_strcmp(style, "UTILITY - ACES-AP1_to_LINEAR-REC709_BFD") == 0) {
+        push_cspace_named(list, "Linear-AP1", "Linear-Rec709", &rc);
     } else if (toc_strcmp(style, "UTILITY - ACES-AP0_to_CIE-XYZ-D65_BFD") == 0) {
         /* AP0 (D60) -> CIE-XYZ with Bradford adaptation to D65. */
         push_cspace_named(list, "Linear-AP0", "CIE-XYZ-D65", &rc);
@@ -1016,6 +1192,10 @@ toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert) 
             ff->u.fixedfunc.nparams = 7;
             if (!push_mat3(list, AP1_TO_AP0)) rc = TOC_ERROR_OUT_OF_MEMORY;
         }
+    } else if (push_aces_output(list, style, &rc)) {
+        /* handled: an ACES 2.0 output transform */
+    } else if (push_aces1_output(list, style, &rc)) {
+        /* handled: an ACES 1.x output transform */
     } else if (push_camera(list, style, &rc)) {
         /* handled: a camera-log "<X>_to_ACES2065-1" builtin */
     } else if (push_log_curve(list, style, &rc)) {
@@ -1232,15 +1412,19 @@ static float redmod_sat_weight(float red, float grn, float blu) {
     return s_num / s_den;
 }
 
+/* `restore`: keep the hue by moving the middle channel along with red, as
+ * RedMod03 does; RedMod10 changes red alone. */
 static void apply_redmod_fwd(float px[3], float scale, float pivot,
-                              float inv_width) {
+                              float inv_width, int restore) {
     float red = px[0], grn = px[1], blu = px[2];
     float f_H = redmod_hue_weight(red, grn, blu, inv_width);
     if (f_H > 0.0f) {
         float f_S = redmod_sat_weight(red, grn, blu);
         float one_minus_scale = 1.0f - scale;
         float newRed = red + f_H * f_S * (pivot - red) * one_minus_scale;
-        if (grn >= blu) {
+        if (!restore) {
+            /* red alone */
+        } else if (grn >= blu) {
             float hue_fac = (grn - blu) / ff_fmaxf(1e-10f, red - blu);
             grn = hue_fac * (newRed - blu) + blu;
         } else {
@@ -1253,7 +1437,7 @@ static void apply_redmod_fwd(float px[3], float scale, float pivot,
 }
 
 static void apply_redmod_inv(float px[3], float scale, float pivot,
-                              float inv_width) {
+                              float inv_width, int restore) {
     float red = px[0], grn = px[1], blu = px[2];
     float f_H = redmod_hue_weight(red, grn, blu, inv_width);
     if (f_H > 0.0f) {
@@ -1264,7 +1448,9 @@ static void apply_redmod_inv(float px[3], float scale, float pivot,
         float c_val = f_H * pivot * minChan * one_minus_scale;
         float disc = b * b - 4.0f * a * c_val;
         float newRed = disc >= 0.0f ? (-b - toc_sqrtf(disc)) / (2.0f * a) : red;
-        if (grn >= blu) {
+        if (!restore) {
+            /* red alone */
+        } else if (grn >= blu) {
             float hue_fac = (grn - blu) / ff_fmaxf(1e-10f, red - blu);
             grn = hue_fac * (newRed - blu) + blu;
         } else {
@@ -1626,6 +1812,67 @@ static float adx_decode(float d) {
     return toc_exp2f(y * 3.32192809f);
 }
 
+/* ACES 1.x: a tone-curve spline in log10-log10 space and its inverse. */
+static float a1_fwd(int s, float x) {
+    const toc_a1_spline *sp = &TOC_A1_SPLINE[s];
+    float e = ff_fmaxf(x - sp->kend, 0.0f), t;
+    int i = sp->first, j;
+    for (j = sp->first + 1; j < sp->first + sp->count; ++j)
+        if (x >= TOC_A1_SEG[j][0]) i = j;
+    t = ff_fmaxf(ff_fminf(x, sp->kend) - TOC_A1_SEG[i][0], 0.0f);
+    return ((TOC_A1_SEG[i][1] * t + TOC_A1_SEG[i][2]) * t + TOC_A1_SEG[i][3]) +
+           e * sp->slope;
+}
+static float a1_rev(int s, float y) {
+    const toc_a1_spline *sp = &TOC_A1_SPLINE[s];
+    int i = sp->first, j;
+    float b, c;
+    if (y <= TOC_A1_SEG[i][3]) return TOC_A1_SEG[i][0];
+    if (y >= sp->yend)
+        return sp->slope > 0.0f ? sp->kend + (y - sp->yend) / sp->slope : sp->kend;
+    for (j = sp->first + 1; j < sp->first + sp->count; ++j)
+        if (y >= TOC_A1_SEG[j][3]) i = j;
+    c = TOC_A1_SEG[i][3] - y;
+    b = TOC_A1_SEG[i][2];
+    return TOC_A1_SEG[i][0] -
+           2.0f * c / (b + toc_sqrtf(b * b - 4.0f * TOC_A1_SEG[i][1] * c));
+}
+static float a1_tonecurve(float peak, float x, int inv) {
+    int c = toc_a1_curve_for(peak);
+    int a = TOC_A1_CURVE[c].first, b = TOC_A1_CURVE[c].second;
+    x = toc_log2f(ff_fmaxf(x, 1.0e-20f)) * 0.301029996f;
+    if (!inv) {
+        x = a1_fwd(a, x);
+        if (b >= 0) x = a1_fwd(b, x);
+    } else {
+        if (b >= 0) x = a1_rev(b, x);
+        x = a1_rev(a, x);
+    }
+    return toc_exp2f(x * 3.32192809f);
+}
+/* Quadratic roll-off from 0.5 so that 1 lands on white w. */
+static float a1_rollwhite(float x, float w) {
+    float t = 2.0f - 2.0f * x, b = 2.0f * w - 1.5f;
+    if (t > 1.0f) return x;
+    return t < 0.0f ? w - t * b : w - (t * (1.0f - w) + b) * t;
+}
+static float a1_rollwhite_inv(float y, float w) {
+    float b = 2.0f * w - 1.5f, e = w - y, t;
+    if (y < 0.5f) return y;
+    t = e < 0.0f ? e / b
+                 : 2.0f * e / (b + toc_sqrtf(b * b + 4.0f * (1.0f - w) * e));
+    return 1.0f - 0.5f * t;
+}
+
+static float acescc_encode(float x) {
+    if (x < 3.0517578125e-5f) x = 1.52587890625e-5f + 0.5f * x;
+    return (toc_log2f(ff_fmaxf(x, 1.0e-20f)) + 9.72f) / 17.52f;
+}
+static float acescc_decode(float y) {
+    float p = toc_exp2f(y * 17.52f - 9.72f);
+    return y < -0.301369863f ? 2.0f * (p - 1.52587890625e-5f) : p;
+}
+
 void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
     (void)ch;
     switch (op->u.fixedfunc.style) {
@@ -1665,6 +1912,27 @@ void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int
         case TOC_FF_ADX_TO_LIN:
             px[0] = adx_decode(px[0]); px[1] = adx_decode(px[1]);
             px[2] = adx_decode(px[2]); return;
+        case TOC_FF_LIN_TO_ACESCC:
+            px[0] = acescc_encode(px[0]); px[1] = acescc_encode(px[1]);
+            px[2] = acescc_encode(px[2]); return;
+        case TOC_FF_ACESCC_TO_LIN:
+            px[0] = acescc_decode(px[0]); px[1] = acescc_decode(px[1]);
+            px[2] = acescc_decode(px[2]); return;
+        case TOC_FF_ACES_TONECURVE10:
+        case TOC_FF_ACES_TONECURVE10_INV: {
+            int inv = op->u.fixedfunc.style == TOC_FF_ACES_TONECURVE10_INV, c;
+            for (c = 0; c < 3; ++c)
+                px[c] = a1_tonecurve(op->u.fixedfunc.params[0], px[c], inv);
+            return;
+        }
+        case TOC_FF_ACES_ROLLWHITE10:
+        case TOC_FF_ACES_ROLLWHITE10_INV: {
+            int inv = op->u.fixedfunc.style == TOC_FF_ACES_ROLLWHITE10_INV, c;
+            float w = op->u.fixedfunc.params[0];
+            for (c = 0; c < 3; ++c)
+                px[c] = inv ? a1_rollwhite_inv(px[c], w) : a1_rollwhite(px[c], w);
+            return;
+        }
         case TOC_FF_REC2100_SURROUND:
         case TOC_FF_REC2100_SURROUND_INV: {
             float g = op->u.fixedfunc.params[0];
@@ -1728,18 +1996,18 @@ void toc_fixedfunc_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int
 
         /* ACES Red Mod 03 */
         case TOC_FF_ACES_RED_MOD_03:
-            apply_redmod_fwd(px, 0.85f, 0.03f, 1.9098593171027443f);
+            apply_redmod_fwd(px, 0.85f, 0.03f, 1.9098593171027443f, 1);
             return;
         case TOC_FF_ACES_RED_MOD_03_INV:
-            apply_redmod_inv(px, 0.85f, 0.03f, 1.9098593171027443f);
+            apply_redmod_inv(px, 0.85f, 0.03f, 1.9098593171027443f, 1);
             return;
 
         /* ACES Red Mod 10 */
         case TOC_FF_ACES_RED_MOD_10:
-            apply_redmod_fwd(px, 0.82f, 0.03f, 1.6976527263135504f);
+            apply_redmod_fwd(px, 0.82f, 0.03f, 1.6976527263135504f, 0);
             return;
         case TOC_FF_ACES_RED_MOD_10_INV:
-            apply_redmod_inv(px, 0.82f, 0.03f, 1.6976527263135504f);
+            apply_redmod_inv(px, 0.82f, 0.03f, 1.6976527263135504f, 0);
             return;
 
         /* Colorspace conversions */

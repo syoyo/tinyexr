@@ -106,6 +106,8 @@ def cspaces : List (String × CSpace) :=
       fconst 0.150, fconst 0.060, wpDCIx, wpDCIy, false⟩),
     ("Linear-DCI-P3", ⟨fconst 0.680, fconst 0.320, fconst 0.265, fconst 0.690,
       fconst 0.150, fconst 0.060, wpDCIx, wpDCIy, false⟩),
+    ("Linear-P3-D60", ⟨fconst 0.680, fconst 0.320, fconst 0.265, fconst 0.690,
+      fconst 0.150, fconst 0.060, wpD60x, wpD60y, false⟩),
     ("Linear-Rec2020", ⟨fconst 0.708, fconst 0.292, fconst 0.170, fconst 0.797,
       fconst 0.131, fconst 0.046, wpD65x, wpD65y, false⟩),
     ("Linear-Rec2100", ⟨fconst 0.708, fconst 0.292, fconst 0.170, fconst 0.797,
@@ -202,18 +204,19 @@ def pushAcescctLog (logToLin : Bool) : COp :=
     (List.replicate 3 (fconst 0.0729055341958355))
     (fconst 2) logToLin
 
-/-- `push_acescc_log`: ACEScc's pure affine log2 (no linear toe). -/
-def pushAcesccLog (logToLin : Bool) : COp :=
-  let ls := fdiv (fconst 1) (fconst 17.52)
-  let lo := fdiv (fconst 9.72) (fconst 17.52)
-  .log (List.replicate 3 ls) (List.replicate 3 lo)
-    (List.replicate 3 (fconst 1)) (List.replicate 3 0) (fconst 2) logToLin
-
 /-- `push_range_clamp`: alpha is not clamped. -/
 def pushRangeClamp (lo hi : FB) : COp :=
   .range (List.replicate 4 (fconst 1)) (List.replicate 4 0)
     (List.replicate 3 lo ++ [fconst (-3.4e38)])
     (List.replicate 3 hi ++ [fconst 3.4e38]) true true
+
+/-- `push_clamp_one`: clamp RGB on one side only. -/
+def pushClampOne (v : FB) (upper : Bool) : COp :=
+  let lo := if upper then fconst (-3.4e38) else v
+  let hi := if upper then v else fconst 3.4e38
+  .range (List.replicate 4 (fconst 1)) (List.replicate 4 0)
+    (List.replicate 3 lo ++ [fconst (-3.4e38)])
+    (List.replicate 3 hi ++ [fconst 3.4e38]) (!upper) upper
 
 /-- `push_scale3`: an unclamped RGB scale. -/
 def pushScale3 (s : FB) : COp :=
@@ -300,6 +303,8 @@ def dispXforms : List DispX :=
     ⟨"CIE-XYZ-D65_to_G2.2-REC.709", "Linear-Rec709", 1, fconst 2.2, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_G2.6-P3-D65", "Linear-P3-D65", 1, fconst 2.6, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_DCI-P3", "Linear-DCI-P3", 1, fconst 2.6, 0, false⟩,
+    ⟨"CIE-XYZ-D65_to_G2.6-P3-DCI-BFD", "Linear-P3-DCI", 1, fconst 2.6, 0, false⟩,
+    ⟨"CIE-XYZ-D65_to_G2.6-P3-D60-BFD", "Linear-P3-D60", 1, fconst 2.6, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_REC.1886-REC.709", "Linear-Rec709", 1, fconst 2.4, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_Rec.1886-Rec.709", "Linear-Rec709", 1, fconst 2.4, 0, false⟩,
     ⟨"CIE-XYZ-D65_to_REC.1886-REC.2020", "Linear-Rec2020", 1, fconst 2.4, 0, false⟩,
@@ -540,15 +545,19 @@ def pushLogCurve (style : String) : Option (Except String (List COp)) :=
 
 /-! ## ACES AP0 / AP1 matrices -/
 
-def ap1ToAp0 : List FB :=
-  [fconst 0.6954522414, fconst 0.1406786965, fconst 0.1638690622,
-   fconst 0.0447945634, fconst 0.8596711185, fconst 0.0955343182,
-   fconst (-0.0055258826), fconst 0.0040252103, fconst 1.0015006723]
+/-- ACEScg to ACES2065-1; generic so that the proofs read the same literals. -/
+def ap1ToAp0Lit {α : Type} [OfScientific α] [Neg α] : List α :=
+  [0.6954522414, 0.1406786965, 0.1638690622,
+   0.0447945634, 0.8596711185, 0.0955343182,
+   (-0.0055258826), 0.0040252103, 1.0015006723]
+def ap1ToAp0 : List FB := (ap1ToAp0Lit : List Float32).map fconst
 
-def ap0ToAp1 : List FB :=
-  [fconst 1.4514393161, fconst (-0.2365107469), fconst (-0.2149285693),
-   fconst (-0.0765537734), fconst 1.1762296998, fconst (-0.0996759264),
-   fconst 0.0083161484, fconst (-0.0060324498), fconst 0.9977163014]
+/-- ACES2065-1 to ACEScg. -/
+def ap0ToAp1Lit {α : Type} [OfScientific α] [Neg α] : List α :=
+  [1.4514393161, (-0.2365107469), (-0.2149285693),
+   (-0.0765537734), 1.1762296998, (-0.0996759264),
+   0.0083161484, (-0.0060324498), 0.9977163014]
+def ap0ToAp1 : List FB := (ap0ToAp1Lit : List Float32).map fconst
 
 /-! ## ACES 2.0 output transform (`toc_aces2.c` init scalars) -/
 
@@ -885,13 +894,11 @@ def pushScaleWhite (lim enc : List FB) : Except String (List COp) :=
   | _, _ => .error "UNSUPPORTED"
 
 /-- `push_aces_output`: the ACES 2.0 output-transform op chain. -/
-def pushAcesOutput (style : String) (invert : Bool) :
+def pushAcesOutput (style : String) :
     Option (Except String (List COp)) :=
   match acesOutputs.find? (fun v => v.name == style) with
   | none => none
   | some v =>
-    if invert then some (.error "UNSUPPORTED")
-    else
       -- upperBound = 8*(128 + 768*log2(peak/100)/log2(100))
       let u := fmul (fconst 8)
         (fadd (fconst 128) (fmul (fconst 768)
@@ -909,6 +916,151 @@ def pushAcesOutput (style : String) (invert : Bool) :
           | some m => .ok [pushMat3 m]
           | none => .error "UNSUPPORTED"
         mxyz.map (fun t => head ++ sw ++ ls ++ t))
+
+/-! ## ACESproxy, REDLogFilm and the blue light fix -/
+
+/-- `push_acesproxy`: 10-bit legal range, log2 exposure, AP1 to AP0. -/
+def pushAcesproxy : List COp :=
+  let r (code : FB) : FB := fsub (fdiv (fsub code (fconst 425)) (fconst 50)) (fconst 2.5)
+  [.range (List.replicate 3 (fdiv (fconst 1023) (fconst 50)) ++ [fconst 1])
+     (List.replicate 3 (fsub (fdiv (fconst (-425)) (fconst 50)) (fconst 2.5)) ++ [0])
+     (List.replicate 3 (r (fconst 64)) ++ [fconst (-3.4e38)])
+     (List.replicate 3 (r (fconst 940)) ++ [fconst 3.4e38]) true true,
+   .log (List.replicate 3 (fconst 1)) (List.replicate 3 0) (List.replicate 3 (fconst 1))
+     (List.replicate 3 0) (fconst 2) true,
+   pushMat3 ap1ToAp0]
+
+/-- `push_redlogfilm`: the Cineon curve, then RWG to AP0. -/
+def pushRedlogfilm : Except String (List COp) :=
+  let rwg : List FB := [fconst 0.780308, fconst 0.304253, fconst 0.121595, fconst 1.493994,
+    fconst 0.095612, fconst (-0.084589), fconst 0.3127, fconst 0.329]
+  let black := fbits (exp2f (f32of (fmul
+    (fdiv (fmul (fconst 3.41) (fsub (fconst 95) (fconst 685))) (fconst 1023))
+    (fconst 3.32192809))))
+  match camToAp0 rwg false with
+  | none => .error "UNSUPPORTED"
+  | some m =>
+    .ok [.log (List.replicate 3 (fdiv (fconst 1) (fconst 3.41)))
+           (List.replicate 3 (fdiv (fconst 685) (fconst 1023)))
+           (List.replicate 3 (fsub (fconst 1) black)) (List.replicate 3 black)
+           (fconst 10) true, pushMat3 m]
+
+/-- The blue light artifact fix. -/
+def blueLightFixLit {α : Type} [OfScientific α] [Neg α] : List α :=
+  [0.9404372683, (-0.0183068787), 0.0778696104,
+   0.0083786969, 0.8286599939, 0.1629613092,
+   0.0005471261, (-0.0008833746), 1.0003362486]
+def blueLightFix : List FB := (blueLightFixLit : List Float32).map fconst
+
+/-! ## ACES 1.x output transforms (`push_aces1_output`) -/
+
+/-- The RRT desaturation. -/
+def rrtSatLit {α : Type} [OfScientific α] [Neg α] : List α :=
+  [0.970889148671, 0.026963270632, 0.002147580696,
+   0.010889148671, 0.986963270632, 0.002147580696,
+   0.010889148671, 0.026963270632, 0.962147580696]
+def rrtSat : List FB := (rrtSatLit : List Float32).map fconst
+
+/-- The ODT desaturation for a dim surround. -/
+def odtSatLit {α : Type} [OfScientific α] [Neg α] : List α :=
+  [0.949056010175, 0.047185723607, 0.003758266219,
+   0.019056010175, 0.977185723607, 0.003758266219,
+   0.019056010175, 0.047185723607, 0.933758266219]
+def odtSat : List FB := (odtSatLit : List Float32).map fconst
+
+def ap1Prim : List FB :=
+  [fconst 0.713, fconst 0.293, fconst 0.165, fconst 0.830,
+   fconst 0.128, fconst 0.044, fconst 0.32168, fconst 0.33767]
+
+structure Aces1Out where
+  name : String
+  /-- nits; 48 for every SDR transform -/
+  peak : FB
+  /-- dim-surround adjustment -/
+  video : Bool
+  lim : Option (List FB)
+  /-- keep the D60 white -/
+  d60 : Bool
+  /-- white simulation: roll-off, clamp, scale -/
+  roll : FB
+  white : FB
+  scale : FB
+  /-- the display's white is DCI's -/
+  dci : Bool
+
+def aces1Outputs : List Aces1Out :=
+  let sdr := fconst 48
+  let sim (n : String) (roll white scale : FB) (video d60 dci : Bool) : Aces1Out :=
+    ⟨n, sdr, video, none, d60, roll, white, scale, dci⟩
+  let hdr (n : String) (peak : FB) (lim : List FB) : Aces1Out :=
+    ⟨n, peak, false, some lim, false, 0, 0, 0, false⟩
+  [sim "SDR-CINEMA_1.0" 0 0 0 false false false,
+   sim "SDR-VIDEO_1.0" 0 0 0 true false false,
+   ⟨"SDR-CINEMA-REC709lim_1.1", sdr, false, some a2Rec709, false, 0, 0, 0, false⟩,
+   ⟨"SDR-VIDEO-REC709lim_1.1", sdr, true, some a2Rec709, false, 0, 0, 0, false⟩,
+   ⟨"SDR-VIDEO-P3lim_1.1", sdr, true, some a2P3D65, false, 0, 0, 0, false⟩,
+   sim "SDR-CINEMA-D60sim-D65_1.1" 0 (fconst 1) (fconst 0.964) false true false,
+   sim "SDR-VIDEO-D60sim-D65_1.0" 0 (fconst 1) (fconst 0.955) true true false,
+   sim "SDR-CINEMA-D60sim-DCI_1.0" (fconst 0.918) (fconst 0.918) (fconst 0.96) false true true,
+   sim "SDR-CINEMA-D65sim-DCI_1.1" (fconst 0.908) (fconst 0.908) (fconst 0.9575) false false true,
+   hdr "HDR-VIDEO-1000nit-15nit-REC2020lim_1.1" (fconst 1000) a2Rec2020,
+   hdr "HDR-VIDEO-1000nit-15nit-P3lim_1.1" (fconst 1000) a2P3D65,
+   hdr "HDR-VIDEO-2000nit-15nit-REC2020lim_1.1" (fconst 2000) a2Rec2020,
+   hdr "HDR-VIDEO-2000nit-15nit-P3lim_1.1" (fconst 2000) a2P3D65,
+   hdr "HDR-VIDEO-4000nit-15nit-REC2020lim_1.1" (fconst 4000) a2Rec2020,
+   hdr "HDR-VIDEO-4000nit-15nit-P3lim_1.1" (fconst 4000) a2P3D65,
+   hdr "HDR-CINEMA-108nit-7.2nit-P3lim_1.1" (fconst 108) a2P3D65]
+
+def aces1Prefix : String := "ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - "
+
+/-- `push_ff_1`. -/
+def pushFf1 (style : Nat) (p : FB) : COp := .fixed style 1 (p :: List.replicate 7 0)
+
+/-- `push_a1_to_xyz` / `push_a1_limit`: AP1 to XYZ-D65, through a display gamut
+if there is one. The SDR transforms adapt the white before the clamp, the HDR
+ones after it. -/
+def aces1ToXyz (lim : Option (List FB)) (hdr adapt : Bool) : Except String (List COp) :=
+  let cat := bradfordCat wpD60x wpD60y wpD65x wpD65y
+  match aces2Rgb2xyz ap1Prim, lim with
+  | none, _ => .error "UNSUPPORTED"
+  | some a, none => .ok (pushMat3 a :: if adapt then [pushMat3 cat] else [])
+  | some a, some l =>
+    match aces2Rgb2xyz l with
+    | none => .error "UNSUPPORTED"
+    | some p =>
+      match m3inv p with
+      | none => .error "UNSUPPORTED"
+      | some pinv =>
+        .ok ([pushMat3 (m3mul pinv (if hdr then a else m3mul cat a)),
+              pushRangeClamp 0 (fconst 1), pushMat3 p] ++
+             if hdr then [pushMat3 cat] else [])
+
+/-- `push_aces1_output`: RRT, tone curve, then the output device transform. -/
+def pushAces1Output (style : String) : Option (Except String (List COp)) :=
+  match aces1Outputs.find? (fun t => aces1Prefix ++ t.name == style) with
+  | none => none
+  | some t =>
+    let hdr := t.peak != fconst 48
+    let black := if hdr then fconst 0.0001 else fconst 0.02
+    let range := fsub t.peak black
+    let nits : COp :=
+      match pushScale3 (fdiv (fconst 1) range) with
+      | .range s _ lo hi a b =>
+        .range s (List.replicate 3 (fdiv (fneg black) range) ++ [0]) lo hi a b
+      | o => o
+    let rrt : List COp :=
+      [.fixed 0 2 (fconst 0.05 :: fconst 0.08 :: List.replicate 6 0), pushFfStyle 12,
+       pushClampOne 0 false, pushMat3 ap0ToAp1, pushClampOne 0 false, pushMat3 rrtSat,
+       pushFf1 34 t.peak, nits]
+    let sim : List COp :=
+      (if t.roll != 0 then [pushFf1 36 t.roll] else []) ++
+      (if t.white != 0 then [pushClampOne t.white true, pushScale3 t.scale] else [])
+    let dim : List COp :=
+      if t.video then [pushFf1 2 (fconst 0.9811), pushMat3 odtSat] else []
+    some ((aces1ToXyz t.lim hdr (!t.d60)).map (fun x =>
+      rrt ++ sim ++ dim ++ x ++
+      (if t.dci then [pushMat3 (bradfordCat wpDCIx wpDCIy wpD65x wpD65y)] else []) ++
+      (if hdr then [pushScale3 (fmul t.peak (fconst 0.01))] else [])))
 
 /-! ## Inversion (`toc_invert_op`) and the dispatch -/
 
@@ -931,7 +1083,8 @@ def invertCOp : COp → Except String COp
     .ok (.logCamera ls lo ns no brk sl so base (!inv))
   | .cdl sl of pw sat luma cl inv => .ok (.cdl sl of pw sat luma cl (!inv))
   | .fixed style np p => .ok (.fixed (flipStyle style) np p)
-  | .lut1d .. | .lut3d .. | .aces2 .. => .error "NONINVERTIBLE"
+  | .aces2 sc inv => .ok (.aces2 sc (!inv))
+  | .lut1d .. | .lut3d .. => .error "NONINVERTIBLE"
 
 /-- Invert every op in order, stopping at the first failure. -/
 def invertOps : List COp → Except String (List COp)
@@ -942,19 +1095,30 @@ def invertOps : List COp → Except String (List COp)
 /-- The explicit style branches of `toc_builtin_expand`. -/
 def explicitBuiltin (style : String) : Option (Except String (List COp)) :=
   let ok := fun (l : List COp) => some (.ok l)
-  if style == "ACEScg_to_ACES2065-1" then ok [pushMat3 ap1ToAp0]
+  if style == "IDENTITY" then ok []
+  else if style == "ACEScg_to_ACES2065-1" then ok [pushMat3 ap1ToAp0]
   else if style == "ACES2065-1_to_ACEScg" then ok [pushMat3 ap0ToAp1]
   else if style == "ACEScct_to_ACES2065-1" then
     ok [pushAcescctLog true, pushMat3 ap1ToAp0]
   else if style == "ACES2065-1_to_ACEScct" then
     ok [pushMat3 ap0ToAp1, pushAcescctLog false]
   else if style == "ACEScc_to_ACES2065-1" then
-    -- Clamp the ACEScc input to [ACEScc(0), 1.5], the extent of OCIO's table.
-    ok [pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1.5),
-        pushAcesccLog true, pushMat3 ap1ToAp0]
+    -- Code values stop at the ends of OCIO's table; ACES2065-1 values at 0.
+    ok [pushRangeClamp (fconst (-0.36)) (fconst 1.5), pushFfStyle 39,
+        pushMat3 ap1ToAp0, pushClampOne 0 false]
   else if style == "ACES2065-1_to_ACEScc" then
-    ok [pushMat3 ap0ToAp1, pushAcesccLog false,
-        pushRangeClamp (fdiv (fadd (fconst (-16)) (fconst 9.72)) (fconst 17.52)) (fconst 1.5)]
+    ok [pushClampOne 0 false, pushMat3 ap0ToAp1, pushFfStyle 38,
+        pushRangeClamp (fconst (-0.36)) (fconst 1.5)]
+  else if style == "CURVE - ST-2084_to_LINEAR" then ok [pushFfStyle 23]
+  else if style == "CURVE - LINEAR_to_ST-2084" then ok [pushFfStyle 22]
+  else if style == "CURVE - ACEScct-LOG_to_LINEAR" then ok [pushAcescctLog true]
+  else if style == "ACESproxy10i_to_ACES2065-1" then ok pushAcesproxy
+  else if style == "RED_REDLOGFILM-RWG_to_ACES2065-1" then some pushRedlogfilm
+  else if style == "ACES-LMT - BLUE_LIGHT_ARTIFACT_FIX" then ok [pushMat3 blueLightFix]
+  else if style == "UTILITY - ACES-AP1_to_CIE-XYZ-D65_BFD" then
+    some (pushCspaceNamed "Linear-AP1" "CIE-XYZ-D65")
+  else if style == "UTILITY - ACES-AP1_to_LINEAR-REC709_BFD" then
+    some (pushCspaceNamed "Linear-AP1" "Linear-Rec709")
   else if style == "CURVE - HLG-OETF" then ok pushHlgOetf
   else if style == "CURVE - HLG-OETF-INVERSE" then
     ok [pushFfStyle 25, pushScale3 (fconst 3)]
@@ -969,25 +1133,28 @@ def explicitBuiltin (style : String) : Option (Except String (List COp)) :=
         pushMat3 ap1ToAp0]
   else none
 
-/-- `toc_builtin_expand`: expand a builtin style into a flat op list. -/
-def builtinExpand (style : String) (invert : Bool) : Except String (List COp) :=
-  let res : Option (Except String (List COp)) :=
-    match pushAcesOutput style invert with
+/-- The dispatch of `toc_builtin_expand`: the forward op list of a style, or
+`none` for a style tocio does not know. -/
+def builtinLookup (style : String) : Option (Except String (List COp)) :=
+  match (pushAcesOutput style).orElse (fun _ => pushAces1Output style) with
+  | some r => some r
+  | none =>
+    match explicitBuiltin style with
     | some r => some r
     | none =>
-      match explicitBuiltin style with
+      match pushCamera style with
       | some r => some r
       | none =>
-        match pushCamera style with
+        match pushLogCurve style with
         | some r => some r
         | none =>
-          match pushLogCurve style with
+          match pushDisplayXform style with
           | some r => some r
-          | none =>
-            match pushDisplayXform style with
-            | some r => some r
-            | none => pushCspaceConvert style
-  match res with
+          | none => pushCspaceConvert style
+
+/-- `toc_builtin_expand`: expand a builtin style into a flat op list. -/
+def builtinExpand (style : String) (invert : Bool) : Except String (List COp) :=
+  match builtinLookup style with
   | none => .error "UNSUPPORTED"
   | some (.error e) => .error e
   | some (.ok ops) =>

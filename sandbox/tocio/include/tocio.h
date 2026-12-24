@@ -122,7 +122,16 @@ typedef enum toc_ff_style {
     TOC_FF_LIN_TO_CANON_LOG3 = 30,
     TOC_FF_CANON_LOG3_TO_LIN = 31,
     TOC_FF_LIN_TO_ADX = 32, /* relative exposure -> ADX density */
-    TOC_FF_ADX_TO_LIN = 33
+    TOC_FF_ADX_TO_LIN = 33,
+    /* ACES 1.x RRT + ODT tone curve (per-channel); params[0] = peak nits
+     * (48, 108, 1000, 2000 or 4000), linear AP1 -> nits. */
+    TOC_FF_ACES_TONECURVE10 = 34,
+    TOC_FF_ACES_TONECURVE10_INV = 35,
+    /* ACES 1.x roll-off to a new white (per-channel); params[0] = the white. */
+    TOC_FF_ACES_ROLLWHITE10 = 36,
+    TOC_FF_ACES_ROLLWHITE10_INV = 37,
+    TOC_FF_LIN_TO_ACESCC = 38, /* log2 with a toe below 2^-15 */
+    TOC_FF_ACESCC_TO_LIN = 39
 } toc_ff_style;
 
 typedef struct toc_lut1d {

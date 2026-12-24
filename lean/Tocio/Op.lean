@@ -63,6 +63,12 @@ inductive FfStyle where
   | canonLog3ToLin
   | linToAdx
   | adxToLin
+  | acesToneCurve10
+  | acesToneCurve10Inv
+  | acesRollWhite10
+  | acesRollWhite10Inv
+  | linToAcescc
+  | acesccToLin
   deriving Repr, DecidableEq, Inhabited
 
 /-- A style is an inverse variant iff its tag is odd (the _INV slots). -/
@@ -72,7 +78,8 @@ def FfStyle.isInv (s : FfStyle) : Bool :=
   | .rec2100SurroundInv | .acesGlow03Inv | .acesRedMod03Inv
   | .acesRedMod10Inv | .pqToLin | .hlgToLin | .hsvToRgb
   | .xyYToXyz | .uvYToXyz | .luvToXyz | .appleLogToLin
-  | .canonLog2ToLin | .canonLog3ToLin | .adxToLin => true
+  | .canonLog2ToLin | .canonLog3ToLin | .adxToLin
+  | .acesToneCurve10Inv | .acesRollWhite10Inv | .acesccToLin => true
   | _ => false
 
 /-- Forward counterpart of an inverse style is the preceding tag. -/
@@ -92,6 +99,9 @@ def FfStyle.forwardOf (s : FfStyle) : FfStyle :=
     | .canonLog2ToLin => .linToCanonLog2
     | .canonLog3ToLin => .linToCanonLog3
     | .adxToLin => .linToAdx
+    | .acesToneCurve10Inv => .acesToneCurve10
+    | .acesRollWhite10Inv => .acesRollWhite10
+    | .acesccToLin => .linToAcescc
     | .hsvToRgb => .rgbToHsv
     | .xyYToXyz => .xyzToXyY
     | .uvYToXyz => .xyzToUvY

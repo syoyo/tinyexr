@@ -144,6 +144,9 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
       | 28 => .linToCanonLog2 | 29 => .canonLog2ToLin
       | 30 => .linToCanonLog3 | 31 => .canonLog3ToLin
       | 32 => .linToAdx | 33 => .adxToLin
+      | 34 => .acesToneCurve10 | 35 => .acesToneCurve10Inv
+      | 36 => .acesRollWhite10 | 37 => .acesRollWhite10Inv
+      | 38 => .linToAcescc | 39 => .acesccToLin
       | _ => .acesGlow10
     for k in List.range 1 do
       let r := f32 (ip.getD 0 "")
@@ -161,14 +164,9 @@ def main (args : List String) : IO Unit := do
   let content ← IO.FS.readFile path
   let lines := content.splitOn "\n" |>.filter (fun l => l != "")
   let mut bad := 0
-  let mut residue := 0
   for (idx, line) in List.zip (List.range lines.length) lines do
     let ok ← checkLine line (idx + 1)
-    if !ok then
-      -- documented residue: RedMod (styles 10-13) B-spline segment-seam
-      -- cases with rel. deviation ≤ 3e-3 from the freestanding atan2f.
-      let kind := fields line |>.getD 0 ""
-      if kind == "ff" then residue := residue + 1 else bad := bad + 1
-  IO.println s!"{lines.length} blocks checked, {bad} mismatches, {residue} documented RedMod residue"
+    if !ok then bad := bad + 1
+  IO.println s!"{lines.length} blocks checked, {bad} mismatches"
   if bad != 0 then
     throw (IO.userError "tocio differential mismatch")

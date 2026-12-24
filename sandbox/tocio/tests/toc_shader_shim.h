@@ -11,7 +11,10 @@
 namespace metal {}
 
 struct float3 {
-    float r, g, b;
+    union {
+        struct { float r, g, b; };
+        struct { float x, y, z; };
+    };
     float3() = default;
     float3(float s) : r(s), g(s), b(s) {}
     float3(float x, float y, float z) : r(x), g(y), b(z) {}
@@ -19,12 +22,12 @@ struct float3 {
 struct float4 {
     union {
         float3 rgb;
-        struct { float r, g, b; };
+        struct { float r, g, b, a; };
+        struct { float x, y, z, w; };
     };
-    float a;
     float4() = default;
-    float4(float s) : rgb(s), a(s) {}
-    float4(float x, float y, float z, float w) : rgb(x, y, z), a(w) {}
+    float4(float s) : r(s), g(s), b(s), a(s) {}
+    float4(float x, float y, float z, float w) : r(x), g(y), b(z), a(w) {}
 };
 struct bool3 {
     bool r, g, b;
@@ -129,5 +132,17 @@ static inline float3 abs(float3 x) {
 }
 static inline float3 sign(float3 x) {
     return float3(shim_sign(x.r), shim_sign(x.g), shim_sign(x.b));
+}
+/* What the ACES functions use: scalar maths, and Metal's program-scope tables. */
+#define constant static const
+static inline float min(float x, float y) { return fminf(x, y); }
+static inline float atan(float y, float x) { return atan2f(y, x); }
+static inline float clamp(float x, float lo, float hi) {
+    return fminf(fmaxf(x, lo), hi);
+}
+static inline float sign(float x) { return shim_sign(x); }
+static inline float mix(float x, float y, float t) { return x + (y - x) * t; }
+static inline float dot(float3 x, float3 y) {
+    return x.r * y.r + x.g * y.g + x.b * y.b;
 }
 #endif

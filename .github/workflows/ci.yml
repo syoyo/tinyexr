@@ -90,6 +90,9 @@ jobs:
       - name: OpenEXR fully decodes generated fixtures
         run: make lean-openexr-test
 
+      - name: tocio differential checks (Lean model vs C, built-ins vs OpenColorIO)
+        run: make tocio-lean-diff
+
       - name: First-party theorem axiom audit
         run: make lean-axiom-check
 
@@ -168,6 +171,64 @@ jobs:
 
       - name: Build TIR, texcomp, texpipe, and envmap CLIs
         run: make resize-cli texcomp texpipe envmap
+
+  tocio:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-gcc-tocio
+            runs_on: ubuntu-latest
+            cc: gcc
+            cxx: g++
+            asan_options: detect_leaks=1
+          - name: linux-x64-clang-tocio
+            runs_on: ubuntu-latest
+            cc: clang
+            cxx: clang++
+            asan_options: detect_leaks=1
+          - name: linux-arm64-gcc-tocio
+            runs_on: ubuntu-24.04-arm
+            cc: gcc
+            cxx: g++
+            asan_options: detect_leaks=1
+          - name: macos-arm64-clang-tocio
+            runs_on: macos-latest
+            cc: clang
+            cxx: clang++
+            asan_options: detect_leaks=0
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      ASAN_OPTIONS: ${{ matrix.asan_options }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install the GLSL reference compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y glslang-tools
+
+      - name: Strict pure-C11 syntax gate
+        run: make tocio-c11-gate
+
+      - name: Unit tests
+        run: make tocio-test
+
+      - name: Built-in transforms match OpenColorIO in every backend
+        run: make tocio-builtin-check
+
+      - name: JIT and SIMD match the interpreter
+        run: make tocio-jit-diff tocio-simd-diff
+
+      - name: Freestanding core
+        if: runner.os == 'Linux'
+        run: make tocio-freestanding-gate
 
   tools-c-windows:
     name: windows-x64-mingw-tools-c

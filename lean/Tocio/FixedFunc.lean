@@ -16,6 +16,7 @@
 
 import Tocio.Math
 import Tocio.Op
+import Tocio.Aces1Tables
 
 namespace Tocio
 
@@ -52,15 +53,12 @@ def atan2f (y x : Float32) : Float32 :=
     let q1 : Nat := if x < 0.0 && ay < ax then 1 else q0
     let q : Nat := if y < 0.0 && ay >= ax then 3 else q1
     let a2 : Float32 := a * a
-    let d1 : Float32 := (Float32.ofBits 0x3eaaaaab)
-    let d2 : Float32 := (Float32.ofBits 0x3e4ccccd)
-    let d3 : Float32 := (Float32.ofBits 0x3e124925)
-    let d4 : Float32 := (Float32.ofBits 0x3de38e39)
-    let h0 : Float32 := d3 - a2 * d4
-    let h1 : Float32 := d2 - a2 * h0
-    let h2 : Float32 := d1 - a2 * h1
-    let h3 : Float32 := (1.0 : Float32) - a2 * h2
-    let r : Float32 := a * h3
+    let h4 : Float32 := (0.05265332 : Float32) + a2 * (-0.0117212 : Float32)
+    let h3 : Float32 := (-0.11643287 : Float32) + a2 * h4
+    let h2 : Float32 := (0.19354346 : Float32) + a2 * h3
+    let h1 : Float32 := (-0.33262347 : Float32) + a2 * h2
+    let h0 : Float32 := (0.99997726 : Float32) + a2 * h1
+    let r : Float32 := a * h0
     match q with
     | 1 => (if r < 0.0 then -3.141592653589793 else 3.141592653589793) + r
     | 2 => 1.5707963267948966 - r
@@ -102,8 +100,9 @@ def redmodSatWeight (red grn blu : Float32) : Float32 :=
   let sDen : Float32 := fmaxf (Float32.ofBits 0x3c23d70a) mx
   sNum / sDen
 
-/-- Red Mod forward. -/
-def applyRedModFwd (red0 grn0 blu0 scale pivot invWidth : Float32) :
+/-- Red Mod forward. `restore` keeps the hue (RedMod03); RedMod10 changes red
+alone. -/
+def applyRedModFwd (red0 grn0 blu0 scale pivot invWidth : Float32) (restore : Bool) :
     Float32 × Float32 × Float32 :=
   let fH : Float32 := redmodHueWeight red0 grn0 blu0 invWidth
   if fH > 0.0 then
@@ -113,7 +112,8 @@ def applyRedModFwd (red0 grn0 blu0 scale pivot invWidth : Float32) :
     let t1 : Float32 := t0 * (pivot - red0)
     let t2 : Float32 := t1 * oneMinusScale
     let newRed : Float32 := red0 + t2
-    if grn0 >= blu0 then
+    if !restore then (newRed, grn0, blu0)
+    else if grn0 >= blu0 then
       let hueFac : Float32 := (grn0 - blu0) / fmaxf (Float32.ofBits 0x2edbe6ff) (red0 - blu0)
       let t : Float32 := newRed - blu0
       (newRed, hueFac * t + blu0, blu0)
@@ -124,7 +124,7 @@ def applyRedModFwd (red0 grn0 blu0 scale pivot invWidth : Float32) :
   else (red0, grn0, blu0)
 
 /-- Red Mod inverse. -/
-def applyRedModInv (red0 grn0 blu0 scale pivot invWidth : Float32) :
+def applyRedModInv (red0 grn0 blu0 scale pivot invWidth : Float32) (restore : Bool) :
     Float32 × Float32 × Float32 :=
   let fH : Float32 := redmodHueWeight red0 grn0 blu0 invWidth
   if fH > 0.0 then
@@ -139,7 +139,8 @@ def applyRedModInv (red0 grn0 blu0 scale pivot invWidth : Float32) :
     let d2 : Float32 := 4.0 * a * cVal
     let disc : Float32 := d1 - d2
     let newRed : Float32 := if disc >= 0.0 then (-b - sqrtf disc) / (2.0 * a) else red0
-    if grn0 >= blu0 then
+    if !restore then (newRed, grn0, blu0)
+    else if grn0 >= blu0 then
       let hueFac : Float32 := (grn0 - blu0) / fmaxf (Float32.ofBits 0x2edbe6ff) (red0 - blu0)
       let t : Float32 := newRed - blu0
       (newRed, hueFac * t + blu0, blu0)
@@ -509,6 +510,70 @@ def adxDecode (d : Float32) : Float32 :=
     if t < y then t else y) 4.8162678
   exp2f ((if y < -10.0 then -10.0 else y) * 3.32192809)
 
+/-- `a1_fwd`: an ACES 1.x spline in log10-log10 space. -/
+def a1Fwd (sp : A1Spline Float32) (x : Float32) : Float32 :=
+  match sp.segs with
+  | [] => x
+  | h :: tl =>
+    let e : Float32 := fmaxf (x - sp.kend) 0.0
+    let s := tl.foldl (fun i j => if x >= j.k then j else i) h
+    let t : Float32 := fmaxf (fminf x sp.kend - s.k) 0.0
+    ((s.a * t + s.b) * t + s.c) + e * sp.slope
+
+/-- `a1_rev`: its inverse. -/
+def a1Rev (sp : A1Spline Float32) (y : Float32) : Float32 :=
+  match sp.segs with
+  | [] => y
+  | h :: tl =>
+    if y <= h.c then h.k
+    else if y >= sp.yend then
+      if sp.slope > 0.0 then sp.kend + (y - sp.yend) / sp.slope else sp.kend
+    else
+      let s := tl.foldl (fun i j => if y >= j.c then j else i) h
+      let c : Float32 := s.c - y
+      let q : Float32 := s.b * s.b - 4.0 * s.a * c
+      s.k - 2.0 * c / (s.b + sqrtf q)
+
+/-- `a1_tonecurve`: the ACES 1.x tone curve for a peak luminance. -/
+def a1ToneCurve (peak x : Float32) (inv : Bool) : Float32 :=
+  let (_, a, b) := a1Curves.getD (a1CurveFor peak) (48, 0, none)
+  let sp (i : Nat) : A1Spline Float32 := a1Splines.getD i ⟨[], 0.0, 0.0, 0.0⟩
+  let l : Float32 := log2f (fmaxf x 1.0e-20) * 0.301029996
+  let y : Float32 :=
+    if !inv then
+      let t := a1Fwd (sp a) l
+      match b with | some s => a1Fwd (sp s) t | none => t
+    else
+      a1Rev (sp a) (match b with | some s => a1Rev (sp s) l | none => l)
+  exp2f (y * 3.32192809)
+
+/-- `a1_rollwhite`: quadratic roll-off from 0.5 that lands 1 on `w`. -/
+def a1RollWhite (x w : Float32) : Float32 :=
+  let t : Float32 := 2.0 - 2.0 * x
+  let b : Float32 := 2.0 * w - 1.5
+  if t > 1.0 then x
+  else if t < 0.0 then w - t * b
+  else w - (t * (1.0 - w) + b) * t
+
+def a1RollWhiteInv (y w : Float32) : Float32 :=
+  let b : Float32 := 2.0 * w - 1.5
+  let e : Float32 := w - y
+  if y < 0.5 then y
+  else
+    let q : Float32 := b * b + 4.0 * (1.0 - w) * e
+    let t : Float32 := if e < 0.0 then e / b else 2.0 * e / (b + sqrtf q)
+    1.0 - 0.5 * t
+
+/-- ACEScc encode, with the toe below 2^-15. -/
+def acesccEncode (x : Float32) : Float32 :=
+  let v : Float32 := if x < 3.0517578125e-5 then 1.52587890625e-5 + 0.5 * x else x
+  (log2f (fmaxf v 1.0e-20) + 9.72) / 17.52
+
+/-- ACEScc decode. -/
+def acesccDecode (y : Float32) : Float32 :=
+  let p : Float32 := exp2f (y * 17.52 - 9.72)
+  if y < -0.301369863 then 2.0 * (p - 1.52587890625e-5) else p
+
 /-- Per-channel transfer dispatch. -/
 def applyTransfer (style : FfStyle) (px : Float32 × Float32 × Float32) :
     Float32 × Float32 × Float32 :=
@@ -571,6 +636,20 @@ def applyFixedFunc (style : FfStyle) (params : List Float32)
   | .canonLog3ToLin => (canonLog3Decode r0, canonLog3Decode g0, canonLog3Decode b0)
   | .linToAdx => (adxEncode r0, adxEncode g0, adxEncode b0)
   | .adxToLin => (adxDecode r0, adxDecode g0, adxDecode b0)
+  | .linToAcescc => (acesccEncode r0, acesccEncode g0, acesccEncode b0)
+  | .acesccToLin => (acesccDecode r0, acesccDecode g0, acesccDecode b0)
+  | .acesToneCurve10 =>
+    let p : Float32 := params.getD 0 0.0
+    (a1ToneCurve p r0 false, a1ToneCurve p g0 false, a1ToneCurve p b0 false)
+  | .acesToneCurve10Inv =>
+    let p : Float32 := params.getD 0 0.0
+    (a1ToneCurve p r0 true, a1ToneCurve p g0 true, a1ToneCurve p b0 true)
+  | .acesRollWhite10 =>
+    let w : Float32 := params.getD 0 0.0
+    (a1RollWhite r0 w, a1RollWhite g0 w, a1RollWhite b0 w)
+  | .acesRollWhite10Inv =>
+    let w : Float32 := params.getD 0 0.0
+    (a1RollWhiteInv r0 w, a1RollWhiteInv g0 w, a1RollWhiteInv b0 w)
   | .rgbToHsv => rgbToHsv r0 g0 b0
   | .hsvToRgb => hsvToRgb r0 g0 b0
   | .xyzToXyY => xyzToXyy r0 g0 b0
@@ -583,10 +662,10 @@ def applyFixedFunc (style : FfStyle) (params : List Float32)
   | .acesGlow03Inv => applyGlowInv r0 g0 b0 (params.getD 0 0.0) (params.getD 1 0.0)
   | .acesGlow10 => applyGlowFwd r0 g0 b0 (params.getD 0 0.0) (params.getD 1 0.0)
   | .acesGlow10Inv => applyGlowInv r0 g0 b0 (params.getD 0 0.0) (params.getD 1 0.0)
-  | .acesRedMod03 => applyRedModFwd r0 g0 b0 0.85 0.03 1.9098593
-  | .acesRedMod03Inv => applyRedModInv r0 g0 b0 0.85 0.03 1.9098593
-  | .acesRedMod10 => applyRedModFwd r0 g0 b0 0.82 0.03 1.6976527
-  | .acesRedMod10Inv => applyRedModInv r0 g0 b0 0.82 0.03 1.6976527
+  | .acesRedMod03 => applyRedModFwd r0 g0 b0 0.85 0.03 1.9098593 true
+  | .acesRedMod03Inv => applyRedModInv r0 g0 b0 0.85 0.03 1.9098593 true
+  | .acesRedMod10 => applyRedModFwd r0 g0 b0 0.82 0.03 1.6976527 false
+  | .acesRedMod10Inv => applyRedModInv r0 g0 b0 0.82 0.03 1.6976527 false
   | .acesDarkToDim10 => applyDarkToDim r0 g0 b0 0.27222871678091454 0.67408176581114831 0.053689517407937051 0.0000000001 (params.getD 0 0.0 - 1.0)
   | .acesDarkToDim10Inv => applyDarkToDim r0 g0 b0 0.27222871678091454 0.67408176581114831 0.053689517407937051 0.0000000001 (1.0 / params.getD 0 0.0 - 1.0)
   | .acesGamutComp13 =>

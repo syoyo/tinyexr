@@ -86,11 +86,29 @@ colorspace→colorspace request that bridges the scene and display reference nee
 a view transform tocio can't synthesize, so it now returns `UNSUPPORTED` instead
 of a silently-wrong matrix.
 
+## Every built-in transform
+
+`make tocio-builtin-check` needs no download. It reads
+`tests/golden/builtin_golden.tsv` (all 98 `BuiltinTransform` styles of
+OpenColorIO 2.5.2, forward and inverse, 12 colours each, written by
+`scripts/gen_builtin_golden.py`) and runs each one in the interpreter, the JIT,
+and the generated C, GLSL and Metal, compiling the last three with `$CC` / `$CXX`
+(the shaders as C++, through `tests/toc_shader_shim.h`). A result may differ by
+0.2% of its largest channel, and alpha must pass through.
+
+`make tocio-builtin-lean-check` evaluates the Lean model on the same file, and
+builds the proofs in `lean/Tocio/BuiltinProofs.lean`. The ACES 2.0 output
+transforms are only expanded there: the model has no hue tables.
+
+Not covered: Apple's Metal compiler, a GPU, and inputs far outside the display's
+range for an inverse output transform (the golden file feeds each inverse what the
+forward transform produced).
+
 ## Known limitations (reported, not failed)
 
-- **ACES 2.0 output transforms** and other OCIO `BuiltinTransform` styles tocio
-  doesn't implement → reported as UNSUPPORTED/NOT-FOUND. This is the bulk of the
-  coverage gap on the v4 configs (which are built around ACES 2.0).
+- **RedMod10** (ACES 1.x red modifier): the inverse is approximate, as in OCIO.
+- **Wrapped flow lists**: `[...]` and `{...}` may span lines, with comments. A
+  quoted string or a tag broken over two lines is an error.
 - **Negative-input handling**: the exponent transforms follow OCIO's `style`
   (`clamp`, `mirror`, `pass_thru`; `linear` or `mirror` for MonCurve) in every
   backend, and a style OCIO rejects is UNSUPPORTED. HLG mirrors

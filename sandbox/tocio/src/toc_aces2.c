@@ -3,7 +3,8 @@
  *
  * Faithful pure-C11 port of the OpenColorIO ACES2 fixed function
  * (src/OpenColorIO/ops/fixedfunction/ACES2/{Common.h,Transform.cpp} and
- * FixedFunctionOpCPU.cpp Renderer_ACES_OutputTransform20). Forward direction:
+ * FixedFunctionOpCPU.cpp Renderer_ACES_OutputTransform20). Forward direction (the
+ * inverse runs the same steps backwards):
  *   RGB(AP0) -> CAM16 Aab -> JMh -> tonescale(J) -> chroma compress(M)
  *            -> gamut compress(M, hue-indexed cusp/reach tables) -> JMh
  *            -> Aab -> RGB(limiting primaries)
@@ -334,6 +335,15 @@ static float tonescale_A_to_J_fwd(float A, const toc_jmh *p, const toc_aces2 *a)
     float Y_out = aces_tonescale_fwd(Y_in, a);
     return a2_copysign(Y_to_J_(a2_absf(Y_out), p), A);
 }
+static float tonescale_J_inv(float J, const toc_jmh *p, const toc_aces2 *a) {
+    float Y = cone_inv_abs(p->A_w_J * J_to_achromatic_n(a2_absf(J), p->inv_cz)) /
+              p->F_L_n;
+    float Z = a2_maxf(0.0f, a2_minf(a->ts_inv_limit, Y / A2_REF_LUM));
+    float f = 0.5f * (Z + toc_sqrtf(Z * (Z + 4.0f * a->ts_t_1)));
+    Y = f > 0.0f ? a->ts_s_2 / (toc_powf(a->ts_m_2 / f, 1.0f / a->ts_g) - 1.0f)
+                 : 0.0f;
+    return a2_copysign(Y_to_J_(Y, p), J);
+}
 
 /* ---- chroma compress ---------------------------------------------------- */
 static float chroma_compress_norm(float cos1, float sin1, float scale) {
@@ -373,6 +383,32 @@ static void chroma_compress_fwd(float JMh[3], float J_ts, float Mnorm,
     }
     JMh[0] = J_ts;
     JMh[1] = M_cp;
+}
+static float toe_inv(float x, float limit, float k1_in, float k2_in) {
+    float k2, k1, k3;
+    if (x > limit) return x;
+    k2 = a2_maxf(k2_in, 0.001f);
+    k1 = toc_sqrtf(k1_in * k1_in + k2 * k2);
+    k3 = (limit + k1) / (limit + k2);
+    return (x * x + k1 * x) / (k3 * (x + k2));
+}
+/* JMh holds the tone-mapped J_ts; J is the one before the tonescale. */
+static void chroma_compress_inv(float JMh[3], float J, float Mnorm,
+                                float reachMaxM, const toc_aces2 *a) {
+    float J_ts = JMh[0], M = JMh[1];
+    if (M != 0.0f && J > 0.0f) {
+        float nJ = J_ts / a->limit_J_max;
+        float snJ = a2_maxf(0.0f, 1.0f - nJ);
+        float limit = toc_powf(nJ, a->model_gamma_inv) * reachMaxM / Mnorm;
+        M = toe_inv(M / Mnorm, limit, nJ * a->cc_compr, snJ);
+        M = limit - toe_inv(limit - M, limit - 0.001f, snJ * a->cc_sat,
+                            toc_sqrtf(nJ * nJ + a->cc_sat_thr));
+        M = M * Mnorm * toc_powf(J / J_ts, a->model_gamma_inv);
+    } else {
+        M = 0.0f;
+    }
+    JMh[0] = J;
+    JMh[1] = M;
 }
 static void init_chroma(toc_aces2 *a, float peak) {
     a->cc_compr = A2_CHROMA_COMPRESS +
@@ -649,7 +685,10 @@ static float find_boundary(const float JMcusp[2], float Jmax, float gtop_inv,
 static float reinhard_remap(float scale, float nd) {
     return scale * nd / (1.0f + nd);
 }
-static float remap_M(float M, float gbM, float rbM) {
+static float reinhard_unmap(float scale, float nd) {
+    return nd >= 1.0f ? scale : scale * nd / (1.0f - nd);
+}
+static float remap_M(float M, float gbM, float rbM, int inv) {
     float ratio = gbM / rbM;
     float prop = a2_maxf(ratio, A2_COMPRESSION_THRESHOLD);
     float thr = prop * gbM;
@@ -658,7 +697,7 @@ static float remap_M(float M, float gbM, float rbM) {
     moff = M - thr; goff = gbM - thr; roff = rbM - thr;
     scale = roff / ((roff / goff) - 1.0f);
     nd = moff / scale;
-    return thr + reinhard_remap(scale, nd);
+    return thr + (inv ? reinhard_unmap(scale, nd) : reinhard_remap(scale, nd));
 }
 static unsigned lookup_hue_interval(float h, const float hues[TOC_ACES2_TSIZE], int slo, int shi) {
     unsigned i;
@@ -681,7 +720,7 @@ static unsigned lookup_hue_interval(float h, const float hues[TOC_ACES2_TSIZE], 
 }
 static void compress_gamut(const float JMh[3], float Jx, const toc_aces2 *a,
                            float reachMaxM, const float JMcusp[2], float focusJ,
-                           float athr, float gtop_inv, float out[3]) {
+                           float athr, float gtop_inv, int inv, float out[3]) {
     float J = JMh[0], M = JMh[1], h = JMh[2];
     float limJ = a->limit_J_max, fdist = a->focus_dist;
     float sg = get_focus_gain(Jx, athr, limJ, fdist);
@@ -693,16 +732,16 @@ static void compress_gamut(const float JMh[3], float Jx, const toc_aces2 *a,
     float rbM, rM;
     if (gbM <= 0.0f) { out[0] = J; out[1] = 0.0f; out[2] = h; return; }
     rbM = est_boundary_M(Jis, slope, a->model_gamma_inv, limJ, reachMaxM, limJ);
-    rM = remap_M(M, gbM, rbM);
+    rM = remap_M(M, gbM, rbM, inv);
     out[0] = Jis + rM * slope;
     out[1] = rM;
     out[2] = h;
 }
-static void gamut_compress_fwd(const float JMh[3], const toc_aces2 *a,
-                               float reachMaxM, float out[3]) {
+static void gamut_compress(const float JMh[3], const toc_aces2 *a,
+                           float reachMaxM, int inv, float out[3]) {
     float J = JMh[0], M = JMh[1], h = JMh[2];
     unsigned i_hi;
-    float t, JMcusp[2], gtop_inv, focusJ, athr;
+    float t, JMcusp[2], gtop_inv, focusJ, athr, Jx = J;
     if (J <= 0.0f) { out[0] = 0.0f; out[1] = 0.0f; out[2] = h; return; }
     if (M <= 0.0f || J > a->limit_J_max) { out[0] = J; out[1] = 0.0f; out[2] = h; return; }
     i_hi = lookup_hue_interval(h, a->hue_table, a->hue_search_lo, a->hue_search_hi);
@@ -713,7 +752,12 @@ static void gamut_compress_fwd(const float JMh[3], const toc_aces2 *a,
     focusJ = a2_lerpf(JMcusp[0], a->mid_J,
                       a2_minf(1.0f, A2_CUSP_MID_BLEND - (JMcusp[0] / a->limit_J_max)));
     athr = a2_lerpf(JMcusp[0], a->limit_J_max, A2_FOCUS_GAIN_BLEND);
-    compress_gamut(JMh, JMh[0], a, reachMaxM, JMcusp, focusJ, athr, gtop_inv, out);
+    if (inv && J > athr) {
+        /* the focus gain depends on the uncompressed J: estimate it first */
+        compress_gamut(JMh, J, a, reachMaxM, JMcusp, focusJ, athr, gtop_inv, 1, out);
+        Jx = out[0];
+    }
+    compress_gamut(JMh, Jx, a, reachMaxM, JMcusp, focusJ, athr, gtop_inv, inv, out);
 }
 
 /* ---- upper hull gamma (per-hue cusp_g) --------------------------------- */
@@ -832,22 +876,33 @@ void toc_aces2_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch)
     const toc_aces2 *_Nullable a = toc_sc_aces2(op);
     float RGB[3], Aab[3], JMh[3], tone[3], comp[3], Aabout[3], out[3];
     float reachMaxM, h_rad, cos1, sin1, Mnorm, J_ts;
+    const toc_jmh *pin, *pout;
+    int inv;
     (void)ch;
     if (!a) return;
     RGB[0] = px[0]; RGB[1] = px[1]; RGB[2] = px[2];
-    rgb_to_aab(RGB, &a->in, Aab);
-    aab_to_jmh(Aab, &a->in, JMh);
+    inv = op->aces.inverse;
+    pin = inv ? &a->out : &a->in;
+    pout = inv ? &a->in : &a->out;
+    rgb_to_aab(RGB, pin, Aab);
+    aab_to_jmh(Aab, pin, JMh);
     reachMaxM = reach_m_from_table(JMh[2], a->reach_m);
     h_rad = A2_PI * JMh[2] / 180.0f;
     cos1 = a2_cosf(h_rad);
     sin1 = a2_sinf(h_rad);
     Mnorm = chroma_compress_norm(cos1, sin1, a->cc_scale);
-    J_ts = tonescale_A_to_J_fwd(Aab[0], &a->in, a);
-    tone[0] = JMh[0]; tone[1] = JMh[1]; tone[2] = JMh[2];
-    chroma_compress_fwd(tone, J_ts, Mnorm, a->limit_J_max, a->model_gamma_inv,
-                        reachMaxM, a);
-    gamut_compress_fwd(tone, a, reachMaxM, comp);
-    jmh_to_aab(comp, cos1, sin1, &a->out, Aabout);
-    aab_to_rgb(Aabout, &a->out, out);
+    if (!inv) {
+        J_ts = tonescale_A_to_J_fwd(Aab[0], &a->in, a);
+        tone[0] = JMh[0]; tone[1] = JMh[1]; tone[2] = JMh[2];
+        chroma_compress_fwd(tone, J_ts, Mnorm, a->limit_J_max, a->model_gamma_inv,
+                            reachMaxM, a);
+        gamut_compress(tone, a, reachMaxM, 0, comp);
+    } else {
+        gamut_compress(JMh, a, reachMaxM, 1, comp);
+        chroma_compress_inv(comp, tonescale_J_inv(comp[0], &a->in, a), Mnorm,
+                            reachMaxM, a);
+    }
+    jmh_to_aab(comp, cos1, sin1, pout, Aabout);
+    aab_to_rgb(Aabout, pout, out);
     px[0] = out[0]; px[1] = out[1]; px[2] = out[2];
 }

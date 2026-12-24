@@ -97,6 +97,7 @@ import Tocio.FloatSemantics
 import Tocio.FloatModel
 import Tocio.Ops
 import Tocio.FixedFunc
+import Tocio.BuiltinProofs
 import Tocio.LutFile
 import Tocio.SpiFile
 import Tocio.CubeFile

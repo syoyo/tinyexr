@@ -37,7 +37,7 @@ set_option linter.unusedVariables false
 /-! ## Line preprocessing (the `toc_yaml_parse` front end) -/
 
 /-- A significant line: indentation and postprocessed text. -/
-structure YL2 where
+structure EngineLine where
   indent : Nat
   text : String
   deriving Repr
@@ -76,7 +76,7 @@ def trailingTrim (s : List Char) : List Char :=
   (s.reverse.dropWhile (fun c => c == ' ' || c == '\t' || c == '\r')).reverse
 
 /-- Split the document into significant lines. -/
-def splitLinesGo : List String → List YL2 → Option (List YL2)
+def splitLinesGo : List String → List EngineLine → Option (List EngineLine)
   | [], acc => some acc.reverse
   | l :: rest, acc =>
     match indentScan l.toList with
@@ -231,8 +231,8 @@ def flowScalarEnd (s : List Char) : List Char :=
 /-- Block scalar body: concatenate the deeper lines (each followed by
 `\n`) while the indentation reaches `childIndent`; the value carries
 the map-value tag. -/
-def blockScalar (childIndent : Nat) (ls : List YL2) (tag : Option String)
-    (acc : List Char) : YTree × List YL2 :=
+def blockScalar (childIndent : Nat) (ls : List EngineLine) (tag : Option String)
+    (acc : List Char) : YTree × List EngineLine :=
   match ls with
   | [] => (YTree.scalar tag (String.ofList acc.reverse), [])
   | l :: rest =>
@@ -348,8 +348,8 @@ mutual
 /-- A block parse (`parse_block`): consumes one depth unit (exact
 `TOC_YAML_MAX_DEPTH` semantics) and one fuel unit, and fails on an
 empty line list (as the C does). -/
-def parseBlock (cap fuel indent : Nat) (ls : List YL2) :
-    Option (YTree × List YL2) :=
+def parseBlock (cap fuel indent : Nat) (ls : List EngineLine) :
+    Option (YTree × List EngineLine) :=
   match cap, fuel, ls with
   | 0, _, _ => none
   | _, 0, _ => none
@@ -362,8 +362,8 @@ deeper-block value or to an empty scalar; a tag followed by an inline
 flow value consumes the line and returns that tagged flow; anything
 else rewrites the line in place (same indent) and parses it as a
 normal block, tagging the result. -/
-def parseBlockInner (cap fuel indent : Nat) (ls : List YL2) :
-    Option (YTree × List YL2) :=
+def parseBlockInner (cap fuel indent : Nat) (ls : List EngineLine) :
+    Option (YTree × List EngineLine) :=
   match fuel with
   | 0 => none
   | f' + 1 =>
@@ -394,8 +394,8 @@ def parseBlockInner (cap fuel indent : Nat) (ls : List YL2) :
 
 /-- The dash/map/bare-scalar body of `parse_block_inner` (after any
 block-tag rewrite); `blkTag` applies to the produced node. -/
-def parseBlockBody (cap fuel indent : Nat) (ls : List YL2)
-    (blkTag : Option String) : Option (YTree × List YL2) :=
+def parseBlockBody (cap fuel indent : Nat) (ls : List EngineLine)
+    (blkTag : Option String) : Option (YTree × List EngineLine) :=
   match ls with
   | [] => none
   | l :: rest =>
@@ -414,8 +414,8 @@ def parseBlockBody (cap fuel indent : Nat) (ls : List YL2)
         | some (v, rem) => some (YTree.setTag v blkTag, rem)
 
 /-- Dash-sequence loop. -/
-def parseSeqLoop (cap fuel indent : Nat) (ls : List YL2) (acc : List YTree) :
-    Option (YTree × List YL2) :=
+def parseSeqLoop (cap fuel indent : Nat) (ls : List EngineLine) (acc : List YTree) :
+    Option (YTree × List EngineLine) :=
   match fuel with
   | 0 => none
   | f' + 1 =>
@@ -441,14 +441,14 @@ def parseSeqLoop (cap fuel indent : Nat) (ls : List YL2) (acc : List YTree) :
             | [] => parseSeqLoop cap f' indent [] (YTree.scalar none "" :: acc)
           else
             -- rewrite the line at the content column, parse as a block
-            let rewritten : YL2 := { indent := l.indent + cc, text := ctext }
+            let rewritten : EngineLine := { indent := l.indent + cc, text := ctext }
             match parseBlock cap f' (l.indent + cc) (rewritten :: rest) with
             | none => none
             | some (it, rem) => parseSeqLoop cap f' indent rem (it :: acc)
 
 /-- Mapping loop, including the per-value `!<Tag>` scan. -/
-def parseMapLoop (cap fuel indent : Nat) (ls : List YL2)
-    (acc : List (String × YTree)) : Option (YTree × List YL2) :=
+def parseMapLoop (cap fuel indent : Nat) (ls : List EngineLine)
+    (acc : List (String × YTree)) : Option (YTree × List EngineLine) :=
   match fuel with
   | 0 => none
   | f' + 1 =>
@@ -480,7 +480,7 @@ flow value, block scalar (`|` / `>`), or a deeper block. The value tag
 is applied to every kind and wins over a nested block's own tag, which is
 kept when there is no value tag. -/
 def parseInlineOrBlock (cap fuel : Nat) (val : List Char) (tag : Option String)
-    (childIndent : Nat) (ls : List YL2) : Option (YTree × List YL2) :=
+    (childIndent : Nat) (ls : List EngineLine) : Option (YTree × List EngineLine) :=
   match fuel with
   | 0 => none
   | f' + 1 =>
@@ -511,6 +511,117 @@ def parseInlineOrBlock (cap fuel : Nat) (val : List Char) (tag : Option String)
     | _ => some (YTree.scalar tag (unescape v), ls)
 end
 
+/-! ## Flow values wrapped over several lines (`join_flow_lines`)
+
+The parser reads a flow value from one line, so a `[a,` / `b]` pair is
+joined first, with one space for each line break. -/
+
+/-- `at_tag` / `skip_tag`: the text after a leading `!<Tag>` (empty when the
+tag is not closed), or `none` without one. -/
+def skipLineTag (s : List Char) : Option (List Char) :=
+  match s with
+  | '!' :: '<' :: rest => some ((rest.dropWhile (· != '>')).drop 1)
+  | _ => none
+
+/-- `line_value`: the text from the line's value on, and the column of its key
+relative to the line. `n` is the line length, `base` the column so far. -/
+def lineValue (fuel n base : Nat) (s : List Char) : List Char × Nat :=
+  match fuel with
+  | 0 => ([], base)
+  | f + 1 =>
+    let s := skipSpaces s
+    let value : List Char × Nat :=
+      match s with
+      | '{' :: _ => (s, base)
+      | '[' :: _ => (s, base)
+      | _ =>
+        match findColon s with
+        | none => ([], base)
+        | some c =>
+          let v := skipSpaces (s.drop (c + 1))
+          (skipFlowWs ((skipLineTag v).getD v), base)
+    match s with
+    | '-' :: [] => lineValue f n n []
+    | '-' :: ' ' :: rest =>
+      let r := skipSpaces rest
+      lineValue f n (n - r.length) r
+    | _ =>
+      match skipLineTag s with
+      | some r => lineValue f n base r
+      | none => value
+
+/-- The rest of a quoted string after its closing quote `q`. -/
+def skipQuoted (q : Char) : List Char → Option (List Char)
+  | [] => none
+  | '\\' :: c :: rest =>
+    if q == '"' then skipQuoted q rest else if c == q then some rest
+    else skipQuoted q rest
+  | c :: rest => if c == q then some rest else skipQuoted q rest
+
+/-- `flow_open`: follow the brackets of a flow value through a line; the
+depth and whether a value may start, or `none` when it closed or cannot go
+on. -/
+def flowOpen (fuel : Nat) (s : List Char) (depth : Nat) (start : Bool) :
+    Option (Nat × Bool) :=
+  match fuel with
+  | 0 => none
+  | f + 1 =>
+    match s with
+    | [] => some (depth, start)
+    | c :: rest =>
+      if c == ' ' || c == '\t' then flowOpen f rest depth start
+      else if start && (c == '"' || c == '\'') then
+        match skipQuoted c rest with
+        | none => none
+        | some r => flowOpen f r depth false
+      else if start && c == '!' && rest.head? == some '<' then
+        match rest.dropWhile (· != '>') with
+        | [] => none
+        | _ :: r => flowOpen f r depth start
+      else if start && (c == '{' || c == '[') then flowOpen f rest (depth + 1) start
+      else if c == '}' || c == ']' then
+        if depth ≤ 1 then none else flowOpen f rest (depth - 1) false
+      else if c == ',' then flowOpen f rest depth true
+      else flowOpen f rest depth (c == ':' &&
+        match rest with
+        | [] => true
+        | d :: _ => d == ' ' || d == '\t' || d == ',' || d == '}' || d == ']')
+
+/-- Append lines to an open flow value until it closes. -/
+def joinOpen (text : List Char) (st : Option (Nat × Bool)) :
+    List EngineLine → List Char × List EngineLine
+  | [] => (text, [])
+  | l :: rest =>
+    match st with
+    | none => (text, l :: rest)
+    | some (d, start) =>
+      let t := l.text.toList
+      joinOpen (text ++ ' ' :: t) (flowOpen (t.length + 1) t d start) rest
+
+/-- `join_flow_lines`; a block scalar's lines are text and stay as they are. -/
+def joinFlowLines (fuel : Nat) (ls : List EngineLine) : List EngineLine :=
+  match fuel, ls with
+  | 0, _ => ls
+  | _, [] => []
+  | f + 1, l :: rest =>
+    let t := l.text.toList
+    let (v, base) := lineValue (t.length + 1) t.length 0 t
+    match v with
+    | [] => l :: joinFlowLines f rest
+    | c :: _ =>
+      if c == '{' || c == '[' then
+        let (t', rest') := joinOpen t (flowOpen (v.length + 1) v 0 true) rest
+        { l with text := String.ofList t' } :: joinFlowLines f rest'
+      else if c == '|' || c == '>' then
+        match rest with
+        | [] => [l]
+        | m :: _ =>
+          if m.indent > l.indent + base then
+            let body := rest.takeWhile (fun k => k.indent >= m.indent)
+            l :: body ++ joinFlowLines f (rest.drop body.length)
+          else l :: joinFlowLines f rest
+      else l :: joinFlowLines f rest
+
 /-! ## Entry point -/
 
 /-- Work fuel: a generous over-approximation of the C parser's total
@@ -524,7 +635,8 @@ def yamlParse (text : String) : Option YTree :=
   match splitLinesGo (text.splitOn "\n") [] with
   | none => none
   | some [] => some (YTree.map none [])
-  | some ls =>
+  | some ls0 =>
+    let ls := joinFlowLines ls0.length ls0
     match ls with
     | [] => some (YTree.map none [])
     | l :: _ =>

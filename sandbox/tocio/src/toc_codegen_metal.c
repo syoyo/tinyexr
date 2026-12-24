@@ -14,6 +14,7 @@
 #include "toc_internal.h"
 #include "toc_safec.h"
 #include "toc_codegen_sb.h"
+#include "toc_codegen_common.h"
 
 static void emit_f(toc_sb *sb, float v) { cg_sb_decfloat(sb, v); }
 
@@ -67,12 +68,13 @@ static const char *const METAL_ACES_SRC =
     "  float t=knot-float(j);return c.w+t*(c.z+t*(c.y+t*c.x));}\n"
     "static float tocRmSat(float3 c){float mn=min(c.r,min(c.g,c.b)),mx=max(c.r,max(c.g,c.b));\n"
     "  return (max(1e-10,mx)-max(1e-10,mn))/max(1e-2,mx);}\n"
-    "static float3 tocRedmod(float3 c,float scale,float pivot,float iw,bool inv){\n"
+    "static float3 tocRedmod(float3 c,float scale,float pivot,float iw,bool inv,bool hr){\n"
     "  float fH=tocRmHue(c.r,c.g,c.b,iw);if(fH<=0.0)return c;\n"
     "  float r=c.r,g=c.g,b=c.b,oms=1.0-scale,nr;\n"
     "  if(inv){float mc=min(g,b),aa=fH*oms-1.0,bb=r-fH*(pivot+mc)*oms,cc=fH*pivot*mc*oms;\n"
     "    float disc=bb*bb-4.0*aa*cc;nr=disc>=0.0?(-bb-sqrt(disc))/(2.0*aa):r;}\n"
     "  else{float fS=tocRmSat(c);nr=r+fH*fS*(pivot-r)*oms;}\n"
+    "  if(!hr)return float3(nr,g,b);\n"
     "  if(g>=b)g=(g-b)/max(1e-10,r-b)*(nr-b)+b;else b=(b-g)/max(1e-10,r-g)*(nr-g)+g;\n"
     "  return float3(nr,g,b);}\n"
     "static float tocGcOne(float dist,float thr,float scale,float power,bool inv){\n"
@@ -133,6 +135,8 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
             break;
         }
     }
+
+    toc_emit_aces_prelude(&sb, TOC_DIALECT_METAL, opv, toc_sc_op_count(ops));
 
     /* Function signature: inPixel + one texture argument per LUT op. */
     cg_sb_puts(&sb, "float4 OCIOMain(float4 inPixel");
@@ -216,39 +220,8 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                                      : ");\n");
                 break;
             case TOC_OP_LOG:
-                if (!op->u.log.inverse) {
-                    cg_sb_puts(&sb, "  v.rgb = ");
-                    emit_f3(&sb, op->u.log.log_slope[0], op->u.log.log_slope[1],
-                            op->u.log.log_slope[2]);
-                    cg_sb_puts(&sb, " * log2(");
-                    emit_f3(&sb, op->u.log.lin_slope[0], op->u.log.lin_slope[1],
-                            op->u.log.lin_slope[2]);
-                    cg_sb_puts(&sb, " * v.rgb + ");
-                    emit_f3(&sb, op->u.log.lin_offset[0], op->u.log.lin_offset[1],
-                            op->u.log.lin_offset[2]);
-                    cg_sb_puts(&sb, ") / log2(");
-                    emit_f(&sb, op->u.log.base);
-                    cg_sb_puts(&sb, ") + ");
-                    emit_f3(&sb, op->u.log.log_offset[0], op->u.log.log_offset[1],
-                            op->u.log.log_offset[2]);
-                    cg_sb_puts(&sb, ";\n");
-                } else {
-                    cg_sb_puts(&sb, "  v.rgb = (pow(float3(");
-                    emit_f(&sb, op->u.log.base);
-                    cg_sb_puts(&sb, "), (v.rgb - ");
-                    emit_f3(&sb, op->u.log.log_offset[0], op->u.log.log_offset[1],
-                            op->u.log.log_offset[2]);
-                    cg_sb_puts(&sb, ") / ");
-                    emit_f3(&sb, op->u.log.log_slope[0], op->u.log.log_slope[1],
-                            op->u.log.log_slope[2]);
-                    cg_sb_puts(&sb, ") - ");
-                    emit_f3(&sb, op->u.log.lin_offset[0], op->u.log.lin_offset[1],
-                            op->u.log.lin_offset[2]);
-                    cg_sb_puts(&sb, ") / ");
-                    emit_f3(&sb, op->u.log.lin_slope[0], op->u.log.lin_slope[1],
-                            op->u.log.lin_slope[2]);
-                    cg_sb_puts(&sb, ";\n");
-                }
+            case TOC_OP_LOG_CAMERA:
+                toc_emit_shader_log(&sb, TOC_DIALECT_METAL, op);
                 break;
             case TOC_OP_EXP_LINEAR: {
                 /* MonCurve on RGB (alpha preserved); per-channel branch select. */
@@ -385,6 +358,10 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                 break;
             }
             case TOC_OP_FIXEDFUNC: {
+                if (toc_is_aces_emit_op(op)) {
+                    toc_emit_aces_op(&sb, TOC_DIALECT_METAL, op, k);
+                    break;
+                }
                 int s = op->u.fixedfunc.style;
                 if (s == TOC_FF_REC2100_SURROUND ||
                     s == TOC_FF_REC2100_SURROUND_INV) {
@@ -445,7 +422,8 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                     emit_f(&sb, is03 ? 0.85f : 0.82f);
                     cg_sb_puts(&sb, ", 0.03, ");
                     emit_f(&sb, is03 ? 1.9098593171027443f : 1.6976527263135504f);
-                    cg_sb_puts(&sb, inv ? ", true);\n" : ", false);\n");
+                    cg_sb_puts(&sb, inv ? ", true" : ", false");
+                    cg_sb_puts(&sb, is03 ? ", true);\n" : ", false);\n");
                 } else if (s == TOC_FF_ACES_GAMUTCOMP13 ||
                            s == TOC_FF_ACES_GAMUTCOMP13_INV) {
                     const float *pp = op->u.fixedfunc.params;
@@ -577,7 +555,14 @@ toc_result toc_emit_metal(const toc_op_list *_Nullable ops, const toc_allocator 
                 }
                 break;
             }
-            default: break;
+            case TOC_OP_ACES_OUTPUT:
+                toc_emit_aces_op(&sb, TOC_DIALECT_METAL, op, k);
+                break;
+            case TOC_OP_NOOP: break;
+            default: /* never leave an op out silently */
+                cg_sb_free(&sb);
+                cg_shader_release(out);
+                return TOC_ERROR_UNSUPPORTED;
         }
     }
     cg_sb_puts(&sb, "  return v;\n}\n");

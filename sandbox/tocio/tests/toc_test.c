@@ -6,6 +6,7 @@
  */
 
 #include "toc_internal.h"
+#include "toc_shader_cpp.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -1829,25 +1830,6 @@ static int ext_check_source(const char *cc, const char *path,
     dlclose(h);
     return ok;
 }
-/* Wrap an emitted shader as C++; '#' lines (version, includes) are dropped. */
-static int ext_write_shader(const char *src, const char *path) {
-    FILE *f = fopen(path, "w");
-    if (!f) return 0;
-    fprintf(f, "#include <stddef.h>\n#include \"toc_shader_shim.h\"\n");
-    while (*src) {
-        const char *e = strchr(src, '\n');
-        size_t n = e ? (size_t)(e - src) + 1 : strlen(src);
-        if (*src != '#') fwrite(src, 1, n, f);
-        src += n;
-    }
-    fprintf(f, "\nextern \"C\" void tocio_apply(float *p, size_t n) {\n"
-               "  for (; n; --n, p += 4) {\n"
-               "    float4 v; v.rgb = float3(p[0], p[1], p[2]); v.a = p[3];\n"
-               "    v = OCIOMain(v);\n"
-               "    p[0] = v.rgb.r; p[1] = v.rgb.g; p[2] = v.rgb.b; p[3] = v.a;\n"
-               "  }\n}\n");
-    return fclose(f) == 0;
-}
 static const toc_op_list *g_ext_list;
 static void ext_interp(float *px, size_t n) { toc_apply(g_ext_list, px, n, 4); }
 static void ext_interp_pixel(float *px, size_t n) {
@@ -1894,7 +1876,7 @@ static void ext_check_all(const toc_op_list *l, const ext_case *cs, int n,
         return;
     }
     if (TOC_OK(toc_emit_glsl(l, TOC_GLSL_330, NULL, &sh))) {
-        CHECK(ext_write_shader(sh.source, "build/toc_gen_ext.cpp") &&
+        CHECK(toc_write_shader_cpp(sh.source, "build/toc_gen_ext.cpp") &&
                   ext_check_source("c++", "build/toc_gen_ext.cpp", cs, n, tag,
                                    "GLSL"),
               "extended range: GLSL");
@@ -1907,7 +1889,7 @@ static void ext_check_all(const toc_op_list *l, const ext_case *cs, int n,
         CHECK(0, "extended range: emit GLSL");
     }
     if (TOC_OK(toc_emit_metal(l, NULL, &sh))) {
-        CHECK(ext_write_shader(sh.source, "build/toc_gen_ext.cpp") &&
+        CHECK(toc_write_shader_cpp(sh.source, "build/toc_gen_ext.cpp") &&
                   ext_check_source("c++", "build/toc_gen_ext.cpp", cs, n, tag,
                                    "Metal"),
               "extended range: Metal");
@@ -2048,7 +2030,7 @@ static void test_negative_styles(void) {
  * calls must come with it. */
 static void test_fixedfunc_emit_alone(void) {
     int s, ok = 1;
-    for (s = 0; s <= TOC_FF_ADX_TO_LIN; ++s) {
+    for (s = 0; s <= TOC_FF_ACESCC_TO_LIN; ++s) {
         toc_op_list *l = newlist();
         toc_op *o = toc_op_list_push(l, TOC_OP_FIXEDFUNC);
         char *src = NULL;
@@ -2086,7 +2068,14 @@ static void test_flow_groups(void) {
          "children: [ !<BuiltinTransform>{style: CURVE - HLG-OETF} ]}, " FG_AP "]}",
          "!<GroupTransform>\n      children:\n"
          "        - !<BuiltinTransform> {style: CURVE - HLG-OETF, direction: inverse}\n"
-         "        - " FG_AP}};
+         "        - " FG_AP},
+        /* flow collections wrapped over several lines, with comments */
+        {"!<GroupTransform>\n      children: [" FG_AP ",   # first\n"
+         "                 " FG_HLG "]",
+         "!<GroupTransform>\n      children:\n        - " FG_AP "\n        - " FG_HLG},
+        {"!<GroupTransform> {\n      children: [\n        " FG_AP ",\n\n        " FG_HLG
+         "\n      ]\n    }",
+         "!<GroupTransform>\n      children:\n        - " FG_AP "\n        - " FG_HLG}};
     static const struct { const char *xf; toc_result rc; } t[] = {
         {"!<GroupTransform> {children: []}", TOC_SUCCESS},
         {"!<GroupTransform> {name: empty}", TOC_SUCCESS},
@@ -2099,6 +2088,7 @@ static void test_flow_groups(void) {
         {"!<GroupTransform> {children: [!<BuiltinTransform {style: x}]}", TOC_ERROR_PARSE},
         {"!<GroupTransform> {children: [" FG_HLG "}", TOC_ERROR_PARSE},
         {"!<GroupTransform> {children: [" FG_HLG, TOC_ERROR_PARSE},
+        {"!<GroupTransform> {children: [\n      " FG_HLG ",\n", TOC_ERROR_PARSE},
         {"!<GroupTransform>\n      children:\n        - {style: x}", TOC_ERROR_PARSE},
         {"{style: CURVE - HLG-OETF}", TOC_ERROR_PARSE}};
     size_t i;
@@ -3163,7 +3153,7 @@ static void test_fixedfunc_styles(void) {
         {TOC_FF_ACES_RED_MOD_03, TOC_FF_ACES_RED_MOD_03_INV, "RedMod03",
          {0.8f,0.3f,0.2f}, {0}, 0, 2e-3f},
         {TOC_FF_ACES_RED_MOD_10, TOC_FF_ACES_RED_MOD_10_INV, "RedMod10",
-         {0.8f,0.3f,0.2f}, {0}, 0, 2e-3f},
+         {0.8f,0.3f,0.2f}, {0}, 0, 2e-2f}, /* OCIO's inverse is approximate */
         {TOC_FF_ACES_GAMUTCOMP13, TOC_FF_ACES_GAMUTCOMP13_INV, "GamutComp13",
          {1.0f,0.5f,-0.3f}, /* out-of-gamut blue so the real ACES limits engage */
          {1.147f,1.264f,1.312f,0.815f,0.803f,0.880f,1.2f}, 7, 5e-3f},
@@ -3214,6 +3204,18 @@ static void test_fixedfunc_styles(void) {
         toc_apply(l, px, 1, 3);
         CHECK(approx(px[0], 0.8f, 1e-4f) && approx(px[1], 0.8f, 1e-4f) &&
               approx(px[2], 0.3f, 1e-4f), "HSV_TO_RGB direct");
+        toc_op_list_free(l);
+    }
+    /* The ACES 1.0 red modifier changes red only; values from OpenColorIO. */
+    for (i = 0; i < 2; ++i) {
+        toc_op_list *l = newlist();
+        float px[6] = {0.8f, 0.3f, 0.2f, 0.5f, 0.1f, 0.02f};
+        push_fixedfunc(l, i ? TOC_FF_ACES_RED_MOD_10_INV : TOC_FF_ACES_RED_MOD_10, NULL, 0);
+        toc_apply(l, px, 2, 3);
+        CHECK(approx(px[0], i ? 0.9127253f : 0.7055579f, 1e-4f) &&
+                  approx(px[3], i ? 0.5881785f : 0.4262125f, 1e-4f) &&
+                  px[1] == 0.3f && px[2] == 0.2f && px[4] == 0.1f && px[5] == 0.02f,
+              "RedMod10 matches OpenColorIO");
         toc_op_list_free(l);
     }
 }

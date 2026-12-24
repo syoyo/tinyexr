@@ -279,6 +279,7 @@ make fuzz   # then: ./build/fuzz_v3 -dict=test/fuzzer/exr.dict \
             #       -max_total_time=240 build/fuzz-corpus-v3 test/unit/regression
 make fuzz-threads   # same, build/fuzz_v3_threads (4 workers)
 make tocio-test tocio-c11-gate tocio-freestanding-gate tocio-validate
+make tocio-builtin-check tocio-lean-diff
 make tocio-fuzz     # ./build/toc_fuzz -max_total_time=600 -timeout=20 \
                     #   build/toc-fuzz-corpus sandbox/tocio/tests/fuzz-regression
 ```
@@ -383,5 +384,9 @@ Notes and open items:
   second processor built from a view applied only its first look (and threads
   sharing a config raced). Entries are now compared as spans of the unmodified
   string. Looks past the eighth are no longer dropped (more than 256 is an error).
-- `tocio-validate` needs the reference configs (`make tocio-fetch-ref`), which
-  are not on this machine; it was not run.
+- `tocio-validate` needs the reference configs (`make tocio-fetch-ref`). It passes:
+  377/377 transforms, 3016/3016 samples.
+- tocio has every OpenColorIO 2.5.2 built-in transform, checked against its output
+  by `tocio-builtin-check` (all backends) and `tocio-builtin-lean-check`. Open:
+  Apple's Metal compiler and a real GPU have not run the shaders, and ACES 2.0's
+  hue tables are not in the Lean model.

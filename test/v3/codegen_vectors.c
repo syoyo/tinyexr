@@ -30,7 +30,8 @@ static uint32_t fbits(float f) {
     return u;
 }
 
-#define N_DOCS 12
+#define N_DOCS 13
+#define FF_DOC 12
 
 typedef struct {
     int kind;
@@ -218,7 +219,7 @@ static toc_op_list *build_list(const cop *ops, size_t n) {
 /* ---- vector definitions -------------------------------------------------- */
 
 
-static cop docs[N_DOCS][16];
+static cop docs[N_DOCS][40];
 static int doc_n[N_DOCS];
 
 static cop *add(int id, int kind) {
@@ -452,8 +453,21 @@ int main(int argc, char **argv) {
             c->i[0] = i; c->i[1] = 0;
         }
     }
+    /* 12: more fixed styles: the inverses, ACES 1.x tone curves, roll-off, ACEScc */
+    {
+        static const int st[] = {1, 3, 9, 11, 12, 14, 17, 18, 21, 23, 25, 34, 35, 34, 35,
+                                 34, 34, 34, 36, 37, 38, 39};
+        static const float p0[] = {0.05f, 0.9811f, 0.075f, 0, 0, 0, 0, 0, 0, 0, 0,
+                                   48, 48, 1000, 2000, 4000, 108, 2000, 0.918f, 0.908f, 0, 0};
+        for (size_t i = 0; i < sizeof(st) / sizeof(st[0]); i++) {
+            cop *c = add(FF_DOC, TOC_OP_FIXEDFUNC);
+            c->i[0] = st[i]; c->f[0] = p0[i];
+            c->i[1] = p0[i] != 0.0f;
+            if (st[i] == 1 || st[i] == 9) { c->f[1] = 0.1f; c->i[1] = 2; }
+        }
+    }
     /* 5: empty op list */
-    /* 6: log-camera (emits nothing) + matrix + exponent */
+    /* 6: log-camera both ways + matrix + exponent */
     {
         cop *c = add(6, TOC_OP_LOG_CAMERA);
         {
@@ -462,6 +476,9 @@ int main(int argc, char **argv) {
                            0.18f, 0.2f, 0.22f, 1.2f, 1.1f, 1.0f,
                            -0.01f, -0.02f, -0.03f, 10.0f};
             setf(c->f, 22, v);
+            c = add(6, TOC_OP_LOG_CAMERA);
+            setf(c->f, 22, v);
+            c->i[0] = 1;
         }
         c = add(6, TOC_OP_MATRIX);
         {
