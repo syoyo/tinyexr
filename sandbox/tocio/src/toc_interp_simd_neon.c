@@ -171,7 +171,10 @@ static float32x4_t toc_exp2f4(float32x4_t x) {
     p = vaddq_f32(vdupq_n_f32(0.5f), vmulq_f32(g, p));
     p = vaddq_f32(one, vmulq_f32(g, p));
     p = vaddq_f32(one, vmulq_f32(g, p));
-    vf = vreinterpretq_f32_s32(TN_SHL_S32(vaddq_s32(ki, vdupq_n_s32(127)), 23));
+    /* Saturating add: for x > 127, vcvtq_s32_f32 yields INT_MAX, and a plain
+     * vaddq_s32(ki, 127) is signed-overflow UB under UBSan (mhi masks the
+     * result out below, so saturation is bit-identical on the live lanes). */
+    vf = vreinterpretq_f32_s32(TN_SHL_S32(vqaddq_s32(ki, vdupq_n_s32(127)), 23));
     {
         float32x4_t inf = vreinterpretq_f32_u32(vdupq_n_u32(0x7f800000u));
         float32x4_t r = vmulq_f32(p, vf);            /* polynomial path */

@@ -33,10 +33,12 @@ typedef struct {
 typedef toc_result (*toc_clf_reader)(void *user, const char *__null_terminated name,
     const toc_allocator *a, toc_clf_file *out);
 toc_result toc_clf_load_r(toc_op_list *list, const char *data, size_t len,
-                          toc_clf_reader reader, void *user, int depth);
-toc_result toc_load_lutfile_r(toc_op_list *list, const char *name,
-                              const char *data, size_t len, int invert,
-                              toc_clf_reader reader, void *user, int depth);
+                          toc_clf_reader _Nullable reader, void *_Nullable user, int depth);
+toc_result toc_load_lutfile_r(toc_op_list *list,
+                              const char *_Nullable __null_terminated name _Noescape,
+                              const char *_Nullable __counted_by_or_null(len) data,
+                              size_t len, int invert, toc_clf_reader _Nullable reader,
+                              void *_Nullable user, int depth);
 #endif
 
 /* Parse data[0..len) and append its ops to list. `depth` bounds nested

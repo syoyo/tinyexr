@@ -45,9 +45,10 @@ def readF32s (toks : Array String) (i n : Nat) : List Float32 × Nat :=
 def applyOp (op : ClfOp) (px : Pixel) : Pixel :=
   match op with
   | .matrix m off => applyMatrix m off px
-  | .lut1d ln lo hi d =>
+  | .lut1d ln lo hi d hue =>
     let (o0, o1, o2) := applyLut1d ln 3 lo hi LutInterp.linear d (px.1, px.2.1, px.2.2.1)
-    (o0, o1, o2, px.2.2.2)
+    let (r, g, b) := if hue then hueDw3Apply px.1 px.2.1 px.2.2.1 o0 o1 o2 else (o0, o1, o2)
+    (r, g, b, px.2.2.2)
   | .lut3d sz lo hi d tetra =>
     let px3 := (px.1, px.2.1, px.2.2.1)
     let (o0, o1, o2) := if tetra then
@@ -133,7 +134,10 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
           | _ => pure ()
         | "lut1d" =>
           match op with
-          | .lut1d ln lo hi d =>
+          | .lut1d ln lo hi d hue =>
+            if hue then
+              IO.eprintln s!"line {n} op {i} lut1d unexpected hueAdjust"
+              ok := false
             if ln != nn || lo != 0 || hi != 1 || d.length != data.length then
               IO.eprintln s!"line {n} op {i} lut1d shape or domain mismatch"
               ok := false

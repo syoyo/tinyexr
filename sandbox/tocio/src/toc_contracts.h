@@ -184,9 +184,10 @@ const toc_node *_Nullable toc_cfg_default_view_transform(const toc_config *_Null
 toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert);
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node, int invert);
 toc_result toc_lower_grading_primary_values(toc_op_list *list, int lin, int video, int invert,
-    const float bright[4], const float contrast[4], const float gamma[4],
-    const float offset[4], const float expo[4], const float lift[4],
-    const float gain[4], float sat, float pivot, float black, float white,
+    const float bright[_Nonnull 4], const float contrast[_Nonnull 4],
+    const float gamma[_Nonnull 4], const float offset[_Nonnull 4],
+    const float expo[_Nonnull 4], const float lift[_Nonnull 4],
+    const float gain[_Nonnull 4], float sat, float pivot, float black, float white,
     int has_pivot, int has_lo, int has_hi, float lo, float hi);
 
 /* Push the ops of an exposure/contrast step (style 0 linear, 1 video, 2 log).

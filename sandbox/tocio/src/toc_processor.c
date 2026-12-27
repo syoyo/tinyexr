@@ -522,9 +522,10 @@ static int read_rgbm(const toc_node *node, const char *__null_terminated key, fl
  * power the distance from `base` in units of `span` (keeping its sign), saturate,
  * clamp. The inverse undoes them last to first. */
 toc_result toc_lower_grading_primary_values(toc_op_list *list, int lin, int video, int invert,
-    const float bright[4], const float contrast[4], const float gamma[4],
-    const float offset[4], const float expo[4], const float lift[4],
-    const float gain[4], float sat, float pivot, float black, float white,
+    const float bright[_Nonnull 4], const float contrast[_Nonnull 4],
+    const float gamma[_Nonnull 4], const float offset[_Nonnull 4],
+    const float expo[_Nonnull 4], const float lift[_Nonnull 4],
+    const float gain[_Nonnull 4], float sat, float pivot, float black, float white,
     int has_pivot, int has_lo, int has_hi, float lo, float hi) {
     float base, span, center;
     float off[3], scale[3], power[3], s[3], o[3];
