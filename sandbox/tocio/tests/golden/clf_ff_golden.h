@@ -9,6 +9,34 @@ static const float CLF_FF_PIXEL[4][3] = {
     {1.0f, 0.5f, 0.25f},
     {0.05f, 0.1f, 0.15f}};
 static const struct { const char *ctf; float rgb[4][3]; } CLF_FF_GOLDEN[] = {
+    /* legacy ACES redmod */
+    {"<ProcessList id=\"gen\" name=\"gen\" version=\"2.0\">\n<ACES inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"RedMod03Rev\"/>\n</ProcessList>\n",
+     {
+     {0.5073145627975464f, 0.40365728735923767f, 0.30000001192092896f},
+     {0.20000000298023224f, 0.6000000238418579f, 0.8999999761581421f},
+     {1.0699729919433594f, 0.5233243703842163f, 0.25f},
+     {0.05000000074505806f, 0.10000000149011612f, 0.15000000596046448f}}},
+    /* legacy Function hsv */
+    {"<ProcessList id=\"gen\" name=\"gen\" version=\"2.0\">\n<Function inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"HSV_TO_RGB\"/>\n</ProcessList>\n",
+     {
+     {0.18000000715255737f, 0.30000001192092896f, 0.30000001192092896f},
+     {0.7919999361038208f, 0.8999999761581421f, 0.35999995470046997f},
+     {0.25f, 0.125f, 0.125f},
+     {0.15000000596046448f, 0.13950000703334808f, 0.13500000536441803f}}},
+    /* legacy ACES surround */
+    {"<ProcessList id=\"gen\" name=\"gen\" version=\"2.0\">\n<ACES inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"Surround\"><ACESParams gamma=\"1.2\"/></ACES>\n</ProcessList>\n",
+     {
+     {0.42042654752731323f, 0.3363412320613861f, 0.25225594639778137f},
+     {0.17498640716075897f, 0.5249592661857605f, 0.7874388098716736f},
+     {0.9077998995780945f, 0.45389994978904724f, 0.22694997489452362f},
+     {0.03087836317718029f, 0.06175672635436058f, 0.09263508766889572f}}},
+    /* canonical surround */
+    {"<ProcessList id=\"gen\" name=\"gen\" version=\"2.0\">\n<FixedFunction inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"Surround\" params=\"1.2\"/>\n</ProcessList>\n",
+     {
+     {0.42042654752731323f, 0.3363412320613861f, 0.25225594639778137f},
+     {0.17498640716075897f, 0.5249592661857605f, 0.7874388098716736f},
+     {0.9077998995780945f, 0.45389994978904724f, 0.22694997489452362f},
+     {0.03087836317718029f, 0.06175672635436058f, 0.09263508766889572f}}},
     /* redmod03 fwd */
     {"<ProcessList id=\"gen\" name=\"gen\" version=\"2.0\">\n<FixedFunction inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"RedMod03Fwd\"/>\n</ProcessList>\n",
      {

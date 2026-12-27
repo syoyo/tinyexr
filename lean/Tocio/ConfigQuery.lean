@@ -71,6 +71,10 @@ def findInSeq (seq : Option YTree) (name : String) : Option YTree :=
   | some (.seq _ xs) => xs.find? (fun x => nameMatches x name)
   | _ => none
 
+/-- `toc_cfg_find_named_transform`: name or alias match in `named_transforms`. -/
+def findNamedTransform (root : YTree) (name : String) : Option YTree :=
+  findInSeq (root.mapGet "named_transforms") name
+
 /-- `toc_cfg_find_colorspace`: `colorspaces` first, then
 `display_colorspaces`. -/
 def findColorspace (root : YTree) (name : String) : Option YTree :=
@@ -151,30 +155,46 @@ def findLook (root : YTree) (name : String) : Option YTree :=
 /-- `toc_cfg_view_looks_next`: the entries of a `looks` value up to any `|`, split on
 commas, or on colons if there is none, without the blanks around them; the flag is set
 for `-name`. Entries without a name are skipped. -/
-def viewLookEntries (s : String) : List (String × Bool) :=
-  let cs := s.toList.takeWhile (· != '|')
-  let sep := if cs.contains ',' then ',' else ':'
+def splitOnChar (sep : Char) (cs : List Char) : List (List Char) :=
+  cs.foldr (fun c acc => if c == sep then [] :: acc else match acc with
+    | x :: rest => (c :: x) :: rest
+    | [] => [[c]]) [[]]
+
+/-- Tokenize one `|`-separated option on `sep`, trimming blanks and signs. -/
+def lookTokens (sep : Char) (s : String) : List (String × Bool) :=
   let blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
-  (splitOnChar sep cs).filterMap (fun e =>
+  (splitOnChar sep s.toList).filterMap (fun e =>
     let e := ((e.dropWhile blank).reverse.dropWhile blank).reverse
     let inv := e.head? == some '-'
     let name := e.dropWhile (· == (if inv then '-' else '+'))
     if name.isEmpty then none else some (String.ofList name, inv))
-where
-  splitOnChar (sep : Char) (cs : List Char) : List (List Char) :=
-    cs.foldr (fun c acc => if c == sep then [] :: acc else match acc with
-      | x :: rest => (c :: x) :: rest
-      | [] => [[c]]) [[]]
+
+def viewLookEntries (s : String) : List (String × Bool) :=
+  let cs := s.toList.takeWhile (· != '|')
+  lookTokens (if cs.contains ',' then ',' else ':') (String.ofList cs)
 
 /-- The `name` scalar of a node (the C's `node_name` helper). -/
 def nodeName : Option YTree → Option String
   | some v => getScalar v "name"
   | none => none
 
-/-- The entries of a `looks` value: name and whether it is inverted. -/
+/-- All `|`-separated look options of a `looks` scalar. The separator (`,` or `:`)
+ * is chosen from the first option, as in `toc_cfg_view_looks_next`. -/
+def viewLookOptions (s : String) : List (List (String × Bool)) :=
+  let pfx := s.toList.takeWhile (· != '|')
+  let sep := if pfx.contains ',' then ',' else ':'
+  ((s.splitOn "|").map (lookTokens sep)).filter (fun o => !o.isEmpty)
+
+/-- The entries of a `looks` value (the first option; config transcript). -/
 def lookEntries (lk : Option YTree) : List (String × Bool) :=
   match lk.bind (·.scalarVal) with
   | some s => viewLookEntries s
+  | none => []
+
+/-- All `|`-separated look options of a `looks` value. -/
+def lookOptionList (lk : Option YTree) : List (List (String × Bool)) :=
+  match lk.bind (·.scalarVal) with
+  | some s => viewLookOptions s
   | none => []
 
 /-- The look names of a view node. -/
@@ -279,6 +299,10 @@ def queryTranscript (root : YTree) : String :=
         let lnm := getScalar lk "name"
         es := es ++ [s!"look.{i}={escQuery lnm}"]
         es := es ++ [s!"lkf.{i}={escQuery (lnm.bind (fun n => nodeName (findLook root n)))}"]
+      let ntItems := seqOf (root.mapGet "named_transforms")
+      es := es ++ [s!"nnt={ntItems.length}"]
+      for (i, nt) in List.zip (List.range ntItems.length) ntItems do
+        es := es ++ [s!"nt.{i}={escQuery (getScalar nt "name")}"]
       match root.mapGet "active_displays" with
       | none => es := es ++ ["nad=-1"]
       | some a =>

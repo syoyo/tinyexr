@@ -6,8 +6,9 @@
   functions is not expressible here. This module instead proves *finite-domain*
   theorem statements over large deterministic grids of arbitrary mantissas,
   using the toolchain's own native binary64 `log2`/`exp2`/`exp` as the
-  reference oracle. Every grid point is checked by kernel reduction under
-  `native_decide`, so the result is a Lean theorem rather than a C gate.
+  reference oracle. These checks use `native_decide` and its audited native
+  execution assumptions, rather than kernel reduction. The native functions
+  are not proved correctly rounded real-function oracles here.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause
@@ -32,7 +33,7 @@ def log2Input (e m : Nat) : UInt32 :=
 def log2Oracle (u : UInt32) : FB :=
   Float.toFloat32 (Float.log2 (b2f u).toFloat)
 
-/-- `log2f` is within one ULP of the correctly rounded binary64 reference
+/-- `log2f` is within one ULP of the native binary64 reference, narrowed once,
     on 254 normal exponents × 256 arbitrary mantissas (65024 inputs). -/
 theorem log2f_ulp_grid :
     (List.range 254).all (fun e => (List.range 256).all (fun m =>

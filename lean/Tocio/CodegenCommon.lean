@@ -205,9 +205,10 @@ def isAcesEmitStyle (style : Nat) : Bool := style >= 34 && style <= 49
 
 /-- `toc_emit_aces_prelude`, over the (style, first parameter) of the fixed
 functions and the curve ops. -/
-def acesPrelude (d : Dialect) (ops : List (Nat × Float32)) (curves : List CurveOp) : String :=
+def acesPrelude (d : Dialect) (ops : List (Nat × Float32)) (curves : List CurveOp)
+    (hasAces2 : Bool := false) : String :=
   let ops := ops.filter (fun o => isAcesEmitStyle o.1)
-  if ops.isEmpty && curves.isEmpty then ""
+  if ops.isEmpty && curves.isEmpty && !hasAces2 then ""
   else
     let has (s : Nat) : Bool := ops.any (fun o => o.1 == s || o.1 == s + 1)
     let curve (c : Nat) : Bool :=

@@ -38,22 +38,22 @@ def fromHex (s : String) : String :=
     | _ => acc
   String.ofList (go cs [])
 
-def readF32s (toks : List String) (i n : Nat) : List Float32 × Nat :=
+def readF32s (toks : Array String) (i n : Nat) : List Float32 × Nat :=
   let vals := (List.range n).map (fun k => f32 (toks.getD (i + k) ""))
   (vals, i + n)
 
 def applyOp (op : ClfOp) (px : Pixel) : Pixel :=
   match op with
   | .matrix m off => applyMatrix m off px
-  | .lut1d ln d =>
-    let (o0, o1, o2) := applyLut1d ln 3 0.0 1.0 LutInterp.linear d (px.1, px.2.1, px.2.2.1)
+  | .lut1d ln lo hi d =>
+    let (o0, o1, o2) := applyLut1d ln 3 lo hi LutInterp.linear d (px.1, px.2.1, px.2.2.1)
     (o0, o1, o2, px.2.2.2)
-  | .lut3d sz d tetra =>
+  | .lut3d sz lo hi d tetra =>
     let px3 := (px.1, px.2.1, px.2.2.1)
     let (o0, o1, o2) := if tetra then
-      applyLut3dTet sz [0.0, 0.0, 0.0] [1.0, 1.0, 1.0] d px3
+      applyLut3dTet sz lo hi d px3
     else
-      applyLut3dTrilinear sz [0.0, 0.0, 0.0] [1.0, 1.0, 1.0] d px3
+      applyLut3dTrilinear sz lo hi d px3
     (o0, o1, o2, px.2.2.2)
   | _ => px
 
@@ -62,11 +62,12 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
   let head := sections.getD 0 ""
   let outp := sections.getD 1 ""
   let srcs := sections.getD (sections.length - 1) ""
-  let hp := fields head
+  let hp := (fields head).toArray
   let src := fromHex srcs
   if (hp.getD 1 "") == "fail" then
     let want := hp.getD 2 ""
     match loadCsp src with
+    | Except.error .noninvertible => return want == "noninvertible"
     | Except.error .parse =>
       if want == "parse" then return true
       else
@@ -132,19 +133,22 @@ def checkLine (line : String) (n : Nat) : IO Bool := do
           | _ => pure ()
         | "lut1d" =>
           match op with
-          | .lut1d ln d =>
-            if ln != nn then
-              IO.eprintln s!"line {n} op {i} lut1d length got {ln}, want {nn}"
+          | .lut1d ln lo hi d =>
+            if ln != nn || lo != 0 || hi != 1 || d.length != data.length then
+              IO.eprintln s!"line {n} op {i} lut1d shape or domain mismatch"
               ok := false
-            for (k, v) in List.zip (List.range data.length) data do
-              if Float32.toBits (d.getD k 0.0) != Float32.toBits v then
-                IO.eprintln s!"line {n} op {i} lut1d data[{k}] got {d.getD k 0.0}, want {v}"
+            for v in data, actual in d, k in [:data.length] do
+              if actual.toBits != v.toBits then
+                IO.eprintln s!"line {n} op {i} lut1d data[{k}] got {actual}, want {v}"
                 ok := false
-          | _ => pure ()
+                break
+          | _ =>
+            IO.eprintln s!"line {n} op {i} expected LUT1D"
+            ok := false
         | "lut3d" =>
           match op with
-          | .lut3d sz d tetra' =>
-            if sz != nn || tetra' != tetra then
+          | .lut3d sz lo hi d tetra' =>
+            if sz != nn || tetra' != tetra || lo != [0,0,0] || hi != [1,1,1] then
               IO.eprintln s!"line {n} op {i} lut3d header"
               ok := false
             for (k, v) in List.zip (List.range data.length) data do

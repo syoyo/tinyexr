@@ -82,6 +82,37 @@ inductive FfStyle where
   | doubleLogToLin
   deriving Repr, DecidableEq, Inhabited
 
+/-- The C encoding of a style (`toc_ff_style` as an int) back to its tag.
+  Ids 0..48 are the styles in header order; anything else is the last one
+  (the ACES 2.0 stage ids above 100 are not styles). -/
+def ffStyleOfNat : Nat → FfStyle
+  | 0 => .acesGlow10 | 1 => .acesGlow10Inv
+  | 2 => .acesDarkToDim10 | 3 => .acesDarkToDim10Inv
+  | 4 => .acesGamutComp13 | 5 => .acesGamutComp13Inv
+  | 6 => .rec2100Surround | 7 => .rec2100SurroundInv
+  | 8 => .acesGlow03 | 9 => .acesGlow03Inv
+  | 10 => .acesRedMod03 | 11 => .acesRedMod03Inv
+  | 12 => .acesRedMod10 | 13 => .acesRedMod10Inv
+  | 14 => .rgbToHsv | 15 => .hsvToRgb
+  | 16 => .xyzToXyY | 17 => .xyYToXyz
+  | 18 => .xyzToUvY | 19 => .uvYToXyz
+  | 20 => .xyzToLuv | 21 => .luvToXyz
+  | 22 => .linToPq | 23 => .pqToLin
+  | 24 => .linToHlg | 25 => .hlgToLin
+  | 26 => .linToAppleLog | 27 => .appleLogToLin
+  | 28 => .linToCanonLog2 | 29 => .canonLog2ToLin
+  | 30 => .linToCanonLog3 | 31 => .canonLog3ToLin
+  | 32 => .linToAdx | 33 => .adxToLin
+  | 34 => .acesToneCurve10 | 35 => .acesToneCurve10Inv
+  | 36 => .acesRollWhite10 | 37 => .acesRollWhite10Inv
+  | 38 => .linToAcescc | 39 => .acesccToLin
+  | 40 => .rgbToHsyLin | 41 => .hsyLinToRgb
+  | 42 => .rgbToHsyLog | 43 => .hsyLogToRgb
+  | 44 => .rgbToHsyVid | 45 => .hsyVidToRgb
+  | 46 => .linToGammaLog | 47 => .gammaLogToLin
+  | 48 => .linToDoubleLog
+  | _ => .doubleLogToLin
+
 /-- A style is an inverse variant iff its tag is odd (the _INV slots). -/
 def FfStyle.isInv (s : FfStyle) : Bool :=
   match s with

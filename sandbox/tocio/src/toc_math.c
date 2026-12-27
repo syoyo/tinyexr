@@ -24,6 +24,12 @@ static float bits_to_f(uint32_t u) {
     __builtin_memcpy(&f, &u, sizeof(f));
     return f;
 }
+
+unsigned toc_float_bits(float x) {
+    unsigned u;
+    __builtin_memcpy(&u, &x, sizeof(u));
+    return u;
+}
 #define TOC_INF_POS bits_to_f(0x7f800000u)
 #define TOC_INF_NEG bits_to_f(0xff800000u)
 #define TOC_NANF bits_to_f(0x7fc00000u)
@@ -241,6 +247,93 @@ size_t toc_scan_float(const char *__counted_by(len) s, size_t len, float *out) {
     }
     *out = (float)v;
     return p;
+}
+
+int toc_yaml_special_float(const char *__counted_by(len) s, size_t len, float *out) {
+    size_t p = 0;
+    int sign = 1;
+    int nan_kind = 0; /* 1: nan, 2: NaN, 3: NAN */
+    int inf_kind = 0; /* 1: inf, 2: Inf, 3: INF */
+    uint32_t bits;
+    if (!s || len < 4) return 0;
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n'))
+        ++p;
+    if (p < len && (s[p] == '+' || s[p] == '-')) {
+        if (s[p] == '-') sign = -1;
+        ++p;
+    }
+    if (p >= len || s[p] != '.') return 0;
+    ++p;
+    if (sign > 0 && len - p == 3) {
+        if (s[p] == 'n' && s[p + 1] == 'a' && s[p + 2] == 'n') nan_kind = 1;
+        else if (s[p] == 'N' && s[p + 1] == 'a' && s[p + 2] == 'N') nan_kind = 2;
+        else if (s[p] == 'N' && s[p + 1] == 'A' && s[p + 2] == 'N') nan_kind = 3;
+    }
+    if (len - p == 3) {
+        if (s[p] == 'i' && s[p + 1] == 'n' && s[p + 2] == 'f') inf_kind = 1;
+        else if (s[p] == 'I' && s[p + 1] == 'n' && s[p + 2] == 'f') inf_kind = 2;
+        else if (s[p] == 'I' && s[p + 1] == 'N' && s[p + 2] == 'F') inf_kind = 3;
+    }
+    if (!nan_kind && !inf_kind) return 0;
+    p += 3;
+    while (p < len && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n'))
+        ++p;
+    if (p != len) return 0;
+    if (nan_kind) bits = 0x7fc00000u;
+    else bits = sign < 0 ? 0xff800000u : 0x7f800000u;
+    if (out) *out = bits_to_f(bits);
+    return 1;
+}
+
+unsigned toc_f32_to_half_bits(float x) {
+    uint32_t u = toc_float_bits(x);
+    unsigned sign = (u >> 16) & 0x8000u;
+    unsigned ef = (u >> 23) & 0xffu;
+    int e = (int)ef - 127;
+    uint32_t mant = u & 0x7fffffu;
+    if (ef == 0xffu)
+        return sign | (mant ? 0x7e00u : 0x7c00u);
+    if (e > 15) return sign | 0x7bffu;
+    if (e >= -14) {
+        uint32_t m = mant >> 13, rem = mant & 0x1fffu;
+        if (rem > 0x1000u || (rem == 0x1000u && (m & 1u))) {
+            ++m;
+            if (m == 0x400u) {
+                m = 0;
+                ++e;
+                if (e > 15) return sign | 0x7bffu;
+            }
+        }
+        return sign | ((unsigned)(e + 15) << 10) | m;
+    }
+    if (e < -25) return sign;
+    if (e == -25) return sign | (mant ? 1u : 0u);
+    {
+        unsigned shift = (unsigned)(-e - 1);
+        uint32_t v = mant | 0x800000u;
+        uint32_t m = v >> shift;
+        uint32_t rem = v & ((1u << shift) - 1u);
+        uint32_t half = 1u << (shift - 1);
+        if (rem > half || (rem == half && (m & 1u))) ++m;
+        if (m == 0x400u) return sign | 0x0400u;
+        return sign | m;
+    }
+}
+
+float toc_half_bits_to_f32(unsigned h) {
+    unsigned sign = (h & 0x8000u) << 16;
+    unsigned ef = (h >> 10) & 0x1fu;
+    unsigned mant = h & 0x3ffu;
+    uint32_t u;
+    if (ef == 0u) {
+        if (mant == 0u) u = sign;
+        else return (sign ? -1.0f : 1.0f) * ((float)mant * 5.960464477539063e-8f);
+    } else if (ef == 0x1fu) {
+        u = sign | (mant ? 0x7fc00000u : 0x7f800000u);
+    } else {
+        u = sign | ((ef + 112u) << 23) | (mant << 13);
+    }
+    return bits_to_f(u);
 }
 
 size_t toc_scan_int(const char *__counted_by(len) s, size_t len, long *out) {

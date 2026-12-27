@@ -72,6 +72,22 @@ def toneDef : List (List (Float32 × Float32)) :=
    [(0.0, 4.0), (2.0, -7.0), (0.0, 8.0), (-2.0, 9.0), (0.0, 8.0)],
    [(0.4, 0.4), (0.6, 0.0), (0.4, 0.7), (0.2, 1.0), (0.5, 0.5)]]
 
+/-- OpenColorIO's validated bounds for one GradingTone control. -/
+def toneCtlValid (which : Nat) (v : Tab) : Bool :=
+  let hs := which == 1 || which == 3
+  let lo : Float32 := if hs then 0.199999 else 0.099999
+  let hi : Float32 := if hs then 1.800001 else 1.900001
+  (List.range 4).all (fun i => v.at i >= lo && v.at i <= hi) &&
+  (if which == 1 then v.at 4 >= v.at 5 + 0.009999
+   else if which == 3 then v.at 4 <= v.at 5 - 0.009999
+   else v.at 5 >= 0.009999)
+
+/-- Style defaults for the five GradingTone controls. -/
+def toneDefaults (st : Nat) : List Tab :=
+  (List.range 5).map fun w =>
+    let (d4, d5) := (toneDef.getD st []).getD w (0.0, 0.0)
+    #[1.0, 1.0, 1.0, 1.0, d4, d5]
+
 /-- `read_tone`: red, green, blue, master, start (or center), width (or pivot). -/
 def readTone (node : YTree) (key : String) (which st : Nat) : Except String (Tab) := do
   let hs := which == 1 || which == 3
@@ -89,14 +105,7 @@ def readTone (node : YTree) (key : String) (which st : Nat) : Except String (Tab
       throw "PARSE"
     let v : Tab :=
       ((rgb.take 3 ++ ["master", k4, k5].map (fun k => nodeFloat (m.mapGet k))).map f32of).toArray
-    let lo : Float32 := if hs then 0.199999 else 0.099999
-    let hi : Float32 := if hs then 1.800001 else 1.900001
-    if !((List.range 4).all (fun i => v.at i >= lo && v.at i <= hi)) then throw "PARSE"
-    let ok :=
-      if which == 1 then v.at 4 >= v.at 5 + 0.009999
-      else if which == 3 then v.at 4 <= v.at 5 - 0.009999
-      else v.at 5 >= 0.009999
-    if ok then return v else throw "PARSE"
+    if toneCtlValid which v then return v else throw "PARSE"
 
 /-- `tone_mids`. -/
 def toneMids (b : Build) (c : Nat) (adj : Float32) (t : Tab) (bottom top : Float32) : Build :=
@@ -214,18 +223,19 @@ def toneSteps : List (Nat × Bool) :=
   [(0, false), (0, true), (1, false), (1, true), (2, false), (3, false), (2, true), (3, true),
    (4, false), (4, true), (5, false), (5, true), (6, true)]
 
-/-- `toc_lower_grading_tone`, without the closing clamp; `none` if nothing is set. -/
-def lowerTone (node : YTree) (invert : Bool) : Except String (Option (List COp)) := do
-  let st ← style node
-  let con := f32of (readScalarD node "s_contrast" (fbits 1.0))
-  let bl ← readTone node "blacks" 0 st
-  let sh ← readTone node "shadows" 1 st
-  let mid ← readTone node "midtones" 2 st
-  let hl ← readTone node "highlights" 3 st
-  let wh ← readTone node "whites" 4 st
+/-- `toc_lower_grading_tone_values`: shared by the YAML transform and the
+ * CLF `GradingTone` node. -/
+def lowerToneValues (st : Nat) (invert : Bool) (t : List Tab) (con : Float32) :
+    Except String (Option (List COp)) := do
+  let bl := t.getD 0 #[]
+  let sh := t.getD 1 #[]
+  let mid := t.getD 2 #[]
+  let hl := t.getD 3 #[]
+  let wh := t.getD 4 #[]
   if !(con >= 0.009999 && con <= 1.990001) then throw "PARSE"
-  if con == 1.0 && [bl, sh, mid, hl, wh].all (fun t =>
-      (List.range 4).all (fun i => t.at i == 1.0)) then return none
+  if !(List.range 5).all (fun w => toneCtlValid w (t.getD w #[])) then throw "PARSE"
+  if con == 1.0 && [bl, sh, mid, hl, wh].all (fun x =>
+      (List.range 4).all (fun i => x.at i == 1.0)) then return none
   let lin := st == 1
   let top : Float32 := if lin then 7.5 else 1.0
   let topSc : Float32 := if lin then 6.5 else 1.0
@@ -257,6 +267,17 @@ def lowerTone (node : YTree) (invert : Bool) : Except String (Option (List COp))
     out := out ++ (← b.push 0 invert)
   return some (out ++ (if lin then [linLogOp true] else []))
 
+/-- `toc_lower_grading_tone`, without the closing clamp; `none` if nothing is set. -/
+def lowerTone (node : YTree) (invert : Bool) : Except String (Option (List COp)) := do
+  let st ← style node
+  let con := f32of (readScalarD node "s_contrast" (fbits 1.0))
+  let bl ← readTone node "blacks" 0 st
+  let sh ← readTone node "shadows" 1 st
+  let mid ← readTone node "midtones" 2 st
+  let hl ← readTone node "highlights" 3 st
+  let wh ← readTone node "whites" 4 st
+  lowerToneValues st invert [bl, sh, mid, hl, wh] con
+
 /-! ## Splines -/
 
 inductive Kind where
@@ -277,8 +298,36 @@ structure Pts where
   s : Tab
 def Pts.n (p : Pts) : Nat := p.x.size
 
-/-- `read_points`: the points and whether the config gives slopes; `none` is the
-identity. -/
+/-- Validate control points and slopes from explicit values; shared by YAML
+ * and CLF grading-curve handlers. -/
+def readPointsValues (v w : List Float32) (kind : Kind) :
+    Except String (Option (Pts × Bool)) := do
+  let cnt := v.length
+  if cnt == 0 then
+    if w.isEmpty then return none else throw "PARSE"
+  if cnt < 4 || cnt > 240 || cnt % 2 != 0 then throw "PARSE"
+  let n := cnt / 2
+  let f : Tab := v.toArray
+  let x : Tab := (Array.range n).map (fun i => f.at (2 * i))
+  let y : Tab := (Array.range n).map (fun i => f.at (2 * i + 1))
+  let identity := (List.range n).all (fun i =>
+    y.at i == (if kind.rises then x.at i else if kind = .shift then 0.0 else 1.0))
+  let mut s : Tab := Array.replicate n 0.0
+  let mut slopes := false
+  if !w.isEmpty then
+    if w.length != n then throw "PARSE"
+    s := (w.take n).toArray
+    slopes := s.any (fun a => a != 0.0)
+  if !((List.range (n - 1)).all (fun i => x.at (i + 1) >= x.at i)) then throw "PARSE"
+  if kind = .hueHue && !(x.at 0 >= 0.0 && x.at (n - 1) <= 1.0) then throw "PARSE"
+  if kind.rises then
+    let mut last := if kind = .hueHue then y.at (n - 1) - 1.0 else y.at 0
+    for a in y do
+      if !(a >= last) then throw "PARSE"
+      last := a
+  if kind.periodic && n == 2 && abs (1.0 - (x.at 1 - x.at 0)) < 1.0e-3 then throw "PARSE"
+  return if identity && !slopes then none else some (⟨x, y, s⟩, slopes)
+
 def readPoints (node : YTree) (key : String) (kind : Kind) :
     Except String (Option (Pts × Bool)) := do
   match node.mapGet key with
@@ -287,32 +336,10 @@ def readPoints (node : YTree) (key : String) (kind : Kind) :
     if isNullNode m then return none
     let .map .. := m | throw "PARSE"
     let (v, cnt) := readVec m "control_points" 241 []
-    if cnt < 4 || cnt > 240 || cnt % 2 != 0 then throw "PARSE"
-    let n := cnt / 2
-    let f : Tab := (v.map f32of).toArray
-    let x : Tab := (Array.range n).map (fun i => f.at (2 * i))
-    let y : Tab := (Array.range n).map (fun i => f.at (2 * i + 1))
-    let identity := (List.range n).all (fun i =>
-      y.at i == (if kind.rises then x.at i else if kind = .shift then 0.0 else 1.0))
-    let mut s : Tab := Array.replicate n 0.0
-    let mut slopes := false
-    match m.mapGet "slopes" with
-    | none => pure ()
-    | some sl =>
-      if !isNullNode sl then
-        let (w, k) := readVec m "slopes" 121 []
-        if k != n then throw "PARSE"
-        s := ((w.take n).map f32of).toArray
-        slopes := s.any (fun a => a != 0.0)
-    if !((List.range (n - 1)).all (fun i => x.at (i + 1) >= x.at i)) then throw "PARSE"
-    if kind = .hueHue && !(x.at 0 >= 0.0 && x.at (n - 1) <= 1.0) then throw "PARSE"
-    if kind.rises then
-      let mut last := if kind = .hueHue then y.at (n - 1) - 1.0 else y.at 0
-      for a in y do
-        if !(a >= last) then throw "PARSE"
-        last := a
-    if kind.periodic && n == 2 && abs (1.0 - (x.at 1 - x.at 0)) < 1.0e-3 then throw "PARSE"
-    return if identity && !slopes then none else some (⟨x, y, s⟩, slopes)
+    if cnt < 0 || cnt > 241 then throw "PARSE"
+    let (w, k) := readVec m "slopes" 121 []
+    if k < 0 || k > 121 then throw "PARSE"
+    readPointsValues ((v.take cnt).map f32of) ((w.take k).map f32of) kind
 
 def Pts.secant (p : Pts) (i : Nat) : Float32 :=
   (p.y.at (i + 1) - p.y.at i) / (p.x.at (i + 1) - p.x.at i)
@@ -483,7 +510,24 @@ def huePoints (p : Pts) (periodic rises : Bool) : Pts := Id.run do
   return ⟨#[x.at (n - 1) - 1.0] ++ x ++ #[x.at 0 + 1.0],
     #[y.at (n - 1) - one] ++ y ++ #[y.at 0 + one], #[last] ++ p.s ++ #[last]⟩
 
-/-- `add_spline`. -/
+/-- One curve's explicit input: control points and optional slopes. -/
+abbrev CurveInput := List Float32 × List Float32
+
+def addSplineValues (b : Build) (c : Nat) (inp : CurveInput) (kind : Kind) :
+    Except String Build := do
+  match ← readPointsValues inp.1 inp.2 kind with
+  | none => return b
+  | some (p, slopes) =>
+    let hue := kind != .rgb
+    let p := if hue then huePoints p kind.periodic kind.rises else p
+    if !((List.range (p.n - 1)).all (fun i => p.x.at (i + 1) > p.x.at i)) then throw "PARSE"
+    let p :=
+      if hue then (if slopes then p else hueSlopes p kind.periodic (kind != .diagonal))
+      else keepRising (if slopes then p
+        else if p.n == 2 then { p with s := #[p.secant 0, p.secant 0] } else meanSlopes p)
+    let b := fit b c p hue
+    if b.d.size > maxFloats then throw "PARSE" else return b
+
 def addSpline (b : Build) (c : Nat) (node : YTree) (key : String) (kind : Kind) :
     Except String Build := do
   match ← readPoints node key kind with
@@ -499,15 +543,26 @@ def addSpline (b : Build) (c : Nat) (node : YTree) (key : String) (kind : Kind) 
     let b := fit b c p hue
     if b.d.size > maxFloats then throw "PARSE" else return b
 
-/-- `toc_lower_grading_rgb`. -/
-def lowerRgb (node : YTree) (invert : Bool) : Except String (List COp) := do
-  let st ← style node
-  let bypass := ((node.mapGet "lintolog_bypass").bind (·.scalarVal)).map String.toLower
-  let log := st == 1 && bypass != some "true"
-  let b ← addSpline {} 0 node "red" .rgb
-  let b ← addSpline b 1 node "green" .rgb
-  let b ← addSpline b 2 node "blue" .rgb
-  let m ← addSpline {} 0 node "master" .rgb
+def curveInputOf (node : YTree) (key : String) : Except String CurveInput := do
+  match node.mapGet key with
+  | none => return ([], [])
+  | some m =>
+    if isNullNode m then return ([], [])
+    let .map .. := m | throw "PARSE"
+    let (v, cnt) := readVec m "control_points" 241 []
+    if cnt < 0 || cnt > 241 then throw "PARSE"
+    let (w, k) := readVec m "slopes" 121 []
+    if k < 0 || k > 121 then throw "PARSE"
+    return ((v.take cnt).map f32of, (w.take k).map f32of)
+
+/-- `toc_lower_grading_rgb_values`: shared by YAML and CLF GradingRGBCurve. -/
+def lowerRgbValues (st : Nat) (bypass : Bool) (c : List CurveInput) (invert : Bool) :
+    Except String (List COp) := do
+  let log := st == 1 && !bypass
+  let b ← addSplineValues {} 0 (c.getD 0 ([], [])) .rgb
+  let b ← addSplineValues b 1 (c.getD 1 ([], [])) .rgb
+  let b ← addSplineValues b 2 (c.getD 2 ([], [])) .rgb
+  let m ← addSplineValues {} 0 (c.getD 3 ([], [])) .rgb
   if b.d.size + m.d.size > maxFloats then throw "PARSE"
   let o := m.off.getD 0 0
   let k := m.n.getD 0 0
@@ -520,25 +575,36 @@ def lowerRgb (node : YTree) (invert : Bool) : Except String (List COp) := do
   return (if log then [linLogOp false] else []) ++ first ++ second ++
     (if log then [linLogOp true] else [])
 
+/-- `toc_lower_grading_hue_values`: shared by YAML and CLF GradingHueCurve. -/
+def lowerHueValues (st : Nat) (noHsy : Bool) (c : List CurveInput) (invert : Bool) :
+    Except String (List COp) := do
+  let kinds : List Kind := [.hueHue, .hueGain, .hueGain, .gain,
+                            .diagonal, .diagonal, .gain, .shift]
+  let mut b : Build := {}
+  for (k, kind) in List.zip (List.range 8) kinds do
+    b ← addSplineValues b k (c.getD k ([], [])) kind
+  if b.d.isEmpty then return []
+  let ops ← b.push (if st == 1 then 2 else 1) invert
+  let conv (inv : Nat) : List COp := if !noHsy then
+    [.fixed ((if st == 1 then 40 else if st == 2 then 44 else 42) + inv) 0 (List.replicate 14 0)]
+    else []
+  return conv 0 ++ ops ++ conv 1
+
+/-- `toc_lower_grading_rgb`. -/
+def lowerRgb (node : YTree) (invert : Bool) : Except String (List COp) := do
+  let st ← style node
+  let bypass := ((node.mapGet "lintolog_bypass").bind (·.scalarVal)).map String.toLower
+  let c ← ["red", "green", "blue", "master"].mapM (curveInputOf node)
+  lowerRgbValues st (bypass == some "true") c invert
+
 /-- `toc_lower_grading_hue`. -/
 def lowerHue (node : YTree) (invert : Bool) : Except String (List COp) := do
   let st ← style node
   let hsy := ((node.mapGet "hsy_transform").bind (·.scalarVal)).map String.toLower
   if hsy != none && hsy != some "none" then throw "PARSE"
-  let curves : List (String × Kind) :=
-    [("hue_hue", .hueHue), ("hue_sat", .hueGain), ("hue_lum", .hueGain), ("lum_sat", .gain),
-     ("sat_sat", .diagonal), ("lum_lum", .diagonal), ("sat_lum", .gain), ("hue_fx", .shift)]
-  let mut b : Build := {}
-  let mut c := 0
-  for (key, kind) in curves do
-    b ← addSpline b c node key kind
-    c := c + 1
-  if b.d.isEmpty then return []
-  let ops ← b.push (if st == 1 then 2 else 1) invert
-  let conv (inv : Nat) : List COp := if hsy == none then
-    [.fixed ((if st == 1 then 40 else if st == 2 then 44 else 42) + inv) 0 (List.replicate 14 0)]
-    else []
-  return conv 0 ++ ops ++ conv 1
+  let c ← ["hue_hue", "hue_sat", "hue_lum", "lum_sat",
+           "sat_sat", "lum_lum", "sat_lum", "hue_fx"].mapM (curveInputOf node)
+  lowerHueValues st (hsy != none) c invert
 
 end Cv
 end Tocio

@@ -1202,15 +1202,17 @@ spectral-transcend-diff: | build
 .PHONY: jxl-lossy-diff
 jxl-lossy-diff: | build
 	mkdir -p build/lean-gen
-	@if ! pkg-config --exists libjxl; then echo "jxl-lossy-diff: skip (libjxl not installed)"; exit 0; fi
-	$(CC) $(V3_CSTD) -w -DEXR_ENABLE_JXL_ENCODE -DEXR_ENABLE_JXL_DECODE -DEXR_JXL_ENCODE_LIBJXL \
-	  -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate -Ideps/nanojpxl \
-	  test/v3/jxl_lossy_vectors.c $(V3_SRC) $(ZSTD_SRC) $(NANOJPXL_SRC) \
-	  $$(pkg-config --libs libjxl) -lm -pthread -o build/jxl_lossy_vectors
-	./build/jxl_lossy_vectors > build/lean-gen/jxl_lossy_vectors.txt
-	cd lean && $(LAKE) build jxllossycheck
-	./lean/.lake/build/bin/jxllossycheck build/lean-gen/jxl_lossy_vectors.txt
-	@echo "jxl-lossy-diff: OK"
+	@if pkg-config --exists libjxl; then \
+	  $(CC) $(V3_CSTD) -w -DEXR_ENABLE_JXL_ENCODE -DEXR_ENABLE_JXL_DECODE -DEXR_JXL_ENCODE_LIBJXL \
+	    -Iinclude -Isrc -Ideps/zstd -Ideps/math -Ideps/libdeflate -Ideps/nanojpxl \
+	    $$(pkg-config --cflags libjxl) \
+	    test/v3/jxl_lossy_vectors.c $(V3_SRC) $(ZSTD_SRC) $(NANOJPXL_SRC) \
+	    $$(pkg-config --libs libjxl) -lm -pthread -o build/jxl_lossy_vectors && \
+	  ./build/jxl_lossy_vectors > build/lean-gen/jxl_lossy_vectors.txt && \
+	  (cd lean && $(LAKE) build jxllossycheck) && \
+	  ./lean/.lake/build/bin/jxllossycheck build/lean-gen/jxl_lossy_vectors.txt && \
+	  echo "jxl-lossy-diff: OK"; \
+	else echo "jxl-lossy-diff: skip (libjxl not installed)"; fi
 
 .PHONY: jxl-vardct-diff
 jxl-vardct-diff: | build
@@ -1891,15 +1893,19 @@ tocio-spi-diff: tocio-lib
 	cd lean && $(LAKE) build spicheck
 	./lean/.lake/build/bin/spicheck build/lean-gen/spi_vectors.txt
 
-.PHONY: tocio-clf-diff
-tocio-clf-diff: tocio-lib
+build/clf_gen: test/v3/clf_vectors.c test/v3/toc_aces2_recipe.h sandbox/tocio/tests/golden/clf_inv_golden.h \
+               $(wildcard sandbox/tocio/src/*.[ch] sandbox/tocio/include/*.h) | build
+	$(CC) -std=c11 -Wall -Wextra $(TOC_INC) -O1 -ffp-contract=off \
+	  test/v3/clf_vectors.c $(TOC_SRC) -lm -ldl -o $@
+
+.PHONY: tocio-clf-diff tocio-inverse3d-diff
+tocio-clf-diff: CLF_VECTORS = build/lean-gen/clf_vectors.txt
+tocio-inverse3d-diff: CLF_VECTORS = build/lean-gen/clf_inverse3d_vectors.txt
+tocio-clf-diff tocio-inverse3d-diff: tocio-lib build/clf_gen
 	mkdir -p build/lean-gen
-	$(CC) -std=c11 -Wall -Wextra -Isandbox/tocio/include -Isandbox/tocio/src -O1 -ffp-contract=off \
-	  test/v3/clf_vectors.c sandbox/tocio/src/*.c -lm -ldl \
-	  -o build/clf_gen
-	./build/clf_gen build/lean-gen/clf_vectors.txt
+	./build/clf_gen $(CLF_VECTORS) $(if $(filter tocio-inverse3d-diff,$@),--inverse3d)
 	cd lean && $(LAKE) build clfcheck
-	./lean/.lake/build/bin/clfcheck build/lean-gen/clf_vectors.txt
+	./lean/.lake/build/bin/clfcheck $(CLF_VECTORS)
 
 .PHONY: tocio-csp-diff
 tocio-csp-diff: tocio-lib
@@ -1977,7 +1983,7 @@ tocio-builtin-lean-check:
 	./lean/.lake/build/bin/builtincheck $(TOC_BUILTIN_GOLDEN) $(TOC_TRANSFORM_GOLDEN) \
 	  $(TOC_TRANSFORM_SKIP)
 
-tocio-lean-diff: tocio-test tocio-diff tocio-lut-diff tocio-spi-diff tocio-clf-diff tocio-csp-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff tocio-builtin-lean-check
+tocio-lean-diff: tocio-test tocio-diff tocio-lut-diff tocio-spi-diff tocio-clf-diff tocio-inverse3d-diff tocio-aces2-gamut-diff tocio-aces2-reach-sweep tocio-walk-budget-test tocio-csp-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff tocio-builtin-lean-check
 	@echo "tocio-lean-diff: C tests + Lean differential passed"
 
 PARSE_HARNESS = test/v3/parse_harness
@@ -3014,7 +3020,7 @@ TOC_SRC      = $(wildcard sandbox/tocio/src/*.c)
 # calls, and nothing is mapped before a JIT page: off where JIT code is called.
 TOC_SAN_JIT  = $(SAN) $(if $(SAN),$(shell echo 'int x;' | $(CC) -fsanitize=undefined -fno-sanitize=function -x c -c - -o /dev/null 2>/dev/null && echo -fno-sanitize=function))
 TOC_OBJ      = $(patsubst sandbox/tocio/src/%.c,build/toc-%.o,$(TOC_SRC))
-TOC_HDRS     = sandbox/tocio/include/tocio.h sandbox/tocio/src/toc_internal.h
+TOC_HDRS     = sandbox/tocio/include/tocio.h $(wildcard sandbox/tocio/src/*.h)
 # Freestanding core: everything except the optional hosted stdio loader and the
 # hosted JIT (needs OS executable memory).
 TOC_CORE_SRC = $(filter-out sandbox/tocio/src/toc_stdio.c sandbox/tocio/src/toc_stdio_api.c sandbox/tocio/src/toc_jit.c sandbox/tocio/src/toc_jit_api.c,$(TOC_SRC))
@@ -3544,3 +3550,46 @@ help:
 	@echo "  legacy alias for DEFLATE=libdeflate. freestanding/wasm stay in-tree."
 	@echo "Add THREADS=1 to any target for C11-threads parallel encode/decode"
 	@echo "  (default: single-threaded). Set count via exr_set_num_threads()."
+
+.PHONY: tocio-aces2-gamut-diff
+tocio-aces2-gamut-diff: | build
+	mkdir -p build/gamut-probe
+	cat sandbox/tocio/src/toc_aces2.c test/v3/aces2_gamut_probe.c > build/gamut-probe/aces.c
+	$(CC) -std=c11 -O1 -ffp-contract=off $(TOC_INC) build/gamut-probe/aces.c $(filter-out sandbox/tocio/src/toc_aces2.c,$(TOC_SRC)) -lm -ldl -o build/gamut-probe/gen
+	./build/gamut-probe/gen > build/gamut-probe/vectors.txt
+	cd lean && $(LAKE) build aces2gamutcheck
+	./lean/.lake/build/bin/aces2gamutcheck build/gamut-probe/vectors.txt
+
+.PHONY: tocio-aces2-reach-sweep
+tocio-aces2-reach-sweep: | build
+	mkdir -p build/gamut-probe
+	cat sandbox/tocio/src/toc_aces2.c test/v3/aces2_reach_sweep.c > build/gamut-probe/reach.c
+	$(CC) -std=c11 -O1 -ffp-contract=off $(TOC_INC) build/gamut-probe/reach.c $(filter-out sandbox/tocio/src/toc_aces2.c,$(TOC_SRC)) -lm -ldl -o build/gamut-probe/reach
+	./build/gamut-probe/reach > build/gamut-probe/reach-sweep.txt
+	cd lean && $(LAKE) build aces2reachsweep
+	./lean/.lake/build/bin/aces2reachsweep build/gamut-probe/reach-sweep.txt
+
+.PHONY: tocio-walk-budget-test
+tocio-walk-budget-test: | build
+	mkdir -p build/walk-budget
+	cat sandbox/tocio/src/toc_processor.c test/v3/toc_walk_budget_probe.c > build/walk-budget/processor.c
+	$(CC) -std=c11 -O1 -ffp-contract=off $(TOC_INC) build/walk-budget/processor.c $(filter-out sandbox/tocio/src/toc_processor.c,$(TOC_SRC)) -lm -ldl -o build/walk-budget/check
+	./build/walk-budget/check
+	cd lean && $(LAKE) build tociowalkbudgetcheck
+	./lean/.lake/build/bin/tociowalkbudgetcheck
+
+.PHONY: f64-narrow-diff
+f64-narrow-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -ffp-contract=off test/v3/f64_narrow_vectors.c -o build/f64_narrow_vectors
+	./build/f64_narrow_vectors build/lean-gen/f64_narrow_vectors.txt
+	cd lean && $(LAKE) build f64narrowcheck
+	./lean/.lake/build/bin/f64narrowcheck build/lean-gen/f64_narrow_vectors.txt
+
+.PHONY: f64-exp-poly-diff
+f64-exp-poly-diff: | build
+	mkdir -p build/lean-gen
+	$(CC) -std=c11 -Wall -Wextra -Werror -O2 -ffp-contract=off -Ideps/math test/v3/f64_exp_poly_vectors.c -o build/f64_exp_poly_vectors
+	./build/f64_exp_poly_vectors build/lean-gen/f64_exp_poly_vectors.txt
+	cd lean && $(LAKE) build f64exppolycheck
+	./lean/.lake/build/bin/f64exppolycheck build/lean-gen/f64_exp_poly_vectors.txt

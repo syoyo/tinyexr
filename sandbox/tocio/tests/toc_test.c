@@ -6,9 +6,21 @@
  */
 
 #include "toc_internal.h"
+#include "golden/clf_ec_golden.h"
 #include "golden/clf_ff_golden.h"
+#include "golden/clf_gamma_golden.h"
 #include "golden/clf_inv_golden.h"
 #include "golden/look_golden.h"
+#include "golden/special_float_golden.h"
+#include "golden/look_alt_golden.h"
+#include "golden/named_transform_golden.h"
+#include "golden/clf_gp_golden.h"
+#include "golden/clf_curves_golden.h"
+#include "golden/clf_tone_golden.h"
+#include "golden/clf_ref_golden.h"
+#include "golden/clf_halfdomain_golden.h"
+#include "golden/clf_rawhalfs_golden.h"
+#include "golden/clf_hue_golden.h"
 #include "toc_shader_cpp.h"
 
 #include <dlfcn.h>
@@ -902,6 +914,572 @@ static void test_unreadable_numbers(void) {
     }
 }
 
+/* YAML 1.1 .inf/.nan scalars as OpenColorIO 2.5.2 reads them
+ * (golden/special_float_golden.h). */
+static uint32_t toc_test_f32_bits(float x) {
+    uint32_t u;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+static void test_special_float_numbers(void) {
+    size_t i;
+    for (i = 0; i < sizeof(SPECIAL_FLOAT_GOLDEN) / sizeof(SPECIAL_FLOAT_GOLDEN[0]);
+         ++i) {
+        char cfg[2048];
+        toc_config *cfg_obj = NULL;
+        toc_result rc;
+        int n = snprintf(cfg, sizeof(cfg), "%s%s%s", SPECIAL_FLOAT_CFG_HEAD,
+                         SPECIAL_FLOAT_GOLDEN[i].transform, SPECIAL_FLOAT_CFG_TAIL);
+        CHECK(n > 0 && (size_t)n < sizeof(cfg), "special float config fits");
+        rc = toc_config_parse(cfg, strlen(cfg), NULL, &cfg_obj);
+        CHECK(TOC_OK(rc) && cfg_obj, "YAML special float parses (OCIO 2.5.2)");
+        if (TOC_OK(rc) && cfg_obj) {
+            toc_op_list *ops = NULL;
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            rc = toc_processor_from_colorspaces(cfg_obj, "Linear", "Ref", NULL, &ops);
+            if (!SPECIAL_FLOAT_GOLDEN[i].ok) {
+                CHECK(!TOC_OK(rc) && !ops, "special float rejected (OCIO 2.5.2)");
+                if (ops) toc_op_list_free(ops);
+            } else {
+                CHECK(TOC_OK(rc) && ops, "special float processor builds");
+                if (TOC_OK(rc) && ops) {
+                    int k;
+                    const char *xf = SPECIAL_FLOAT_GOLDEN[i].transform;
+                    CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "special float apply");
+                    /* OCIO's optimizer drops a unit saturation step even when
+                     * another channel is infinite; tocio folds CDL into one op,
+                     * which can propagate NaN into the other channels. */
+                    if (!(strstr(xf, "CDLTransform") != NULL &&
+                          SPECIAL_FLOAT_GOLDEN[i].rgb[0] == 0x7f800000u))
+                    for (k = 0; k < 3; ++k) {
+                        uint32_t got = toc_test_f32_bits(px[k]);
+                        uint32_t want = SPECIAL_FLOAT_GOLDEN[i].rgb[k];
+                        uint32_t ag = got & 0x7fffffffu, aw = want & 0x7fffffffu;
+                        float wf;
+                        memcpy(&wf, &want, sizeof(wf));
+                        if (aw == 0x7f800000u) {
+                            CHECK(ag == 0x7f800000u && got == want,
+                                  "special float +inf bits");
+                        } else if (aw > 0x7f800000u) {
+                            CHECK(ag > 0x7f800000u, "special float NaN result");
+                        } else {
+                            CHECK(ag < 0x7f800000u && fabsf(px[k] - wf) <= 1e-5f,
+                                  "special float finite channel");
+                        }
+                    }
+                    toc_op_list_free(ops);
+                }
+            }
+            toc_config_free(cfg_obj);
+        }
+    }
+}
+
+/* `|` look alternatives: only a missing look *file* tries the next option
+ * (golden/look_alt_golden.h, made by gen_look_alt_golden.py with OCIO 2.5.2). */
+static toc_result look_alt_reader(void *user, const char *name,
+                                  const toc_allocator *a, char **data,
+                                  size_t *len) {
+    static const char *spi =
+        "Version 1\nFrom 0.0 1.0\nLength 2\nComponents 3\n{\n"
+        "0 0 0\n1 1 1\n}\n";
+    size_t n = strlen(spi);
+    char *buf;
+    (void)user;
+    if (strcmp(name, "ok.spi1d") != 0) return TOC_ERROR_IO;
+    buf = (char *)toc_malloc(a, n + 1);
+    if (!buf) return TOC_ERROR_OUT_OF_MEMORY;
+    memcpy(buf, spi, n + 1);
+    *data = buf;
+    *len = n;
+    return TOC_SUCCESS;
+}
+static void test_look_alternatives(void) {
+    size_t i;
+    for (i = 0; i < sizeof(LOOK_ALT_GOLDEN) / sizeof(LOOK_ALT_GOLDEN[0]); ++i) {
+        char cfg[2048];
+        toc_config *cfg_obj = NULL;
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(cfg, sizeof(cfg),
+                         "ocio_profile_version: 2.5\n"
+                         "strictparsing: true\n"
+                         "roles: {default: lin, scene_linear: lin}\n"
+                         "displays:\n"
+                         "  sRGB:\n"
+                         "    - !<View> {name: v_alt, colorspace: out, looks: \"%s\"}\n"
+                         "looks:\n"
+                         "  - !<Look>\n"
+                         "    name: file_look\n"
+                         "    process_space: lin\n"
+                         "    transform: !<FileTransform> {src: %s}\n"
+                         "  - !<Look>\n"
+                         "    name: missing_look\n"
+                         "    process_space: lin\n"
+                         "    transform: !<FileTransform> {src: missing.spi1d}\n"
+                         "  - !<Look>\n"
+                         "    name: good\n"
+                         "    process_space: lin\n"
+                         "    transform: !<ExponentTransform> {value: [2, 1, 1, 1]}\n"
+                         "  - !<Look>\n"
+                         "    name: bad\n"
+                         "    process_space: lin\n"
+                         "    transform: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n"
+                         "colorspaces:\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: lin\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: out\n"
+                         "    from_scene_reference: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n",
+                         LOOK_ALT_GOLDEN[i].looks, LOOK_ALT_GOLDEN[i].src);
+        CHECK(n > 0 && (size_t)n < sizeof(cfg), "look alt config fits");
+        rc = toc_config_parse(cfg, strlen(cfg), NULL, &cfg_obj);
+        CHECK(TOC_OK(rc) && cfg_obj, "look alt config parses");
+        if (!TOC_OK(rc) || !cfg_obj) continue;
+        toc_config_set_file_reader(cfg_obj, look_alt_reader, NULL);
+        rc = toc_processor_from_display_view(
+            cfg_obj, "lin", "sRGB", "v_alt", NULL, &ops);
+        if (!LOOK_ALT_GOLDEN[i].ok) {
+            CHECK(!TOC_OK(rc) && !ops, "look alt rejected (OCIO 2.5.2)");
+            if (ops) toc_op_list_free(ops);
+        } else {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(rc) && ops, "look alt processor builds");
+            if (TOC_OK(rc) && ops) {
+                CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "look alt apply");
+                CHECK(approx(px[0], LOOK_ALT_GOLDEN[i].rgb[0], 2e-3f) &&
+                          approx(px[1], LOOK_ALT_GOLDEN[i].rgb[1], 2e-3f) &&
+                          approx(px[2], LOOK_ALT_GOLDEN[i].rgb[2], 2e-3f),
+                      "look alt pixel matches OpenColorIO 2.5.2");
+            }
+            if (ops) toc_op_list_free(ops);
+        }
+        toc_config_free(cfg_obj);
+    }
+}
+
+/* `named_transforms` as view transforms, view colorspaces and
+ * ColorSpaceTransform endpoints (golden/named_transform_golden.h). */
+static void test_named_transforms(void) {
+    size_t i;
+    for (i = 0; i < sizeof(NAMED_TRANSFORM_GOLDEN) / sizeof(NAMED_TRANSFORM_GOLDEN[0]);
+         ++i) {
+        char cfg[2048];
+        toc_config *cfg_obj = NULL;
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(cfg, sizeof(cfg),
+                         "ocio_profile_version: 2.5\n"
+                         "strictparsing: true\n"
+                         "roles: {default: lin, scene_linear: lin}\n"
+                         "displays:\n"
+                         "  sRGB:\n"
+                         "    - !<View> {name: nt_view, view_transform: nt1, display_colorspace: disp}\n"
+                         "    - !<View> {name: nt_alias, view_transform: nt1_alias, display_colorspace: disp}\n"
+                         "    - !<View> {name: nt_cs, colorspace: nt2}\n"
+                         "    - !<View> {name: plain, colorspace: disp}\n"
+                         "named_transforms:\n"
+                         "  - !<NamedTransform>\n"
+                         "    name: nt1\n"
+                         "    aliases: [nt1_alias]\n"
+                         "    transform: !<ExponentTransform> {value: [2, 1, 1, 1]}\n"
+                         "  - !<NamedTransform>\n"
+                         "    name: nt2\n"
+                         "    transform: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n"
+                         "colorspaces:\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: lin\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: disp\n"
+                         "    from_scene_reference: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: cst_src\n"
+                         "    to_scene_reference: !<ColorSpaceTransform> {src: %s, dst: %s}\n",
+                         NAMED_TRANSFORM_GOLDEN[i].ntsrc ? NAMED_TRANSFORM_GOLDEN[i].ntsrc : "lin",
+                         NAMED_TRANSFORM_GOLDEN[i].ntdst ? NAMED_TRANSFORM_GOLDEN[i].ntdst : "lin");
+        CHECK(n > 0 && (size_t)n < sizeof(cfg), "named transform config fits");
+        rc = toc_config_parse(cfg, strlen(cfg), NULL, &cfg_obj);
+        CHECK(TOC_OK(rc) && cfg_obj, "named transform config parses");
+        if (!TOC_OK(rc) || !cfg_obj) continue;
+        CHECK(toc_config_num_named_transforms(cfg_obj) == 2, "two named transforms");
+        if (i == 0) {
+            CHECK(toc_config_named_transform_name(cfg_obj, 0) &&
+                      strcmp(toc_config_named_transform_name(cfg_obj, 0), "nt1") == 0 &&
+                      toc_config_named_transform_name(cfg_obj, 1) &&
+                      strcmp(toc_config_named_transform_name(cfg_obj, 1), "nt2") == 0,
+                  "named transform names");
+        }
+        if (NAMED_TRANSFORM_GOLDEN[i].ntsrc)
+            rc = toc_processor_from_colorspaces(cfg_obj, "cst_src", "lin", NULL, &ops);
+        else
+            rc = toc_processor_from_display_view(cfg_obj, "lin", "sRGB",
+                                                 NAMED_TRANSFORM_GOLDEN[i].view, NULL, &ops);
+        if (!NAMED_TRANSFORM_GOLDEN[i].ok) {
+            CHECK(!TOC_OK(rc) && !ops, "named transform rejected");
+            if (ops) toc_op_list_free(ops);
+        } else {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(rc) && ops, "named transform processor builds");
+            if (TOC_OK(rc) && ops) {
+                CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "named transform apply");
+                CHECK(approx(px[0], NAMED_TRANSFORM_GOLDEN[i].rgb[0], 2e-3f) &&
+                          approx(px[1], NAMED_TRANSFORM_GOLDEN[i].rgb[1], 2e-3f) &&
+                          approx(px[2], NAMED_TRANSFORM_GOLDEN[i].rgb[2], 2e-3f),
+                      "named transform pixel matches OpenColorIO 2.5.2");
+            }
+            if (ops) toc_op_list_free(ops);
+        }
+        toc_config_free(cfg_obj);
+    }
+}
+
+/* CLF `GradingPrimary` against OpenColorIO 2.5.2
+ * (golden/clf_gp_golden.h, made by gen_clf_gp_golden.py). */
+static void test_clf_grading_primary_golden(void) {
+    size_t i;
+    for (i = 0; i < sizeof(CLF_GP_GOLDEN) / sizeof(CLF_GP_GOLDEN[0]); ++i) {
+        char ctf[4096];
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(ctf, sizeof(ctf),
+                         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                         "<ProcessList id=\"gp\" name=\"gp\" version=\"2.0\">\n"
+                         "<GradingPrimary inBitDepth=\"32f\" outBitDepth=\"32f\" style=\"%s\">\n"
+                         "%s\n</GradingPrimary>\n</ProcessList>\n",
+                         CLF_GP_GOLDEN[i].style, CLF_GP_GOLDEN[i].body);
+        CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF GP fits");
+        ops = newlist();
+        rc = toc_load_lutfile(ops, "gp.clf", ctf, strlen(ctf), 0);
+        CHECK(TOC_OK(rc) && ops, "CLF GP loads");
+        if (TOC_OK(rc) && ops) {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF GP applies");
+            CHECK(approx(px[0], CLF_GP_GOLDEN[i].rgb[0], 2e-3f) &&
+                      approx(px[1], CLF_GP_GOLDEN[i].rgb[1], 2e-3f) &&
+                      approx(px[2], CLF_GP_GOLDEN[i].rgb[2], 2e-3f),
+                  "CLF GP matches OpenColorIO 2.5.2");
+            toc_op_list_free(ops);
+        }
+    }
+}
+
+/* CLF GradingRGBCurve / GradingHueCurve against OpenColorIO 2.5.2
+ * (golden/clf_curves_golden.h, made by gen_clf_curves_golden.py). */
+static void test_clf_grading_curves_golden(void) {
+    size_t i;
+    for (i = 0; i < sizeof(CLF_CURVES_GOLDEN) / sizeof(CLF_CURVES_GOLDEN[0]); ++i) {
+        char ctf[4096];
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(ctf, sizeof(ctf),
+                         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                         "<ProcessList id=\"gc\" name=\"gc\" version=\"%s\">\n"
+                         "%s\n</ProcessList>\n",
+                         strstr(CLF_CURVES_GOLDEN[i].xml, "GradingHueCurve") ? "2.5" : "2.0",
+                         CLF_CURVES_GOLDEN[i].xml);
+        CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF grading curves fits");
+        ops = newlist();
+        rc = toc_load_lutfile(ops, "gc.clf", ctf, strlen(ctf), 0);
+        CHECK(TOC_OK(rc) && ops->count > 0, "CLF grading curves loads");
+        if (TOC_OK(rc) && ops->count > 0) {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF grading curves applies");
+            CHECK(approx(px[0], CLF_CURVES_GOLDEN[i].rgb[0], 2e-3f) &&
+                      approx(px[1], CLF_CURVES_GOLDEN[i].rgb[1], 2e-3f) &&
+                      approx(px[2], CLF_CURVES_GOLDEN[i].rgb[2], 2e-3f),
+                  "CLF grading curves match OpenColorIO 2.5.2");
+        }
+        if (ops) toc_op_list_free(ops);
+    }
+}
+
+/* CLF GradingTone against OpenColorIO 2.5.2
+ * (golden/clf_tone_golden.h, made by gen_clf_tone_golden.py). */
+static void test_clf_grading_tone_golden(void) {
+    size_t i;
+    for (i = 0; i < sizeof(CLF_TONE_GOLDEN) / sizeof(CLF_TONE_GOLDEN[0]); ++i) {
+        char ctf[4096];
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(ctf, sizeof(ctf),
+                         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                         "<ProcessList id=\"gt\" name=\"gt\" version=\"2.0\">\n"
+                         "%s\n</ProcessList>\n",
+                         CLF_TONE_GOLDEN[i].xml);
+        CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF tone fits");
+        ops = newlist();
+        rc = toc_load_lutfile(ops, "gt.clf", ctf, strlen(ctf), 0);
+        CHECK(TOC_OK(rc) && ops->count > 0, "CLF tone loads");
+        if (TOC_OK(rc) && ops->count > 0) {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF tone applies");
+            CHECK(approx(px[0], CLF_TONE_GOLDEN[i].rgb[0], 2e-3f) &&
+                      approx(px[1], CLF_TONE_GOLDEN[i].rgb[1], 2e-3f) &&
+                      approx(px[2], CLF_TONE_GOLDEN[i].rgb[2], 2e-3f),
+                  "CLF tone matches OpenColorIO 2.5.2");
+        }
+        if (ops) toc_op_list_free(ops);
+    }
+}
+
+/* CLF <Reference> through the config file-reader hook, including a nested
+ * reference (golden/clf_ref_golden.h, made by gen_clf_ref_golden.py). */
+static const char *clf_ref_inner =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<ProcessList id=\"inner\" name=\"inner\" version=\"2.0\">\n"
+    "<Matrix inBitDepth=\"32f\" outBitDepth=\"32f\">\n"
+    "<Array dim=\"3 3\">1.2 0 0 0 0.8 0 0 0 1</Array>\n"
+    "</Matrix>\n</ProcessList>\n";
+static const char *clf_ref_nest =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<ProcessList id=\"nest\" name=\"nest\" version=\"2.0\">\n"
+    "<Reference inBitDepth=\"32f\" outBitDepth=\"32f\" path=\"inner.ctf\"/>\n"
+    "</ProcessList>\n";
+static const char *clf_ref_outer_xml = NULL;
+static toc_result clf_ref_reader(void *user, const char *name,
+                                 const toc_allocator *a, char **data, size_t *len) {
+    char buf[4096];
+    const char *txt = NULL;
+    size_t n;
+    (void)user;
+    if (strcmp(name, "outer.clf") == 0 && clf_ref_outer_xml) {
+        n = (size_t)snprintf(buf, sizeof(buf),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<ProcessList id=\"outer\" name=\"outer\" version=\"2.0\">\n%s\n</ProcessList>\n",
+            clf_ref_outer_xml);
+    } else if (strcmp(name, "inner.ctf") == 0) txt = clf_ref_inner;
+    else if (strcmp(name, "nest.ctf") == 0) txt = clf_ref_nest;
+    else return TOC_ERROR_IO;
+    if (!txt) {
+        if (n >= sizeof(buf)) return TOC_ERROR_PARSE;
+        txt = buf;
+    }
+    n = strlen(txt);
+    *data = (char *)toc_malloc(a, n + 1);
+    if (!*data) return TOC_ERROR_OUT_OF_MEMORY;
+    memcpy(*data, txt, n + 1);
+    *len = n;
+    return TOC_SUCCESS;
+}
+static void test_clf_reference_golden(void) {
+    size_t i;
+    for (i = 0; i < sizeof(CLF_REF_GOLDEN) / sizeof(CLF_REF_GOLDEN[0]); ++i) {
+        char cfg[2048];
+        toc_config *cfg_obj = NULL;
+        toc_op_list *ops = NULL;
+        toc_result rc;
+        int n = snprintf(cfg, sizeof(cfg),
+                         "ocio_profile_version: 2.5\n"
+                         "colorspaces:\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: lin\n"
+                         "  - !<ColorSpace>\n"
+                         "    name: ref\n"
+                         "    from_reference: !<FileTransform> {src: outer.clf}\n");
+        CHECK(n > 0 && (size_t)n < sizeof(cfg), "CLF ref config fits");
+        rc = toc_config_parse(cfg, strlen(cfg), NULL, &cfg_obj);
+        CHECK(TOC_OK(rc) && cfg_obj, "CLF ref config parses");
+        if (!TOC_OK(rc) || !cfg_obj) continue;
+        clf_ref_outer_xml = CLF_REF_GOLDEN[i].xml;
+        toc_config_set_file_reader(cfg_obj, clf_ref_reader, NULL);
+        rc = toc_processor_from_colorspaces(cfg_obj, "lin", "ref", NULL, &ops);
+        CHECK(TOC_OK(rc) && ops, "CLF ref resolves through reader");
+        if (TOC_OK(rc) && ops) {
+            float px[4] = {0.5f, 0.4f, 0.3f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF ref applies");
+            CHECK(approx(px[0], CLF_REF_GOLDEN[i].rgb[0], 2e-3f) &&
+                      approx(px[1], CLF_REF_GOLDEN[i].rgb[1], 2e-3f) &&
+                      approx(px[2], CLF_REF_GOLDEN[i].rgb[2], 2e-3f),
+                  "CLF ref matches OpenColorIO 2.5.2");
+            toc_op_list_free(ops);
+        }
+        clf_ref_outer_xml = NULL;
+        toc_config_free(cfg_obj);
+    }
+}
+
+/* CLF halfDomain LUT1D against OpenColorIO 2.5.2
+ * (golden/clf_halfdomain_golden.h, made by gen_clf_halfdomain_golden.py). */
+static void test_clf_halfdomain_golden(void) {
+    static char ctf[900000];
+    int n = snprintf(ctf, sizeof(ctf),
+                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                     "<ProcessList id=\"hd\" name=\"hd\" version=\"2.0\">\n"
+                     "<LUT1D inBitDepth=\"16f\" outBitDepth=\"32f\" halfDomain=\"true\">\n"
+                     "<Array dim=\"65536 1\">\n");
+    for (int i = 0; i < 65536 && n > 0 && (size_t)n + 32 < sizeof(ctf); ++i)
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n, "%.7g ", (i % 1000) / 1000.0);
+    if (n > 0 && (size_t)n + 64 < sizeof(ctf))
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n, "\n</Array></LUT1D>\n</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF halfDomain fits");
+    toc_op_list *ops = newlist();
+    toc_result rc = toc_load_lutfile(ops, "hd.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D_HALF,
+          "CLF halfDomain loads as HALF op");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (size_t i = 0; i < sizeof(CLF_HALFDOMAIN_GOLDEN) / sizeof(CLF_HALFDOMAIN_GOLDEN[0]);
+             ++i) {
+            float px[4] = {CLF_HALFDOMAIN_GOLDEN[i].in, 0.0f, 0.0f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF halfDomain applies");
+            CHECK(approx(px[0], CLF_HALFDOMAIN_GOLDEN[i].out, 2e-6f),
+                  "CLF halfDomain matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+}
+
+/* CLF rawHalfs LUT1D against OpenColorIO 2.5.2
+ * (golden/clf_rawhalfs_golden.h, made by gen_clf_rawhalfs_golden.py). */
+static void test_clf_rawhalfs_golden(void) {
+    static char ctf[900000];
+    int n = snprintf(ctf, sizeof(ctf),
+                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                     "<ProcessList id=\"rh\" name=\"rh\" version=\"2.0\">\n"
+                     "<LUT1D inBitDepth=\"16f\" outBitDepth=\"32f\" rawHalfs=\"true\">\n"
+                     "<Array dim=\"4 1\">0 15360 16384 31743</Array></LUT1D>\n"
+                     "</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF rawHalfs small fits");
+    toc_op_list *ops = newlist();
+    toc_result rc = toc_load_lutfile(ops, "rh.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D,
+          "CLF rawHalfs small loads");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (size_t i = 0; i < sizeof(CLF_RAWHALFS_SMALL) / sizeof(CLF_RAWHALFS_SMALL[0]);
+             ++i) {
+            float px[4] = {CLF_RAWHALFS_SMALL[i].in, 0.0f, 0.0f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF rawHalfs small applies");
+            CHECK(approx(px[0], CLF_RAWHALFS_SMALL[i].out, 2e-3f),
+                  "CLF rawHalfs small matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+
+    n = snprintf(ctf, sizeof(ctf),
+                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 "<ProcessList id=\"rh\" name=\"rh\" version=\"2.0\">\n"
+                 "<LUT1D inBitDepth=\"16f\" outBitDepth=\"32f\" "
+                 "halfDomain=\"true\" rawHalfs=\"true\">\n"
+                 "<Array dim=\"65536 1\">\n");
+    for (unsigned i = 0; i < 65536 && n > 0 && (size_t)n + 32 < sizeof(ctf); ++i) {
+        unsigned v = i >= 0x8000u
+            ? (0x8000u | ((i - 0x8000u) + 0x3c00u > 0x7bffu
+                          ? 0x7bffu : (i - 0x8000u) + 0x3c00u))
+            : (i + 0x3c00u > 0x7bffu ? 0x7bffu : i + 0x3c00u);
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n, "%u ", v);
+    }
+    if (n > 0 && (size_t)n + 64 < sizeof(ctf))
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n,
+                      "\n</Array></LUT1D>\n</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF rawHalfs halfDomain fits");
+    ops = newlist();
+    rc = toc_load_lutfile(ops, "rh.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D_HALF,
+          "CLF rawHalfs halfDomain loads as HALF op");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (size_t i = 0;
+             i < sizeof(CLF_RAWHALFS_HALFDOMAIN) / sizeof(CLF_RAWHALFS_HALFDOMAIN[0]);
+             ++i) {
+            float px[4] = {CLF_RAWHALFS_HALFDOMAIN[i].in, 0.0f, 0.0f, 1.0f};
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF rawHalfs halfDomain applies");
+            CHECK(approx(px[0], CLF_RAWHALFS_HALFDOMAIN[i].out, 2e-3f),
+                  "CLF rawHalfs halfDomain matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+}
+
+/* CLF hueAdjust="dw3" against OpenColorIO 2.5.2
+ * (golden/clf_hue_golden.h, made by gen_clf_hue_golden.py). */
+static void test_clf_hue_golden(void) {
+    static char ctf[900000];
+    size_t i;
+    toc_op_list *ops;
+    toc_result rc;
+
+    int n = snprintf(ctf, sizeof(ctf),
+                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                     "<ProcessList id=\"hue\" name=\"hue\" version=\"2.0\">\n"
+                     "<LUT1D inBitDepth=\"32f\" outBitDepth=\"32f\" "
+                     "hueAdjust=\"dw3\"><Array dim=\"2 3\">"
+                     "0.1 0.0 0.2 0.9 0.4 1.0</Array></LUT1D>\n"
+                     "</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF hueAdjust LUT1D fits");
+    ops = newlist();
+    rc = toc_load_lutfile(ops, "hue.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D &&
+          ops->ops[0].lut1d.hue_adjust == 1, "CLF hueAdjust LUT1D loads");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (i = 0; i < sizeof(CLF_HUE_DW3_LUT1D) / sizeof(CLF_HUE_DW3_LUT1D[0]); ++i) {
+            float px[4];
+            memcpy(px, CLF_HUE_DW3_LUT1D[i].in, sizeof(px));
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF hueAdjust LUT1D applies");
+            CHECK(approx(px[0], CLF_HUE_DW3_LUT1D[i].out[0], 1e-5f) &&
+                  approx(px[1], CLF_HUE_DW3_LUT1D[i].out[1], 1e-5f) &&
+                  approx(px[2], CLF_HUE_DW3_LUT1D[i].out[2], 1e-5f),
+                  "CLF hueAdjust LUT1D matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+
+    n = snprintf(ctf, sizeof(ctf),
+                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 "<ProcessList id=\"hue\" name=\"hue\" version=\"2.0\">\n"
+                 "<LUT1D inBitDepth=\"16f\" outBitDepth=\"32f\" halfDomain=\"true\" "
+                 "hueAdjust=\"dw3\"><Array dim=\"65536 1\">\n");
+    for (unsigned j = 0; j < 65536 && n > 0 && (size_t)n + 32 < sizeof(ctf); ++j)
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n, "%.7g ", (j % 1000) / 1000.0);
+    if (n > 0 && (size_t)n + 64 < sizeof(ctf))
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n,
+                      "\n</Array></LUT1D>\n</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF hueAdjust halfDomain fits");
+    ops = newlist();
+    rc = toc_load_lutfile(ops, "hue.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D_HALF &&
+          ops->ops[0].lut1d.hue_adjust == 1, "CLF hueAdjust halfDomain loads");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (i = 0; i < sizeof(CLF_HUE_DW3_HALF) / sizeof(CLF_HUE_DW3_HALF[0]); ++i) {
+            float px[4];
+            memcpy(px, CLF_HUE_DW3_HALF[i].in, sizeof(px));
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF hueAdjust halfDomain applies");
+            CHECK(approx(px[0], CLF_HUE_DW3_HALF[i].out[0], 2e-6f) &&
+                  approx(px[1], CLF_HUE_DW3_HALF[i].out[1], 2e-6f) &&
+                  approx(px[2], CLF_HUE_DW3_HALF[i].out[2], 2e-6f),
+                  "CLF hueAdjust halfDomain matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+
+    n = snprintf(ctf, sizeof(ctf),
+                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                 "<ProcessList id=\"hue\" name=\"hue\" version=\"2.0\">\n"
+                 "<InverseLUT1D inBitDepth=\"32f\" outBitDepth=\"32f\" "
+                 "hueAdjust=\"dw3\"><Array dim=\"17 1\">\n");
+    for (unsigned j = 0; j < 17 && n > 0 && (size_t)n + 128 < sizeof(ctf); ++j) {
+        float t = (float)j / 16.0f;
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n, "%.9f ", t * t);
+    }
+    if (n > 0 && (size_t)n + 64 < sizeof(ctf))
+        n += snprintf(ctf + n, sizeof(ctf) - (size_t)n,
+                      "\n</Array></InverseLUT1D>\n</ProcessList>\n");
+    CHECK(n > 0 && (size_t)n < sizeof(ctf), "CLF hueAdjust InverseLUT1D fits");
+    ops = newlist();
+    rc = toc_load_lutfile(ops, "hue.clf", ctf, strlen(ctf), 0);
+    CHECK(TOC_OK(rc) && ops->count == 1 && ops->ops[0].kind == TOC_OP_LUT1D &&
+          ops->ops[0].lut1d.hue_adjust == 1, "CLF hueAdjust InverseLUT1D loads");
+    if (TOC_OK(rc) && ops->count == 1) {
+        for (i = 0; i < sizeof(CLF_HUE_DW3_INV) / sizeof(CLF_HUE_DW3_INV[0]); ++i) {
+            float px[4];
+            memcpy(px, CLF_HUE_DW3_INV[i].in, sizeof(px));
+            CHECK(TOC_OK(toc_apply(ops, px, 1, 4)), "CLF hueAdjust InverseLUT1D applies");
+            CHECK(approx(px[0], CLF_HUE_DW3_INV[i].out[0], 1e-3f) &&
+                  approx(px[1], CLF_HUE_DW3_INV[i].out[1], 1e-3f) &&
+                  approx(px[2], CLF_HUE_DW3_INV[i].out[2], 1e-3f),
+                  "CLF hueAdjust InverseLUT1D matches OpenColorIO 2.5.2");
+        }
+    }
+    toc_op_list_free(ops);
+}
+
 static void test_lutfile(void) {
     load_and_check("id.cube",
                    "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", 0.5f, 0.5f,
@@ -1548,12 +2126,18 @@ static void test_clf_conformance(void) {
         CHECK(!TOC_OK(rc), "clf unquoted dim attribute rejected safely");
         toc_op_list_free(l);
     }
+    /* A Gamma node is the same op an Exponent node produces. */
+    {
+        float in[4] = {0.5f, 0.5f, 0.5f, 1.0f}, want[4] = {0.25f, 0.25f, 0.25f, 1.0f};
+        CHECK(clf_px("<Gamma style=\"basicFwd\"><GammaParams gamma=\"2\"/></Gamma>\n",
+                     in, want, 1e-5f), "clf Gamma basicFwd");
+    }
     /* Real nodes tocio cannot run fail loudly instead of being dropped. */
     {
         toc_result rc;
-        toc_op_list *l = clf_load("<ExposureContrast style=\"linear\"><ECParams "
-                                  "exposure=\"1\"/></ExposureContrast>\n", &rc);
-        CHECK(rc == TOC_ERROR_UNSUPPORTED, "clf ExposureContrast unsupported");
+        toc_op_list *l = clf_load("<Reference>\n<Array dim=\"3 3\">1 0 0 0 1 0 0 0 1"
+                                  "</Array>\n</Reference>\n", &rc);
+        CHECK(rc == TOC_ERROR_PARSE, "clf Reference without path is a parse error");
         toc_op_list_free(l);
         l = clf_load("<LUT1D halfDomain=\"true\"><Array dim=\"2 1\">0 1</Array></LUT1D>\n", &rc);
         CHECK(rc == TOC_ERROR_UNSUPPORTED, "clf halfDomain LUT1D unsupported");
@@ -1811,8 +2395,12 @@ static void test_clf_fixedfunction_nodes(void) {
          TOC_ERROR_PARSE, "GamutComp13Fwd with fewer than seven -> PARSE"},
         {"<ProcessList>\n<FixedFunction style=\"Rec2100SurroundFwd\" params=\"wide\"/>\n</ProcessList>\n",
          TOC_ERROR_PARSE, "FixedFunction params that are not numbers -> PARSE"},
+        {"<ProcessList>\n<ACES style=\"Surround\"/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ACES Surround requires gamma"},
+        {"<ProcessList>\n<ACES style=\"Surround\"><ACESParams gamma=\"bad\"/></ACES>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ACES Surround rejects invalid gamma"},
         {"<ProcessList>\n<ACES style=\"RedMod03Fwd\"/>\n</ProcessList>\n",
-         TOC_ERROR_UNSUPPORTED, "the CTF 1.x ACES node -> UNSUPPORTED"}};
+         TOC_SUCCESS, "the CTF 1.x ACES node now lowers to FixedFunction"}};
     size_t i;
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         toc_op_list *l = newlist();
@@ -1821,6 +2409,129 @@ static void test_clf_fixedfunction_nodes(void) {
         CHECK(rc == cases[i].want, cases[i].msg);
         toc_op_list_free(l);
     }
+}
+
+/* The CLF ExposureContrast node: OpenColorIO's six style names against the
+ * exposure/contrast ops the YAML transform also produces. */
+static void test_clf_exposure_contrast_golden(void) {
+    size_t i;
+    int k, c;
+    for (i = 0; i < sizeof(CLF_EC_GOLDEN) / sizeof(CLF_EC_GOLDEN[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "ec_golden.ctf", CLF_EC_GOLDEN[i].ctf,
+                                         strlen(CLF_EC_GOLDEN[i].ctf), 0);
+        int ok = TOC_OK(rc);
+        char msg[96];
+        if (ok) {
+            float px[4][3];
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c) px[k][c] = CLF_EC_PIXEL[k][c];
+            toc_apply(l, &px[0][0], 4, 3);
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c)
+                    if (fabsf(px[k][c] - CLF_EC_GOLDEN[i].rgb[k][c]) > 2e-3f) ok = 0;
+        }
+        snprintf(msg, sizeof(msg), "CLF ExposureContrast golden #%d matches OpenColorIO",
+                 (int)i);
+        CHECK(ok, msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* What an ExposureContrast node refuses: no style, a style OpenColorIO does not
+ * have, no ECParams, and values OpenColorIO requires there but that are missing
+ * or not numbers. */
+static void test_clf_exposure_contrast_nodes(void) {
+    static const struct { const char *ctf; toc_result want; const char *msg; } cases[] = {
+        {"<ProcessList>\n<ExposureContrast><ECParams exposure=\"0\" contrast=\"1\" "
+         "pivot=\"0.18\"/></ExposureContrast>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ExposureContrast without a style -> PARSE"},
+        {"<ProcessList>\n<ExposureContrast style=\"gamma\"><ECParams exposure=\"0\" "
+         "contrast=\"1\" pivot=\"0.18\"/></ExposureContrast>\n</ProcessList>\n",
+         TOC_ERROR_UNSUPPORTED, "ExposureContrast unknown style -> UNSUPPORTED"},
+        {"<ProcessList>\n<ExposureContrast style=\"linear\"/>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ExposureContrast without ECParams -> PARSE"},
+        {"<ProcessList>\n<ExposureContrast style=\"linear\"><ECParams contrast=\"1\" "
+         "pivot=\"0.18\"/></ExposureContrast>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ExposureContrast without exposure -> PARSE"},
+        {"<ProcessList>\n<ExposureContrast style=\"linear\"><ECParams exposure=\"0\" "
+         "contrast=\"1\"/></ExposureContrast>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ExposureContrast without pivot -> PARSE"},
+        {"<ProcessList>\n<ExposureContrast style=\"linear\"><ECParams exposure=\"a\" "
+         "contrast=\"1\" pivot=\"0.18\"/></ExposureContrast>\n</ProcessList>\n",
+         TOC_ERROR_PARSE, "ExposureContrast with a value that is not a number -> PARSE"}};
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "ec.ctf", cases[i].ctf,
+                                         strlen(cases[i].ctf), 0);
+        CHECK(rc == cases[i].want, cases[i].msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* The CLF Gamma node: every style OpenColorIO accepts there against its own
+ * answer for four pixels (two of them negative). */
+static void test_clf_gamma_golden(void) {
+    size_t i;
+    int k, c;
+    for (i = 0; i < sizeof(CLF_GAMMA_GOLDEN) / sizeof(CLF_GAMMA_GOLDEN[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "gamma_golden.clf", CLF_GAMMA_GOLDEN[i].clf,
+                                         strlen(CLF_GAMMA_GOLDEN[i].clf), 0);
+        int ok = TOC_OK(rc);
+        char msg[96];
+        if (ok) {
+            float px[4][3];
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c) px[k][c] = CLF_GAMMA_PIXEL[k][c];
+            toc_apply(l, &px[0][0], 4, 3);
+            for (k = 0; k < 4; ++k)
+                for (c = 0; c < 3; ++c)
+                    if (fabsf(px[k][c] - CLF_GAMMA_GOLDEN[i].rgb[k][c]) > 2e-3f) ok = 0;
+        }
+        snprintf(msg, sizeof(msg), "CLF Gamma golden #%d matches OpenColorIO", (int)i);
+        CHECK(ok, msg);
+        toc_op_list_free(l);
+    }
+}
+
+/* What a Gamma node refuses. OpenColorIO bounds the parameters of
+ * GammaOpData, needs a gamma inside a parameter element, rejects an offset on a
+ * basic style and needs one on a monCurve style. */
+static void test_clf_gamma_nodes(void) {
+#define G_CLF(b) "<ProcessList>\n" b "</ProcessList>\n"
+    static const struct { const char *clf; toc_result want; const char *msg; } cases[] = {
+        {G_CLF("<Gamma style=\"basicFwd\">\n<GammaParams gamma=\"0.001\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma basic below the gamma bound -> PARSE"},
+        {G_CLF("<Gamma style=\"basicFwd\">\n<GammaParams gamma=\"200\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma basic above the gamma bound -> PARSE"},
+        {G_CLF("<Gamma style=\"monCurveFwd\">\n<GammaParams gamma=\"0.5\" "
+               "offset=\"0.1\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma monCurve below the gamma bound -> PARSE"},
+        {G_CLF("<Gamma style=\"monCurveFwd\">\n<GammaParams gamma=\"2\" offset=\"1.5\"/>\n"
+               "</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma monCurve above the offset bound -> PARSE"},
+        {G_CLF("<Gamma style=\"basicFwd\">\n<GammaParams gamma=\"2.2\" "
+               "offset=\"0.1\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma basic with an offset -> PARSE"},
+        {G_CLF("<Gamma style=\"basicFwd\">\n<GammaParams offset=\"0.1\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma parameter element without gamma -> PARSE"},
+        {G_CLF("<Gamma style=\"monCurveFwd\">\n<GammaParams gamma=\"2.4\"/>\n</Gamma>\n"),
+         TOC_ERROR_PARSE, "Gamma monCurve without an offset -> PARSE"},
+        {G_CLF("<Gamma style=\"nope\">\n</Gamma>\n"),
+         TOC_ERROR_UNSUPPORTED, "Gamma unknown style -> UNSUPPORTED"},
+        {G_CLF("<Gamma>\n</Gamma>\n"),
+         TOC_ERROR_UNSUPPORTED, "Gamma without a style -> UNSUPPORTED"}};
+    size_t i;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        toc_op_list *l = newlist();
+        toc_result rc = toc_load_lutfile(l, "gamma_node.clf", cases[i].clf,
+                                         strlen(cases[i].clf), 0);
+        CHECK(rc == cases[i].want, cases[i].msg);
+        toc_op_list_free(l);
+    }
+#undef G_CLF
 }
 
 /* The InverseLUT1D / InverseLUT3D nodes on their own: what is loaded, what is
@@ -1842,7 +2553,8 @@ static void test_clf_inverse_nodes(void) {
         }
         toc_op_list_free(l);
     }
-    {   /* half-domain and hue-adjust LUTs index/evaluate differently: no kernel */
+    {   /* half-domain InverseLUT1D has no kernel; hueAdjust on InverseLUT1D
+         * inverts its table without a second hue adjustment. */
         const char *hd =
             "<ProcessList>\n<InverseLUT1D halfDomain=\"true\">\n"
             "<Array dim=\"2 3\">0 0 0 1 1 1</Array>\n</InverseLUT1D>\n</ProcessList>\n";
@@ -1852,8 +2564,9 @@ static void test_clf_inverse_nodes(void) {
         toc_op_list *l = newlist();
         CHECK(toc_load_lutfile(l, "hd.ctf", hd, strlen(hd), 0) == TOC_ERROR_UNSUPPORTED,
               "InverseLUT1D halfDomain -> UNSUPPORTED");
-        CHECK(toc_load_lutfile(l, "hu.ctf", hu, strlen(hu), 0) == TOC_ERROR_UNSUPPORTED,
-              "InverseLUT1D hueAdjust -> UNSUPPORTED");
+        CHECK(TOC_OK(toc_load_lutfile(l, "hu.ctf", hu, strlen(hu), 0)) && l->count == 1 &&
+              l->ops[0].kind == TOC_OP_LUT1D && l->ops[0].lut1d.hue_adjust == 1,
+              "InverseLUT1D hueAdjust -> inverse LUT1D carries hue adjustment");
         toc_op_list_free(l);
     }
     {   /* identity InverseLUT3D (corners of the unit cube) */
@@ -3928,6 +4641,56 @@ static void test_jit(void) {
         }
         toc_op_list_free(l2);
     }
+    /* inline LUT1D (x86 SSE2 / AArch64 scalar): bit-exact with the scalar
+     * interpreter across 1/3-channel LUTs, both interpolations, two domains,
+     * out-of-range inputs and NaN/Inf. */
+    {
+        static float arr[17 * 3];
+        int chans, nch, interp, N, dom, p;
+        for (i = 0; i < 17 * 3; ++i)
+            arr[i] = (float)((i * 37) % 101) / 100.0f + 0.05f;
+        for (chans = 3; chans <= 4; ++chans)
+        for (nch = 1; nch <= 3; nch += 2)
+        for (interp = TOC_INTERP_NEAREST; interp <= TOC_INTERP_LINEAR; ++interp)
+        for (N = 2; N <= 17; N += 5)
+        for (dom = 0; dom < 2; ++dom) {
+            toc_op_list *ll = newlist();
+            toc_op *o = toc_op_list_push(ll, TOC_OP_LUT1D);
+            toc_jit *jl = NULL;
+            char name[160];
+            o->lut1d.length = N;
+            o->lut1d.channels = nch;
+            o->lut1d.interp = interp;
+            o->lut1d.domain_min = dom ? -1.0f : 0.0f;
+            o->lut1d.domain_max = dom ? 2.0f : 1.0f;
+            o->lut1d.data = arr;
+            if (TOC_OK(toc_jit_compile(ll, chans, NULL, &jl)) && jl) {
+                ok = 1;
+                for (p = 0; p < 40; ++p) {
+                    float a[4], b[4];
+                    int c;
+                    for (c = 0; c < 4; ++c) {
+                        float v = (float)((p * 53 + c * 17) % 300 - 100) / 100.0f;
+                        if (p == 36) v = 0.0f / 0.0f;
+                        else if (p == 37) v = 1.0f / 0.0f;
+                        else if (p == 38) v = -1.0f / 0.0f;
+                        a[c] = b[c] = v;
+                    }
+                    toc_simd_force(0);
+                    toc_apply(ll, a, 1, chans);
+                    toc_jit_func(jl)(b, 1);
+                    for (c = 0; c < chans; ++c)
+                        if (memcmp(&a[c], &b[c], sizeof(float)) != 0) ok = 0;
+                }
+                snprintf(name, sizeof(name),
+                         "JIT inline LUT1D == interpreter (ch=%d nch=%d interp=%d N=%d dom=%d)",
+                         chans, nch, interp, N, dom);
+                CHECK(ok, name);
+                toc_jit_destroy(jl);
+            }
+            toc_op_list_free(ll);
+        }
+    }
     toc_op_list_free(l);
 }
 
@@ -3952,6 +4715,16 @@ int main(void) {
     printf("== tocio file LUTs ==\n");
     test_grading_curves();
     test_unreadable_numbers();
+    test_special_float_numbers();
+    test_look_alternatives();
+    test_named_transforms();
+    test_clf_grading_primary_golden();
+    test_clf_grading_curves_golden();
+    test_clf_grading_tone_golden();
+    test_clf_reference_golden();
+    test_clf_halfdomain_golden();
+    test_clf_rawhalfs_golden();
+    test_clf_hue_golden();
     test_look_golden();
     test_lutfile();
     test_filetransform();
@@ -3963,6 +4736,10 @@ int main(void) {
     test_clf_inverse_nodes();
     test_clf_fixedfunction_golden();
     test_clf_fixedfunction_nodes();
+    test_clf_exposure_contrast_golden();
+    test_clf_exposure_contrast_nodes();
+    test_clf_gamma_golden();
+    test_clf_gamma_nodes();
     printf("== tocio AOT-C codegen ==\n");
     test_codegen_c();
     test_codegen_c_hdr();

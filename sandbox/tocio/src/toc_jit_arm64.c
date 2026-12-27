@@ -412,6 +412,117 @@ static void emit_range_arm(toc_jit_code *c, const toc_op *op) {
 }
 
 /* call toc_apply_op_pixel(op, px=x19, ch); helper = its address */
+
+/* ---- inline LUT1D (scalar A64/NEON, bit-exact with interpreter) ---------- */
+static void emit_ldr_s(toc_jit_code *c, int rt, int xn, unsigned off_bytes) {
+    e32(c, 0xBD400000u | ((off_bytes / 4u) << 10) | ((unsigned)xn << 5) | (unsigned)rt);
+}
+static void emit_str_s(toc_jit_code *c, int rt, int xn, unsigned off_bytes) {
+    e32(c, 0xBD000000u | ((off_bytes / 4u) << 10) | ((unsigned)xn << 5) | (unsigned)rt);
+}
+static void emit_ldr_s_reg(toc_jit_code *c, int rt, int xn, int xm) {
+    e32(c, 0xBC607800u | ((unsigned)xm << 16) | ((unsigned)xn << 5) | (unsigned)rt);
+}
+static void fp3_s(toc_jit_code *c, unsigned op, int sd, int sn, int sm) {
+    e32(c, op | ((unsigned)sm << 16) | ((unsigned)sn << 5) | (unsigned)sd);
+}
+#define fsub_s(c,d,n,m) fp3_s(c, 0x1E203800u, d, n, m)
+#define fadd_s(c,d,n,m) fp3_s(c, 0x1E202800u, d, n, m)
+#define fmul_s(c,d,n,m) fp3_s(c, 0x1E200800u, d, n, m)
+#define fdiv_s(c,d,n,m) fp3_s(c, 0x1E201800u, d, n, m)
+/* fmaxnm/fminnm match the interpreter's `!(u>0) -> 0` / `u>1 -> 1` clamp
+ * (quiet NaN collapses to 0, like x86 maxss with 0.0 as src2). */
+#define fmax_s(c,d,n,m) fp3_s(c, 0x1E206800u, d, n, m)
+#define fmin_s(c,d,n,m) fp3_s(c, 0x1E207800u, d, n, m)
+/* s<sd> = bits of a 32-bit float constant in w10 */
+static void emit_fconst_s(toc_jit_code *c, int sd, uint32_t bits) {
+    emit_load_imm64(c, 10, (uint64_t)bits); /* loads low 32 bits via movz/movk */
+    e32(c, 0x1E270000u | (10u << 5) | (unsigned)sd); /* fmov s<sd>, w10 */
+}
+/* B.<cond> rel19 (patched to a word offset in the code buffer) */
+static size_t emit_bcond_arm(toc_jit_code *c, unsigned cond) {
+    size_t site = c->len;
+    e32(c, 0x54000000u | cond);
+    return site;
+}
+static void patch_bcond_arm(toc_jit_code *c, size_t site, size_t target) {
+    if (c->oom || !c->buf) return;
+    int64_t delta = ((int64_t)target - (int64_t)site) / 4;
+    uint32_t w = 0x54000000u |
+      (((uint32_t)(delta & 0x7ffff) << 5)) | (c->buf[site] & 0x1fu);
+    c->buf[site + 0] = (uint8_t)(w >> 0); c->buf[site + 1] = (uint8_t)(w >> 8);
+    c->buf[site + 2] = (uint8_t)(w >> 16); c->buf[site + 3] = (uint8_t)(w >> 24);
+}
+static size_t emit_b_arm(toc_jit_code *c) {
+    size_t site = c->len;
+    e32(c, 0x14000000u);
+    return site;
+}
+static void patch_b_arm(toc_jit_code *c, size_t site, size_t target) {
+    if (c->oom || !c->buf) return;
+    int64_t delta = ((int64_t)target - (int64_t)site) / 4;
+    uint32_t w = 0x14000000u | (uint32_t)(delta & 0x3ffffff);
+    for (int i = 0; i < 4; ++i) c->buf[site + i] = (uint8_t)(w >> (8 * i));
+}
+
+/* One channel of `TOC_OP_LUT1D`: x19=px, x9=op/data, x10=index, s0..s3. */
+static void emit_lut1d_channel_arm(toc_jit_code *c, const toc_op *op, unsigned ch) {
+    const toc_lut1d *L = &op->lut1d;
+    int N = L->length, stride = L->channels == 1 ? 1 : 3;
+    float den = L->domain_max - L->domain_min;
+    uint32_t D = (uint32_t)offsetof(toc_op, lut1d.data);
+    uint32_t dmin = (uint32_t)offsetof(toc_op, lut1d.domain_min);
+    size_t jl_site, skip_i, jb_site, jmp_site;
+
+    emit_ldr_s(c, 0, 19, ch * 4);            /* s0 = px[ch] */
+    emit_load_imm64(c, 9, jit_addr(op));
+    emit_ldr_s(c, 1, 9, dmin);               /* s1 = domain_min */
+    fsub_s(c, 0, 0, 1);
+    emit_fconst_s(c, 2, toc_f32_bits(den));
+    fdiv_s(c, 0, 0, 2);                      /* s0 = u */
+    emit_fconst_s(c, 1, 0u); fmax_s(c, 0, 0, 1);
+    emit_fconst_s(c, 1, 0x3f800000u); fmin_s(c, 0, 0, 1);
+    emit_fconst_s(c, 1, toc_f32_bits((float)(N - 1)));
+    fmul_s(c, 0, 0, 1);                      /* s0 = g */
+    e32(c, 0x1E380000u | (0u << 5) | 10u);  /* fcvtzs w10, s0 */
+    e32(c, 0x71000000u | (((uint32_t)(N - 1) & 0xfffu) << 10) |
+        (10u << 5) | 31u);                   /* cmp w10, #N-1 */
+    jl_site = emit_bcond_arm(c, 0xB);        /* b.lt skip_i */
+    emit_load_imm64(c, 10, (uint64_t)(uint32_t)(N - 2));
+    skip_i = c->len;
+    patch_bcond_arm(c, jl_site, skip_i);
+    e32(c, 0x1E220000u | (10u << 5) | 1u);  /* scvtf s1, w10 */
+    fsub_s(c, 0, 0, 1);                      /* s0 = f */
+    emit_load_imm64(c, 9, jit_addr(op) + D);
+    e32(c, 0xF9400129u);                  /* ldr x9, [x9]  (lut1d.data pointer) */
+    if (stride == 3) e32(c, 0x0B0A054Au); /* add w10, w10, w10, lsl #1 */
+    else if (stride == 2) e32(c, 0x53017F4Au); /* lsl w10, w10, #1 */
+    if (stride == 3 && ch)
+        e32(c, 0x11000000u | (((uint32_t)ch) << 10) | (10u << 5) | 10u); /* add w10,w10,#ch */
+    emit_ldr_s_reg(c, 2, 9, 10);             /* s2 = a */
+    e32(c, 0x11000000u | (((uint32_t)stride) << 10) | (10u << 5) | 10u); /* add w10,w10,#stride */
+    emit_ldr_s_reg(c, 3, 9, 10);             /* s3 = b */
+    if (L->interp == TOC_INTERP_NEAREST) {
+        emit_fconst_s(c, 1, 0x3f000000u);    /* 0.5 */
+        e32(c, 0x1E202010u | (1u << 16) | (0u << 5)); /* fcmpe s0, s1 */
+        jb_site = emit_bcond_arm(c, 0x4);    /* b.mi pick_a (s0 < 0.5) */
+        jmp_site = emit_b_arm(c);
+        e32(c, 0x1E204043u);                 /* fmov s3, s2 (a) */
+        patch_bcond_arm(c, jb_site, c->len);
+        patch_b_arm(c, jmp_site, c->len);
+    }
+    fsub_s(c, 3, 3, 2); fmul_s(c, 3, 3, 0); fadd_s(c, 3, 3, 2);
+    emit_str_s(c, 3, 19, ch * 4);
+}
+
+static int can_inline_lut1d_arm(const toc_op *op) {
+    if (op->kind != TOC_OP_LUT1D || op->lut1d.hue_adjust) return 0;
+    if (op->lut1d.length < 2 || op->lut1d.length > 4096 ||
+        (op->lut1d.channels != 1 && op->lut1d.channels != 3)) return 0;
+    if (op->lut1d.interp != TOC_INTERP_LINEAR && op->lut1d.interp != TOC_INTERP_NEAREST) return 0;
+    return 1;
+}
+
 static void emit_helper_call_arm(toc_jit_code *c, const toc_op *op, int ch,
                                  uint64_t helper) {
     emit_load_imm64(c, 0, jit_addr(op));  /* x0 = op */
@@ -443,6 +554,10 @@ static void emit_op_arm(toc_jit_code *c, const toc_op *op, int channels,
     else if (pow_op && op->kind == TOC_OP_LOG) emit_log_arm(c, op);
     else if (pow_op && op->kind == TOC_OP_EXP_LINEAR) emit_explin_arm(c, op);
     else if (pow_op && op->kind == TOC_OP_CDL) emit_cdl_arm(c, op);
+    else if (can_inline_lut1d_arm(op)) {
+        unsigned ch;
+        for (ch = 0; ch < 3; ++ch) emit_lut1d_channel_arm(c, op, ch);
+    }
     else if (op->kind != TOC_OP_NOOP) {
         emit_helper_call_arm(c, op, channels, helper);
         /* the callee may clobber v16..v28 and the top half of v8..v15 */

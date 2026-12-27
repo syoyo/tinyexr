@@ -14,12 +14,12 @@
   properties of `Float32` programs to *prove the equivalence to the
   model themselves* and then transfer lemmas.
 
-  That equivalence is not provable in Lean's kernel, so this module
-  records it as an explicit hypothesis (`FloatBridge`) rather than as
-  an axiom: the axiom gate stays clean, float proofs can be carried
-  out *relative to* the bridge, and the sampled-grid `native_decide`
-  fixtures in `Tocio/FloatSemantics.lean` remain the executable
-  evidence until a kernel-level model connection exists.
+  In Lean 4.35 the seven primitives used by the tocio kernels (`+`, `-`,
+  `*`, `/`, unary `-`, `<`, `≤`) are *defined* via their `Float32.Model`
+  counterparts, so the equivalence is a kernel equation after all:
+  `FloatBridge_proved` below discharges `FloatBridge` by `rfl` with no axiom
+  and no hypothesis. The remaining sampled-grid `native_decide` fixtures in
+  `Tocio/FloatSemantics.lean` continue to check the toolchain's C runtime.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause
@@ -65,6 +65,12 @@ def FloatBridge : Prop :=
   (∀ a : Float32, -a = f32NegM a) ∧
   (∀ a b : Float32, (a < b) = f32LtM a b) ∧
   (∀ a b : Float32, (a ≤ b) = f32LeM a b)
+
+/-- Lean 4.35's `Float32` arithmetic and comparisons are definitionally their
+ * `Float32.Model` counterparts; `FloatBridge` is a theorem, not an assumption. -/
+theorem FloatBridge_proved : FloatBridge := by
+  unfold FloatBridge
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;> rfl
 
 /-- Projection lemmas: under the bridge each primitive carries its exact
 model semantics, which is what transfer proofs consume. -/

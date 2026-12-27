@@ -20,6 +20,8 @@
 #include "toc_grading.h"
 
 #define CV_KNOTS 120                   /* in one transform, as in OpenColorIO */
+_Static_assert(CV_KNOTS == TOC_CURVE_KNOTS, "CLF/YAML curve knot capacity mismatch");
+_Static_assert(CV_KNOTS == TOC_CURVE_KNOTS, "CLF/YAML curve knot capacity mismatch");
 #define CV_POINTS (CV_KNOTS + 2)       /* a periodic curve repeats two */
 #define CV_FLOATS (4 * CV_KNOTS + 8)
 
@@ -264,7 +266,7 @@ static int grading_style(const toc_node *node) {
 
 /* ---- GradingTone --------------------------------------------------------- */
 /* red, green, blue, master, start (or center), width (or pivot) */
-typedef struct tone_ctl { float v[6]; } tone_ctl;
+typedef toc_tone_ctl tone_ctl;
 enum { TN_BLACKS, TN_SHADOWS, TN_MIDTONES, TN_HIGHLIGHTS, TN_WHITES };
 static const float TONE_DEF[3][5][2] = {
     {{0.4f, 0.4f}, {0.5f, 0.0f}, {0.4f, 0.6f}, {0.3f, 1.0f}, {0.4f, 0.5f}},
@@ -275,7 +277,6 @@ static int read_tone(const toc_node *node, const char *__null_terminated key, in
                      int style, tone_ctl *t) {
     const toc_node *_Nullable m = toc_node_map_get(node, key);
     int i, hs = which == TN_SHADOWS || which == TN_HIGHLIGHTS;
-    float lo = hs ? 0.199999f : 0.099999f, hi = hs ? 1.800001f : 1.900001f;
     for (i = 0; i < 4; ++i) t->v[i] = 1.0f;
     t->v[4] = TONE_DEF[style][which][0];
     t->v[5] = TONE_DEF[style][which][1];
@@ -285,6 +286,21 @@ static int read_tone(const toc_node *node, const char *__null_terminated key, in
         !toc_read_scalar(m, which == TN_MIDTONES ? "center" : "start", &t->v[4]) ||
         !toc_read_scalar(m, hs ? "pivot" : "width", &t->v[5]))
         return 0;
+    return toc_tone_ctl_valid(which, t);
+}
+
+void toc_tone_defaults(int style, toc_tone_ctl *__counted_by(5) t) {
+    int i, w;
+    for (w = 0; w < 5; ++w) {
+        for (i = 0; i < 4; ++i) t[w].v[i] = 1.0f;
+        t[w].v[4] = TONE_DEF[style][w][0];
+        t[w].v[5] = TONE_DEF[style][w][1];
+    }
+}
+
+int toc_tone_ctl_valid(int which, const toc_tone_ctl *t) {
+    int hs = which == TN_SHADOWS || which == TN_HIGHLIGHTS, i;
+    float lo = hs ? 0.199999f : 0.099999f, hi = hs ? 1.800001f : 1.900001f;
     for (i = 0; i < 4; ++i)
         if (!(t->v[i] >= lo && t->v[i] <= hi)) return 0;
     if (which == TN_SHADOWS) return t->v[4] >= t->v[5] + 0.009999f;
@@ -419,26 +435,33 @@ static float tone_moved(cv_op *b, float val, const tone_ctl *t, int shadow, floa
 }
 
 toc_result toc_lower_grading_tone(toc_op_list *list, const toc_node *node, int invert) {
-    int style = grading_style(node), i, step, any = 0;
-    tone_ctl bl, sh, mid, hl, wh;
-    float con = 1.0f, top, top_sc, bottom, pivot, ws, ww, bs, bw;
-    cv_op b;
-    toc_result rc = TOC_SUCCESS;
+    int style = grading_style(node), i;
+    toc_tone_ctl t[5];
+    float con = 1.0f;
+    static const char *__null_terminated const key[5] = {
+        "blacks", "shadows", "midtones", "highlights", "whites"};
     if (style < 0) return TOC_ERROR_UNSUPPORTED;
     toc_read_scalar(node, "s_contrast", &con);
-    if (!read_tone(node, "blacks", TN_BLACKS, style, &bl) ||
-        !read_tone(node, "shadows", TN_SHADOWS, style, &sh) ||
-        !read_tone(node, "midtones", TN_MIDTONES, style, &mid) ||
-        !read_tone(node, "highlights", TN_HIGHLIGHTS, style, &hl) ||
-        !read_tone(node, "whites", TN_WHITES, style, &wh) ||
-        !(con >= 0.009999f && con <= 1.990001f))
-        return TOC_ERROR_PARSE;
+    for (i = 0; i < 5; ++i)
+        if (!read_tone(node, key[i], i, style, &t[i])) return TOC_ERROR_PARSE;
+    return toc_lower_grading_tone_values(list, style, invert, t, con);
+}
+
+toc_result toc_lower_grading_tone_values(toc_op_list *list, int style, int invert,
+                                         const toc_tone_ctl *__counted_by(5) t, float con) {
+    toc_tone_ctl bl = t[0], sh = t[1], mid = t[2], hl = t[3], wh = t[4];
+    int i, step, any = 0;
+    float top, top_sc, bottom, pivot, ws, ww, bs, bw;
+    cv_op b;
+    toc_result rc = TOC_SUCCESS;
+    if (!(con >= 0.009999f && con <= 1.990001f)) return TOC_ERROR_PARSE;
+    for (i = 0; i < 5; ++i)
+        if (!toc_tone_ctl_valid(i, &t[i])) return TOC_ERROR_PARSE;
     for (i = 0; i < 4; ++i)
-        if (bl.v[i] != 1.0f || sh.v[i] != 1.0f || mid.v[i] != 1.0f || hl.v[i] != 1.0f ||
-            wh.v[i] != 1.0f)
+        if (bl.v[i] != 1.0f || sh.v[i] != 1.0f || mid.v[i] != 1.0f ||
+            hl.v[i] != 1.0f || wh.v[i] != 1.0f)
             any = 1;
     if (!any && con == 1.0f) return TOC_SUCCESS;
-
     top = style == 1 ? 7.5f : 1.0f;
     top_sc = style == 1 ? 6.5f : 1.0f;
     bottom = style == 1 ? -5.5f : 0.0f;
@@ -478,6 +501,8 @@ toc_result toc_lower_grading_tone(toc_op_list *list, const toc_node *node, int i
     if (TOC_OK(rc) && style == 1) rc = push_lin_log(list, 1);
     if (TOC_OK(rc)) rc = toc_push_clamp(list, 0, 0.0f, 1, 65504.0f);
     return rc;
+
+
 }
 
 /* ---- the splines of GradingRGBCurve and GradingHueCurve ------------------ */
@@ -489,34 +514,31 @@ typedef struct cv_points {
  * a shift about zero. The three hue ones wrap from one to zero. */
 enum { SP_RGB, SP_DIAGONAL, SP_HUE_HUE, SP_GAIN, SP_HUE_GAIN, SP_SHIFT };
 
-/* Read a curve. Returns 0 if it is malformed; p->n = 0 stands for the identity, and
- * *slopes tells whether the config gives them. */
-static int read_points(const toc_node *node, const char *__null_terminated key, int kind,
-                       cv_points *p, int *slopes) {
-    const toc_node *_Nullable m = toc_node_map_get(node, key), *_Nullable sl;
-    float v[2 * CV_KNOTS + 1];
+/* Validate and fill `p` from control-point pairs and optional slopes.
+ * p->n = 0 stands for the identity; *has_slopes tells whether slopes were given.
+ * Shared by the YAML transform and the CLF GradingRGBCurve / GradingHueCurve nodes. */
+static int read_points_values(const float *__counted_by(2 * CV_KNOTS + 1) cpts, int nc,
+                              const float *__counted_by(CV_KNOTS + 1) sl, int ns,
+                              int kind, cv_points *p, int *has_slopes) {
     int periodic = kind == SP_HUE_HUE || kind == SP_HUE_GAIN || kind == SP_SHIFT;
     int rises = kind <= SP_HUE_HUE, i, n, identity = 1;
     float last;
     p->n = 0;
-    *slopes = 0;
-    if (!m || toc_is_null_node(m)) return 1;
-    if (m->kind != TOC_NODE_MAP) return 0;
-    n = toc_read_vec(m, "control_points", v, 2 * CV_KNOTS + 1);
-    if (n < 4 || n > 2 * CV_KNOTS || (n & 1) != 0) return 0;
-    n = n / 2;
+    *has_slopes = 0;
+    if (nc == 0) return ns == 0;
+    if (nc < 4 || nc > 2 * CV_KNOTS || (nc & 1) != 0) return 0;
+    n = nc / 2;
     for (i = 0; i < n; ++i) {
-        p->x[i] = v[2 * i];
-        p->y[i] = v[2 * i + 1];
+        p->x[i] = cpts[2 * i];
+        p->y[i] = cpts[2 * i + 1];
         p->s[i] = 0.0f;
         if (p->y[i] != (rises ? p->x[i] : kind == SP_SHIFT ? 0.0f : 1.0f)) identity = 0;
     }
-    sl = toc_node_map_get(m, "slopes");
-    if (sl && !toc_is_null_node(sl)) {
-        if (toc_read_vec(m, "slopes", v, CV_KNOTS + 1) != n) return 0;
+    if (ns) {
+        if (ns != n) return 0;
         for (i = 0; i < n; ++i) {
-            p->s[i] = v[i];
-            if (v[i] != 0.0f) *slopes = 1;
+            p->s[i] = sl[i];
+            if (sl[i] != 0.0f) *has_slopes = 1;
         }
     }
     for (i = 1; i < n; ++i) if (!(p->x[i] >= p->x[i - 1])) return 0;
@@ -528,9 +550,8 @@ static int read_points(const toc_node *node, const char *__null_terminated key, 
             last = p->y[i];
         }
     }
-    /* one point in effect */
     if (periodic && n == 2 && cv_abs(1.0f - (p->x[1] - p->x[0])) < 1.0e-3f) return 0;
-    if (!identity || *slopes) p->n = n;
+    if (!identity || *has_slopes) p->n = n;
     return 1;
 }
 
@@ -706,18 +727,22 @@ static void hue_points(cv_points *p, int periodic, int rises) {
     p->n = n + 2;
 }
 
-/* Read curve `key` and add it as curve c. */
-static int add_spline(cv_op *b, int c, const toc_node *node,
-                      const char *__null_terminated key, int kind) {
-    int periodic = kind == SP_HUE_HUE || kind == SP_HUE_GAIN || kind == SP_SHIFT;
+static toc_result push_hsy(toc_op_list *list, int style, int inverse);
+
+/* Add one curve to `b` from explicit values. */
+static int add_spline_values(cv_op *b, int c, toc_curve_input in, int kind) {
     int slopes = 0, i;
     cv_points p;
-    if (!read_points(node, key, kind, &p, &slopes)) return 0;
+    if (!read_points_values(in.pts, in.npts, in.slopes, in.nslopes, kind, &p, &slopes))
+        return 0;
     if (p.n == 0) return 1;
-    if (kind != SP_RGB) hue_points(&p, periodic, kind <= SP_HUE_HUE);
+    if (kind != SP_RGB) hue_points(&p,
+        kind == SP_HUE_HUE || kind == SP_HUE_GAIN || kind == SP_SHIFT, kind <= SP_HUE_HUE);
     for (i = 0; i < p.n - 1; ++i) if (!(p.x[i + 1] > p.x[i])) return 0;
     if (kind != SP_RGB) {
-        if (!slopes) hue_slopes(&p, periodic, kind != SP_DIAGONAL);
+        if (!slopes) hue_slopes(&p,
+            kind == SP_HUE_HUE || kind == SP_HUE_GAIN || kind == SP_SHIFT,
+            kind != SP_DIAGONAL);
     } else {
         if (!slopes) {
             if (p.n == 2) p.s[0] = p.s[1] = secant(&p, 0);
@@ -729,18 +754,20 @@ static int add_spline(cv_op *b, int c, const toc_node *node,
     return !b->full;
 }
 
-toc_result toc_lower_grading_rgb(toc_op_list *list, const toc_node *node, int invert) {
-    static const char *__null_terminated const key[3] = {"red", "green", "blue"};
-    const char *by = toc_node_scalar(toc_node_map_get(node, "lintolog_bypass"));
-    int style = grading_style(node), log, i;
+/* Shared lowering of the YAML and CLF GradingRGBCurve / GradingHueCurve paths. */
+toc_result toc_lower_grading_rgb_values(toc_op_list *list, int style, int bypass_l2l,
+                                        const toc_curve_input *__counted_by(4) c,
+                                        int invert) {
     cv_op b, m;
     toc_result rc = TOC_SUCCESS;
+    int log, i;
     if (style < 0) return TOC_ERROR_UNSUPPORTED;
-    log = style == 1 && !(by && toc_style_is(by, "true"));
+    log = style == 1 && !bypass_l2l;
     cv_reset(&b);
     cv_reset(&m);
-    for (i = 0; i < 3; ++i) if (!add_spline(&b, i, node, key[i], SP_RGB)) return TOC_ERROR_PARSE;
-    if (!add_spline(&m, 0, node, "master", SP_RGB)) return TOC_ERROR_PARSE;
+    for (i = 0; i < 3; ++i)
+        if (!add_spline_values(&b, i, c[i], SP_RGB)) return TOC_ERROR_PARSE;
+    if (!add_spline_values(&m, 0, c[3], SP_RGB)) return TOC_ERROR_PARSE;
     if (b.len + m.len > CV_FLOATS) return TOC_ERROR_PARSE;
     for (i = 1; i < 3; ++i) { m.off[i] = m.off[0]; m.n[i] = m.n[0]; }
     if (b.len + m.len == 0) return TOC_SUCCESS;
@@ -750,6 +777,48 @@ toc_result toc_lower_grading_rgb(toc_op_list *list, const toc_node *node, int in
     if (TOC_OK(rc) && !invert) rc = cv_push(list, &m, TOC_CURVE_RGB, invert);
     if (TOC_OK(rc) && log) rc = push_lin_log(list, 1);
     return rc;
+}
+
+toc_result toc_lower_grading_hue_values(toc_op_list *list, int style, int no_hsy,
+                                        const toc_curve_input *__counted_by(8) c,
+                                        int invert) {
+    static const int kind[8] = {SP_HUE_HUE, SP_HUE_GAIN, SP_HUE_GAIN, SP_GAIN,
+                                SP_DIAGONAL, SP_DIAGONAL, SP_GAIN, SP_SHIFT};
+    cv_op b;
+    toc_result rc = TOC_SUCCESS;
+    int i;
+    if (style < 0) return TOC_ERROR_UNSUPPORTED;
+    cv_reset(&b);
+    for (i = 0; i < 8; ++i)
+        if (!add_spline_values(&b, i, c[i], kind[i])) return TOC_ERROR_PARSE;
+    if (b.len == 0) return TOC_SUCCESS;
+    if (!no_hsy) rc = push_hsy(list, style, 0);
+    if (TOC_OK(rc))
+        rc = cv_push(list, &b, style == 1 ? TOC_CURVE_HUE_LIN : TOC_CURVE_HUE, invert);
+    if (TOC_OK(rc) && !no_hsy) rc = push_hsy(list, style, 1);
+    return rc;
+}
+
+toc_result toc_lower_grading_rgb(toc_op_list *list, const toc_node *node, int invert) {
+    static const char *__null_terminated const key[4] = {"red", "green", "blue", "master"};
+    const char *by = toc_node_scalar(toc_node_map_get(node, "lintolog_bypass"));
+    toc_curve_input c[4];
+    int style = grading_style(node), i;
+    if (style < 0) return TOC_ERROR_UNSUPPORTED;
+    for (i = 0; i < 4; ++i) {
+        const toc_node *_Nullable m = toc_node_map_get(node, key[i]);
+        c[i].npts = 0;
+        c[i].nslopes = 0;
+        if (m && !toc_is_null_node(m)) {
+            if (m->kind != TOC_NODE_MAP) return TOC_ERROR_PARSE;
+            c[i].npts = toc_read_vec(m, "control_points", c[i].pts, 2 * CV_KNOTS + 1);
+            c[i].nslopes = toc_read_vec(m, "slopes", c[i].slopes, CV_KNOTS + 1);
+            if (c[i].npts < 0 || c[i].npts > 2 * CV_KNOTS + 1 ||
+                c[i].nslopes < 0 || c[i].nslopes > CV_KNOTS + 1) return TOC_ERROR_PARSE;
+        }
+    }
+    return toc_lower_grading_rgb_values(list, style,
+        by && toc_style_is(by, "true"), c, invert);
 }
 
 static toc_result push_hsy(toc_op_list *list, int style, int inverse) {
@@ -766,20 +835,22 @@ static toc_result push_hsy(toc_op_list *list, int style, int inverse) {
 toc_result toc_lower_grading_hue(toc_op_list *list, const toc_node *node, int invert) {
     static const char *__null_terminated const key[8] = {
         "hue_hue", "hue_sat", "hue_lum", "lum_sat", "sat_sat", "lum_lum", "sat_lum", "hue_fx"};
-    static const int kind[8] = {SP_HUE_HUE, SP_HUE_GAIN, SP_HUE_GAIN, SP_GAIN,
-                                SP_DIAGONAL, SP_DIAGONAL, SP_GAIN, SP_SHIFT};
     const char *hsy = toc_node_scalar(toc_node_map_get(node, "hsy_transform"));
+    toc_curve_input c[8];
     int style = grading_style(node), i;
-    cv_op b;
-    toc_result rc = TOC_SUCCESS;
     if (style < 0) return TOC_ERROR_UNSUPPORTED;
     if (hsy && !toc_style_is(hsy, "none")) return TOC_ERROR_PARSE;
-    cv_reset(&b);
-    for (i = 0; i < 8; ++i) if (!add_spline(&b, i, node, key[i], kind[i])) return TOC_ERROR_PARSE;
-    if (b.len == 0) return TOC_SUCCESS;
-    if (!hsy) rc = push_hsy(list, style, 0);
-    if (TOC_OK(rc))
-        rc = cv_push(list, &b, style == 1 ? TOC_CURVE_HUE_LIN : TOC_CURVE_HUE, invert);
-    if (TOC_OK(rc) && !hsy) rc = push_hsy(list, style, 1);
-    return rc;
+    for (i = 0; i < 8; ++i) {
+        const toc_node *_Nullable m = toc_node_map_get(node, key[i]);
+        c[i].npts = 0;
+        c[i].nslopes = 0;
+        if (m && !toc_is_null_node(m)) {
+            if (m->kind != TOC_NODE_MAP) return TOC_ERROR_PARSE;
+            c[i].npts = toc_read_vec(m, "control_points", c[i].pts, 2 * CV_KNOTS + 1);
+            c[i].nslopes = toc_read_vec(m, "slopes", c[i].slopes, CV_KNOTS + 1);
+            if (c[i].npts < 0 || c[i].npts > 2 * CV_KNOTS + 1 ||
+                c[i].nslopes < 0 || c[i].nslopes > CV_KNOTS + 1) return TOC_ERROR_PARSE;
+        }
+    }
+    return toc_lower_grading_hue_values(list, style, hsy != NULL, c, invert);
 }

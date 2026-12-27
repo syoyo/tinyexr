@@ -8,9 +8,8 @@
   precision / sampler header per target, the LUT texture descriptors and
   every per-op statement including the fixed-function styles.
 
-  Out of scope: `TOC_OP_ACES_OUTPUT` (needs the precomputed `toc_aces2`
-  parameter blob and its table emitter; the model reports UNSUPPORTED
-  and the vectors never use it).
+  `TOC_OP_ACES_OUTPUT` is modelled via `Tocio.Aces2Codegen` for the full
+  precomputed `toc_aces2` parameter+table blob.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause
@@ -141,6 +140,7 @@ def dialectGLSL : Dialect := { isC := false, isGlsl := true, lit := emitF }
 
 def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
   match op with
+  | .lut1dHalf _ => .error "NOT_MODELLED"
   | .matrix m off =>
     let mats := String.intercalate "," ((List.range 16).map (fun i => emitF (fget m i)))
     .ok ("  v = mat4(" ++ mats ++ ") * v + vec4(" ++
@@ -372,6 +372,8 @@ def glslOp (texIdx : Nat) (op : COp) : Except String (String × Nat) :=
         "  v.rgb=exp2(max(y,vec3(-10.0))*3.32192809); }\n")
     else h ""
   | .aces2 .. => .error "NOT_MODELLED"
+  | .aces2Full _ _ _ =>
+    .ok ("  v.rgb = tocAces2_" ++ toString texIdx ++ "(v.rgb);\n", texIdx)
   | .curve c => .ok (curveStmt dialectGLSL c, texIdx)
 
 /-- `toc_emit_glsl` for the modelled op kinds. -/
@@ -417,7 +419,11 @@ def emitGLSL (target : String) (ops : List COp) : Except String GLSLOut :=
     bodyGo 0 ops
   bodyOps.map (fun (body, _) =>
     { source := header ++ samplers ++ acesSrc ++
-        acesPrelude dialectGLSL (fixedOps ops) (curveOps ops) ++
+        acesPrelude dialectGLSL (fixedOps ops) (curveOps ops)
+        (ops.any fun | .aces2Full .. => true | _ => false) ++
+        aces2Prelude dialectGLSL (ops.filterMap fun
+          | .aces2Full b inv st => some (b, inv, st)
+          | _ => none) ++
         "vec4 OCIOMain(vec4 inPixel){\n  vec4 v = inPixel;\n" ++ body ++
         "  return v;\n}\n"
       textures := texDescs })

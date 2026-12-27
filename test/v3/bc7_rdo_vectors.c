@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
     static const int rdos[2] = {0, 6};
     for (int r = 0; r < 2; r++) {
         memcpy(blocks, orig, (size_t)nblocks * 16u);
-        tc_bc7_rdo_pass(img, W, H, STRIDE, rdos[r], blocks);
+        tc_bc7_rdo_pass(img, W, H, STRIDE, rdos[r], blocks, (size_t)nblocks * 16u);
         fprintf(out, "G %d %u\n", rdos[r], nblocks);
         for (uint32_t i = 0; i < nblocks; i++) {
             uint8_t block[16][4];

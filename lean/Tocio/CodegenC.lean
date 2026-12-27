@@ -19,6 +19,7 @@
 
 import Tocio.CodegenSnippets
 import Tocio.CodegenCommon
+import Tocio.Aces2Codegen
 import Tocio.Math
 
 namespace Tocio
@@ -85,8 +86,11 @@ inductive COp where
   `Tocio.Builtins.aces2Scalars`) plus its direction
   and stage (`toc_aces2_stage`). -/
   | aces2 (scalars : List FB) (inverse : Bool) (stage : Nat)
+  /-- ACES 2.0 output transform with a full parameter+table blob. -/
+  | aces2Full (blob : Aces2Blob) (inverse : Bool) (stage : Nat)
   /-- Piecewise quadratics (`TOC_OP_CURVE`). -/
   | curve (c : CurveOp)
+  | lut1dHalf (data : List FB)
 
 /-- Number the curve ops and move their offsets into the one table that the
 emitters write for all of them. -/
@@ -405,6 +409,7 @@ structure Needs where
 def Needs.forOp (n : Needs) (op : COp) : Needs :=
   match op with
   | .exponent .. | .expLinear .. | .log .. | .logCamera .. | .cdl .. | .curve .. => { n with math := true }
+  | .aces2Full .. => { n with math := true }
   | .lut1d .. => { n with lut1d := true }
   | .lut3d .. => { n with lut3d := true }
   | .fixed style .. =>
@@ -437,8 +442,12 @@ def emitOp (k : Nat) (op : COp) : Except String String :=
   | .log ls lo ns no base inv => .ok (emitLog ls lo ns no base inv)
   | .logCamera ls lo ns no brk lslope loff base inv =>
     .ok (emitLogCam ls lo ns no brk lslope loff base inv)
-  | .aces2 .. => .error "NOT_MODELLED" -- needs the hue tables
+  | .aces2 .. => .error "NOT_MODELLED" -- 38-scalar recipe has no tables
+  | .aces2Full _ _ _ =>
+    .ok ("  { float c[3]={r,g,b};tocAces2_" ++ toString k ++
+"(c);r=c[0];g=c[1];b=c[2];}\n")
   | .curve c => .ok (curveStmt dialectC c)
+  | .lut1dHalf _ => .error "NOT_MODELLED"
   | .cdl slope off power sat luma clamp inv =>
     .ok (emitCdl slope off power sat luma clamp inv)
   | .lut1d len ch dmin dmax _ =>
@@ -491,7 +500,11 @@ def emitC (fname : String) (ops : List COp) : Except String String :=
       (if needs.hdr then FIXEDFUNC_SRC_HDR else "") ++
       (if needs.camlog then FIXEDFUNC_SRC_CAMLOG else "") ++
       (if needs.aces then FIXEDFUNC_SRC_ACES else "") ++
-      acesPrelude dialectC (fixedOps ops) (curveOps ops) ++
+      acesPrelude dialectC (fixedOps ops) (curveOps ops)
+        (ops.any fun | .aces2Full .. => true | _ => false) ++
+      aces2Prelude dialectC (ops.filterMap fun
+        | .aces2Full b inv st => some (b, inv, st)
+        | _ => none) ++
       emitLutArrays ops
     let head := "void " ++ fname ++ "(float *rgba, size_t npix){\n  size_t i;\n" ++
       "  for(i=0;i<npix;++i){\n  float *px=rgba+i*4;\n" ++

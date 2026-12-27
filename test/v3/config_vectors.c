@@ -412,6 +412,13 @@ int main(int argc, char **argv) {
                          nn ? node_name(toc_cfg_find_look(cfg, nn, 0, strlen(ln))) : NULL);
             }
         }
+        /* named transforms */
+        {
+            int n = toc_config_num_named_transforms(cfg);
+            qent_num(&sb, "nnt", n);
+            for (int i = 0; i < n; i++)
+                qent_key(&sb, "nt.", i, "", toc_config_named_transform_name(cfg, i));
+        }
         /* active displays/views */
         {
             int n = toc_config_num_active_displays(cfg);

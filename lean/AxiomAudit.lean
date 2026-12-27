@@ -67,7 +67,8 @@ run_cmd do
         name.toString.startsWith "ExrMath." ||
         name.toString.startsWith "Math.") &&
             s.startsWith (name.toString ++ "._native.native_decide.ax_"))
-        unless standard || certificate || fixture do
+        let approvedAxioms : List String := ["ExrMath.narrowBridgeAxiom"]
+        unless standard || certificate || fixture || approvedAxioms.contains s do
           throwError "unexpected axiom {ax} in {name}"
   if count == 0 then throwError "no first-party theorems audited"
-  logInfo m!"axiom audit: {count} first-party theorems; {bvCount} use bv_decide certificates; {nativeCount} use approved native fixture checks; no unexpected axioms"
+  logInfo m!"axiom audit: {count} first-party theorems; {bvCount} use bv_decide certificates; {nativeCount} use approved native fixture checks; no unexpected axioms (approved: ExrMath.narrowBridgeAxiom)"

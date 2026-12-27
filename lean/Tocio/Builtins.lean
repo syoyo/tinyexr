@@ -13,10 +13,8 @@
 
   The ACES 2.0 op's *init scalars* are modelled here (`aces2Scalars`):
   the tonescale, chroma-compression coefficients, both CAM16 JMh matrices
-  and the derived compression bounds. The hue-indexed tables the kernel
-  indexes at runtime (`reach_m`, `hue_table`, `cusp_*`, built by the
-  corner/hull search in `toc_aces2.c`) are outside the model — the op is
-  pinned by every scalar `toc_aces2_init` derives, not by those tables.
+  and the derived compression bounds. Tocio.Aces2Tone models reach_m
+  separately for CLF. The gamut hue and cusp tables remain unmodelled.
 
   Copyright (c) 2026 Syoyo Fujita and TinyEXR authors
   SPDX-License-Identifier: BSD-3-Clause
@@ -661,13 +659,17 @@ def initJmh (prims : List FB) : Option JMH :=
       let invAWJ := fdiv (fconst 1) aWJ
       let r2c := (m3mul m16 npmPrim).map (fun v => fmul v refLum)
       let r2cc := (List.range 9).map (fun i => fmul (fuget r2c i) (fuget dRgb (i / 3)))
-      let c2r := (m3inv r2cc).getD (List.replicate 9 0)
       let cta := (List.range 9).map (fun i =>
         if i < 3 then fdiv (fuget crta i) aW
         else fmul (fmul (fuget crta i) (fconst 43)) (fuget a2Surround 2))
-      let atc := (m3inv cta).getD (List.replicate 9 0)
-      some { rgbToCam := r2cc, camToRgb := c2r, coneToAab := cta, aabToCone := atc
-             fLn := fLn, cz := cz, invCz := invCz, aWJ := aWJ, invAWJ := invAWJ }
+      -- init_jmh requires both inverses and bounds every matrix entry.
+      match m3inv r2cc, m3inv cta with
+      | some c2r, some atc =>
+        if [r2cc, c2r, cta, atc].all (fun m => m.all (fun x => f32of (a2abs x) < 1e30)) then
+          some { rgbToCam := r2cc, camToRgb := c2r, coneToAab := cta, aabToCone := atc
+                 fLn := fLn, cz := cz, invCz := invCz, aWJ := aWJ, invAWJ := invAWJ }
+        else none
+      | _, _ => none
   | _, _ => none
 
 structure ToneScale where
@@ -745,8 +747,8 @@ def yToJAbs (absY : FB) (p : JMH) : FB :=
 def yToJ (y : FB) (p : JMH) : FB := a2copysign (yToJAbs (a2abs y) p) y
 
 /-- The scalars `toc_aces2_init` derives from (peak luminance, limiting
-primaries), in the order the differential gate records them. The
-hue-indexed tables are not modelled (see the module header). -/
+primaries), in the order the differential gate records them. CLF
+records append the reach table separately when the stage uses it. -/
 def aces2Scalars (peak : FB) (lim : List FB) : List FB :=
   let t := initTonescale peak
   let ch := initChroma peak t
@@ -1069,6 +1071,8 @@ def flipStyle (s : Nat) : Nat := if s % 2 == 0 then s + 1 else s - 1
 
 /-- `toc_invert_op` for the op kinds the builtin expansion produces. -/
 def invertCOp : COp → Except String COp
+  | .lut1dHalf _ => .error "NONINVERTIBLE"
+  | .aces2Full .. => .error "NONINVERTIBLE"
   | .matrix m off =>
     match inv4x4 (transpose4 m) with
     | none => .error "NONINVERTIBLE"

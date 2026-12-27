@@ -5,7 +5,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # Lean formalization and verification status
 
-Updated: 2026-12-18. Toolchain: Lean 4.35.0 and the pinned mathlib dependency.
+Updated: 2026-12-27. Toolchain: Lean 4.35.0 and the pinned mathlib dependency.
 See [README.md](README.md) for the module inventory and format compatibility details.
 
 The Lean model has machine-checked proofs. TinyEXR v3 C is validated against
@@ -89,6 +89,36 @@ semantics: direct decoding rejects a zero-word allocation; public dispatch
 accepts equal-size raw input, including zero bytes, and rejects unequal empty
 or expanded input. Whole-block differential vectors check both interfaces.
 
+## 2026-12-27 tocio and validation updates
+
+| Gate | Result |
+| --- | --- |
+| `make tocio-test` | 1234 passed, 0 failed (including `golden/special_float_golden.h`, `golden/look_alt_golden.h`, `golden/named_transform_golden.h`, `golden/clf_gp_golden.h`, `golden/clf_curves_golden.h`, `golden/clf_tone_golden.h`, `golden/clf_ref_golden.h`, `golden/clf_halfdomain_golden.h` and `golden/clf_rawhalfs_golden.h`, all generated with PyOpenColorIO 2.5.2). |
+| `make tocio-clf-diff` | 580 lines checked (plus 2 `cfile` authority records), 0 mismatches; covers CLF `GradingPrimary`, `GradingRGBCurve`, `GradingHueCurve`, `GradingTone`, `<Reference>`, `halfDomain` LUT1D and `rawHalfs` LUT1D (lowered op recipes including `TOC_OP_CURVE` and `TOC_OP_LUT1D_HALF`, all 65536 entries and pixels) through `Tocio.Clf` and the shared `Tocio.ProcessorModel` / `Tocio.Cv` lowering. |
+| `make tocio-proc-diff` | 861 processor queries (2035 op recipes) + 140 config verdicts, 0 mismatches; covers YAML 1.1 special floats, `|` look alternatives, and `named_transforms` as `ColorSpaceTransform` endpoints, view transforms and view colorspaces. |
+| `make tocio-config-diff` | 16 configs checked, 0 mismatches (including `named_transforms` introspection). |
+| `make test-c` | 3883 passed + 9676 streaming checks, 0 failed; adds `deflate_fast_margin_regression_test` (exact-sized 320..1024-byte outputs over crafted zlib streams, exercising the `DFL_FAST_OUT = 320` margin and the old v3.5.0 CWE-787 tail boundary under ASan/UBSan). |
+
+`Tocio/Aces2Gamut.lean` additionally proves `hueIntervalStep_bounds`,
+`hueIntervalLoop_bounds` and `hueIntervalLoop_start_bounds`: the explicit-fuel
+hue binary search preserves table bounds in `0..361` for every Float32
+comparison outcome (without requiring Float32 kernel equations), and
+`reachSearch_terminates_of_float32` supplies a concrete binary32 bit-span
+`intervalRank` and `[0, 1000]` invariant terminating in
+`intervalRank lower upper + 1` steps given `AddHalfUlpBound` (the single
+remaining extern Float32 fact, reduced from `MidpointInterior` by
+`MidpointInterior_of_add_bound`; `BitsMonotone`, the five non-NaN Float32
+comparator laws and the Boolean/comparison order equivalences are now proved
+from `Float32.toModel` in `Tocio/Float32ModelOrder.lean` and
+`Tocio/Float32OrderKey.lean`).
+
+The C and Lean models now accept YAML 1.1 `.inf`/`.nan` spellings in
+`toc_yaml_special_float` / `Tocio.cfgFloatF32`, try each `|`-separated look
+option on a missing file only (`select_looks_option` / `Tocio.pChooseLooks`),
+and resolve `named_transforms` with aliases (`toc_cfg_find_named_transform` /
+`Tocio.findNamedTransform`). The C-side `GradingPrimary` CLF node is modelled
+in Lean and shares the lowering with the YAML transform.
+
 ## Verification evidence
 
 The core implementation validation on 2026-11-09 produced the results below;
@@ -151,11 +181,17 @@ the status/tooling and proof-hardening update was revalidated on 2026-11-25.
 | `make tocio-diff` | 4096 Tocio blocks: seven op kernels + FixedFunction styles, C vs Lean bit-exact except 12 documented RedMod seam residue blocks (relative deviation ≤ 3e-3). |
 | `make tocio-lut-diff` | 192 LUT-file lines (`.cube` 1D/3D, `.spi1d`/`.spi3d`, `.clf`, `.csp`) re-parsed by the Lean readers, 0 mismatches. |
 | `make tocio-spi-diff` | 200 SPI-file lines, C vs Lean parser + kernels bit-exact. |
-| `make tocio-clf-diff` | 396 CLF lines, C vs Lean parse, op contents and kernels exact. || `make tocio-csp-diff` | 74 CSP LUT lines, C vs Lean exact. |
+| `make tocio-walk-budget-test` | Shared C and Lean walk budget agrees immediately below, at and above 100000 steps for nested groups, looks and display views. Successful model computations cannot increase the remaining budget. |
+| `make tocio-aces2-gamut-diff` | Nine configurations compare corner arrays, merged hues, and every hue, cusp and upper-hull gamma entry bit-exactly. |
+| `make tocio-aces2-reach-sweep` | All 60000 reach searches for permitted integer peaks (1–10000) match Lean and the production C helper; maximum 23 iterations on the checked build. This finite check does not prove a Float32 termination invariant. |
+| `Math/F32ULPAnalytic.lean` | The ideal rounded-real exponential polynomial has error below 1e-14 on the reduced interval and relative error below 2e-14 after exact positive scaling. IEEE operation, range-reduction and final-narrowing bridges remain open. |
+| `make tocio-clf-diff` | 531 CLF cases with pixel evaluation for all seven ACES 2.0 names. Errors, op contents and modelled pixels match C exactly. |
+| `make tocio-inverse3d-diff` | Six 48³ inverse grids, C vs Lean domains, interpolation, all 1,990,656 channel values and applied pixels bit-exact. Three have OpenColorIO reference pixels (2e-3). |
+| `make tocio-csp-diff` | 74 CSP LUT lines, C vs Lean exact. |
 | `make tocio-config-diff` | 16 OCIO configs re-parsed by `Tocio.ConfigQuery`: colorspace enumeration, name/alias lookup order (scene then display section), family/encoding/isdata, display-section membership through role resolution, transform-attribute priority + invert flags (`to/from_reference`, `to/from_scene_reference`, `to/from_display_reference`), display/view/look/view-transform enumeration, `toc_cfg_view_looks` comma/space tokenization (trailing spaces preserved), default-view-transform fallback, and active displays/views; 0 mismatches. |
 | `make tocio-glsl-diff` | 8 GLSL shaders across ES3.0/330/Vulkan450 (version headers, Vulkan sampler bindings, matrix/range/exponent/log/exp-linear/CDL, 1D/3D LUT texture sampling, HSV/XYZ/PQ/HLG/REC2100/RedMod/GamutComp13 helpers) plus 8 MSL sources: generated text and LUT texture descriptors identical to the C. |
 | `make tocio-codegen-diff` | 12 op lists through the AOT-C emitter (matrix/ranges/exponents/exp-linear/log/CDL forward+inverse, 1D and 3D LUTs with embedded arrays, fixed-function styles including the ACES/HSV/XYZ/PQ/HLG helpers incl. GamutComp13's codegen-time pow scale, REC2100, log-camera, empty lists, hex-float edges -0.0/subnormal/inf/nan, custom and invalid function names); generated sources byte-identical to the C. |
-| `make tocio-proc-diff` | 165 processor-build pipeline queries over 15 configs (scene and display colorspace pairs, aliases/roles, simple/VT/look/shared views, `<USE_DISPLAY_NAME>`, forward and inverted groups and CDL, fixed-function styles forward/inverted, transform-parameter errors, cyclic colorspace references hitting the 64-level walk cap, a 30-level nested group chain, the numeric lowering paths, FileTransform via an embedded reader: `.spi1d`, `.spi3d`, `.clf`, `.cube`, `.csp`, content-sniffed `SPILUT`/`CSPLUT`, inverted (NONINVERTIBLE) and missing-file (IO) cases, and 68 BuiltinTransform styles forward plus 18 inverted with an unknown style); op-kind sequences, error codes and 434 op parameter recipes (matrix inversion, Range scale/offset plus its inverse, MonCurve parameters, Log/LogCamera fields, the CDL inverse decomposition, fixed-function params, the embedded LUT tables, the derived builtin matrices/log curves, and the ACES 2.0 init scalars) identical to the C, bit-for-bit. |
+| `make tocio-proc-diff` | 833 processor queries, 2010 op recipes and 138 config verdicts. Includes a two-stage ACES 2.0 CLF file loaded through FileTransform. |
 | `make tocio-yaml-diff` | 48 YAML documents (quote-aware comments, quoted/escaped scalars, flow seqs/maps, block scalars `\|`/`>`, `---`/`...`, tab-indent/anchor/alias/trailing-content errors, 30-level nesting, 200-level depth-cap failure, and `!<Tag>` handling: block/value tags, tag-only lines, tag+inline-flow line consumption, unterminated tags, nested-tag overwrite, tag-text dump escaping, double tags, tabs after a tag, tags inside flow text) re-parsed by `Tocio/YamlEngine`; canonical tree dumps (including `<tag>` prefixes) byte-identical to the C. |
 | `make codec-diff` | 8192 comparisons across seven seeds and both libdeflate/in-tree backends; zero failures. Includes PIZ primitives, frequency tables, malformed/lenient packets and whole blocks. |
 | `make lean-validation-test` | 20 tests, two optional skips; all executed tests passed. Includes gate negative controls and axiom-audit rejection tests. |
@@ -451,23 +487,18 @@ validation checks, not library proofs.
   HALF/full-float cache switch, and all four Stokes components plus DoP; this
   is C/JS integration evidence, not a Lean proof.
 - Tocio is covered by engine-level differential gates: `make tocio-lean-diff`
-  runs the C unit tests plus ten Lean checkers — op kernels/FixedFunction
-  (4096 blocks, 12 documented RedMod seam residue blocks), LUT files (192
-  lines), SPI files (200), CLF (396), CSP (74), the YAML parser
-  (`test/v3/yaml_vectors.c` + `lean/YamlCheck.lean`, 48 documents), the
-  config query layer (`test/v3/config_vectors.c` + `lean/ConfigCheck.lean`,
-  16 configs) and the processor build (`test/v3/processor_vectors.c` +
-  `lean/ProcessorCheck.lean`, 57 pipeline queries) and the AOT-C codegen
-  (`test/v3/codegen_vectors.c` + `lean/CodegenCheck.lean`, 11 op lists) —
-  all at 0 mismatches. Tocio Float/YAML *reasoning* is still partial (kernel
+  runs C unit tests, op kernels, built-ins, file loaders, the YAML parser,
+  config queries, processor builds and generated C, GLSL and Metal checks.
+  The CLF checks separate the six large inverse grids from the parser suite.
+  Tocio Float/YAML *reasoning* is still partial (kernel
   laws are sampled-grid `native_decide` fixtures; the YAML model's work fuel
   is a generous over-approximation rather than a proved exact bound). The
   float bridge is recorded in `Tocio/FloatBridge.lean`: Lean 4.35 ships an
-  exact IEEE-754 model (`Float32.Model`) but the `Float32` primitives are
-  compiler externs with no kernel equations (see the toolchain's
-  Init/Data/Float/Float32.lean), so the equivalence the toolchain leaves to
-  users is mechanized as a hypothesis (`FloatBridge`) with projection
-  lemmas — not an axiom. On top of that, `Tocio/FloatModel.lean` states the
+  exact IEEE-754 model (`Float32.Model`), and the seven `Float32` primitives
+  used by the kernels (`+`, `-`, `*`, `/`, unary `-`, `<`, `≤`) are *defined*
+  via their model counterparts, so `FloatBridge_proved` discharges
+  `FloatBridge` by `rfl` (no axiom, no hypothesis); the projection lemmas
+  remain available for transfer proofs. On top of that, `Tocio/FloatModel.lean` states the
   range kernel over both worlds (`KernelOps` with `modelOps` = exact
   `Float32.Model` operations and `f32Ops` = the compiled primitives),
   proves the transfer `rangeK_clamp`/`rangeK_noclamp`
@@ -531,9 +562,8 @@ validation checks, not library proofs.
   after reversing the list). For the ACES 2.0 op the model pins the
   scalars `toc_aces2_init` derives (tonescale, chroma compression, both
   CAM16 JMh matrices, `limit_J_max`/`mid_J`/`focus_dist`/hull gamma);
-  the hue-indexed runtime tables built by the corner/hull search
-  (`reach_m`, `hue_table`, `cusp_*`) stay outside the model — a
-  documented boundary. Singular-matrix inversion is vectorized
+  the CLF differential also covers `reach_m`. The corner and hull
+  searches for `hue_table` and `cusp_*` remain outside the model. Singular-matrix inversion is vectorized
   (NONINVERTIBLE).
 - The AOT-C codegen model (`Tocio/CodegenC.lean`) ports the scalar
   `toc_emit_c` path: op bodies, the helper-source pre-scan, embedded LUT
@@ -638,15 +668,38 @@ validation checks, not library proofs.
   config lowering, and the .cube/.spi LUT loaders are total with C
   differential gates (192 .cube seeded blocks bit-exact; 200 .spi1d/.spi3d
   vectors bit-exact including parse-failure parity and applied pixels).
-  The CLF loader (Matrix, Range, Exponent, Log, ASC_CDL, LUT1D, LUT3D,
-  bit-depth normalization, UNSUPPORTED-not-skip discipline) is total
-  with a C differential gate (396 seeded vectors bit-exact including
-  error-kind parity and applied pixels). Loader safety invariants are
+  The CLF parser differential covers 531 inputs, including Gamma/Exponent,
+  ExposureContrast, FixedFunction and legacy aliases. InverseLUT1D compares
+  the baked domain, all RGB entries, applied pixels and failure kinds.
+  `Tocio.InverseLut1d.curve_indices` proves valid interpolation indices and
+  `resample_length` proves the output size. For InverseLUT3D,
+  `Tocio.InverseLut3d.solve_bound` bounds the residual evaluations,
+  `grid_bounds` and `seed_bounds` cover red-fastest indexing, and
+  `table_length` proves the RGB table size. There is no claim of Newton
+  convergence. `Tocio.Aces2Params.layout` proves the stage, direction,
+  parameter count, peak checks and chromaticity count on successful lowering.
+  All seven ACES 2.0 names have scalar coverage. RGB_TO_JMh_20 and both
+  ToneScaleCompress20 directions have bit-exact pixel checks against C.
+  `Tocio.Aces2Tone.lookup_pair` proves that the padded lookup selects the
+  two adjacent samples on the 360-element ring. The CLF gate compares
+  3630 reach values and 4428 tone-scale pixels. Gamut-dependent ACES 2.0
+  evaluation has finite C and OpenColorIO comparisons. GradingPrimary
+  remains outside this CLF model.
+  Loader safety invariants are
   proved for the SPI path (`spi1dVals` collects exactly `want` samples;
   `spiValuesFit` is sound), which is what stops a short sample buffer from
   reaching the stride-3 kernels. The CSP loader (line reader,
   case-insensitive prefixes, Rising-Sun spline preluts, 1D/3D LUTs) is
   total with a C differential gate (74 seeded vectors bit-exact).
+- Tocio's YAML 1.1 special floats, `|` look alternatives, `named_transforms`
+  and CLF `GradingPrimary` are modelled and differentially checked against C
+  and PyOpenColorIO 2.5.2 (see the 2026-12-27 table and
+  `sandbox/tocio/tests/VALIDATION.md`). Lean's `Float32`/`Float` operations
+  canonicalize NaN sign bits, so a C matrix inversion over a NaN-carrying
+  parameter can differ in NaN sign from the Lean model; those cases are
+  excluded from the bit-exact vectors. The remaining CLF `Grading*`,
+  `Reference` and half-domain LUT1D nodes are UNSUPPORTED, and the closed-form
+  ULP / binary64 narrowing bridges remain explicit hypotheses.
 - OpenEXR-compatible parser leniencies and C defects exposed by validation are
   documented in [README.md](README.md); keep those records synchronized when
   the executable model or C implementation changes.

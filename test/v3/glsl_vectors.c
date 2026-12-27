@@ -7,8 +7,8 @@
  *   ggtex <id> <name> <dim> <w> <h> <d> <ch> <interp>
  *   ggdoc <id> | <hex of the emitted shader source>
  *
- * ACES 2.0 output transforms are excluded (they need the precomputed
- * `toc_aces2` blob); everything else is covered.
+ * ACES 2.0 output transforms are covered via the full `toc_aces2` blob
+ * (doc 9 emits GLSL, Metal and their texture descriptors).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -16,6 +16,7 @@
 #include <string.h>
 #include "tocio.h"
 #include "toc_internal.h"
+#include "toc_aces2_codegen_vec.h"
 
 static void print_hex(FILE *out, const char *p, size_t n) {
     for (size_t i = 0; i < n; i++) fprintf(out, "%02x", (unsigned char)p[i]);
@@ -27,7 +28,8 @@ static uint32_t fbits(float f) {
     return u;
 }
 
-#define N_DOCS 9
+#define N_DOCS 10
+#define ACES2_DOC 9
 
 typedef struct {
     int kind;
@@ -424,9 +426,14 @@ int main(int argc, char **argv) {
             if (k == 1) c->i[17] = 0;
         }
         doc_target[8] = "es30";
+        doc_target[9] = "330";
     }
 
     for (size_t id = 0; id < N_DOCS; id++) {
+        if (id == ACES2_DOC)
+            emit_aces2_codegen_recipe(out, "ggop", id, 100.0f, 0, TOC_ACES2_OUTPUT);
+        else
+            for (int k = 0; k < doc_n[id]; k++) emit_recipe(out, id, &docs[id][k]);
         toc_glsl_target target = !strcmp(doc_target[id], "es30") ? TOC_GLSL_ES30
                                 : !strcmp(doc_target[id], "330") ? TOC_GLSL_330
                                                                 : TOC_GLSL_VULKAN450;
@@ -435,9 +442,10 @@ int main(int argc, char **argv) {
         toc_result rc;
 
         fprintf(out, "ggtarget %zu %s\n", id, doc_target[id]);
-        for (int k = 0; k < doc_n[id]; k++) emit_recipe(out, id, &docs[id][k]);
 
-        list = build_list(docs[id], (size_t)doc_n[id]);
+        list = id == ACES2_DOC
+            ? build_aces2_codegen_list(100.0f, 0, TOC_ACES2_OUTPUT)
+            : build_list(docs[id], (size_t)doc_n[id]);
         memset(&sh, 0, sizeof(sh));
         rc = toc_emit_glsl(list, target, NULL, &sh);
         fprintf(out, "ggdoc %zu | ", id);

@@ -99,6 +99,10 @@ def parseOp (ts : List String) : Option COp :=
       rev := (nats 18 3).map (· != 0)
       mode := natAt ts 21
       data := bitsAt ts 22 (natAt ts 1) })
+  | "aces2full", _ =>
+    let n := natAt ts 1
+    let words := (List.range n).toArray.map (fun i => parseBits (ts.getD (2 + i) "0"))
+    some (.aces2Full { words := words } (natAt ts (2 + n) != 0) (natAt ts (3 + n)))
   | _, _ => none
 
 

@@ -251,7 +251,7 @@ def buildCspOps (pin pout : List (List Float32)) (usePre : Bool) (lut : ClfOp) :
         let params := splineBuild (st ch) (va ch)
         let t : Float32 := Float32.ofNat i / Float32.ofNat 65535
         splineEval params (st ch) (va ch) (lo ch + (hi ch - lo ch) * t)))
-    Except.ok [.matrix m off, .lut1d 65536 pre, lut]
+    Except.ok [.matrix m off, .lut1d 65536 0 1 pre false, lut]
 
 /-- The LUT-body part of the loader (after the preludes). -/
 def loadCspBody (is3d : Bool) (pin pout : List (List Float32)) (usePre : Bool)
@@ -268,7 +268,7 @@ def loadCspBody (is3d : Bool) (pin pout : List (List Float32)) (usePre : Bool)
           Except.error .parse
         else
           (readLutLines (n1.toNat * n1.toNat * n1.toNat) 3 cs1).bind (fun rows =>
-            buildCspOps pin pout usePre (.lut3d (n1.toNat) rows.flatten false))
+            buildCspOps pin pout usePre (.lut3d (n1.toNat) [0,0,0] [1,1,1] rows.flatten false))
       | _ => Except.error .parse
     else
       match cspInts hdr 1 with
@@ -277,7 +277,7 @@ def loadCspBody (is3d : Bool) (pin pout : List (List Float32)) (usePre : Bool)
         else if !spiValuesFit (n1.toNat * 3) cs1.length then Except.error .parse
         else
           (readLutLines (n1.toNat) 3 cs1).bind (fun rows =>
-            buildCspOps pin pout usePre (.lut1d (n1.toNat) rows.flatten))
+            buildCspOps pin pout usePre (.lut1d (n1.toNat) 0 1 rows.flatten false))
       | _ => Except.error .parse
 
 /-- The top-level CSP loader. -/

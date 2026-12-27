@@ -24,6 +24,7 @@
   SPDX-License-Identifier: BSD-3-Clause
 -/
 
+import Tocio.WalkBudget
 import Tocio.Builtins
 import Tocio.FixedFunc
 import Tocio.Grading
@@ -130,7 +131,7 @@ def csTransformNode (cs : YTree) (wantToRef : Bool) : Option (YTree × Bool) :=
 /-- `read_scalar`-based Range parameter. -/
 def scalarFloat (o : Option YTree) : Float :=
   match o with
-  | some (.scalar _ s) => (parseCfgFloat s).getD 0.0
+  | some (.scalar _ s) => (cfgFloatF32 s).map (fun b => (f32of b).toFloat) |>.getD 0.0
   | _ => 0.0
 
 def zeros (n : Nat) : List FB := List.replicate n 0
@@ -161,6 +162,7 @@ def negativeStyle (node : YTree) (moncurve : Bool) : Except String Nat :=
 
 def lowerExponent (node : YTree) (invert : Bool) : Except String (List COp) :=
   let (e, _) := readVec node "value" 4 [fconst 1, fconst 1, fconst 1, fconst 1]
+  if e.any fIsInf then .error "PARSE" else
   let e' := if invert then e.map finv else e
   (negativeStyle node false).map (fun neg => [.exponent e' neg])
 
@@ -258,14 +260,15 @@ def profileIsV1 (root : YTree) : Bool :=
   | _ => false
 
 /-- `read_scalar2`. -/
-def scalarNode2 (node : YTree) (name alias : String) : Option YTree :=
-  if scalarNumeric (node.mapGet name) then node.mapGet name else node.mapGet alias
+def scalarNode2 (node : YTree) (name alt : String) : Option YTree :=
+  if scalarNumeric (node.mapGet name) then node.mapGet name else node.mapGet alt
 
 def lowerCdl (root node : YTree) (invert : Bool) : Except String (List COp) :=
   let (sl, _) := readVec node "slope" 3 [fconst 1, fconst 1, fconst 1]
   let (of, _) := readVec node "offset" 3 (zeros 3)
   let (pw, _) := readVec node "power" 3 [fconst 1, fconst 1, fconst 1]
   let sat := readScalarD node "saturation" (readScalarD node "sat" (fconst 1))
+  if (sl ++ pw ++ [sat]).any fIsNaN then .error "PARSE" else
   let go (clampv : Bool) : Except String (List COp) :=
     if profileIsV1 root then pushCdlV1 sl of pw sat invert
     else .ok (pushCdlOps sl of pw sat clampv invert)
@@ -319,7 +322,7 @@ def paramAt (params : Option YTree) (idx : Nat) (dflt : Float32) : FB :=
   | some (.seq _ xs) =>
     if xs.length > idx then
       match (xs[idx]?).bind (·.scalarVal) with
-      | some s => (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD (fconst dflt)
+      | some s => (cfgFloatF32 s).getD (fconst dflt)
       | none => fconst dflt
     else fconst dflt
   | _ => fconst dflt
@@ -360,19 +363,16 @@ def lowerFixed (node : YTree) (invert : Bool) : Except String (List COp) :=
       let params := node.mapGet "params"
       let p (i : Nat) (d : Float32) : FB := paramAt params i d
       if st >= 100 then
-        let stage := (st - 100) / 2
         let count := match params with
           | some (.seq _ xs) => xs.length
           | _ => 0
-        let skip := if stage == 1 then 0 else 1
-        let peak : FB := if stage == 1 then fconst 100 else p 0 0
-        let lim : List FB := if stage == 2 then a2Rec709
-          else (List.range 8).map (fun i => p (skip + i) 0)
-        let pk : Float32 := f32of peak
-        if count != skip + (if stage == 2 then 0 else 8) || !(pk >= 1.0 && pk <= 10000.0) ||
-            pk != floorf pk || [1, 3, 5, 7].any (fun i => fzero (fuget lim i)) then
-          .error "PARSE"
-        else .ok [.aces2 (aces2Scalars peak lim) (st % 2 == 1) stage]
+        if count > 9 then .error "PARSE" else
+          match Aces2Params.ofStyle st ((List.range count).map (fun i => p i 0)) with
+          | some a =>
+            if (a.stage == 0 || a.stage == 3) && (Aces2Gamut.makeHueTable a).isNone then
+              .error "PARSE"
+            else .ok [a.toOp]
+          | none => .error "PARSE"
       else if !(match params with
           | none => paramCount st == 0
           | some v => if isNullNode v then paramCount st == 0 else match v with
@@ -497,44 +497,18 @@ def clampOp (lo hi : Option FB) : COp :=
   .range (rgbx (splat3 (fconst 1)) (fconst 1)) (zeros 4) [l, l, l, fconst (-3.4e38)]
     [h, h, h, fconst 3.4e38] lo.isSome hi.isSome
 
-/-- `lower_grading_primary`: offset, scale about a point, power, saturation, clamp. -/
-def lowerGradingPrimary (node : YTree) (invert : Bool) : Except String (List COp) := do
-  let style := ((getScalar node "style").map String.toLower).getD "log"
-  if style != "log" && style != "linear" && style != "video" then throw "UNSUPPORTED"
-  let lin := style == "linear"
-  let video := style == "video"
+/-- `toc_lower_grading_primary_values`: shared by the YAML and CLF paths. -/
+def lowerGradingPrimaryValues (lin video invert : Bool)
+    (bright contrast gamma offset expo lift gain : List FB) (sat : FB)
+    (pivot black white : FB) (lo hi : Option FB) : Except String (List COp) := do
   let one : FB := fconst 1
-  let ctl (key : String) (d : FB) : Except String (List FB) :=
-    match readRgbm node key d with
-    | some v => .ok v
-    | none => .error "PARSE"
-  let bright ← ctl "brightness" 0
-  let contrast ← ctl "contrast" one
-  let gamma ← ctl "gamma" one
-  let offset ← ctl "offset" 0
-  let expo ← ctl "exposure" 0
-  let lift ← ctl "lift" 0
-  let gain ← ctl "gain" one
-  let sat := readScalarD node "saturation" one
-  let part (key sub : String) : Option FB :=
-    let v := (node.mapGet key).bind (·.mapGet sub)
-    if scalarNumeric v then some (nodeFloat v) else none
-  let isMap (key : String) : Bool := match node.mapGet key with
-    | none => true
-    | some (.map ..) => true
-    | some v => isNullNode v
-  let pivot := (part "pivot" "contrast").getD (fconst (if lin then 0.18 else -0.2))
-  let black := (part "pivot" "black").getD 0
-  let white := (part "pivot" "white").getD one
-  let lo := part "clamp" "black"
-  let hi := part "clamp" "white"
-  if !(isMap "pivot" && isMap "clamp") then throw "PARSE"
   let enough (x : FB) : Bool := f32of x >= (0.00999 : Float32)
+  if !(enough (fsub white black)) || !((if lin then contrast else gamma).all enough) then
+    throw "PARSE"
   let crossed : Bool := match lo, hi with
     | some l, some h => fgt l h
     | _, _ => false
-  if !(enough (fsub white black)) || crossed then throw "PARSE"
-  if !((if lin then contrast else gamma).all enough) then throw "PARSE"
+  if crossed then throw "PARSE"
   let base : FB := if lin then 0 else black
   let span := if lin then fmul (fconst 0.18) (fexp2 pivot) else fsub white black
   let center : FB := if lin then 0 else if video then black
@@ -571,6 +545,41 @@ def lowerGradingPrimary (node : YTree) (invert : Bool) : Except String (List COp
     let a := affThen (affThen a scale about) (splat3 one) (off.map fneg)
     return clampOps ++ satOps (if fzero sat then one else fdiv one sat) ++ mid ++ affOps a
   return mid ++ affOps a ++ satOps sat ++ clampOps
+
+/-- `lower_grading_primary`: offset, scale about a point, power, saturation, clamp. -/
+def lowerGradingPrimary (node : YTree) (invert : Bool) : Except String (List COp) := do
+  let style := ((getScalar node "style").map String.toLower).getD "log"
+  if style != "log" && style != "linear" && style != "video" then throw "UNSUPPORTED"
+  let lin := style == "linear"
+  let video := style == "video"
+  let one : FB := fconst 1
+  let ctl (key : String) (d : FB) : Except String (List FB) :=
+    match readRgbm node key d with
+    | some v => .ok v
+    | none => .error "PARSE"
+  let bright ← ctl "brightness" 0
+  let contrast ← ctl "contrast" one
+  let gamma ← ctl "gamma" one
+  let offset ← ctl "offset" 0
+  let expo ← ctl "exposure" 0
+  let lift ← ctl "lift" 0
+  let gain ← ctl "gain" one
+  let sat := readScalarD node "saturation" one
+  let part (key sub : String) : Option FB :=
+    let v := (node.mapGet key).bind (·.mapGet sub)
+    if scalarNumeric v then some (nodeFloat v) else none
+  let isMap (key : String) : Bool := match node.mapGet key with
+    | none => true
+    | some (.map ..) => true
+    | some v => isNullNode v
+  let pivot := (part "pivot" "contrast").getD (fconst (if lin then 0.18 else -0.2))
+  let black := (part "pivot" "black").getD 0
+  let white := (part "pivot" "white").getD one
+  let lo := part "clamp" "black"
+  let hi := part "clamp" "white"
+  if !(isMap "pivot" && isMap "clamp") then throw "PARSE"
+  lowerGradingPrimaryValues lin video invert bright contrast gamma offset expo lift gain
+    sat pivot black white lo hi
 
 /-- `toc_lower_transform`. -/
 def pLowerTransform (root node : YTree) (invert : Bool) : Except String (List COp) :=
@@ -609,25 +618,44 @@ def startsWithS (cs : List Char) (pre : String) : Bool :=
 
 /-- Map a CLF op to the processor op (CLF LUT1D is 3-channel over
 [0,1]; LUT3D over [0,1]; CDL has no luma/inverse fields). -/
-def clfToCOp : ClfOp → COp
-  | .matrix m off => .matrix (m.map fbits) (off.map fbits)
+def clfToCOp : ClfOp → Except String (List COp)
+  | .matrix m off => .ok [.matrix (m.map fbits) (off.map fbits)]
   | .range scale offset mn mx cl hi =>
-    .range (scale.map fbits) (offset.map fbits) (mn.map fbits) (mx.map fbits) cl hi
-  | .exponent e mir => .exponent (e.map fbits) mir
+    .ok [.range (scale.map fbits) (offset.map fbits) (mn.map fbits) (mx.map fbits) cl hi]
+  | .exponent e mir => .ok [.exponent (e.map fbits) mir]
   | .expLinear sc of gm brk sl inv mir =>
-    .expLinear (sc.map fbits) (of.map fbits) (gm.map fbits) (brk.map fbits)
-      (sl.map fbits) inv mir
+    .ok [.expLinear (sc.map fbits) (of.map fbits) (gm.map fbits) (brk.map fbits)
+      (sl.map fbits) inv mir]
   | .log base inv ls lo ns no =>
-    .log (ls.map fbits) (lo.map fbits) (ns.map fbits) (no.map fbits) (fbits base) inv
+    .ok [.log (ls.map fbits) (lo.map fbits) (ns.map fbits) (no.map fbits) (fbits base) inv]
   | .logCam base inv ls lo ns no brk sl so =>
-    .logCamera (ls.map fbits) (lo.map fbits) (ns.map fbits) (no.map fbits)
-      (brk.map fbits) (sl.map fbits) (so.map fbits) (fbits base) inv
+    .ok [.logCamera (ls.map fbits) (lo.map fbits) (ns.map fbits) (no.map fbits)
+      (brk.map fbits) (sl.map fbits) (so.map fbits) (fbits base) inv]
   | .cdl sl of pw sat cl =>
-    .cdl (sl.map fbits) (of.map fbits) (pw.map fbits) (fbits sat) (zeros 3) cl false
-  | .lut1d len d => .lut1d len 3 (fbits (0.0 : Float32)) (fbits (1.0 : Float32)) (d.map fbits)
-  | .lut3d size d tet =>
-    .lut3d size (zeros 3) [fbits (1.0 : Float32), fbits (1.0 : Float32),
-      fbits (1.0 : Float32)] tet (d.map fbits)
+    .ok [.cdl (sl.map fbits) (of.map fbits) (pw.map fbits) (fbits sat) (zeros 3) cl false]
+  | .lut1d len lo hi d _ => .ok [.lut1d len 3 (fbits lo) (fbits hi) (d.map fbits)]
+  | .lut3d size lo hi d tet =>
+    .ok [.lut3d size (lo.map fbits) (hi.map fbits) tet (d.map fbits)]
+  | .aces2 a => .ok [a.toOp]
+  | .fixedfunc style ps => .ok [.fixed style ps.length (ps.map fbits)]
+  | .gradingPrimary lin video invert bright contrast gamma offset expo lift gain
+      sat pivot black white lo hi =>
+    lowerGradingPrimaryValues lin video invert
+      (bright.map fbits) (contrast.map fbits) (gamma.map fbits)
+      (offset.map fbits) (expo.map fbits) (lift.map fbits) (gain.map fbits)
+      (fbits sat) (fbits (pivot.getD 0)) (fbits (black.getD 0)) (fbits (white.getD 1))
+      (lo.map fbits) (hi.map fbits)
+  | .gradingRgbCurve st bypass invert curves =>
+    Cv.lowerRgbValues st bypass curves invert
+  | .gradingHueCurve st noHsy invert curves =>
+    Cv.lowerHueValues st noHsy curves invert
+  | .gradingTone st invert ctls con =>
+    (Cv.lowerToneValues st invert (ctls.map (·.toArray)) con).map
+      (fun r => match r with
+        | none => []
+        | some ops => ops ++ [clampOp none (some (fconst 65504))])
+  | .curveOp c => .ok [.curve c]
+  | .lut1dHalf d _ => .ok [.lut1dHalf (d.map fbits)]
 
 /-- `.cube` content -> processor ops (1D RGB or 3D trilinear). -/
 def cubeToCOps (c : CubeContent) : List COp :=
@@ -654,7 +682,8 @@ def loadLutFile (name data : String) (invert : Bool) : Except String (List COp) 
     | none => .error "PARSE"
   let clf : Except String (List COp) :=
     match loadClf data with
-    | .ok ops => .ok (ops.map clfToCOp)
+    | .error .noninvertible => .error "NONINVERTIBLE"
+    | .ok ops => (ops.mapM clfToCOp).map List.flatten
     | .error .parse => .error "PARSE"
     | .error .unsupported => .error "UNSUPPORTED"
   let cube : Except String (List COp) :=
@@ -663,7 +692,7 @@ def loadLutFile (name data : String) (invert : Bool) : Except String (List COp) 
     | none => .error "PARSE"
   let csp : Except String (List COp) :=
     match loadCsp data with
-    | .ok ops => .ok (ops.map clfToCOp)
+    | .ok ops => (ops.mapM clfToCOp).map List.flatten
     | .error _ => .error "PARSE"
   if invert then .error "NONINVERTIBLE"
   else if endsWithS name ".spi1d" then spi1
@@ -769,196 +798,281 @@ def lookTransform (lk : YTree) (inv : Bool) : Option (YTree × Bool) :=
   | some t => some (t, false)
   | none => b.map (fun t => (t, true))
 
+/-- Processor computation that cannot increase its remaining walk budget. -/
+structure BudgetM (α : Type) where
+  run : Nat → Except String (α × Nat)
+  bounded : ∀ n a m, run n = .ok (a, m) → m ≤ n
+
+def BudgetM.pure (a : α) : BudgetM α :=
+  ⟨fun n => .ok (a, n), by intros; simp_all⟩
+
+def BudgetM.bind (x : BudgetM α) (f : α → BudgetM β) : BudgetM β :=
+  ⟨fun n => (x.run n).bind fun (a, left) => (f a).run left, by
+    intro n b m h
+    cases hrun : x.run n with
+    | error e => simp [hrun, Except.bind] at h
+    | ok pair =>
+      obtain ⟨a, left⟩ := pair
+      have hleft := x.bounded n a left hrun
+      have hnext : (f a).run left = .ok (b, m) := by simpa [hrun, Except.bind] using h
+      exact Nat.le_trans ((f a).bounded left b m hnext) hleft⟩
+
+instance : Monad BudgetM where
+  pure := BudgetM.pure
+  bind := BudgetM.bind
+
+def BudgetM.map (x : BudgetM α) (f : α → β) : BudgetM β :=
+  BudgetM.bind x (fun a => BudgetM.pure (f a))
+
+def BudgetM.throw (e : String) : BudgetM α :=
+  ⟨fun _ => .error e, by intros; simp_all⟩
+
+instance : MonadExceptOf String BudgetM where
+  throw := BudgetM.throw
+  tryCatch x handler := ⟨fun n => match x.run n with
+    | .ok a => .ok a
+    | .error e => (handler e).run n, by
+      intro n a m h
+      cases hx : x.run n with
+      | error e => exact (handler e).bounded n a m (by simpa [hx] using h)
+      | ok pair => exact x.bounded n a m (by simpa [hx] using h)⟩
+
+def BudgetM.lift (x : Except String α) : BudgetM α :=
+  ⟨fun n => x.map (fun a => (a,n)), by
+    intro n a m h
+    cases hx : x with
+    | error e => simp [hx, Except.map] at h
+    | ok v => simp [hx, Except.map] at h; omega⟩
+
+instance : MonadLift (Except String) BudgetM := ⟨BudgetM.lift⟩
+
+/-- Remaining steps in the shared C walk and look counter. -/
+def budgetCharge : BudgetM Unit :=
+  ⟨fun n => if n == 0 then .error "PARSE" else .ok ((), n - 1), by
+    intro n a m h
+    split at h <;> simp_all <;> omega⟩
+
+/-- One processor charge has the same result as the abstract counter. -/
+theorem budgetCharge_spec (n : Nat) :
+    budgetCharge.run n = match WalkBudget.charge n with
+      | none => .error "PARSE"
+      | some left => .ok ((), left) := by
+  cases n <;> rfl
+
 mutual
 /-- `walk` with its depth cap and one fuel unit. -/
 def pWalk (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree) (invert : Bool) :
-    Except String (List COp) :=
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
-    if depth ≥ walkMaxDepth then .error "PARSE"
-    else pWalkNode files root (depth + 1) f node invert
+    if depth ≥ walkMaxDepth then throw "PARSE"
+    else budgetCharge.bind (fun _ => pWalkNode files root (depth + 1) f node invert)
 
 /-- `walk_node`. -/
 def pWalkNode (files : FileMap) (root : YTree) (depth fuel : Nat) (node : YTree) (invert : Bool) :
-    Except String (List COp) :=
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     let dirInv :=
       match getScalar node "direction" with
       | some "inverse" => !invert
       | _ => invert
     match tagOf node with
-    | none => if isNullNode node then .ok [] else .error "PARSE"
+    | none => if isNullNode node then pure [] else throw "PARSE"
     | some tag =>
       if tag = "GroupTransform" then
         match node.mapGet "children" with
         | some (.seq _ xs) =>
           if !dirInv then pWalkAll files root depth f xs false
           else pWalkAllRev files root depth f xs true
-        | none => .ok []
-        | some ch => if isNullNode ch then .ok [] else .error "PARSE"
+        | none => pure []
+        | some ch => if isNullNode ch then pure [] else throw "PARSE"
       else if tag = "ColorSpaceTransform" then
         match getScalar node "src", getScalar node "dst", readBool node "data_bypass" true with
         | some src, some dst, some bypass =>
           let (s, d) := if dirInv then (dst, src) else (src, dst)
-          pConvert files root depth f (some s) (some d) bypass
-        | _, _, _ => .error "PARSE"
+          let scs := findColorspace root (resolveRole root s)
+          let scd := findColorspace root (resolveRole root d)
+          if scs.isSome && scd.isSome then
+            pConvert files root depth f (some s) (some d) bypass
+          else
+            (if scs.isNone then pNamedTransform files root depth f s false else pure []).bind
+              (fun a => (if scd.isNone then pNamedTransform files root depth f d true
+                         else pure []).map (fun b => a ++ b))
+        | _, _, _ => throw "PARSE"
       else if tag = "LookTransform" then
         match getScalar node "src", getScalar node "dst" with
         | some src, some dst =>
           let (s, d) := if dirInv then (dst, src) else (src, dst)
-          let lks := orderLooks (lookEntries (node.mapGet "looks")) dirInv
+          let opts := lookOptionList (node.mapGet "looks")
+          (pChooseLooks files root depth f opts (some s) dirInv).bind (fun chosen =>
+          let lks := orderLooks chosen dirInv
           (pApplyLooks files root depth f lks (some s)).bind (fun a =>
             (pConvert files root depth f (looksEndSpace root lks (some s)) (some d) true).map
-              (fun b => a ++ b))
-        | _, _ => .error "PARSE"
+              (fun b => a ++ b)))
+        | _, _ => throw "PARSE"
       else if tag = "DisplayViewTransform" then
         match getScalar node "src", getScalar node "display", getScalar node "view",
             readBool node "looks_bypass" false, readBool node "data_bypass" true with
         | some src, some dpy, some view, some noLooks, some bypass =>
           pDisplayView files root depth f src dpy view dirInv noLooks bypass
-        | _, _, _, _, _ => .error "PARSE"
+        | _, _, _, _, _ => throw "PARSE"
       else if tag = "FileTransform" then
         match getScalar node "src" with
-        | none => .error "PARSE"
+        | none => throw "PARSE"
         | some src =>
           match files.find? (fun p => p.1 == src) with
-          | none => .error "IO"
-          | some (_, data) => loadLutFile src data dirInv
+          | none => throw "IO"
+          | some (_, data) => liftM (loadLutFile src data dirInv)
       else if tag = "BuiltinTransform" then
         match getScalar node "style" with
-        | none => .error "PARSE"
-        | some style => builtinExpand style dirInv
-      else if !(numbersOk node && shapesOk node tag) then .error "PARSE"
-      else if tag = "FixedFunctionTransform" then lowerFixed node dirInv
-      else pLowerTransform root node dirInv
+        | none => throw "PARSE"
+        | some style => liftM (builtinExpand style dirInv)
+      else if !(numbersOk node && shapesOk node tag) then throw "PARSE"
+      else if tag = "FixedFunctionTransform" then liftM (lowerFixed node dirInv)
+      else liftM (pLowerTransform root node dirInv)
 
-/-- Walk a child list forward. -/
+/-- Visit children in order while threading the shared walk budget. -/
 def pWalkAll (files : FileMap) (root : YTree) (depth fuel : Nat) (xs : List YTree) (invert : Bool) :
-    Except String (List COp) :=
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
-  | f + 1 =>
-    match xs with
-    | [] => .ok []
-    | x :: rest =>
-      (pWalk files root depth f x invert).bind (fun a =>
-        (pWalkAll files root depth f rest invert).map (fun b => a ++ b))
+  | 0 => throw "PARSE"
+  | f + 1 => (xs.foldlM (fun ops node =>
+      (pWalk files root depth f node invert).map (fun next => next.reverse ++ ops)) []).map List.reverse
 
-/-- Walk a child list in reverse (inverted group). -/
-def pWalkAllRev (files : FileMap) (root : YTree) (depth fuel : Nat) (xs : List YTree)
-    (invert : Bool) : Except String (List COp) :=
+/-- The inverse visits children in reverse order. -/
+def pWalkAllRev (files : FileMap) (root : YTree) (depth fuel : Nat) (xs : List YTree) (invert : Bool) :
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
-  | f + 1 =>
-    match xs.reverse with
-    | [] => .ok []
-    | x :: rest =>
-      (pWalk files root depth f x invert).bind (fun a =>
-        (pWalkAllRev files root depth f rest.reverse invert).map (fun b => a ++ b))
+  | 0 => throw "PARSE"
+  | f + 1 => (xs.reverse.foldlM (fun ops node =>
+      (pWalk files root depth f node invert).map (fun next => next.reverse ++ ops)) []).map List.reverse
 
 /-- `emit_to_ref`. -/
 def pEmitToRef (files : FileMap) (root : YTree) (depth fuel : Nat) (csName : String)
-    (bypass : Bool) : Except String (List COp) :=
+    (bypass : Bool) : BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     match findColorspace root (resolveRole root csName) with
-    | none => .error "NOT_FOUND"
+    | none => throw "NOT_FOUND"
     | some cs =>
-      if bypass && isData cs then .ok []
+      if bypass && isData cs then pure []
       else
         match csTransformNode cs true with
-        | none => .ok []
+        | none => pure []
         | some (t, needinv) => pWalk files root depth f t needinv
 
 /-- `emit_from_ref`. -/
 def pEmitFromRef (files : FileMap) (root : YTree) (depth fuel : Nat) (csName : String)
-    (bypass : Bool) : Except String (List COp) :=
+    (bypass : Bool) : BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     match findColorspace root (resolveRole root csName) with
-    | none => .error "NOT_FOUND"
+    | none => throw "NOT_FOUND"
     | some cs =>
-      if bypass && isData cs then .ok []
+      if bypass && isData cs then pure []
       else
         match csTransformNode cs false with
-        | none => .ok []
+        | none => pure []
         | some (t, needinv) => pWalk files root depth f t needinv
 
 /-- `emit_vt`. -/
 def pEmitVt (files : FileMap) (root : YTree) (depth fuel : Nat) (vt : YTree) (wantFrom : Bool) :
-    Except String (List COp) :=
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     match vtTransform vt wantFrom with
-    | none => .error "UNSUPPORTED"
+    | none => throw "UNSUPPORTED"
     | some (t, inv) => pWalk files root depth f t inv
 
 /-- `emit_bridge`: between the scene and the display reference. -/
 def pBridge (files : FileMap) (root : YTree) (depth fuel : Nat) (toScene : Bool) :
-    Except String (List COp) :=
+    BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     match defaultViewTransform root with
-    | none => .error "UNSUPPORTED"
+    | none => throw "UNSUPPORTED"
     | some vt =>
-      if vtIsDisplay vt then .error "UNSUPPORTED"
+      if vtIsDisplay vt then throw "UNSUPPORTED"
       else pEmitVt files root depth f vt (!toScene)
 
 /-- `emit_convert`; `none` is the scene reference. -/
 def pConvert (files : FileMap) (root : YTree) (depth fuel : Nat) (src dst : Option String)
-    (bypass : Bool) : Except String (List COp) :=
+    (bypass : Bool) : BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     let known (n : Option String) : Bool := match n with
       | some c => (findColorspace root (resolveRole root c)).isSome
       | none => true
     let data (n : Option String) : Bool := (n.map (isDataCs root)).getD false
     let dom (n : Option String) : Bool := (n.map (refDomain root)).getD false
-    if !known src || !known dst then .error "NOT_FOUND"
-    else if csIndex root src == csIndex root dst then .ok []
-    else if bypass && (data src || data dst) then .ok []
+    if !known src || !known dst then throw "NOT_FOUND"
+    else if csIndex root src == csIndex root dst then pure []
+    else if bypass && (data src || data dst) then pure []
     else
       (match src with
        | some s => pEmitToRef files root depth f s bypass
-       | none => .ok []).bind (fun a =>
-        (if dom src != dom dst then pBridge files root depth f (dom src) else .ok []).bind (fun b =>
+       | none => pure []).bind (fun a =>
+        (if dom src != dom dst then pBridge files root depth f (dom src) else pure []).bind (fun b =>
           (match dst with
            | some d => pEmitFromRef files root depth f d bypass
-           | none => .ok []).map (fun c => a ++ b ++ c)))
+           | none => pure []).map (fun c => a ++ b ++ c)))
 
 /-- `apply_looks`, on entries already put in order for the direction. -/
 def pApplyLooks (files : FileMap) (root : YTree) (depth fuel : Nat)
-    (looks : List (String × Bool)) (cur : Option String) : Except String (List COp) :=
+    (looks : List (String × Bool)) (cur : Option String) : BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
-    if looks.length > 256 then .error "PARSE" else
+    if looks.length > 256 then throw "PARSE" else
     match looks with
-    | [] => .ok []
+    | [] => pure []
     | (name, inv) :: rest =>
       match findLook root name with
-      | none => .error "NOT_FOUND"
+      | none => throw "NOT_FOUND"
       | some lk =>
+        budgetCharge.bind (fun _ =>
         let ps := getScalar lk "process_space"
         (pConvert files root depth f cur ps true).bind (fun a =>
           (match lookTransform lk inv with
            | some (t, tinv) => pWalk files root depth f t tinv
-           | none => .ok []).bind (fun b =>
-            (pApplyLooks files root depth f rest ps).map (fun c => a ++ b ++ c)))
+           | none => pure []).bind (fun b =>
+            (pApplyLooks files root depth f rest ps).map (fun c => a ++ b ++ c))))
+
+/-- Try each `|`-separated look option, falling back to the next only on a
+ * missing-file ("IO") error, as in OpenColorIO's `BuildLookOps`. -/
+def pChooseLooks (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (opts : List (List (String × Bool))) (cur : Option String) (invert : Bool) :
+    BudgetM (List (String × Bool)) :=
+  match opts with
+  | [] => pure []
+  | [o] => pure o
+  | o :: rest =>
+    tryCatch ((pApplyLooks files root depth fuel (orderLooks o invert) cur).map (fun _ => o))
+      (fun e => if e == "IO" then pChooseLooks files root depth fuel rest cur invert
+                else throw e)
+
+/-- Walk a `NamedTransform`'s `transform`, forward or inverse. -/
+def pNamedTransform (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (name : String) (invert : Bool) : BudgetM (List COp) :=
+  match findNamedTransform root name with
+  | none => throw "NOT_FOUND"
+  | some nt => match nt.mapGet "transform" with
+    | none => pure []
+    | some t => pWalk files root depth fuel t invert
 
 /-- `emit_display_view`. -/
 def pDisplayView (files : FileMap) (root : YTree) (depth fuel : Nat)
-    (src display view : String) (invert noLooks bypass : Bool) : Except String (List COp) :=
+    (src display view : String) (invert noLooks bypass : Bool) : BudgetM (List COp) :=
   match fuel with
-  | 0 => .error "PARSE"
+  | 0 => throw "PARSE"
   | f + 1 =>
     match (displayViews root display).bind (fun vs => findView root vs view),
         findColorspace root (resolveRole root src) with
@@ -968,44 +1082,102 @@ def pDisplayView (files : FileMap) (root : YTree) (depth fuel : Nat)
         | some c => some c
         | none => getScalar vnode "display_colorspace"
       let dcs := if dcs == some "<USE_DISPLAY_NAME>" then some display else dcs
-      if (getScalar vnode "colorspace").isNone && vtName.isNone then .error "UNSUPPORTED"
-      else if (match vtName with
-          | some n => (findViewTransform root n).isNone
-          | none => false) then .error "NOT_FOUND"
+      let hasVt := match vtName with
+        | some n => (findViewTransform root n).isSome || (findNamedTransform root n).isSome
+        | none => false
+      let ntVt := if (vtName.bind (findNamedTransform root)).isSome then vtName else none
+      let ntDcs := if !hasVt && (dcs.bind (findNamedTransform root)).isSome then dcs else none
+      if (getScalar vnode "colorspace").isNone && vtName.isNone then throw "UNSUPPORTED"
+      else if vtName.isSome && !hasVt then throw "NOT_FOUND"
       else if (match dcs with
-          | some d => (findColorspace root (resolveRole root d)).isNone
-          | none => false) then .error "NOT_FOUND"
-      else if bypass && (isData cs || (dcs.map (isDataCs root)).getD false) then .ok []
+          | some d => !(findColorspace root (resolveRole root d)).isSome &&
+                      !(match vtName with
+                        | none => (findNamedTransform root d).isSome
+                        | some _ => false)
+          | none => false) then throw "NOT_FOUND"
+      else if bypass && (isData cs || (dcs.map (isDataCs root)).getD false) then pure []
       else
-        let looks := if noLooks then [] else lookEntries (vnode.mapGet "looks")
+        let opts := if noLooks then [] else lookOptionList (vnode.mapGet "looks")
+        (pChooseLooks files root depth f opts (some src) invert).bind (fun looks =>
         let cur := looksEndSpace root looks (some src)
         let dom := (cur.map (refDomain root)).getD false
         let toRef (n : Option String) := match n with
           | some c => pEmitToRef files root depth f c bypass
-          | none => .ok []
+          | none => pure []
         let fromRef (n : Option String) := match n with
           | some c => pEmitFromRef files root depth f c bypass
-          | none => .ok []
-        let seqOps (xs : List (Unit → Except String (List COp))) : Except String (List COp) :=
-          xs.foldl (fun acc x => acc.bind (fun a => (x ()).map (fun b => a ++ b))) (.ok [])
+          | none => pure []
+        let seqOps (xs : List (Unit → BudgetM (List COp))) : BudgetM (List COp) :=
+          xs.foldl (fun acc x => acc.bind (fun a => (x ()).map (fun b => a ++ b))) (pure [])
         let vt := vtName.bind (findViewTransform root)
         if !invert then
           seqOps ((fun _ => pApplyLooks files root depth f looks (some src)) :: match vt with
-            | none => [fun _ => pConvert files root depth f cur dcs bypass]
             | some v => [fun _ => toRef cur,
-                fun _ => if dom != vtIsDisplay v then pBridge files root depth f dom else .ok [],
-                fun _ => pEmitVt files root depth f v true, fun _ => fromRef dcs])
+                fun _ => if dom != vtIsDisplay v then pBridge files root depth f dom else pure [],
+                fun _ => pEmitVt files root depth f v true, fun _ => fromRef dcs]
+            | none => match ntVt with
+              | some n => [fun _ => pNamedTransform files root depth f n false,
+                           fun _ => fromRef dcs]
+              | none => match ntDcs with
+                | some n => [fun _ => pNamedTransform files root depth f n false]
+                | none => [fun _ => pConvert files root depth f cur dcs bypass])
         else
           let back := orderLooks looks true
           seqOps ((match vt with
-            | none => [fun _ => pConvert files root depth f dcs cur bypass]
             | some v => [fun _ => toRef dcs, fun _ => pEmitVt files root depth f v false,
                 fun _ => if dom != vtIsDisplay v then pBridge files root depth f (!dom)
-                  else .ok [], fun _ => fromRef cur]) ++
+                  else pure [], fun _ => fromRef cur]
+            | none => match ntVt with
+              | some n => [fun _ => toRef dcs,
+                           fun _ => pNamedTransform files root depth f n true,
+                           fun _ => fromRef cur]
+              | none => match ntDcs with
+                | some n => [fun _ => pNamedTransform files root depth f n true]
+                | none => [fun _ => pConvert files root depth f dcs cur bypass]) ++
             [fun _ => pApplyLooks files root depth f back cur,
-             fun _ => pConvert files root depth f (looksEndSpace root back cur) (some src) bypass])
-    | _, _ => .error "NOT_FOUND"
+             fun _ => pConvert files root depth f (looksEndSpace root back cur) (some src) bypass]))
+    | _, _ => throw "NOT_FOUND"
 end
+
+/-- A successful recursive walk cannot replenish the shared counter. -/
+theorem pWalk_budget (files : FileMap) (root node : YTree) (depth fuel : Nat)
+    (invert : Bool) (before after : Nat) (ops : List COp)
+    (h : (pWalk files root depth fuel node invert).run before = .ok (ops, after)) :
+    after ≤ before :=
+  (pWalk files root depth fuel node invert).bounded before ops after h
+
+/-- The same invariant covers look expansion, including its nested walks. -/
+theorem pApplyLooks_budget (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (looks : List (String × Bool)) (cur : Option String) (before after : Nat)
+    (ops : List COp)
+    (h : (pApplyLooks files root depth fuel looks cur).run before = .ok (ops, after)) :
+    after ≤ before :=
+  (pApplyLooks files root depth fuel looks cur).bounded before ops after h
+
+/-- A transform walk cannot succeed once the shared budget is exhausted. -/
+theorem pWalk_exhausted (files : FileMap) (root node : YTree)
+    (depth fuel : Nat) (invert : Bool) :
+    (pWalk files root depth fuel node invert).run 0 = .error "PARSE" := by
+  cases fuel with
+  | zero =>
+    rw [pWalk]
+    change (BudgetM.throw "PARSE").run 0 = _
+    rfl
+  | succ n =>
+    rw [pWalk]
+    split
+    · change (BudgetM.throw "PARSE").run 0 = _
+      rfl
+    · change (BudgetM.bind budgetCharge _).run 0 = _
+      rfl
+
+/-- Display/view expansion shares the same non-increasing counter. -/
+theorem pDisplayView_budget (files : FileMap) (root : YTree) (depth fuel : Nat)
+    (src display view : String) (invert noLooks bypass : Bool) (before after : Nat)
+    (ops : List COp)
+    (h : (pDisplayView files root depth fuel src display view invert noLooks bypass).run before = .ok (ops, after)) :
+    after ≤ before :=
+  (pDisplayView files root depth fuel src display view invert noLooks bypass).bounded before ops after h
 
 /-! ## Public builders -/
 
@@ -1030,12 +1202,12 @@ def cancelMatrixPairs (ops : List COp) : List COp :=
 /-- `toc_processor_from_colorspaces`. -/
 def pFromColorspaces (files : FileMap) (root : YTree) (src dst : String) :
     Except String (List COp) :=
-  (pConvert files root 0 procFuel (some src) (some dst) true).map cancelMatrixPairs
+  ((pConvert files root 0 procFuel (some src) (some dst) true).run 100000).map (fun p => cancelMatrixPairs p.1)
 
 /-- `toc_processor_from_display_view`. -/
 def pFromDisplayView (files : FileMap) (root : YTree) (srcCs display view : String) :
     Except String (List COp) :=
-  (pDisplayView files root 0 procFuel srcCs display view false false true).map cancelMatrixPairs
+  ((pDisplayView files root 0 procFuel srcCs display view false false true).run 100000).map (fun p => cancelMatrixPairs p.1)
 
 /-! ## Rendering -/
 
@@ -1051,8 +1223,9 @@ def copKindName : COp → String
   | .lut1d .. => "LUT1D"
   | .lut3d .. => "LUT3D"
   | .fixed s .. => "FIXEDFUNC(" ++ toString s ++ ")"
-  | .aces2 .. => "ACES_OUTPUT"
+  | .aces2 .. | .aces2Full .. => "ACES_OUTPUT"
   | .curve .. => "CURVE"
+  | .lut1dHalf .. => "LUT1D_HALF"
 
 /-- `ok:K1,K2,...` or `err:CODE`. -/
 def renderProcResult (r : Except String (List COp)) : String :=
@@ -1090,6 +1263,9 @@ def copRecipe : COp → String
   | .fixed style nparams params =>
     "fixed " ++ toString style ++ " " ++ toString nparams ++ fmtBits ((params ++ zeros 14).take 14)
   | .aces2 sc inv st => "aces2" ++ fmtBits sc ++ " " ++ flag inv ++ " " ++ toString st
+  | .lut1dHalf d => "lut1dhalf " ++ fmtBits d
+  | .aces2Full b inv st => "aces2full " ++ toString b.words.size ++ " " ++
+    String.join (b.words.toList.map (fun w => " " ++ toString w.toNat)) ++ " " ++ flag inv ++ " " ++ toString st
   | .curve c => "curve " ++ toString c.data.length ++
     String.join ((c.off ++ c.n).map (fun i => " " ++ toString i)) ++
     String.join (c.rev.map (fun r => " " ++ flag r)) ++ " " ++ toString c.mode ++ fmtBits c.data

@@ -186,6 +186,16 @@ toc_config_view_transform_name(const toc_config *_Nullable cfg, int index) {
     return toc_yaml_scalar(toc_yaml_map_get(it, "name"));
 }
 
+int toc_config_num_named_transforms(const toc_config *_Nullable cfg) {
+    return seq_count_int(cfg ? cs_seq(cfg, "named_transforms") : NULL);
+}
+const char *_Nullable __null_terminated
+toc_config_named_transform_name(const toc_config *_Nullable cfg, int index) {
+    const toc_node *it = seq_at(cfg ? cs_seq(cfg, "named_transforms") : NULL, index);
+    if (!it) return NULL;
+    return toc_yaml_scalar(toc_yaml_map_get(it, "name"));
+}
+
 const char *_Nullable __null_terminated
 toc_cfg_resolve_role(const toc_config *_Nullable cfg,
                      const char *_Nullable __null_terminated name) {
@@ -312,9 +322,8 @@ static int look_matches(const toc_node *_Nullable look,
 }
 
 static int look_blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
-int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
-                            size_t *start, size_t *len, int *inverse) {
-    const char *s = toc_sc_looks_bytes(lk, n);
+int toc_cfg_view_looks_next_in(const char *__counted_by(n) s, size_t n,
+                               size_t *pos, size_t *start, size_t *len, int *inverse) {
     size_t i, e, end = 0;
     char sep = ':', sign;
     /* `a | b` tries b only if a file of a is missing, which tocio reports instead. */
@@ -336,18 +345,69 @@ int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
     return 0;
 }
 
-const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,
-                                            const toc_node *lk, size_t start,
-                                            size_t len) {
+int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
+                            size_t *start, size_t *len, int *inverse) {
+    return toc_cfg_view_looks_next_in(toc_sc_looks_bytes(lk, n), n, pos, start, len,
+                                      inverse);
+}
+
+size_t toc_cfg_looks_num_options(const toc_node *lk, size_t n) {
+    const char *s = toc_sc_looks_bytes(lk, n);
+    size_t i, count = 1;
+    if (!s || !n) return 0;
+    for (i = 0; i < n; ++i)
+        if (s[i] == '|') ++count;
+    return count;
+}
+
+void toc_cfg_looks_option(const toc_node *lk, size_t n, size_t idx,
+                          size_t *start, size_t *len) {
+    const char *s = toc_sc_looks_bytes(lk, n);
+    size_t i, opt = 0, b = 0, e = n;
+    *start = 0;
+    *len = 0;
+    if (!s || !n) return;
+    for (i = 0; i <= n; ++i) {
+        if (i == n || s[i] == '|') {
+            if (opt == idx) {
+                while (b < i && look_blank(s[b])) ++b;
+                e = i;
+                while (e > b && look_blank(s[e - 1])) --e;
+                *start = b;
+                *len = e - b;
+                return;
+            }
+            ++opt;
+            b = i + 1;
+        }
+    }
+}
+
+const toc_node *_Nullable toc_cfg_find_named_transform(const toc_config *cfg,
+                                                       const char *__null_terminated name) {
+    const toc_node *seq = cs_seq(cfg, "named_transforms");
+    if (!seq || seq->kind != TOC_NODE_SEQ || !name) return NULL;
+    return find_in_seq(seq, name);
+}
+
+const toc_node *_Nullable toc_cfg_find_look_span(const toc_config *cfg,
+                                                 const char *__counted_by(len) name,
+                                                 size_t len) {
     const toc_node *looks = cs_seq(cfg, "looks");
     size_t i;
     if (!looks || looks->kind != TOC_NODE_SEQ) return NULL;
     for (i = 0; i < looks->n_items; ++i) {
         const toc_node *it = toc_sc_node_item(looks, i);
-        if (look_matches(it, toc_sc_looks_bytes(lk, start + len) + start, len))
-            return it;
+        if (look_matches(it, name, len)) return it;
     }
     return NULL;
+}
+
+const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,
+                                            const toc_node *lk, size_t start,
+                                            size_t len) {
+    const char *s = toc_sc_looks_bytes(lk, start + len);
+    return toc_cfg_find_look_span(cfg, s + start, len);
 }
 
 /* ---- active displays/views ------------------------------------------------ */

@@ -16,8 +16,94 @@ static float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 /* __counted_by on the definitions (the toc_internal.h prototypes carry no
  * bounds): px holds ch floats, ch is 3 or 4 (callers pass 3 or 4). */
+/* Binary16 truncation toward zero of |x| (magnitude floor), with overflow
+ * clamped to the largest finite half (0x7bff). */
+static unsigned half_magnitude_floor(float x) {
+    uint32_t u = toc_float_bits(x) & 0x7fffffffu;
+    unsigned ef = (u >> 23) & 0xffu;
+    int e = (int)ef - 127;
+    uint32_t mant = u & 0x7fffffu;
+    if (ef == 0xffu || e > 15) return 0x7bffu;
+    if (e >= -14) return (unsigned)((e + 15) << 10) | (mant >> 13);
+    if (e < -25) return 0u;
+    {
+        unsigned shift = (unsigned)(-e - 1);
+        if (shift > 23u) return 0u;
+        return (mant | 0x800000u) >> shift;
+    }
+}
+
+/* CLF halfDomain LUT1D: find the half-value bracket [h0, h1] around x and
+ * linearly interpolate the corresponding table entries. */
+static void lut1d_half_pixel(const toc_lut1d *L, const float *__counted_by(cnt) data,
+                             size_t cnt, float *__counted_by(ch) px, int ch) {
+    int c, n = ch < 3 ? ch : 3;
+    size_t stride = (size_t)(L->channels == 1 ? 1 : 3);
+    for (c = 0; c < n; ++c) {
+        float x = px[c], v0, v1, t;
+        unsigned h0, b0, b1;
+        size_t i0, i1;
+        if ((toc_float_bits(x) >> 31) != 0u) {
+            h0 = half_magnitude_floor(-x);
+            b0 = 0x8000u | h0;
+            b1 = 0x8000u | (h0 < 0x7bffu ? h0 + 1u : h0);
+        } else {
+            h0 = half_magnitude_floor(x);
+            b0 = h0;
+            b1 = h0 < 0x7bffu ? h0 + 1u : h0;
+        }
+        i0 = (size_t)b0 * stride;
+        i1 = (size_t)b1 * stride;
+        if (i0 + stride > cnt || i1 + stride > cnt) continue;
+        v0 = toc_half_bits_to_f32(b0);
+        v1 = toc_half_bits_to_f32(b1);
+        t = (v1 != v0) ? (x - v0) / (v1 - v0) : 0.0f;
+        if (!(t > 0.0f)) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        px[c] = data[i0 + (size_t)c] + t * (data[i1 + (size_t)c] - data[i0 + (size_t)c]);
+    }
+}
+
+/* CLF hueAdjust="dw3": preserve the input hue (the middle-channel fraction of
+ * input chroma) in the LUT1D output. Order3 mirrors OpenColorIO's
+ * Lut1DOpCPU.cpp table, including its strict `>` tie-breaking. */
+static void hue_dw3_apply(const float in[3], float *__counted_by(ch) out, int ch) {
+    int mx, md, mn;
+    float orig_chroma, hue_factor, new_chroma;
+    if (ch < 3) return;
+    if (in[0] > in[1]) {
+        if (in[1] > in[2]) { mx = 0; md = 1; mn = 2; }
+        else if (in[0] > in[2]) { mx = 0; md = 2; mn = 1; }
+        else { mx = 2; md = 0; mn = 1; }
+    } else {
+        if (in[1] > in[2]) {
+            if (in[0] > in[2]) { mx = 1; md = 0; mn = 2; }
+            else { mx = 1; md = 2; mn = 0; }
+        } else { mx = 2; md = 1; mn = 0; }
+    }
+    orig_chroma = in[mx] - in[mn];
+    hue_factor = (orig_chroma == 0.0f) ? 0.0f : (in[md] - in[mn]) / orig_chroma;
+    new_chroma = out[mx] - out[mn];
+    out[md] = hue_factor * new_chroma + out[mn];
+}
+
 void toc_lut1d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
     const toc_lut1d *L = &op->lut1d;
+    size_t cnt0 = toc_sc_lut1d_count(L);
+    float in_rgb[3] = {0.0f, 0.0f, 0.0f};
+    if (L->hue_adjust && ch >= 3) {
+        in_rgb[0] = px[0];
+        in_rgb[1] = px[1];
+        in_rgb[2] = px[2];
+    }
+    if (op->kind == TOC_OP_LUT1D_HALF) {
+        const float *_Nullable data = toc_sc_lut1d_data(L, cnt0);
+        if (L->length < 2 || !data || cnt0 / (size_t)(L->channels == 1 ? 1 : 3) < 65536u)
+            return;
+        lut1d_half_pixel(L, data, cnt0, px, ch);
+        if (L->hue_adjust) hue_dw3_apply(in_rgb, px, ch);
+        return;
+    }
     int N = L->length, c, n = ch < 3 ? ch : 3;
     float den = L->domain_max - L->domain_min;
     size_t cnt = toc_sc_lut1d_count(L);
@@ -45,6 +131,7 @@ void toc_lut1d_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch)
         px[c] = (L->interp == TOC_INTERP_NEAREST) ? (f < 0.5f ? a : b)
                                                   : lerpf(a, b, f);
     }
+    if (L->hue_adjust) hue_dw3_apply(in_rgb, px, ch);
 }
 
 /* Index of the first float of cell (ir, ig, ib) in the N^3*3 sample array. */

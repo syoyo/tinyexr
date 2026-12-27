@@ -278,6 +278,16 @@ const toc_node *toc_cfg_default_view_transform(const toc_config *cfg);
  * Builtin are handled by the processor's recursive walk, not here. */
 toc_result toc_lower_transform(const toc_config *cfg, toc_op_list *list,
                                const toc_node *node, int invert);
+/* Lower a GradingPrimary transform from already-extracted parameters (used by
+ * the CLF loader, which has no YAML node). lin/video select the style; bright /
+ * contrast / gamma / offset / expo / lift / gain are 4-element rgbm arrays;
+ * sat is saturation master; pivot/black/white are the pivot node values;
+ * has_pivot/has_lo/has_hi gate the optional pivot/clamp nodes. */
+toc_result toc_lower_grading_primary_values(toc_op_list *list, int lin, int video, int invert,
+    const float bright[4], const float contrast[4], const float gamma[4],
+    const float offset[4], const float expo[4], const float lift[4],
+    const float gain[4], float sat, float pivot, float black, float white,
+    int has_pivot, int has_lo, int has_hi, float lo, float hi);
 /* Invert an already-lowered op in place. `list` owns any new storage the inverse
  * needs (a rebuilt LUT1D); it may be NULL only if no op in play is a LUT. */
 toc_result toc_invert_op(toc_op_list *list, toc_op *op);

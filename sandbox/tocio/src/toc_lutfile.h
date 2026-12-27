@@ -24,7 +24,23 @@
 #pragma clang assume_nonnull begin
 #endif
 
-/* Parse data[0..len) and append its ops to list. */
+#ifndef __SAFE_C__
+/* Plain-C declarations; strict Safe C uses toc_contracts.h instead. */
+typedef struct {
+    char *_Nullable data;
+    size_t len;
+} toc_clf_file;
+typedef toc_result (*toc_clf_reader)(void *user, const char *__null_terminated name,
+    const toc_allocator *a, toc_clf_file *out);
+toc_result toc_clf_load_r(toc_op_list *list, const char *data, size_t len,
+                          toc_clf_reader reader, void *user, int depth);
+toc_result toc_load_lutfile_r(toc_op_list *list, const char *name,
+                              const char *data, size_t len, int invert,
+                              toc_clf_reader reader, void *user, int depth);
+#endif
+
+/* Parse data[0..len) and append its ops to list. `depth` bounds nested
+ * <Reference> resolution (0 at the outer file). */
 toc_result toc_clf_load(toc_op_list *list, const char *__counted_by(len) data, size_t len);
 toc_result toc_csp_load(toc_op_list *list, const char *__counted_by(len) data, size_t len);
 

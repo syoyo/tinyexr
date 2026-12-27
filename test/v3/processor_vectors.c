@@ -25,6 +25,7 @@
 #include "tocio.h"
 #include "../../sandbox/tocio/tests/golden/look_golden.h"
 #include "toc_internal.h"
+#include "toc_aces2_recipe.h"
 #include "../../sandbox/tocio/tests/ocio_builtin_names.h"
 
 static void print_hex(FILE *out, const char *p, size_t n) {
@@ -176,37 +177,9 @@ static void emit_op_recipe(FILE *out, size_t id, size_t qi, size_t k,
                 op->u.fixedfunc.nparams);
         emit_bits(out, op->u.fixedfunc.params, 14);
         break;
-    case TOC_OP_ACES_OUTPUT: {
-        /* Every scalar `toc_aces2_init` derives from (peak, limiting primaries):
-         * tonescale, chroma compression, both JMh matrices. The hue-indexed
-         * tables are not modelled. */
-        const toc_aces2 *t = (const toc_aces2 *)op->aces.t;
-        fprintf(out, "aces2");
-        emit_bits(out, &t->ts_n, 1);
-        emit_bits(out, &t->ts_n_r, 1);
-        emit_bits(out, &t->ts_g, 1);
-        emit_bits(out, &t->ts_t_1, 1);
-        emit_bits(out, &t->ts_c_t, 1);
-        emit_bits(out, &t->ts_s_2, 1);
-        emit_bits(out, &t->ts_u_2, 1);
-        emit_bits(out, &t->ts_m_2, 1);
-        emit_bits(out, &t->ts_fwd_limit, 1);
-        emit_bits(out, &t->ts_inv_limit, 1);
-        emit_bits(out, &t->ts_log_peak, 1);
-        emit_bits(out, &t->cc_sat, 1);
-        emit_bits(out, &t->cc_sat_thr, 1);
-        emit_bits(out, &t->cc_compr, 1);
-        emit_bits(out, &t->cc_scale, 1);
-        emit_bits(out, &t->limit_J_max, 1);
-        emit_bits(out, &t->model_gamma_inv, 1);
-        emit_bits(out, &t->mid_J, 1);
-        emit_bits(out, &t->focus_dist, 1);
-        emit_bits(out, &t->lower_hull_gamma_inv, 1);
-        emit_bits(out, t->out.rgb_to_cam, 9);
-        emit_bits(out, t->out.cone_to_aab, 9);
-        fprintf(out, " %d %d", op->aces.inverse, op->aces.stage);
+    case TOC_OP_ACES_OUTPUT:
+        emit_aces2_recipe(out, op);
         break;
-    }
     case TOC_OP_CURVE:
         fprintf(out, "curve %d", op->lut1d.length);
         for (int i = 0; i < 8; i++) fprintf(out, " %d", op->u.curve.off[i]);
@@ -293,6 +266,12 @@ static const char *FILE_CLF =
     "</LUT1D>\n"
     "</ProcessList>\n";
 
+static const char *FILE_ACES2 =
+    "<ProcessList>\n"
+    "<FixedFunction style=\"RGB_TO_JMh_20\" params=\"0.68 0.32 0.265 0.69 0.15 0.06 0.3127 0.329\"/>\n"
+    "<FixedFunction style=\"ToneScaleCompress20Inv\" params=\"1000\"/>\n"
+    "</ProcessList>\n";
+
 static const char *FILE_CUBE =
     "TITLE \"test cube\"\n"
     "LUT_1D_SIZE 4\n"
@@ -320,6 +299,7 @@ static toc_result file_reader(void *user, const char *name,
     if (!strcmp(name, "ramp.spi1d")) d = FILE_SPI1D;
     else if (!strcmp(name, "cube.spi3d")) d = FILE_SPI3D;
     else if (!strcmp(name, "ramp.clf")) d = FILE_CLF;
+    else if (!strcmp(name, "stages.clf")) d = FILE_ACES2;
     else if (!strcmp(name, "ramp.cube")) d = FILE_CUBE;
     else if (!strcmp(name, "ramp.csp")) d = FILE_CSP;
     else if (!strcmp(name, "blobs/lut.txt")) d = FILE_SPI3D; /* sniffed */
@@ -334,17 +314,16 @@ static toc_result file_reader(void *user, const char *name,
 }
 
 static void emit_file_records(FILE *out) {
-    static const struct { const char *name; const char *data; } files[] = {
-        {"ramp.spi1d", NULL}, {"cube.spi3d", NULL}, {"ramp.clf", NULL},
-        {"ramp.cube", NULL}, {"ramp.csp", NULL}, {"blobs/lut.txt", NULL},
+    const struct { const char *name; const char *data; } files[] = {
+        {"ramp.spi1d", FILE_SPI1D}, {"cube.spi3d", FILE_SPI3D}, {"ramp.clf", FILE_CLF},
+        {"ramp.cube", FILE_CUBE}, {"ramp.csp", FILE_CSP}, {"blobs/lut.txt", FILE_SPI3D},
+        {"stages.clf", FILE_ACES2},
     };
-    const char *data[6] = {FILE_SPI1D, FILE_SPI3D, FILE_CLF,
-                           FILE_CUBE, FILE_CSP, FILE_SPI3D};
-    for (int i = 0; i < 6; i++) {
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         fprintf(out, "pfile ");
         print_hex(out, files[i].name, strlen(files[i].name));
         fputc(' ', out);
-        print_hex(out, data[i], strlen(data[i]));
+        print_hex(out, files[i].data, strlen(files[i].data));
         fputc('\n', out);
     }
 }
@@ -415,6 +394,14 @@ static const char *const EXTRA_XF[] = {
     "ExponentTransform> {value: null}",
     "LogTransform> {base: null}",
     "GradingPrimaryTransform> {saturation: 0.5, brightness: null, pivot: null, clamp: ~}",
+    /* YAML 1.1 special floats (OCIO 2.5.2 yaml-cpp spellings) */
+    "MatrixTransform> {offset: [.inf, -.INF, +.Inf, 0]}",
+    "MatrixTransform> {offset: [.infx, 0, 0, 0]}",
+    "ExponentTransform> {value: [.nan, 1, 1, 1]}",
+    "ExponentTransform> {value: [.inf, 1, 1, 1]}",
+    "ExponentTransform> {value: [-.INF, 1, 1, 1]}",
+    "CDLTransform> {slope: [.inf, 1, 1]}",
+    "CDLTransform> {slope: [.nan, 1, 1]}",
     /* list lengths */
     "MatrixTransform> {offset: [1, 2, 3]}",
     "MatrixTransform> {offset: [1, 2, 3, 4, 5]}",
@@ -667,6 +654,9 @@ int main(int argc, char **argv) {
         "  - !<ColorSpace>\n"
         "    name: fileclf\n"
         "    to_scene_reference: !<FileTransform> {src: ramp.clf}\n"
+        "  - !<ColorSpace>\n"
+        "    name: filestages\n"
+        "    to_scene_reference: !<FileTransform> {src: stages.clf}\n"
         "  - !<ColorSpace>\n"
         "    name: fileinv\n"
         "    to_scene_reference: !<FileTransform> {src: ramp.spi1d, direction: inverse}\n"
@@ -1381,6 +1371,66 @@ int main(int argc, char **argv) {
         "  - !<ColorSpace>\n"
         "    name: g96\n"
         "    to_scene_reference: !<FixedFunctionTransform> {style: ACES2_RGB_TO_JMh, params: [0.64, 0, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329], direction: inverse}\n",
+        /* 17: look alternatives (`a | b`): fallback only on a missing file */
+        "ocio_profile_version: 2.5\n"
+        "roles: {default: src, scene_linear: src}\n"
+        "displays:\n"
+        "  D:\n"
+        "    - !<View> {name: AltOk, colorspace: out, looks: fileok}\n"
+        "    - !<View> {name: AltFallback, colorspace: out, looks: \"filemissing | exp\"}\n"
+        "    - !<View> {name: AltFail, colorspace: out, looks: \"fileok | filemissing\"}\n"
+        "    - !<View> {name: AltNoLook, colorspace: out}\n"
+        "looks:\n"
+        "  - !<Look>\n"
+        "    name: fileok\n"
+        "    process_space: src\n"
+        "    transform: !<FileTransform> {src: ramp.spi1d}\n"
+        "  - !<Look>\n"
+        "    name: filemissing\n"
+        "    process_space: src\n"
+        "    transform: !<FileTransform> {src: nope.spi1d}\n"
+        "  - !<Look>\n"
+        "    name: exp\n"
+        "    process_space: src\n"
+        "    transform: !<ExponentTransform> {value: [2, 1, 1, 1]}\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: src\n"
+        "  - !<ColorSpace>\n"
+        "    name: out\n",
+        /* 18: named_transforms as view transform, view colorspace and
+         *     ColorSpaceTransform endpoints (with aliases) */
+        "ocio_profile_version: 2.5\n"
+        "roles: {default: lin, scene_linear: lin}\n"
+        "displays:\n"
+        "  sRGB:\n"
+        "    - !<View> {name: nt_view, view_transform: nt1, display_colorspace: disp}\n"
+        "    - !<View> {name: nt_alias, view_transform: nt1_alias, display_colorspace: disp}\n"
+        "    - !<View> {name: nt_cs, colorspace: nt2}\n"
+        "    - !<View> {name: plain, colorspace: disp}\n"
+        "named_transforms:\n"
+        "  - !<NamedTransform>\n"
+        "    name: nt1\n"
+        "    aliases: [nt1_alias]\n"
+        "    transform: !<ExponentTransform> {value: [2, 1, 1, 1]}\n"
+        "  - !<NamedTransform>\n"
+        "    name: nt2\n"
+        "    transform: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n"
+        "colorspaces:\n"
+        "  - !<ColorSpace>\n"
+        "    name: lin\n"
+        "  - !<ColorSpace>\n"
+        "    name: disp\n"
+        "    from_scene_reference: !<ExponentTransform> {value: [0.5, 1, 1, 1]}\n"
+        "  - !<ColorSpace>\n"
+        "    name: cst1\n"
+        "    to_scene_reference: !<ColorSpaceTransform> {src: nt1, dst: lin}\n"
+        "  - !<ColorSpace>\n"
+        "    name: cst2\n"
+        "    to_scene_reference: !<ColorSpaceTransform> {src: lin, dst: nt2}\n"
+        "  - !<ColorSpace>\n"
+        "    name: cst3\n"
+        "    to_scene_reference: !<ColorSpaceTransform> {src: nt1, dst: nt2}\n",
     };
 
     static const pquery q0[] = {
@@ -1460,6 +1510,7 @@ int main(int argc, char **argv) {
         {0, "filespi1", "plain", NULL},
         {0, "filespi3", "plain", NULL},
         {0, "fileclf", "plain", NULL},
+        {0, "filestages", "plain", NULL},
         {0, "filesniff", "plain", NULL},
         {0, "filecube", "plain", NULL},
         {0, "filecsp", "plain", NULL},
@@ -1678,7 +1729,25 @@ int main(int argc, char **argv) {
         {0, "g96", "plain", NULL},
     };
 
-    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16};
+    static const pquery q17[] = {
+        {1, "src", "D", "AltOk"},
+        {1, "src", "D", "AltFallback"},
+        {1, "src", "D", "AltFail"},
+        {1, "src", "D", "AltNoLook"},
+    };
+    static const pquery q18[] = {
+        {1, "lin", "sRGB", "nt_view"},
+        {1, "lin", "sRGB", "nt_alias"},
+        {1, "lin", "sRGB", "nt_cs"},
+        {1, "lin", "sRGB", "plain"},
+        {0, "cst1", "lin", NULL},
+        {0, "lin", "cst1", NULL},
+        {0, "cst2", "lin", NULL},
+        {0, "lin", "cst2", NULL},
+        {0, "cst3", "lin", NULL},
+        {0, "lin", "cst3", NULL},
+    };
+    static const pquery *qsets[] = {q0, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15, q16, q17, q18};
     static const size_t qcounts[] = {sizeof(q0) / sizeof(q0[0]),
                                      sizeof(q1) / sizeof(q1[0]),
                                      sizeof(q2) / sizeof(q2[0]),
@@ -1695,7 +1764,9 @@ int main(int argc, char **argv) {
                                      sizeof(q13) / sizeof(q13[0]),
                                      sizeof(q14) / sizeof(q14[0]),
                                      sizeof(q15) / sizeof(q15[0]),
-                                     sizeof(q16) / sizeof(q16[0])};
+                                     sizeof(q16) / sizeof(q16[0]),
+                                     sizeof(q17) / sizeof(q17[0]),
+                                     sizeof(q18) / sizeof(q18[0])};
 
     /* Under-cap probe: a 30-level nested GroupTransform chain stays inside
      * both the YAML depth cap (128) and the walk cap (64). Deep chains cannot

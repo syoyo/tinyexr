@@ -87,14 +87,12 @@ int main(int argc, char **argv) {
         uint64_t errs[4];
         tc_astc_encode_context ctx;
         const tc_astc_decim_cache_entry *decim;
-        const uint8_t *ip[4];
         init_ctx(&ctx, bx, by);
         for (uint32_t bi = 0; bi < n; bi++)
             for (uint32_t i = 0; i < count; i++) ideal[bi][i] = (uint8_t)(rnd() % 65u);
-        for (uint32_t bi = 0; bi < n; bi++) ip[bi] = ideal[bi];
         decim = tc_astc_get_decim_cache(&ctx, wx, wy);
         if (!decim) continue;
-        tc_astc_score_batch(&ctx, count, ip, n, qm, decim, wx * wy, errs);
+        tc_astc_score_batch(&ctx, count, ideal[0], n, qm, decim, wx * wy, errs);
         fprintf(out, "SB %u %u %u %u %u %u %u", bx, by, wx, wy, qm, count, n);
         for (uint32_t bi = 0; bi < n; bi++) {
             fprintf(out, " |");

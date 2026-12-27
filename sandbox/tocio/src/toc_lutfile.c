@@ -16,6 +16,7 @@
 #include "../../../src/safec.h"
 #include "toc_internal.h"
 #include "toc_safec.h"
+#include "toc_contracts.h"
 #include "toc_lutfile.h"
 
 /* The input text and the read position p (0 <= p <= len). */
@@ -324,15 +325,18 @@ static int lf_match(const char *__counted_by(len) data, size_t len, size_t p,
     return 1;
 }
 
-static toc_result lutfile_load(toc_op_list *list, const char *_Nullable __null_terminated name,
-                               const char *__counted_by(len) data, size_t len) {
+static toc_result lutfile_load_r(toc_op_list *list,
+                                 const char *_Nullable __null_terminated name,
+                                 const char *__counted_by(len) data, size_t len,
+                                 toc_clf_reader _Nullable reader, void *_Nullable user,
+                                 int depth) {
     lf_cur c = {data, len, 0};
     if (name && (ends_with(name, ".cube") || ends_with(name, ".CUBE")))
         return load_cube(list, &c);
     if (name && ends_with(name, ".spi1d")) return load_spi1d(list, &c);
     if (name && ends_with(name, ".spi3d")) return load_spi3d(list, &c);
     if (name && (ends_with(name, ".clf") || ends_with(name, ".CLF")))
-        return toc_clf_load(list, data, len);
+        return toc_clf_load_r(list, data, len, reader, user, depth);
     if (name && (ends_with(name, ".csp") || ends_with(name, ".CSP")))
         return toc_csp_load(list, data, len);
     /* sniff by content */
@@ -358,16 +362,23 @@ static toc_result lutfile_load(toc_op_list *list, const char *_Nullable __null_t
         if (len - p > 12) {
             if ((data[p] == '<' && data[p + 1] == '?') ||
                 (data[p] == '<' && lf_match(data, len, p + 1, "ProcessList", 11)))
-                return toc_clf_load(list, data, len);
+                return toc_clf_load_r(list, data, len, reader, user, depth);
         }
     }
     return load_cube(list, &c);
 }
 
-toc_result toc_load_lutfile(toc_op_list *list, const char *_Nullable __null_terminated name,
+toc_result toc_load_lutfile_r(toc_op_list *list, const char *_Nullable __null_terminated name _Noescape,
+                              const char *_Nullable __counted_by_or_null(len) data,
+                              size_t len, int invert, toc_clf_reader _Nullable reader,
+                              void *_Nullable user, int depth) {
+    if (invert) return TOC_ERROR_NONINVERTIBLE; /* pass 1: forward only */
+    if (!data) return lutfile_load_r(list, name, "", 0, reader, user, depth);
+    return lutfile_load_r(list, name, data, len, reader, user, depth);
+}
+
+toc_result toc_load_lutfile(toc_op_list *list, const char *_Nullable __null_terminated name _Noescape,
                             const char *_Nullable __counted_by_or_null(len) data,
                             size_t len, int invert) {
-    if (invert) return TOC_ERROR_NONINVERTIBLE; /* pass 1: forward only */
-    if (!data) return lutfile_load(list, name, "", 0); /* no text: empty */
-    return lutfile_load(list, name, data, len);
+    return toc_load_lutfile_r(list, name, data, len, invert, NULL, NULL, 0);
 }

@@ -1,0 +1,5 @@
+ocio_profile_version: 2.5
+colorspaces:
+  - !<ColorSpace>
+    name: a
+    to_scene_reference: !<MatrixTransform> {offset: [.inf, -.INF, .nan, .NaN]}

@@ -43,11 +43,27 @@ toc_config_parse_new(const char *__counted_by(len) yaml, size_t len,
  * is left. The string is only read, since a config may be shared by threads. */
 int toc_cfg_view_looks_next(const toc_node *lk, size_t n, size_t *pos,
                             size_t *start, size_t *len, int *inverse);
+/* Same scan over an explicit byte span (offsets are relative to `s`). */
+int toc_cfg_view_looks_next_in(const char *__counted_by(n) s, size_t n,
+                               size_t *pos, size_t *start, size_t *len, int *inverse);
+/* The `|`-separated look alternatives in lk[0..n); option `idx` spans
+ * [start, start + len) within that string. */
+size_t toc_cfg_looks_num_options(const toc_node *lk, size_t n);
+void toc_cfg_looks_option(const toc_node *lk, size_t n, size_t idx,
+                          size_t *start, size_t *len);
+/* The NamedTransform (from the config's `named_transforms` list) whose name or
+ * alias is `name`, or NULL. */
+const toc_node *_Nullable toc_cfg_find_named_transform(const toc_config *cfg,
+                                                       const char *__null_terminated name);
 /* The Look (from the config's `looks` list) whose name or alias is the entry
  * [start, start + len) of `lk`. */
 const toc_node *_Nullable toc_cfg_find_look(const toc_config *cfg,
                                             const toc_node *lk, size_t start,
                                             size_t len);
+/* Look whose name or alias matches the byte span `name[0..len)`. */
+const toc_node *_Nullable toc_cfg_find_look_span(const toc_config *cfg,
+                                                 const char *__counted_by(len) name,
+                                                 size_t len);
 
 #ifndef TOC_FREESTANDING
 /* toc_config_load_file without the reader install: read and parse `path`.

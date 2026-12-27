@@ -5,12 +5,12 @@ SPDX-License-Identifier: BSD-3-Clause
 
 # TinyEXR: current state, remaining items and resuming prompt
 
-Updated 2026-12-24. The older checkpoints below this first part are a record; where
+Updated 2026-12-26. The older checkpoints below this first part are a record; where
 they disagree with it, this part is right.
 
 ## State
 
-Branch `release` at `0ca891f`, six tocio commits ahead of `origin/release`
+Branch `release` at `24345f7`, eight tocio commits ahead of `origin/release`
 (`973cb2c`). **None of them is audited or pushed.**
 
 | Commit | Contents |
@@ -21,8 +21,10 @@ Branch `release` at `0ca891f`, six tocio commits ahead of `origin/release`
 | `72ce6b2` | grading, exposure/contrast, allocation, the last fixed functions |
 | `9e44eeb` | numbers that cannot be read are errors |
 | `0ca891f` | nested look and display/view transforms, list lengths, scene/display bridge |
+| `de7555d` | inverse 1D and 3D LUT baking |
+| `24345f7` | CLF FixedFunction loading |
 
-Last results, on the content of `0ca891f`:
+Earlier results, on the content of `0ca891f`:
 
 | Check | Result |
 |---|---|
@@ -36,68 +38,221 @@ Last results, on the content of `0ca891f`:
 TinyEXR's core, texcomp and tir were not changed by these commits, and their suites
 were not rerun for them.
 
-## Committed, not audited: the inverse LUT nodes
+## Committed, not audited
 
-`de7555d` bakes `InverseLUT1D` / `InverseLUT3D` into a forward `LUT1D` / `LUT3D` op at
-load time and follows OpenColorIO's invert rules (its depth heuristic for the 1D
-sample count, reversals flattened, a flat end narrowing the domain, the fixed 48^3
-grid with the Newton step kept inside the input box). `tests/golden/clf_inv_golden.h`
-holds OpenColorIO 2.5.2's answers for eleven CTF fixtures. The strict Safe C gates,
-the fuzz corpus and the Lean gates are green on it.
+- `de7555d` bakes `InverseLUT1D` / `InverseLUT3D` into a forward `LUT1D` / `LUT3D` op
+  at load time and follows OpenColorIO's invert rules (its depth heuristic for the
+  1D sample count, reversals flattened, a flat end narrowing the domain, the fixed
+  48^3 grid with the Newton step kept inside the input box).
+- `24345f7` reads the CLF `FixedFunction` node into the fixed-function op a
+  `BuiltinTransform` also produces; one builder (`toc_push_fixedfunc`) serves both.
+  The CTF 1.x `ACES` node is now UNSUPPORTED instead of being skipped silently.
+
+Both have their OpenColorIO 2.5.2 answers in `tests/golden/clf_inv_golden.h` and
+`tests/golden/clf_ff_golden.h`.
 
 ## Work in progress (uncommitted)
 
-The CLF `FixedFunction` node:
+The CLF `ExposureContrast` node:
 
-- `toc_clf.c` reads `style="RedMod03Fwd"` and an optional `params="0.85 0.03"`
-  (OpenColorIO's own style names, compared without case) and pushes the
-  fixed-function op a `BuiltinTransform` also produces, so every backend runs it
-  unchanged.
-- `toc_builtins.c` now has one builder for both paths, `toc_push_fixedfunc`: it
-  applies the per-style parameter defaults, the count rules OpenColorIO validates
-  (`GamutComp13` seven, `Rec2100Surround` one, every other style none, the ACES 2.0
-  styles a peak luminance and chromaticities) and the derived gamma-log / double-log
-  parameters. `toc_lower_fixedfunc` (YAML) gathers its values and calls it;
-  `toc_ff_style_for_clf` maps OpenColorIO's CTF names to the styles.
-- The CTF 1.x `ACES` node is no longer skipped silently: it is UNSUPPORTED, like the
-  other process nodes tocio does not implement.
-- `scripts/gen_clf_ff_golden.py` writes `tests/golden/clf_ff_golden.h`: 21 CTF
-  fixtures (every style family, both directions of each pair, the ACES 2.0 stages, a
-  node after a matrix) with OpenColorIO 2.5.2's answer for four pixels each; the unit
-  tests compare within 2e-3 and check the refusals.
-- The Lean CLF model does not carry the fixed-function op, so `Tocio/Clf.lean`
-  reports the node UNSUPPORTED; the boundary is recorded in `lean/README.md`,
-  `lean/Tocio/Clf.lean` and `sandbox/tocio/tests/VALIDATION.md`.
-- Results, all green: `tocio-c11-gate`, `tocio-freestanding-gate`, `tocio-test` (900
-  tests), `tocio-safe-c-check`, `tocio-safe-c-test` (900), `tocio-safe-c-freestanding-gate`,
-  `safe-c-abi-check`, `tocio-safe-c-fuzz-corpus`, 6,361 strict fuzz runs over the
-  OpenColorIO CTF corpus (no crash), `tocio-clf-diff`, `tocio-lean-diff`,
-  `tocio-bounds-diff`, `tocio-builtin-check`, `tocio-validate`, `lean-check`.
+- `toc_clf.c` reads `style` (`linear`, `video`, `log`, each with a `Rev` suffix) and
+  the `<ECParams>` child. `exposure`, `contrast` and `pivot` are required there, as
+  in OpenColorIO; `gamma`, `logExposureStep` and `logMidGray` default.
+- `toc_processor.c` now has one builder, `toc_push_exposure_contrast` (style 0
+  linear, 1 video, 2 log), that the YAML `ExposureContrastTransform` and this node
+  both call.
+- `scripts/gen_clf_ec_golden.py` writes `tests/golden/clf_ec_golden.h`: ten CTF
+  fixtures and OpenColorIO 2.5.2's answer for four pixels each; the unit tests
+  compare within 2e-3 and check the refusals. A node the C loader refuses is
+  UNSUPPORTED only for a style OpenColorIO does not have; everything else is a parse
+  error.
+- `Tocio/Clf.lean` models the node (`clfExposureContrast`, `pushExposureContrast`),
+  and `test/v3/clf_vectors.c` has a `gen_ec` fixture set, so the CLF differential
+  covers it: `make tocio-clf-diff` now checks 420 lines (was 396) with 0 mismatches,
+  op contents and pixels bit for bit.
+- Results, all green: `tocio-c11-gate`, `tocio-freestanding-gate`, `tocio-test` (916
+  tests), `tocio-safe-c-check`, `tocio-safe-c-test` (916), `tocio-clf-diff`, `lean-check`,
+  `tocio-builtin-check`, `tocio-validate`, 6,455 strict fuzz runs over the CTF corpus.
+
+The CLF `FixedFunction` node in Lean (C side unchanged):
+
+- `Tocio/Clf.lean` gained `ffClfNames` (the 30 OpenColorIO names in table order),
+  `ffClfStyle` (the case-insensitive full match), `pushFixedFunc` (the exact parameter
+  count of each style, the defaults, and the derived gamma-log / double-log layouts,
+  all as in `toc_push_fixedfunc`) and `clfFixedFunction` (the two attributes, the
+  number-list parse with its 14-parameter cap, and the skipped child elements).
+  `ClfOp` has a new `fixedfunc` constructor.
+- `Tocio/ClfXml.lean`: the attribute reader now takes the caller's value-buffer size
+  (`xaCapped`), because the C `FixedFunction` handler reads 256 bytes and the log
+  curves' parameter lists are longer than the 64-byte default. `xa` is `xaCapped 64`.
+- `Tocio/Op.lean` owns `ffStyleOfNat` now (it moved out of `CodegenSemantics`), so
+  the checker can turn the C style id into the style `applyFixedFunc` takes.
+- `test/v3/clf_vectors.c` dumps a `fixedfunc <style> <count> <param bits...>` op and
+  `gen_fixed` emits 38 new fixtures: every name in both directions, one in capitals,
+  a parameter list past 63 characters, a comma-separated list, the exact counts, and
+  the refusals (a wrong count, a list that is not numbers, 15 numbers, no `style`, an
+  `ACES` name). The seven ACES 2.0 names were added separately
+  in the stage checks below.
+- `Tocio/ProcessorModel.clfToCOp` maps the new op to `COp.fixed`, so a CLF file
+  transform in a config keeps working in the model.
+- `make tocio-clf-diff` checks 450 lines (was 420), 0 mismatches, op contents and
+  pixels bit for bit. Results, all green: `tocio-clf-diff`, `tocio-test` (916),
+  `lean-check`, `tocio-lean-diff` (all its targets).
+
+The CLF `Gamma` node, in C and in Lean:
+
+- `toc_clf.c` reads `<Gamma>` with the handler the older `<Exponent>` node uses
+  (`clf_gamma`): one style parser, one parameter reader, the child element named
+  `GammaParams` or `ExponentParams`, and the value taken from `gamma` or `exponent`
+  (OpenColorIO reads both names into one value). The result is the exponent op
+  (basic styles) or the exp-linear op (monCurve), so no backend changed.
+- OpenColorIO's `GammaOpData::validateParameters()` rules now apply to both nodes:
+  basic gamma in [0.01, 100], monCurve gamma in [1, 10] and offset in [0, 0.9]; a
+  parameter element needs `gamma`; an `offset` is illegal on a basic style and
+  required on a monCurve style. A node with no parameter element, or a self-closing
+  one, is the identity form of the style (it used to be a parse error).
+- `Tocio/Clf.lean` has `clfGammaLike` (the shared handler), `clfExponent` and
+  `clfGamma`, and `loadClf` dispatches both tags plus the self-closing form.
+- `test/v3/clf_vectors.c` gained a `gen_gamma` set (every style, both attribute
+  names, the identity forms, the channel attribute, and the refusals); `gen_exponent`
+  now keeps its values inside the bounds so the accepting path is covered too.
+  `make tocio-clf-diff` checks 490 lines (was 450), 0 mismatches.
+- `scripts/gen_clf_gamma_golden.py` writes `tests/golden/clf_gamma_golden.h`: twelve
+  CLF fixtures and OpenColorIO 2.5.2's answer for four pixels each. Results, all
+  green: `tocio-test` (938), `tocio-c11-gate`, `tocio-freestanding-gate`,
+  `tocio-builtin-check`, `tocio-validate` (377/377), `tocio-clf-diff`,
+  `lean-check`, `lean-axiom-check`, `tocio-lean-diff`, `tocio-bounds-diff`,
+  `tocio-safe-c-check`, `tocio-safe-c-test` (938), `safe-c-abi-check`,
+  `tocio-safe-c-freestanding-gate`, `tocio-neon-safe-c-check`, 6,636 strict fuzz
+  runs over the CTF corpus.
+
+### Alias and inverse LUT validation
+
+The working tree accepts legacy Function and ACES nodes. OpenColorIO 2.5.2
+requires gamma for Surround. Missing and malformed gamma are parse failures.
+The 25 FixedFunction fixtures include the aliases and matching canonical forms.
+The Lean InverseLUT1D model proves table length and bracket bounds. The CLF
+checker now compares domains, full tables, pixels and failure kinds. It and
+the CSP checker use indexed token arrays for large LUTs.
+
+Plain and strict unit suites passed 944 tests each. Run them sequentially
+because they write the same shader test files. The CLF and CSP differentials
+passed 531 and 74 inputs respectively. OpenColorIO validation passed 377
+transforms and 3016 samples. GradingPrimary has work in progress in C and
+still needs its own reference fixtures and Lean model.
+
+### InverseLUT3D
+
+`lean/Tocio/InverseLut3d.lean` models the CLF unit-cube solve and proves
+iteration, grid, seed and output-size bounds. `make tocio-inverse3d-diff`
+compares six full grids against C and includes three OpenColorIO references.
+All 1,990,656 baked values matched. A separate local diagnostic compared 258
+residuals and 216 Newton updates at seven grid positions per table. That
+instrumentation is outside the routine test suite.
+
+### ACES 2.0 FixedFunction
+
+CLF and YAML now share `Tocio.Aces2Params.ofStyle`. All seven CLF names have
+stage, direction and 38 scalar checks. RGB_TO_JMh_20 also has a Lean kernel.
+The CLF differential has 531 cases, no parameter-only records. The new two-stage
+FileTransform exposed a Lean cursor bug after a self-closing FixedFunction.
+The fix preserves its sibling. All 833 processor queries and 2010 recipes
+match. After `make tocio-clf-diff`, `python3 sandbox/tocio/scripts/check_clf_jmh.py`
+compares the 30 RGB_TO_JMh_20 samples and both tone-scale directions with
+PyOpenColorIO. Lean matches C on all 3630 reach-table values and 4428
+tone-scale pixels. The 24 special cases and three numerical differences
+from OpenColorIO are recorded in `sandbox/tocio/tests/VALIDATION.md`.
+`Tocio/Aces2Tone.lean` proves table layout, wrapped neighbour selection,
+index bounds and nonpositive-lightness bypass behaviour.
+
+### ACES 2.0 gamut corners
+
+`Tocio/Aces2Gamut.lean` models the six corners, reach and limiting corner
+construction, wrap entries and merged hues. `make tocio-aces2-gamut-diff`
+compares both full arrays, merged hues, hue tables, cusp coordinates and
+upper-hull gamma tables with C for nine configurations. All seven CLF pixel
+paths match the current vectors. Merge ordering for non-NaN hue entries and bit-pattern monotonicity are
+proved from Lean 4's `Float32.toModel`, and the hue interval index is bounded.
+General search termination (`AddHalfUlpBound`) is proved in
+`lean/Tocio/AddHalfUlp.lean` and exposed as `Tocio.Aces2ReachProof`; only the
+runtime narrowing bridge remains open. The 1-nit Rec.709
+gamut case is rejected by both C and Lean after corner ordering validation.
+
+`Tocio/WalkBudget.lean` proves counter properties for an event trace.
+The processor model now threads a shared counter through its mutual recursion.
+Its `BudgetM` type proves that successful computations cannot increase the
+remaining budget. `make tocio-walk-budget-test` checks C and Lean around the
+100000-step boundary for nested groups, looks and display views.
+
+### Differential matrix maintenance
+
+The optional `jxl-lossy-diff` target now skips in one shell when libjxl is
+absent and passes pkg-config's include flags when present. The ASTC partition
+selector test now reads the selected index from the current API. A failed
+selection has no returned index, so the Lean checker compares the failure
+result without treating its internal candidate as an output.
+
+### Latest C gates
+
+The root C11, library, unit and leak-enabled fuzz-corpus gates passed. Tocio
+C11, freestanding, plain and strict unit tests, strict syntax, ABI, strict
+freestanding and strict corpus replay passed. The OpenColorIO transform
+validation passed 377 transforms. The Safe C AArch64 cross-check needed an
+explicit AArch64 sysroot on this host because its host headers otherwise
+conflicted with the target intrinsic declarations. It passed with the target
+sysroot and include directory supplied through `SAFE_CFLAGS`.
+
+### Accurate exponential and narrowing
+
+`Math/F32ULPAnalytic.lean` proves the exact-real degree-16 exponential
+polynomial has error below 1e-22 on the ideal reduced interval. This excludes
+floating-point range-reduction and rounding errors. `Math/F64Narrow.lean`
+models IEEE narrowing, with kernel-checked tie, subnormal, zero and overflow
+examples and an explicit runtime bridge hypothesis. `make f64-narrow-diff`
+matched 110012 C conversions under default rounding. A conditional bridge
+transfers the binary64 Horner evaluation and final conversion to Lean's IEEE
+model. `make f64-exp-poly-diff` matched 10001 C polynomial results. The full
+binary64 error analysis and whole-domain 1-ULP theorem remain open.
 
 ## Remaining items
 
 Before a push:
-1. Run the AGENTS.md pre-push audit on all six commits, then ask. Approval counts for
+1. Run the AGENTS.md pre-push audit on the exact outgoing range, then ask. Approval counts for
    one push only.
 2. The push runs the tocio CI jobs (Linux x64 and ARM, macOS) for the first time.
    macOS jobs have been cancelled before for lack of runners; `gh run rerun <id>
    --failed` retries them.
 
-tocio, in the suggested order:
-1. **CLF process nodes** that `toc_clf.c` refuses as UNSUPPORTED: `Gamma`,
-   `ExposureContrast`, `Function`, the `Grading*` nodes, `Reference` and the CTF 1.x
-   `ACES` node; also half-domain LUT1D. (`InverseLUT1D` / `InverseLUT3D` and
-   `FixedFunction` are done; see above.) The maths for most others exists, and the
-   Lean `ClfOp` list has to gain them for the differential to cover them.
-2. **Named transforms**: a config's `named_transforms` are not read, so using one as
-   a colorspace or view transform is NOT_FOUND.
-3. **Look alternatives** (`a | b`): only the first is used, and a missing file is an
-   error. OpenColorIO tries the next one.
-4. `.inf` and `.nan` are refused as numbers; OpenColorIO takes them.
-5. **Lean**: ACES 2.0 hue tables (its transforms are expanded, not evaluated), the SIMD
-   text in generated C, and general rounding bounds. The proofs use exact arithmetic.
-   The 100,000-step build limit (`TOC_MAX_WALK_STEPS`) is not modelled.
-6. **Never run**: Apple's Metal compiler, a real GPU, real ARM hardware. The shaders
+For continued formalization follow `doc/plan.md` in order.
+
+1. **Lean ACES 2.0 gamut proofs.** Complete general search termination and
+   the comparison bridge for the conditional merge ordering theorem. See `doc/plan.md`.
+2. **CLF feature work**: `hueAdjust="dw3"`, AOT-C/GLSL/Metal backends for
+   `TOC_OP_LUT1D_HALF` and native x86-64 SSE2 / AArch64 scalar JIT LUT1D
+   kernels are now implemented (bit-exact with the scalar interpreter for
+   1/3-channel LUTs, linear/nearest, out-of-range and NaN/Inf); the ACES 2.0
+   parameter-blob codegen is also modelled in Lean. `GradingPrimary`, `GradingRGBCurve`,
+   `GradingHueCurve`, `GradingTone`, `<Reference>` (reader-hook resolution with
+   an 8-level recursion cap), half-domain LUT1D (binary16 bit-bracket
+   interpolation) and `rawHalfs` (binary16 bit-pattern table values) are
+   implemented in C and Lean (`golden/clf_gp_golden.h`,
+   `golden/clf_curves_golden.h`, `golden/clf_tone_golden.h`,
+   `golden/clf_ref_golden.h`, `golden/clf_halfdomain_golden.h`,
+   `tocio-clf-diff` 578 lines / 0 mismatches).
+3. **Named transforms** (`named_transforms`) are now read, with aliases, and usable
+   as `ColorSpaceTransform` endpoints, view transforms and view colorspaces;
+   C and Lean agree on `tocio-proc-diff` and `golden/named_transform_golden.h`.
+4. **Look alternatives** (`a | b`) now try the next option on a missing file only,
+   as OpenColorIO does (`golden/look_alt_golden.h`, `tocio-proc-diff`).
+5. YAML 1.1 `.inf` and `.nan` are now accepted as numbers in config transforms,
+   with OpenColorIO's spelling and transform-level validation
+   (`golden/special_float_golden.h`, `tocio-proc-diff`).
+6. **Lean**: closed-form analytic 1-ULP bounds for the accurate math tier and
+   the binary64-to-binary32 implementation bridge (opaque toolchain externs).
+   `TOC_MAX_WALK_STEPS` is modelled by `Tocio.BudgetM` and differentially
+   checked by `tocio-walk-budget-test`, but not connected to an event trace
+   in `Tocio.WalkBudget.lean`.
+7. **Never run**: Apple's Metal compiler, a real GPU, real ARM hardware. The shaders
    are run as C++, and glslangValidator accepts the GLSL.
 
 TinyEXR core (all optional): faster HTJ2K entropy decoding (owned separately), tuning
@@ -135,15 +290,14 @@ make tocio-safe-c-fuzz   # then ./build/toc_fuzz_safec -max_total_time=60 <new d
 ## Resuming prompt
 
 > Read AGENTS.md and the first part of doc/resume.md, then check `git status` and
-> `git log origin/release..HEAD` against it. Continue with the first open tocio item,
-> the CLF `InverseLUT1D` and `InverseLUT3D` nodes: read how OpenColorIO 2.5.2 evaluates
-> them, record its results as reference data, implement them in every backend (a
-> backend that cannot emit an op must return an error), mirror them in Lean, and add unit
-> tests and vectors. Run the gates listed in doc/resume.md, splitting independent ones
-> into separate tree copies. Update sandbox/tocio/tests/VALIDATION.md and
-> doc/resume.md. Leave untracked scratch files and `handoff/` out of commits. Commit
-> only when asked. Before any push, run the full AGENTS.md audit on every commit and
-> ask for approval. Do not implement DWA or refactor HTJ2K/JPH.
+> `git log origin/release..HEAD` against it. Continue with the ACES 2.0
+> gamut tables in doc/plan.md. Compare the Lean model to C and use the existing OpenColorIO
+> reference fixtures to check numerical accuracy. Run the gates listed in
+> doc/resume.md, splitting independent ones into separate tree copies. Update
+> sandbox/tocio/tests/VALIDATION.md and doc/resume.md. Leave untracked scratch files
+> and `handoff/` out of commits. Commit only when asked. Before any push, run the
+> full AGENTS.md audit on every commit and ask for approval. Do not implement DWA or
+> refactor HTJ2K/JPH.
 
 # Earlier checkpoints
 
@@ -514,5 +668,21 @@ Notes and open items:
   377/377 transforms, 3016/3016 samples.
 - tocio has every OpenColorIO 2.5.2 built-in transform, checked against its output
   by `tocio-builtin-check` (all backends) and `tocio-builtin-lean-check`. Open:
-  Apple's Metal compiler and a real GPU have not run the shaders, and ACES 2.0's
-  hue tables are not in the Lean model.
+  Apple's Metal compiler and a real GPU have not run the shaders (device checks
+  skipped by user decision; `aarch64-linux-gnu-gcc-13` and CUDA are absent here),
+  ACES 2.0's `TOC_OP_ACES_OUTPUT` parameter-blob codegen is now modelled in
+  Lean (`Tocio/Aces2Codegen.lean`) and checked byte-for-byte in AOT-C, GLSL
+  and Metal via `tocio-codegen-diff` / `tocio-glsl-diff`,
+  and CLF `hueAdjust="dw3"` plus AOT-C/GLSL/Metal backends for
+  `TOC_OP_LUT1D_HALF` are implemented (native x86-64 SSE2 and AArch64 scalar
+  JIT LUT1D kernels, bit-exact with the scalar interpreter).
+- P1: `NarrowBridge` is now provided by the single user-approved axiom
+  `ExrMath.narrowBridgeAxiom` (opaque `Float.toFloat32` extern, pinned by
+  `f64-narrow-diff`); no other unapproved axioms. `AddHalfUlpBound` (strict interiority of `(lower + upper) / 2`)
+  is now proved from the discrete binary32 rounding bounds in
+  `Tocio/Float32RoundBound.lean`, canonical bit round-trips in
+  `Tocio/Float32Pack.lean`, and the gap assembly in `Tocio/AddHalfUlp.lean`;
+  `Tocio/Aces2ReachProof.lean` derives `MidpointInterior` and general
+  `reachSearch` termination with no remaining Float32 hypotheses.
+  `BitsMonotone`, the five non-NaN Float32 order laws, `FloatBridge` and
+  `F64ArithmeticBridge` are now proved from Lean 4's logical float models.

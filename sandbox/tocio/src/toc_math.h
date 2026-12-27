@@ -34,6 +34,18 @@ float toc_raisef(float base, float x);
 size_t toc_scan_float(const char *__counted_by(len) s, size_t len, float *out);
 size_t toc_scan_int(const char *__counted_by(len) s, size_t len, long *out);
 
+/* YAML 1.1 special floats accepted by yaml-cpp in OCIO config scalars:
+ * [+-]?.inf / [+-]?.Inf / [+-]?.INF and .nan / .NaN / .NAN (no sign on nan).
+ * Returns 1 and writes *out when s[0..len) is exactly one such scalar. */
+int toc_yaml_special_float(const char *__counted_by(len) s, size_t len, float *out);
+/* Float bit pattern (for finite/non-finite parameter validation). */
+unsigned toc_float_bits(float x);
+/* Freestanding IEEE binary32 <-> binary16 conversions with round-to-nearest-even
+ * and overflow clamped to the largest finite half (0x7bff), as OCIO's
+ * halfDomain LUT1D requires. */
+unsigned toc_f32_to_half_bits(float x);
+float toc_half_bits_to_f32(unsigned h);
+
 /* Invert a row-major 4x4 (returns 0 on singular). */
 int toc_inv4x4(const float *__counted_by(16) m, float *__counted_by(16) out);
 

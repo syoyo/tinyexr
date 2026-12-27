@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < 3; k++) {
             tc_astc_encode_context ctx;
             uint8_t block[144][4];
-            const tc_astc_partition_info *pi = NULL;
+            uint32_t selected = 0;
             const tc_astc_partition_info *cache;
             uint32_t cache_count;
             int r;
@@ -130,8 +130,8 @@ int main(int argc, char **argv) {
             tc_astc_encode_context_init(&ctx, bx, by, 2);
             cache = ctx.part2_cache;
             cache_count = ctx.part2_count;
-            r = tc_astc_find_best_partition(block, cache, cache_count, pc, &ctx, &pi);
-            idx = pi ? (long)(pi - cache) : -1;
+            r = tc_astc_find_best_partition(block, cache, cache_count, pc, &ctx, &selected);
+            idx = r ? (long)selected : -1;
             fprintf(out, "S %u %u %u", bx, by, pc);
             print_block(out, block, count);
             fprintf(out, " | %d %ld\n", r, idx);
@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
                 for (int k = 0; k < 2; k++) {
                     tc_astc_encode_context ctx;
                     uint8_t block[144][4];
-                    const tc_astc_partition_info *pi = NULL;
+                    uint32_t selected = 0;
                     const tc_astc_partition_info *cache;
                     uint32_t cache_count;
                     int r;
@@ -156,8 +156,8 @@ int main(int argc, char **argv) {
                     cache = pc == 3 ? ctx.part3_cache : ctx.part4_cache;
                     cache_count = pc == 3 ? ctx.part3_count : ctx.part4_count;
                     r = tc_astc_find_best_partition(block, cache, cache_count, pc, &ctx,
-                                                    &pi);
-                    idx = pi ? (long)(pi - cache) : -1;
+                                                    &selected);
+                    idx = r ? (long)selected : -1;
                     fprintf(out, "S %u %u %u", bx, by, pc);
                     print_block(out, block, count);
                     fprintf(out, " | %d %ld\n", r, idx);

@@ -270,7 +270,8 @@ void toc_apply_op_pixel(const toc_op *op, float *__counted_by(ch) px, int ch) {
         case TOC_OP_LOG: k_log(op, px, ch); break;
         case TOC_OP_LOG_CAMERA: k_logcam(op, px, ch); break;
         case TOC_OP_CDL: k_cdl(op, px, ch); break;
-        case TOC_OP_LUT1D: toc_lut1d_apply_pixel(op, px, ch); break;
+        case TOC_OP_LUT1D:
+        case TOC_OP_LUT1D_HALF: toc_lut1d_apply_pixel(op, px, ch); break;
         case TOC_OP_LUT3D: toc_lut3d_apply_pixel(op, px, ch); break;
         case TOC_OP_FIXEDFUNC: toc_fixedfunc_apply_pixel(op, px, ch); break;
         case TOC_OP_ACES_OUTPUT: aces2_pixel(op, px, ch); break;
@@ -303,7 +304,8 @@ static void batch_op(const toc_op *op, float *__counted_by(npix * (size_t)ch) rg
     for (i = 0; i < npix; ++i) {
         float *px = rgba + i * (size_t)ch;
         switch (op->kind) {
-            case TOC_OP_LUT1D: toc_lut1d_apply_pixel(op, px, ch); break;
+            case TOC_OP_LUT1D:
+        case TOC_OP_LUT1D_HALF: toc_lut1d_apply_pixel(op, px, ch); break;
             case TOC_OP_LUT3D: toc_lut3d_apply_pixel(op, px, ch); break;
             case TOC_OP_FIXEDFUNC: toc_fixedfunc_apply_pixel(op, px, ch); break;
             case TOC_OP_ACES_OUTPUT: aces2_pixel(op, px, ch); break;

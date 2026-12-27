@@ -19,6 +19,7 @@
 #include <string.h>
 #include "tocio.h"
 #include "toc_internal.h"
+#include "toc_aces2_codegen_vec.h"
 
 static void print_hex(FILE *out, const char *p, size_t n) {
     for (size_t i = 0; i < n; i++) fprintf(out, "%02x", (unsigned char)p[i]);
@@ -30,7 +31,8 @@ static uint32_t fbits(float f) {
     return u;
 }
 
-#define N_DOCS 14
+#define N_DOCS 15
+#define ACES2_DOC 14
 #define FF_DOC 12
 
 typedef struct {
@@ -617,9 +619,14 @@ int main(int argc, char **argv) {
     }
 
     for (size_t id = 0; id < N_DOCS; id++) {
-        for (int k = 0; k < doc_n[id]; k++) emit_recipe(out, id, &docs[id][k]);
+        if (id == ACES2_DOC)
+            emit_aces2_codegen_recipe(out, "cgop", id, 100.0f, 0, TOC_ACES2_OUTPUT);
+        else
+            for (int k = 0; k < doc_n[id]; k++) emit_recipe(out, id, &docs[id][k]);
 
-        toc_op_list *list = build_list(docs[id], (size_t)doc_n[id]);
+        toc_op_list *list = id == ACES2_DOC
+            ? build_aces2_codegen_list(100.0f, 0, TOC_ACES2_OUTPUT)
+            : build_list(docs[id], (size_t)doc_n[id]);
         char *src = NULL;
         size_t len = 0;
         toc_codegen_c_opts opts;

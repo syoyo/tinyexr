@@ -73,7 +73,34 @@ where
       let m := (List.range (min exp 400)).foldl (fun a _ => a * 10.0) 1.0
       some (if esign then base / m else base * m)
 
+/-- YAML 1.1 special floats accepted by yaml-cpp in OCIO config scalars:
+ * `[+-]?.inf` / `[+-]?.Inf` / `[+-]?.INF` and `.nan` / `.NaN` / `.NAN`
+ * (no sign on nan). Returned as Float32 bit patterns so they bypass the
+ * opaque `Float.toFloat32` conversion. -/
+def yamlSpecialF32 (s : String) : Option FB :=
+  let blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
+  let cs0 := s.toList.dropWhile blank
+  let (neg, cs1) := match cs0 with
+    | '-' :: r => (true, r)
+    | '+' :: r => (false, r)
+    | r => (false, r)
+  match cs1 with
+  | '.' :: r =>
+    if (r.drop 3).all blank then
+      match r.take 3 with
+      | ['i', 'n', 'f'] | ['I', 'n', 'f'] | ['I', 'N', 'F'] =>
+        some (if neg then 0xff800000 else 0x7f800000)
+      | ['n', 'a', 'n'] | ['N', 'a', 'N'] | ['N', 'A', 'N'] =>
+        if neg then none else some 0x7fc00000
+      | _ => none
+    else none
+  | _ => none
+
 /-! ## Float helpers on bit patterns -/
+
+/-- `scalar_to_float`: YAML 1.1 specials first, then the decimal grammar. -/
+def cfgFloatF32 (s : String) : Option FB :=
+  yamlSpecialF32 s <|> (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d))
 
 def fuget (l : List FB) (i : Nat) : FB := l.getD i 0
 def fadd (a b : FB) : FB := fbits (f32of a + f32of b)
@@ -83,6 +110,8 @@ def fdiv (a b : FB) : FB := fbits (f32of a / f32of b)
 def fneg (a : FB) : FB := fbits (-(f32of a))
 def fzero (a : FB) : Bool := f32of a == 0.0
 def fconst (x : Float32) : FB := fbits x
+def fIsInf (a : FB) : Bool := (a &&& 0x7fffffff) == 0x7f800000
+def fIsNaN (a : FB) : Bool := (a &&& 0x7fffffff) > 0x7f800000
 
 /-- `1.0f / x` (or `1.0f` when x is zero), the C's guard pattern. -/
 def finv (a : FB) : FB := if fzero a then fbits (1.0 : Float32) else fdiv (fbits (1.0 : Float32)) a
@@ -96,7 +125,7 @@ def tagOf : YTree → Option String
 /-- A float scalar's value (parse failure or non-scalar -> 0). -/
 def nodeFloat (o : Option YTree) : FB :=
   match o with
-  | some (.scalar _ s) => (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD 0
+  | some (.scalar _ s) => (cfgFloatF32 s).getD 0
   | _ => 0
 
 /-- `is_null_node`: an empty scalar or YAML's null. -/
@@ -118,7 +147,7 @@ def readVec (node : YTree) (key : String) (maxn : Nat) (dflt : List FB) :
     (vals, n)
   | some (.scalar t s) =>
     if isNullNode (.scalar t s) then (dflt, 0) else
-    let f : FB := (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD 0
+    let f : FB := (cfgFloatF32 s).getD 0
     ((List.range maxn).map (fun _ => f), 1)
   | _ => (dflt, 0)
 
@@ -132,13 +161,13 @@ def readVec2 (node : YTree) (snake camel : String) (maxn : Nat) (dflt : List FB)
 def readScalarD (node : YTree) (key : String) (dflt : FB) : FB :=
   match node.mapGet key with
   | some (.scalar _ s) =>
-    (parseCfgFloat s).map (fun d => fbits (Float.toFloat32 d)) |>.getD dflt
+    (cfgFloatF32 s).getD dflt
   | _ => dflt
 
 /-- Is it a scalar that parses as a number? -/
 def scalarNumeric (o : Option YTree) : Bool :=
   match o with
-  | some (.scalar _ s) => (parseCfgFloat s).isSome
+  | some (.scalar _ s) => (cfgFloatF32 s).isSome
   | _ => false
 
 /-! ## Every number must be readable (`numbers_ok`) -/
@@ -158,6 +187,7 @@ def numberKeys : List String :=
 
 /-- `is_number`: is all of the text one decimal number? -/
 def isNumberText (s : String) : Bool :=
+  (yamlSpecialF32 s).isSome ||
   let blank (c : Char) : Bool := c == ' ' || c == '\t' || c == '\r' || c == '\n'
   let sign (cs : List Char) : List Char := match cs with
     | '+' :: r | '-' :: r => r

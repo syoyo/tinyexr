@@ -249,6 +249,108 @@ static void patch_rel32(toc_jit_code *c, size_t site, size_t target) {
     patch_u32(c, site, (uint32_t)r);
 }
 
+
+/* ---- inline LUT1D (scalar SSE2, bit-exact with toc_lut1d_apply_pixel) ---- */
+static void movss_ld_r12(toc_jit_code *c, int reg, unsigned disp8) {
+    e1(c, 0xF3); e1(c, 0x41); e1(c, 0x0F); e1(c, 0x10);
+    e1(c, 0x44u | ((unsigned)reg << 3)); e1(c, 0x24); e1(c, disp8);
+}
+static void movss_st_r12(toc_jit_code *c, int reg, unsigned disp8) {
+    e1(c, 0xF3); e1(c, 0x41); e1(c, 0x0F); e1(c, 0x11);
+    e1(c, 0x44u | ((unsigned)reg << 3)); e1(c, 0x24); e1(c, disp8);
+}
+/* movss xmm<reg>, [rax + rdx*4 + disp8] (caller must set edx=0 for scalar) */
+static void movss_ld_rax_rdx(toc_jit_code *c, int reg, unsigned disp8) {
+    e1(c, 0xF3); e1(c, 0x0F); e1(c, 0x10);
+    e1(c, 0x44u | ((unsigned)reg << 3)); e1(c, 0x90); e1(c, disp8);
+}
+static void ss_rr(toc_jit_code *c, unsigned op2, int dst, int src) {
+    e1(c, 0xF3); e1(c, 0x0F); e1(c, op2);
+    e1(c, 0xC0u | ((unsigned)dst << 3) | (unsigned)src);
+}
+#define subss(c, d, s) ss_rr(c, 0x5C, d, s)
+#define addss(c, d, s) ss_rr(c, 0x58, d, s)
+#define mulss(c, d, s) ss_rr(c, 0x59, d, s)
+#define divss(c, d, s) ss_rr(c, 0x5E, d, s)
+#define maxss(c, d, s) ss_rr(c, 0x5F, d, s)
+#define minss(c, d, s) ss_rr(c, 0x5D, d, s)
+static void fconst(toc_jit_code *c, int reg, float v) {
+    e1(c, 0xB8); e4(c, toc_f32_bits(v));      /* mov eax, bits */
+    e1(c, 0x66); e1(c, 0x0F); e1(c, 0x6E);    /* movd xmm<reg>, eax */
+    e1(c, 0xC0u | ((unsigned)reg << 3));
+}
+static void xor_edx(toc_jit_code *c) { e1(c, 0x31); e1(c, 0xD2); }
+static void cvttss2si_edx(toc_jit_code *c) {
+    e1(c, 0xF3); e1(c, 0x0F); e1(c, 0x2C); e1(c, 0xD0);
+}
+static void cvtsi2ss_xmm1_edx(toc_jit_code *c) {
+    e1(c, 0xF3); e1(c, 0x0F); e1(c, 0x2A); e1(c, 0xCA);
+}
+static void cmp_edx_imm32(toc_jit_code *c, uint32_t v) {
+    e1(c, 0x81); e1(c, 0xFA); e4(c, v);
+}
+static void add_edx_imm8(toc_jit_code *c, uint8_t v) {
+    e1(c, 0x83); e1(c, 0xC2); e1(c, v);
+}
+static void shl_edx_imm8(toc_jit_code *c, uint8_t v) {
+    e1(c, 0xC1); e1(c, 0xE2); e1(c, v);
+}
+static void imul_edx_3(toc_jit_code *c) { e1(c, 0x6B); e1(c, 0xD2); e1(c, 0x03); }
+
+/* One channel of `TOC_OP_LUT1D`: scalar SSE2, bit-exact with
+ * `toc_lut1d_apply_pixel`. Scratch: rax, edx, xmm0..xmm3. */
+static void emit_lut1d_channel(toc_jit_code *c, const toc_op *op, unsigned ch) {
+    const toc_lut1d *L = &op->lut1d;
+    int N = L->length, stride = L->channels == 1 ? 1 : 3;
+    float den = L->domain_max - L->domain_min;
+    uint32_t D = (uint32_t)offsetof(toc_op, lut1d.data);
+    uint32_t dmin = (uint32_t)offsetof(toc_op, lut1d.domain_min);
+
+    movss_ld_r12(c, 0, ch * 4);                  /* xmm0 = px[ch] */
+    mov_rax_imm64(c, jit_addr(op));
+    xor_edx(c);
+    movss_ld_rax_rdx(c, 1, dmin);                /* xmm1 = domain_min */
+    subss(c, 0, 1);                              /* x - domain_min */
+    fconst(c, 2, den);
+    divss(c, 0, 2);                              /* u */
+    fconst(c, 1, 0.0f); maxss(c, 0, 1);          /* !(u>0) -> 0 (NaN -> 0) */
+    fconst(c, 1, 1.0f); minss(c, 0, 1);          /* u>1 -> 1 */
+    fconst(c, 1, (float)(N - 1)); mulss(c, 0, 1);/* g = u*(N-1) */
+    cvttss2si_edx(c);                            /* i = (int)g */
+    cmp_edx_imm32(c, (uint32_t)(N - 1));
+    e1(c, 0x7C); e1(c, 0x05);                    /* jl +5 -> keep i */
+    mov_edx_imm32(c, (uint32_t)(N - 2));         /* else i = N-2 */
+    cvtsi2ss_xmm1_edx(c);
+    subss(c, 0, 1);                              /* xmm0 = f = g - i */
+    mov_rax_imm64(c, jit_addr(op) + D);
+    e1(c, 0x48); e1(c, 0x8B); e1(c, 0x00);      /* mov rax, [rax] (lut1d.data) */
+    if (stride == 3) imul_edx_3(c);
+    else if (stride == 2) shl_edx_imm8(c, 1);
+    {   /* interleaved LUT: channel offset applies only for 3-channel LUTs */
+        unsigned disp = (stride == 3) ? ch * 4u : 0u;
+        movss_ld_rax_rdx(c, 2, disp);            /* xmm2 = a */
+        add_edx_imm8(c, (uint8_t)stride);
+        movss_ld_rax_rdx(c, 3, disp);            /* xmm3 = b */
+    }
+    if (L->interp == TOC_INTERP_NEAREST) {
+        fconst(c, 1, 0.5f);
+        e1(c, 0x0F); e1(c, 0x2F); e1(c, 0xC8);   /* comiss xmm1(0.5), xmm0(f) */
+        e1(c, 0x77); e1(c, 2);                   /* ja -> pick a (f < 0.5) */
+        e1(c, 0xEB); e1(c, 17);                  /* jmp -> store (keep b) */
+        movaps(c, 3, 2);                         /* xmm3 = a (3 bytes) */
+        e1(c, 0xEB); e1(c, 12);                  /* jmp -> store */
+    }
+    subss(c, 3, 2); mulss(c, 3, 0); addss(c, 3, 2); /* a + (b-a)*f */
+    movss_st_r12(c, 3, ch * 4);
+}
+
+static int can_inline_lut1d(const toc_op *op) {
+    if (op->kind != TOC_OP_LUT1D || op->lut1d.hue_adjust) return 0;
+    if (op->lut1d.length < 2 || (op->lut1d.channels != 1 && op->lut1d.channels != 3)) return 0;
+    if (op->lut1d.interp != TOC_INTERP_LINEAR && op->lut1d.interp != TOC_INTERP_NEAREST) return 0;
+    return 1;
+}
+
 static void emit_helper_call(toc_jit_code *c, const toc_op *op, int ch,
                              uint64_t helper) {
     mov_rdi_imm64(c, jit_addr(op));
@@ -264,6 +366,10 @@ static void emit_op_sse(toc_jit_code *c, const toc_op *op, int channels,
     else if (channels == 4 && op->kind == TOC_OP_RANGE) emit_range(c, op);
     else if (channels == 4 && op->kind == TOC_OP_EXPONENT && !op->u.exponent.mirror)
         emit_exponent(c, op); /* clamp style only; the others call the kernel */
+    else if (can_inline_lut1d(op)) {
+        unsigned ch;
+        for (ch = 0; ch < 3; ++ch) emit_lut1d_channel(c, op, ch);
+    }
     else if (op->kind != TOC_OP_NOOP) emit_helper_call(c, op, channels, helper);
 }
 

@@ -12,6 +12,8 @@
 #endif
 
 #include "toc_internal.h"
+void toc_sc_free_floats(const toc_allocator *a, float *p);
+#include "toc_lutfile.h"
 #include "toc_yaml_trust.h"
 #include "toc_jit.h"
 #include "toc_processor_trust.h"
@@ -571,7 +573,8 @@ void cg_shader_release(toc_shader *sh) {
     sh->num_textures = 0;
 }
 void cg_tex_borrow_lut(toc_texture_desc *d, const toc_op *op) {
-    d->data = op->kind == TOC_OP_LUT1D ? op->lut1d.data : op->lut3d.data;
+    d->data = (op->kind == TOC_OP_LUT1D || op->kind == TOC_OP_LUT1D_HALF)
+                  ? op->lut1d.data : op->lut3d.data;
 }
 
 
@@ -675,13 +678,38 @@ toc_op_list *new_list_raw(const toc_allocator *a) {
     return l;
 }
 void proc_list_free(toc_op_list *list) { toc_op_list_free(list); }
+void toc_sc_free_clf_buf(const toc_allocator *a, char *p) { toc_free(a, p); }
+
+toc_result toc_sc_clf_load_ref(toc_op_list *list, const char *name,
+                              toc_clf_file *file, toc_clf_reader reader,
+                              void *user, int depth) {
+    toc_result rc = toc_load_lutfile_r(list, name, file->data, file->len, 0,
+                                       reader, user, depth);
+    toc_free(&list->alloc, file->data);
+    file->data = NULL;
+    file->len = 0;
+    return rc;
+}
+
+/* Plain-C bridge from toc_file_reader (char **) to the Safe C-friendly
+ * toc_clf_reader (owning toc_clf_file). */
+static toc_result clf_reader_adapter(void *user, const char *name,
+                                     const toc_allocator *a, toc_clf_file *out) {
+    const toc_config *cfg = (const toc_config *)user;
+    out->data = NULL;
+    out->len = 0;
+    return cfg->reader(cfg->reader_user, name, a, &out->data, &out->len);
+}
+
 toc_result proc_load_file(const toc_config *cfg, toc_op_list *list,
                           const char *src, int invert) {
     char *data = NULL;
     size_t len = 0;
     toc_result rc = cfg->reader(cfg->reader_user, src, &cfg->alloc, &data, &len);
     if (!TOC_OK(rc)) return rc;
-    rc = toc_load_lutfile(list, src, data, len, invert);
+    rc = toc_load_lutfile_r(list, src, data, len, invert,
+                            cfg->reader ? clf_reader_adapter : NULL,
+                            (void *)cfg, 0);
     toc_free(&cfg->alloc, data);
     return rc;
 }

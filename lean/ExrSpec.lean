@@ -12,6 +12,8 @@
 import Math.F32
 import Math.F32ULP
 import Math.F32ULPFinite
+import Math.F32ULPAnalytic
+import Math.F64Narrow
 import Exr.DeflateDynamic
 import Exr.DeflateFast
 import Exr.DeflateFastBits
@@ -93,6 +95,9 @@ import Texcomp.AstcHdrPack
 import Texcomp.AstcHdrVoidProps
 import Tocio.Math
 import Tocio.FloatBridge
+import Tocio.Float32ModelOrder
+import Tocio.Float32OrderKey
+import Tocio.Float32RoundBound
 import Tocio.FloatSemantics
 import Tocio.FloatModel
 import Tocio.Ops
@@ -103,6 +108,10 @@ import Tocio.SpiFile
 import Tocio.CubeFile
 import Tocio.ClfXml
 import Tocio.Clf
+import Tocio.Aces2Tone
+import Tocio.Aces2Gamut
+import Tocio.Aces2ReachProof
+import Tocio.WalkBudget
 import Tocio.Csp
 import Tocio.LoaderBounds
 import Tocio.LoaderBoundsXml

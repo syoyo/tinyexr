@@ -90,11 +90,9 @@ def xtag (cs0 : List Char) : Bool × String × List Char :=
     (nm.length > 0, String.ofList nm, rest.drop nm.length)
   | _ => (false, "", [])
 
-/-- `xa`: read one `key="val"` attribute. Returns
-  `(true, key, val, rest)` when an attribute was read (with `val` empty
-  for an unquoted value, as in C) and `(false, "", "", rest)` at `>`
-  or input end. -/
-def xa (cs0 : List Char) : Bool × String × String × List Char :=
+/-- `xa` with the caller's value-buffer size: C passes `vsz`, and a value
+  longer than `vsz - 1` is cut there (the rest of it is still consumed). -/
+def xaCapped (vsz : Nat) (cs0 : List Char) : Bool × String × String × List Char :=
   let cs := xs cs0
   match cs with
   | [] => (false, "", "", [])
@@ -109,12 +107,20 @@ def xa (cs0 : List Char) : Bool × String × String × List Char :=
     match rest with
     | q :: tail =>
       if q == '"' || q == '\'' then
-        let val := tail.takeWhile (· != q)
-        let val := val.take 63
-        (true, String.ofList key, String.ofList val, tail.drop val.length |>.drop 1)
+        let raw := tail.takeWhile (· != q)
+        let val := raw.take (vsz - 1)
+        (true, String.ofList key, String.ofList val, tail.drop raw.length |>.drop 1)
       else
         (true, String.ofList key, "", rest)
     | _ => (true, String.ofList key, "", rest)
+
+/-- `xa`: read one `key="val"` attribute. Returns
+  `(true, key, val, rest)` when an attribute was read (with `val` empty
+  for an unquoted value, as in C) and `(false, "", "", rest)` at `>`
+  or input end. The value reads into a 64-byte buffer (63 characters),
+  which is what the per-node handlers pass. -/
+def xa (cs0 : List Char) : Bool × String × String × List Char :=
+  xaCapped 64 cs0
 
 /-- `xc`: skip attributes/consume `>` (or `/>`). Returns
   `(selfClosing, rest)`. -/

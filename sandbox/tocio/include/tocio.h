@@ -76,7 +76,8 @@ typedef enum toc_op_kind {
     TOC_OP_FIXEDFUNC,  /* ACES fixed function (style id + params) */
     TOC_OP_ACES_OUTPUT,/* ACES 2.0 output transform (CAM16 JMh tonescale+gamut) */
     TOC_OP_NOOP,
-    TOC_OP_CURVE       /* piecewise quadratic curves (the grading transforms) */
+    TOC_OP_CURVE,      /* piecewise quadratic curves (the grading transforms) */
+    TOC_OP_LUT1D_HALF  /* CLF halfDomain LUT1D: index by binary16 bits of input */
 } toc_op_kind;
 
 typedef enum toc_interp {
@@ -159,6 +160,7 @@ typedef struct toc_lut1d {
     float domain_min, domain_max;
     const float *data; /* length*channels, interleaved when channels==3 */
     int interp;        /* toc_interp */
+    int hue_adjust;    /* 0: none, 1: CLF hueAdjust="dw3" hue preservation */
 } toc_lut1d;
 
 typedef struct toc_lut3d {
@@ -290,6 +292,8 @@ int toc_config_num_view_transforms(const toc_config *cfg);
 const char *toc_config_view_transform_name(const toc_config *cfg, int index);
 int toc_config_num_looks(const toc_config *cfg);
 const char *toc_config_look_name(const toc_config *cfg, int index);
+int toc_config_num_named_transforms(const toc_config *cfg);
+const char *toc_config_named_transform_name(const toc_config *cfg, int index);
 /* Returns -1 if not set (meaning all active), or count of active displays/views. */
 int toc_config_num_active_displays(const toc_config *cfg);
 const char *toc_config_active_display_name(const toc_config *cfg, int index);

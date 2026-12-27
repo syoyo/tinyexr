@@ -56,8 +56,9 @@ def applyLut1d (length channels : Nat) (domainMin domainMax : Float32)
 def lutCell (data : List Float32) (size ir ig ib : Nat) (k : Nat) : Float32 :=
   data.getD (((ib * size + ig) * size + ir) * 3 + k) 0.0
 
-/-- LUT3D trilinear kernel (mirrors the non-tetrahedral path). -/def applyLut3dTrilinear (size : Nat) (domainMin domainMax : List Float32)
-    (data : List Float32) (px : Float32 × Float32 × Float32) :
+/-- LUT3D trilinear kernel (mirrors the non-tetrahedral path). -/
+def applyLut3dTrilinearArray (size : Nat) (domainMin domainMax : List Float32)
+    (data : Array Float32) (px : Float32 × Float32 × Float32) :
     Float32 × Float32 × Float32 :=
   let n := size
   let (q0, q1, q2) := px
@@ -72,7 +73,7 @@ def lutCell (data : List Float32) (size ir ig ib : Nat) (k : Nat) : Float32 :=
   let ig := icf.getD 1 (0, 0.0)
   let ib := icf.getD 2 (0, 0.0)
   let cc : Nat → Nat → Nat → Nat → Float32 := fun ir ig ib k =>
-    lutCell data size ir ig ib k
+    data.getD (((ib * size + ig) * size + ir) * 3 + k) 0.0
   let lerp := fun (a b t : Float32) => a + (b - a) * t
   let ch := fun k =>
     let c00 : Float32 := lerp (cc ir.1 ig.1 ib.1 k) (cc (ir.1 + 1) ig.1 ib.1 k) ir.2
@@ -83,6 +84,11 @@ def lutCell (data : List Float32) (size ir ig ib : Nat) (k : Nat) : Float32 :=
     let bb : Float32 := lerp c01 c11 ig.2
     lerp a bb ib.2
   (ch 0, ch 1, ch 2)
+
+def applyLut3dTrilinear (size : Nat) (domainMin domainMax : List Float32)
+    (data : List Float32) (px : Float32 × Float32 × Float32) :
+    Float32 × Float32 × Float32 :=
+  applyLut3dTrilinearArray size domainMin domainMax data.toArray px
 
 /-- values-fit predicate (allocation guard mirror). -/
 def valuesFit (want remaining : Nat) : Bool :=
@@ -96,8 +102,8 @@ theorem cubeSize_bound (n : Nat) : n < 2 ∨ n > 256 ∨ (2 ≤ n ∧ n ≤ 256)
 
 /-- LUT3D tetrahedral kernel (mirrors the tetra path bit-for-bit in
   interpolation order). -/
-def applyLut3dTet (size : Nat) (domainMin domainMax : List Float32)
-    (data : List Float32) (px : Float32 × Float32 × Float32) :
+def applyLut3dTetArray (size : Nat) (domainMin domainMax : List Float32)
+    (data : Array Float32) (px : Float32 × Float32 × Float32) :
     Float32 × Float32 × Float32 :=
   let n := size
   let (q0, q1, q2) := px
@@ -112,7 +118,7 @@ def applyLut3dTet (size : Nat) (domainMin domainMax : List Float32)
   let ig := icf.getD 1 (0, 0.0)
   let ib := icf.getD 2 (0, 0.0)
   let cc : Nat → Nat → Nat → Nat → Float32 := fun ir ig ib k =>
-    lutCell data size ir ig ib k
+    data.getD (((ib * size + ig) * size + ir) * 3 + k) 0.0
   let tx (k idx : Nat) : Float32 :=
     match idx with
     | 0 => cc ir.1 ig.1 ib.1 k
@@ -146,5 +152,10 @@ def applyLut3dTet (size : Nat) (domainMin domainMax : List Float32)
       tx k 0 + fb * (tx k 4 - tx k 0) +
         fg * (tx k 7 - tx k 4) + fr * (tx k 1 - tx k 7)
   (ch 0, ch 1, ch 2)
+
+def applyLut3dTet (size : Nat) (domainMin domainMax : List Float32)
+    (data : List Float32) (px : Float32 × Float32 × Float32) :
+    Float32 × Float32 × Float32 :=
+  applyLut3dTetArray size domainMin domainMax data.toArray px
 
 end Tocio

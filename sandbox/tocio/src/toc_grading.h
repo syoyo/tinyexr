@@ -15,10 +15,38 @@
 #pragma clang assume_nonnull begin
 #endif
 
+/* One curve's input: control-point pairs and optional slopes, shared by the
+ * YAML transforms and the CLF GradingRGBCurve / GradingHueCurve nodes. */
+#define TOC_CURVE_KNOTS 120
+typedef struct {
+    float pts[2 * TOC_CURVE_KNOTS + 1];
+    int npts;
+    float slopes[TOC_CURVE_KNOTS + 1];
+    int nslopes;
+} toc_curve_input;
+
+/* One GradingTone control: red, green, blue, master, start/center, width/pivot. */
+typedef struct { float v[6]; } toc_tone_ctl;
+
 /* Lower a grading transform, or its inverse, onto the list. */
 toc_result toc_lower_grading_tone(toc_op_list *list, const toc_node *node, int invert);
+/* Value-based lowering shared with the CLF GradingTone node.
+ * style: 0=log, 1=linear, 2=video; t[0..4] = blacks, shadows, midtones,
+ * highlights, whites; con = s_contrast. */
+toc_result toc_lower_grading_tone_values(toc_op_list *list, int style, int invert,
+                                         const toc_tone_ctl *__counted_by(5) t, float con);
+/* Bounds OCIO validates on one GradingTone control, and the style defaults. */
+int toc_tone_ctl_valid(int which, const toc_tone_ctl *t);
+void toc_tone_defaults(int style, toc_tone_ctl *__counted_by(5) t);
 toc_result toc_lower_grading_rgb(toc_op_list *list, const toc_node *node, int invert);
 toc_result toc_lower_grading_hue(toc_op_list *list, const toc_node *node, int invert);
+/* Value-based lowering shared with the CLF nodes. style: 0=log, 1=linear, 2=video. */
+toc_result toc_lower_grading_rgb_values(toc_op_list *list, int style, int bypass_l2l,
+                                        const toc_curve_input *__counted_by(4) c,
+                                        int invert);
+toc_result toc_lower_grading_hue_values(toc_op_list *list, int style, int no_hsy,
+                                        const toc_curve_input *__counted_by(8) c,
+                                        int invert);
 
 /* Apply a TOC_OP_CURVE op to one pixel. */
 void toc_curve_apply_pixel(const toc_op *op, float *__counted_by(ch) px, int ch);

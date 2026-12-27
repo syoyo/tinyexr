@@ -64,6 +64,7 @@ struct toc_lut1d {
     float domain_min, domain_max;
     const float *_Nullable data;
     int interp;
+    int hue_adjust;
 };
 struct toc_lut3d {
     int size;
@@ -182,6 +183,17 @@ const toc_node *_Nullable toc_cfg_find_view_transform(const toc_config *_Nullabl
 const toc_node *_Nullable toc_cfg_default_view_transform(const toc_config *_Nullable cfg);
 toc_result toc_builtin_expand(toc_op_list *list, const char *style, int invert);
 toc_result toc_lower_fixedfunc(toc_op_list *list, const toc_node *node, int invert);
+toc_result toc_lower_grading_primary_values(toc_op_list *list, int lin, int video, int invert,
+    const float bright[4], const float contrast[4], const float gamma[4],
+    const float offset[4], const float expo[4], const float lift[4],
+    const float gain[4], float sat, float pivot, float black, float white,
+    int has_pivot, int has_lo, int has_hi, float lo, float hi);
+
+/* Push the ops of an exposure/contrast step (style 0 linear, 1 video, 2 log).
+ * The CLF ExposureContrast node and the YAML transform share it. */
+toc_result toc_push_exposure_contrast(toc_op_list *list, int style, float exposure,
+                                      float contrast, float gamma, float pivot,
+                                      float step, float gray, int invert);
 /* Push a fixed-function op from a style id and its parameters (NULL or a short
  * list means the style's defaults). The CLF FixedFunction node uses this. */
 toc_result toc_push_fixedfunc(toc_op_list *list, int id,
@@ -197,6 +209,29 @@ void toc_sb_init(toc_sb *sb, const toc_allocator *a);
 int toc_sb_putc(toc_sb *sb, char c);
 int toc_sb_putn(toc_sb *sb, const char *__counted_by(n) s, size_t n);
 void toc_sb_free(toc_sb *sb);
+
+void toc_sc_free_clf_buf(const toc_allocator *a, char *_Owned _Nullable p);
+
+/* CLF <Reference> reader hook and owning output buffer; strict types. */
+#ifdef __SAFE_C__
+typedef struct {
+    char *_Owned _Nullable __counted_by_or_null(len) data;
+    size_t len;
+} toc_clf_file;
+typedef toc_result (*toc_clf_reader)(void *_Nullable user,
+    const char *__null_terminated name _Noescape, const toc_allocator *a,
+    toc_clf_file *out);
+toc_result toc_sc_clf_load_ref(toc_op_list *list,
+    const char *__null_terminated name _Noescape, toc_clf_file *_Empties file,
+    toc_clf_reader _Nullable reader, void *_Nullable user, int depth);
+toc_result toc_clf_load_r(toc_op_list *list, const char *__counted_by(len) data, size_t len,
+                          toc_clf_reader _Nullable reader, void *_Nullable user, int depth);
+toc_result toc_load_lutfile_r(toc_op_list *list,
+                              const char *_Nullable __null_terminated name _Noescape,
+                              const char *_Nullable __counted_by_or_null(len) data,
+                              size_t len, int invert, toc_clf_reader _Nullable reader,
+                              void *_Nullable user, int depth);
+#endif
 
 #if defined(__clang__)
 #pragma clang assume_nonnull end

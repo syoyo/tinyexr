@@ -225,6 +225,39 @@ make lean-validation-sanitize # sanitized codec vectors and malformed-vector reg
 | `Math/F32.lean`, `Math/F32ULP.lean` | First-party, libm-free scalar math: frozen `exr_util_*` fast tier (bit-compatible), accurate `log2f`/`exp2f`/`logf`/`powf` with binary64 intermediates and one binary32 rounding, `expf` with binary64 range reduction, integer-exact `sqrtfExact`, dyadic-exactness theorems and `Tocio.FloatBridge` transfer. `F32ULP` adds the bit-distance metric, exactness on all 254 normal powers and the direct `powf(x,1)=x` branch. Checked by `make math-diff`; practical-domain correctness by `make math-test`/`math-accurate-ulp`/`math-pow-one-ulp`. |
 | `Tir/Table.lean` | Window truncation length bounds, zero-tap trim/normalisation laws (`ℚ` sum = 1, zero-sum fallback) and the `tir__axis_measure` scan with the proved measure/fill agreement theorem (`measureScan_spec`): a successful measure records exactly the classification the fill pass consumes. |
 
+`Math/F64Narrow.lean` defines binary64-to-binary32 rounding using Lean's
+unpacked IEEE model. Kernel-checked examples cover ties to even, signed zero,
+subnormals and overflow. The `NarrowBridge` correspondence to the opaque
+runtime conversion is provided for non-NaN values by the single approved
+axiom `ExrMath.narrowBridgeAxiom` (Lean 4.35's `Float.toFloat32` is opaque). The
+`f64-narrow-diff` gate compares 110012 finite or infinite C conversions,
+including 60000 midpoint-neighbour cases, under the default rounding mode.
+NaN payloads are outside this comparison. Binary64 arithmetic is a kernel
+equation (`F64ArithmeticBridge_proved` by `rfl`), and `NarrowBridge` is now available via the single approved axiom
+`ExrMath.narrowBridgeAxiom`; under it, `expPoly64_narrow_transfer`
+connects the implemented Horner sequence to the corresponding IEEE model and
+narrowing. Likewise `Tocio.FloatBridge_proved` discharges all seven
+`Float32` primitive laws (`+`, `-`, `*`, `/`, unary `-`, `<`, `≤`) by `rfl`,
+so `Tocio.FloatBridge` is a theorem rather than an assumption.
+`make f64-exp-poly-diff` compares 10001 polynomial evaluations and their
+binary32 conversions against the C kernel.
+
+The accurate exponential kernel's degree-16 polynomial has an exact-real
+approximation bound in `Math/F32ULPAnalytic.lean`. On the ideal reduced
+interval `|x| ≤ log(2)/2`, its error against `Real.exp` is below 1e-22.
+`hornerPerturbed_bound` bounds accumulated per-stage errors by twice their
+assumed uniform bound, and `expHorner_with_stage_errors` combines that result
+with the approximation bound. `expPoly_idealBinary64_error` also combines the
+remainder with the concrete rounded-real Horner bound, including coefficient
+rounding. `expPoly_idealBinary64_error_const` bounds this error by 1e-14 on the
+ideal reduced interval, and `expPoly_idealBinary64_scaled_error` bounds the
+relative error by 2e-14 after exact positive rescaling. The corresponding
+`expPoly_nearest_*` theorems apply to any rounding function satisfying the
+stated relative-error law, regardless of its tie rule. This law excludes
+unhandled underflow, and the model still needs a bridge to the binary64 implementation; implemented range
+reduction, rounded scaling and the final binary32 conversion also remain
+outside the error theorem.
+
 ## Accepted proof boundaries
 
 The C-faithful `YamlEngine.yamlParse` uses an input-size work-fuel
@@ -235,20 +268,179 @@ parser vectors are proved/gated by `tocio-yaml-diff`. A literal total-calls ≤
 branch-local-fuel theorem would not match the current sibling-fuel semantics.
 CDL emitted-statement equivalence is proved (`eval_compile_cdl`).
 
-The CLF `InverseLUT1D` / `InverseLUT3D` nodes are not modelled: the C loader
-inverts them at load time (a 1D curve resampled to its file depth, a 3D grid
-solved by Newton iteration) and keeps an ordinary forward `LUT1D` / `LUT3D` op,
-so the result is a numerical resample rather than a closed-form rule.
-`Tocio/Clf.lean` reports both nodes as UNSUPPORTED, which is a known divergence
-from the C loader; the C side is checked against OpenColorIO 2.5.2 instead
-(`sandbox/tocio/tests/golden/clf_inv_golden.h`, `make tocio-test`).
+The CLF `InverseLUT1D` path in `Tocio/InverseLut1d.lean` models the C bake
+after input-depth scaling. It flattens reversals, trims endpoint plateaus,
+and samples the shared RGB domain. `curve_indices` proves both interpolation
+indices are in bounds for every prepared curve. `resample_length` proves the
+table contains three values per row. `make tocio-clf-diff` compares domain,
+table and pixel bits, including the 65536-row extended-range case, and checks
+the NONINVERTIBLE result for a degenerate domain. These are structural proofs
+and numerical comparisons. A plateau need not have a unique inverse.
 
-The CLF `FixedFunction` node is not modelled either: the C loader lowers it to
-the fixed-function op a `BuiltinTransform` also produces (`toc_push_fixedfunc`),
-which the `ClfOp` list in `Tocio/Clf.lean` does not carry, so the Lean CLF model
-reports the node as UNSUPPORTED. The fixed-function op itself is modelled
-(`Tocio/FixedFunc.lean`) and checked by `tocio-builtin-check`; the CLF node is
-checked against OpenColorIO 2.5.2 in `tests/golden/clf_ff_golden.h`.
+`Tocio/InverseLut3d.lean` models the CLF `InverseLUT3D` bake over the unit
+input cube. It samples the forward table's per-channel output box in
+red-fastest order. A new row starts from the previous blue plane when
+available, otherwise the previous green row. Each solve keeps the best
+evaluated point if the Jacobian is singular or the iteration limit is reached.
+`solve_bound` bounds residual evaluations by the supplied fuel (12 in the bake).
+`grid_bounds`, `seed_bounds`, `walk_size` and `table_length` establish grid
+coordinate bounds, earlier seed indices and the 48³ × 3 output size.
+These theorems do not establish convergence or uniqueness.
+
+`make tocio-inverse3d-diff` compares all six baked grids, domains,
+interpolation modes and applied pixels bit for bit with scalar C. The
+integration suite includes this target. `make tocio-clf-diff` keeps the
+malformed and degenerate cases in the shorter parser suite. Three 3D grids
+also have OpenColorIO 2.5.2 reference pixels in
+`sandbox/tocio/tests/golden/clf_inv_golden.h` (absolute tolerance 2e-3).
+
+The CLF `FixedFunction` loader recognizes all 30 names. The 23 ordinary
+styles lower to fixed-function ops evaluated by `Tocio/FixedFunc.lean`.
+The seven ACES 2.0 styles use `Tocio/Aces2.lean` and share parameter
+validation with YAML. `Aces2Params.layout` proves that successful lowering
+preserves the stage and direction, enforces the stage's parameter count,
+checks the peak against the integer range 1 to 10000 using Float32 operations,
+and supplies eight chromaticity coordinates. The processor differential
+also loads a two-stage CLF file to check op order and recipe conversion.
+
+`make tocio-clf-diff` compares stage, direction and 38 initialization values
+for ACES 2.0. It checks RGB_TO_JMh_20 pixels for Rec.709 and P3-D65, including
+the 0°/360° seam. `Tocio/Aces2Tone.lean` models the reach table, tone scale
+and chroma compression in both directions. The reach search uses at most
+25 coarse probes and 13 halvings of a 50-unit interval. `padding` and
+`nominal` establish the table layout. `lookup_bounds` and `lookup_pair`
+prove bounded reads and identify both nominal neighbours, including the
+359° to 0° transition. The index has an explicit integer cap independent
+of Float32 truncation. `nonpositive_lightness` proves the two chroma
+bypass rules. Numerical agreement with C is checked differentially.
+
+`Tocio/Aces2Gamut.lean` models reach and limiting corners, rotation,
+wrap entries and merged hues. `merge_fits` proves the twelve-entry buffer
+bound. `hueIntervalStep_bounds`, `hueIntervalLoop_bounds` and
+`hueIntervalLoop_start_bounds` prove that the explicit-fuel hue binary search
+(`hueIntervalLoop`, `hueIntervalStep`) keeps all indices inside the 363-element
+table and returns an index in `0..361` independently of Float32 comparison
+outcomes; connecting the `Id.run` loop of `hueIntervalRaw` and the interpolation
+bracket to that abstraction remains open. `make tocio-aces2-gamut-diff` compares both eight-corner arrays, the
+merged hues and all hue, cusp and upper-hull gamma entries with C for nine
+configurations covering AP0, AP1, Rec.709, P3 and Rec.2020 primaries. The Lean
+reach search has a 64-step fuel limit. Those fixtures match C, while general
+termination and correspondence remain open.
+
+`reachSearch_terminates_of_invariant_rank` reduces termination to an invariant
+and decreasing rank on reachable states, rather than arbitrary Float32 pairs.
+`Tocio/Float32RoundBound.lean` develops the discrete (scaled by 2^149) binary32
+rounding-error foundations toward `AddHalfUlpBound`: `rounded_le_add_one`,
+`mantissa_le_rounded`, `mantissa_shift_right`, `shift_scale_bounds`,
+`scaledNat_shift_exact`, `round_core_scaled_bound` (a one-ULP bound for the
+two-stage round-to-nearest-even core), `binary32_second_shift_exact`,
+`first_stage_bounds`, `roundWithAccuracy_scaled`, `round_scaled_bound`,
+`decreaseExponent_scaled`, `add_scaled_exact`, `add_scaled_bound` (the one-ULP
+bound for `UnpackedFloat.add` on nonnegative finite binary32 values),
+`scaled_lt_of_exponent_lt`, `scaledUnpacked_lt_iff` (scaled-value order
+preservation on canonical nonnegative unpacked values),
+`scaledNat_div_two_exact`, `div_two_scaled_bound` (the one-ULP error bound for
+division by 2 via `divCore`), `align_scaled`, `sub_scaled_bound`, `roundWithAccuracy_exact_of_shift_zero`,
+`round_uniform_bound` (a uniform `2^137` error bound for rounding exact values
+`≤ 2^160`), and the uniform corollaries `add_uniform_bound`,
+`sub_uniform_bound` and `div_two_uniform_bound`.
+`Tocio/Float32Pack.lean` proves canonical-bit round-trips (`unpack_pack_canon`,
+`round_packable`, `roundWithAccuracy_packable`, `div_two_packable_bound`), and
+`Tocio/AddHalfUlp.lean` completes the Float32 unpack/gap assembly to prove
+`AddHalfUlpBound` outright (`addHalfUlpBound_proved`).
+
+`BitsMonotone`, `AddHalfUlpBound`, `MidpointInterior`, `intervalRank` and
+`reachSearch_terminates_of_float32` / `reachSearch_terminates_of_add_bound`
+now supply a concrete binary32 bit-span rank and concrete `[0, 1000]` invariant,
+proving termination in `intervalRank lower upper + 1` fuel steps with no
+remaining Float32 hypotheses (`Tocio/Aces2ReachProof.lean`:
+`AddHalfUlpBound_proved`, `MidpointInterior_proved`,
+`reachSearch_terminates_of_float32_proved`).
+Bit-pattern monotonicity (`BitsMonotone`) and sign-bit preservation are **proved**
+from Lean 4's logical `Float32.toModel` in `Tocio/Float32ModelOrder.lean`
+(no `BitsMonotone` hypothesis remains). `Tocio/Float32OrderKey.lean` likewise
+proves all five Float32 comparator order laws for non-NaN values from the same
+model via a monotone integer key on bit patterns; `mergeHues_pairwise_of_nonNaN`
+instantiates `merge_sorted` with those proved laws, needing only that the merged
+hue-table entries are non-NaN.
+`make tocio-aces2-reach-sweep` exhaustively checks the six searches for every
+permitted integer peak from 1 to 10000 against the production C helper and Lean;
+all 60000 terminate within 23 iterations on the checked build. This finite
+validation does not prove the Float32 invariant or the runtime bridge.
+
+The gamut model also covers corner rejection, search ranges and output/gamut
+pixel kernels. The CLF differential checks all seven directions against C.
+The sorting proof assumes comparator laws; the search termination proof assumes
+a decreasing rank. General termination, those comparator assumptions and
+interpolation bounds remain open. See
+`sandbox/tocio/tests/VALIDATION.md` for the OpenColorIO differences.
+
+The CLF `ExposureContrast` node *is* modelled: `clfExposureContrast` builds the same
+range and exponent ops as `toc_push_exposure_contrast` (the six style names, the
+required `<ECParams>` values and the defaults), so the CLF differential covers it and
+the C side is also checked against OpenColorIO 2.5.2 in
+`tests/golden/clf_ec_golden.h`.
+
+The CLF `GradingPrimary` node *is* modelled in `Tocio/Clf.lean`
+(`clfGradingPrimary`, `GpState`, `clfGpRgbm`, `clfAttrNum`), and shares
+`Tocio/ProcessorModel.lean`'s `lowerGradingPrimaryValues` with the YAML
+`GradingPrimaryTransform`; `make tocio-clf-diff` compares the lowered op
+recipes and pixels bit for bit, and `tests/golden/clf_gp_golden.h` checks C
+against OpenColorIO 2.5.2. CLF `GradingRGBCurve` and `GradingHueCurve` are
+modelled by `clfGradingCurve` / `clfCurveParams` in `Tocio/Clf.lean`, sharing
+`Tocio/Grading.lean`'s `readPointsValues`, `lowerRgbValues` and
+`lowerHueValues` with the YAML transforms; `make tocio-clf-diff` compares the
+lowered ops (including `TOC_OP_CURVE` recipes) and pixels bit for bit, and
+`tests/golden/clf_curves_golden.h` checks C against OpenColorIO 2.5.2. The
+CLF `GradingTone` is modelled by `clfGradingTone` / `clfToneCtlAttrs` in
+`Tocio/Clf.lean`, sharing `Cv.toneCtlValid`, `Cv.toneDefaults` and
+`Cv.lowerToneValues` with the YAML transform; `tests/golden/clf_tone_golden.h`
+checks C against OpenColorIO 2.5.2 and `make tocio-clf-diff` compares all
+lowered ops and pixels bit for bit. CLF `<Reference path="..."/>` is modelled by `resolveClfRefs` /
+`loadClfFiles` in `Tocio/Clf.lean` (splicing the referenced `<ProcessList>`
+body with a recursion cap of 8 against the vector `cfile` map), checked by
+`tests/golden/clf_ref_golden.h` and `make tocio-clf-diff` (577 lines,
+including nested references). CLF half-domain LUT1D is modelled by
+`halfMagnitudeFloor`, `halfBitsToF32`, `applyLut1dHalfPixel` and
+`clfLut1dHalf` in `Tocio/Clf.lean` plus `ClfOp.lut1dHalf` /
+`COp.lut1dHalf`, matching OpenColorIO's linear interpolation between
+half-value brackets; `tests/golden/clf_halfdomain_golden.h` and
+`make tocio-clf-diff` (580 lines, all 65536 entries) check it. CLF
+`rawHalfs="true"` is modelled by `xbits` / `halfBitsToF32` in `Tocio/Clf.lean`
+and `xuints` in C, with `tests/golden/clf_rawhalfs_golden.h` and two more
+`make tocio-clf-diff` vectors (583 lines). CLF `hueAdjust="dw3"` is
+modelled by `hueDw3Apply` in `Tocio/Clf.lean` (the OpenColorIO Order3
+`hue_factor`/`new_chroma` rule), with `tests/golden/clf_hue_golden.h` from
+PyOCIO and `make tocio-clf-diff` checking forward, halfDomain, inverse and
+invalid-value vectors. `TOC_OP_LUT1D_HALF` and `hueAdjust` are supported by
+the interpreter and by the AOT-C, GLSL and Metal codegens; the x64 JIT still
+falls back to the interpreter for LUT1D ops.
+
+YAML 1.1 special floats (`[+-]?.inf`/`.Inf`/`.INF`, `.nan`/`.NaN`/`.NAN`) are
+accepted by `toc_yaml_special_float` and `Tocio.cfgFloatF32`
+(`yamlSpecialF32`), with transform-level validation matching OpenColorIO
+(`tests/golden/special_float_golden.h`, `make tocio-proc-diff`). Look
+alternatives (`a | b`) try the next option only on a missing file, as in
+OpenColorIO's `BuildLookOps` (`select_looks_option` / `Tocio.pChooseLooks`,
+`tests/golden/look_alt_golden.h`). `named_transforms` (name and aliases) are
+read and usable as `ColorSpaceTransform` endpoints, view transforms and view
+colorspaces (`toc_cfg_find_named_transform` / `Tocio.findNamedTransform`,
+`tests/golden/named_transform_golden.h`). NaN sign propagation through Float32
+arithmetic is not reproduced bit-for-bit by Lean's canonicalizing NaN model, so
+CLF/processor vectors avoid NaN-sign-dependent matrix inversions; this is a
+toolchain boundary, not a C divergence from OpenColorIO.
+
+The CLF `Gamma` node *is* modelled, together with its older spelling `Exponent`:
+`clfGammaLike` is the one handler for both (`GammaParams` / `ExponentParams`
+children, the `gamma` / `exponent` attribute name), `clfExponent` and `clfGamma`
+are the two entry points, and the model reproduces the C loader's OpenColorIO
+rules: the ten styles, the parameter bounds (basic gamma 0.01..100, monCurve
+gamma 1..10 and offset 0..0.9), `gamma` required in a parameter element, no
+`offset` on a basic style, `offset` required on a monCurve style, and a node
+with no parameter element read as the identity form of the style. The result is
+the exponent / exp-linear op the YAML transform also builds, so no new op kind
+is needed. `tests/golden/clf_gamma_golden.h` checks the C side against
+OpenColorIO 2.5.2.
 
 ## Legacy APIs
 
@@ -1008,16 +1200,17 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   transcript covers lookups, roles, displays/views/looks, view
   transforms and transform-attribute selection).
 * `CodegenC.lean` ports the scalar AOT-C emitter and is pinned by `make
-  tocio-codegen-diff` (14 op lists; generated sources byte-identical,
-  including the verbatim helper snippets, hex-float literals and
-  GamutComp13's codegen-time pow scale). The `simd` SSE2/AVX2 paths and
+  tocio-codegen-diff` (15 op lists; generated sources byte-identical,
+  including the verbatim helper snippets, hex-float literals,
+  GamutComp13's codegen-time pow scale and the full ACES 2.0
+  parameter+table blob via `Tocio/Aces2Codegen.lean`). The `simd` SSE2/AVX2 paths and
   the JIT backend are outside this model.
 * `CodegenGLSL.lean` and `CodegenMetal.lean` port the GPU emitters
   (GLSL ES3.0/330/Vulkan450 and MSL) including the decimal-float writer
-  and LUT texture descriptors, pinned by `make tocio-glsl-diff` (18
-  shaders byte-identical). ACES 2.0 output transforms (precomputed
-  parameter blob) and LUT1D NEAREST interpolation are outside the
-  model.
+  and LUT texture descriptors, pinned by `make tocio-glsl-diff` (20
+  shaders byte-identical), including ACES 2.0 output transforms with
+  their precomputed `toc_aces2` blob (`Tocio/Aces2Codegen.lean`).
+  LUT1D NEAREST interpolation is outside the model.
 * `ProcessorModel.lean` models the `toc_processor.c` pipeline build
   (transform walk order and inversions, colorspace references,
   fixed-function styles, reference-domain bridging, looks, view
@@ -1043,8 +1236,8 @@ superseded by `Bc7Mode0Full` / `Etc2TModeDecode` and redefine the same names.
   tables are continuous and never fall, and that the matrices keep white.
   These say nothing about Float32 rounding: `make tocio-builtin-lean-check`
   compares the Float32 model with OpenColorIO's own output. The ACES 2.0 op is pinned by every scalar
-  `toc_aces2_init` derives; its hue-indexed runtime tables (corner/hull
-  search) stay outside the model. `.cube`/CSP payloads and the C's cube
+  `toc_aces2_init` derives. CLF checks cover reach and gamut table construction
+  and full output evaluation on finite test cases. `.cube`/CSP payloads and the C's cube
   fallback are accepted scope boundaries, not tracked remaining items.
 * `YamlEngine.lean` models the `toc_yaml_parse` surface (line
   preprocessing, block maps/dash sequences, block scalars, the flow

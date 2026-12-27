@@ -42,6 +42,11 @@ GC13 = (1.147, 1.264, 1.312, 0.815, 0.803, 0.88, 1.2)
 ACES2 = (100.0, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06, 0.3127, 0.329)
 
 CASES = [
+    ("legacy ACES redmod", ctf(ff("RedMod03Rev").replace("FixedFunction", "ACES"))),
+    ("legacy Function hsv", ctf(ff("HSV_TO_RGB").replace("FixedFunction", "Function"))),
+    ("legacy ACES surround", ctf('<ACES inBitDepth="32f" outBitDepth="32f" style="Surround">'
+                                 '<ACESParams gamma="1.2"/></ACES>\n')),
+    ("canonical surround", ctf(ff("Surround", (1.2,)))),
     ("redmod03 fwd", ctf(ff("RedMod03Fwd"))),
     ("redmod03 rev", ctf(ff("RedMod03Rev"))),
     ("redmod10 fwd", ctf(ff("RedMod10Fwd"))),

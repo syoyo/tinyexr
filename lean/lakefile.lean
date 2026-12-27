@@ -478,3 +478,18 @@ lean_exe astcdebug where
 /-- ASTC LDR block encoder debug driver (decision trace). -/
 lean_exe astcldrdbgmain where
   root := `AstcLdrDbgMain
+
+lean_exe aces2gamutcheck where
+  root := `Aces2GamutCheck
+
+lean_exe aces2reachsweep where
+  root := `Aces2ReachSweep
+
+lean_exe tociowalkbudgetcheck where
+  root := `TocioWalkBudgetCheck
+
+lean_exe f64narrowcheck where
+  root := `F64NarrowCheck
+
+lean_exe f64exppolycheck where
+  root := `F64ExpPolyCheck

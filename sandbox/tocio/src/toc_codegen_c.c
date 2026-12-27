@@ -320,6 +320,36 @@ static const char *const LUT1D_SRC =
     "int)g;if(i>=N-1)i=N-2;f=g-(float)i;if(ch==1){a=d[i];b=d[i+1];}else{a=d[i*3"
     "+k];b=d[(i+1)*3+k];}c[k]=a+(b-a)*f;}}\n";
 
+static const char *const LUT1D_HUE_SRC =
+    "static void tc_hue_dw3(const float*in,float*out){int mx,md,mn;float oc,hf,nc;"
+    "if(in[0]>in[1]){if(in[1]>in[2]){mx=0;md=1;mn=2;}else if(in[0]>in[2])"
+    "{mx=0;md=2;mn=1;}else{mx=2;md=0;mn=1;}}else{if(in[1]>in[2]){"
+    "if(in[0]>in[2]){mx=1;md=0;mn=2;}else{mx=1;md=2;mn=0;}}else"
+    "{mx=2;md=1;mn=0;}}oc=in[mx]-in[mn];hf=oc==0.0f?0.0f:(in[md]-in[mn])/oc;"
+    "nc=out[mx]-out[mn];out[md]=hf*nc+out[mn];}\n";
+
+static const char *const LUT1D_HALF_SRC =
+    "static unsigned tc_f32_bits(float x){union{float f;unsigned u;}v;v.f=x;return v.u;}\n"
+    "static float tc_f32_from_bits(unsigned u){union{float f;unsigned u;}v;v.u=u;return v.f;}\n"
+    "static float tc_half_bits_f32(unsigned h){unsigned s=(h>>15)&1u,e=(h>>10)&0x1fu,"
+    "m=h&0x3ffu,u;if(e==0){union{float f;unsigned u;}v;v.f=(float)m*0x1p-24f;"
+    "if(s)v.f=-v.f;return v.f;}u=(s<<31)|((e+112u)<<23)|(m<<13);"
+    "return tc_f32_from_bits(u);}\n"
+    "static unsigned tc_half_floor(float x){unsigned u=tc_f32_bits(x)&0x7fffffffu,"
+    "ef=(u>>23)&0xffu,mant=u&0x7fffffu;int e=(int)ef-127;"
+    "if(ef==0xffu||e>15)return 0x7bffu;"
+    "if(e>=-14)return (unsigned)((e+15)<<10)|(mant>>13);"
+    "if(e<-25)return 0u;{unsigned shift=(unsigned)(-e-1);"
+    "if(shift>23u)return 0u;return (mant|0x800000u)>>shift;}}\n"
+    "static void tc_lut1d_half(const float*d,int ch,float*c){int k;for(k=0;k<3;++k){"
+    "float x=c[k],v0,v1,t;unsigned h0,b0,b1;size_t i0,i1,st=(size_t)(ch==1?1:3);"
+    "if((tc_f32_bits(x)>>31)!=0u){h0=tc_half_floor(-x);b0=0x8000u|h0;"
+    "b1=0x8000u|(h0<0x7bffu?h0+1u:h0);}else{h0=tc_half_floor(x);b0=h0;"
+    "b1=h0<0x7bffu?h0+1u:h0;}i0=(size_t)b0*st;i1=(size_t)b1*st;"
+    "v0=tc_half_bits_f32(b0);v1=tc_half_bits_f32(b1);"
+    "t=(v1!=v0)?(x-v0)/(v1-v0):0.0f;if(!(t>0.0f))t=0.0f;if(t>1.0f)t=1.0f;"
+    "c[k]=d[i0+(size_t)k]+t*(d[i1+(size_t)k]-d[i0+(size_t)k]);}}\n";
+
 /* FixedFunction helpers (toc_fixedfunc_apply_pixel inlined for freestanding) */
 static const char *const FIXEDFUNC_SRC_GLOW =
     "static float tc_glow_yc(float r,float g,float b){"
@@ -582,6 +612,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
     const char *_Nullable __null_terminated user_name = opts ? cg_func_name(opts) : NULL;
     const char *__null_terminated fname = user_name ? user_name : "tocio_apply";
     int need_math = 0, need_lut1d = 0, need_lut3d = 0, lut_idx = 0;
+    int need_hue = 0, need_half = 0;
     /* fname is pasted into generated source: only a C identifier is allowed,
      * so a caller-forwarded name can never inject code. */
     {
@@ -606,7 +637,11 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
             case TOC_OP_EXPONENT: case TOC_OP_EXP_LINEAR: case TOC_OP_LOG:
             case TOC_OP_LOG_CAMERA: case TOC_OP_CDL: need_math = 1; break;
             case TOC_OP_ACES_OUTPUT: case TOC_OP_CURVE: need_math = 1; break;
-            case TOC_OP_LUT1D: need_lut1d = 1; break;
+            case TOC_OP_LUT1D: case TOC_OP_LUT1D_HALF:
+                need_lut1d = 1;
+                if (opv[k].lut1d.hue_adjust) need_hue = 1;
+                if (opv[k].kind == TOC_OP_LUT1D_HALF) need_half = 1;
+                break;
             case TOC_OP_LUT3D: need_lut3d = 1; break;
             case TOC_OP_FIXEDFUNC: {
                 int s = opv[k].u.fixedfunc.style;
@@ -644,6 +679,8 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
                 " */\n#include <stddef.h>\n");
     if (need_math) cg_sb_puts(&sb, MATH_SRC);
     if (need_lut1d) cg_sb_puts(&sb, LUT1D_SRC);
+    if (need_hue) cg_sb_puts(&sb, LUT1D_HUE_SRC);
+    if (need_half) cg_sb_puts(&sb, LUT1D_HALF_SRC);
     if (need_lut3d) cg_sb_puts(&sb, LUT3D_SRC);
     if (need_glow) cg_sb_puts(&sb, FIXEDFUNC_SRC_GLOW);
     if (need_darktodim) cg_sb_puts(&sb, FIXEDFUNC_SRC_DARKTODIM);
@@ -658,7 +695,7 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
         const toc_op *op = &opv[k];
         /* The array holds length*channels (LUT1D) / size^3*3 (LUT3D) floats;
          * a LUT1D is emitted as 1 or 3 channels, never past that count. */
-        if (op->kind == TOC_OP_LUT1D) {
+        if (op->kind == TOC_OP_LUT1D || op->kind == TOC_OP_LUT1D_HALF) {
             size_t cnt = toc_sc_lut1d_count(&op->lut1d);
             size_t n = (size_t)op->lut1d.length *
                        (op->lut1d.channels == 1 ? 1 : 3);
@@ -687,17 +724,37 @@ toc_result toc_emit_c_sb(const toc_op_list *ops,
             case TOC_OP_LOG_CAMERA: op_logcam(&sb, op); break;
             case TOC_OP_CDL: op_cdl(&sb, op); break;
             case TOC_OP_LUT1D:
-                cg_sb_puts(&sb, "  { float c[3]={r,g,b}; tc_lut1d(tc_lut");
-                cg_sb_int(&sb, (int)k);
-                cg_sb_puts(&sb, ", ");
-                cg_sb_int(&sb, op->lut1d.length);
-                cg_sb_puts(&sb, ", ");
-                cg_sb_int(&sb, op->lut1d.channels);
-                cg_sb_puts(&sb, ", ");
-                emit_hf(&sb, op->lut1d.domain_min);
-                cg_sb_puts(&sb, ", ");
-                emit_hf(&sb, op->lut1d.domain_max);
-                cg_sb_puts(&sb, ", c); r=c[0];g=c[1];b=c[2]; }\n");
+            case TOC_OP_LUT1D_HALF:
+                if (op->kind == TOC_OP_LUT1D_HALF && op->lut1d.length != 65536) {
+                    cg_sb_free(&sb);
+                    return TOC_ERROR_UNSUPPORTED;
+                }
+                if (op->lut1d.hue_adjust)
+                    cg_sb_puts(&sb, "  { float in[3]={r,g,b}, c[3]={r,g,b}; ");
+                else
+                    cg_sb_puts(&sb, "  { float c[3]={r,g,b}; ");
+                if (op->kind == TOC_OP_LUT1D_HALF) {
+                    cg_sb_puts(&sb, "tc_lut1d_half(tc_lut");
+                    cg_sb_int(&sb, (int)k);
+                    cg_sb_puts(&sb, ", ");
+                    cg_sb_int(&sb, op->lut1d.channels);
+                    cg_sb_puts(&sb, ", c); ");
+                } else {
+                    cg_sb_puts(&sb, "tc_lut1d(tc_lut");
+                    cg_sb_int(&sb, (int)k);
+                    cg_sb_puts(&sb, ", ");
+                    cg_sb_int(&sb, op->lut1d.length);
+                    cg_sb_puts(&sb, ", ");
+                    cg_sb_int(&sb, op->lut1d.channels);
+                    cg_sb_puts(&sb, ", ");
+                    emit_hf(&sb, op->lut1d.domain_min);
+                    cg_sb_puts(&sb, ", ");
+                    emit_hf(&sb, op->lut1d.domain_max);
+                    cg_sb_puts(&sb, ", c); ");
+                }
+                if (op->lut1d.hue_adjust)
+                    cg_sb_puts(&sb, "tc_hue_dw3(in, c); ");
+                cg_sb_puts(&sb, "r=c[0];g=c[1];b=c[2]; }\n");
                 break;
             case TOC_OP_LUT3D:
                 cg_sb_puts(&sb, "  { float c[3]={r,g,b}; static const float dn[3]={");
