@@ -472,7 +472,7 @@ static void emit_lut1d_channel_arm(toc_jit_code *c, const toc_op *op, unsigned c
     float den = L->domain_max - L->domain_min;
     uint32_t D = (uint32_t)offsetof(toc_op, lut1d.data);
     uint32_t dmin = (uint32_t)offsetof(toc_op, lut1d.domain_min);
-    size_t jl_site, skip_i, jb_site, jmp_site;
+    size_t jl_site, skip_i, jb_site, jmp_site, jmp2_site;
 
     emit_ldr_s(c, 0, 19, ch * 4);            /* s0 = px[ch] */
     emit_load_imm64(c, 9, jit_addr(op));
@@ -505,13 +505,18 @@ static void emit_lut1d_channel_arm(toc_jit_code *c, const toc_op *op, unsigned c
     if (L->interp == TOC_INTERP_NEAREST) {
         emit_fconst_s(c, 1, 0x3f000000u);    /* 0.5 */
         e32(c, 0x1E202010u | (1u << 16) | (0u << 5)); /* fcmpe s0, s1 */
-        jb_site = emit_bcond_arm(c, 0x4);    /* b.mi pick_a (s0 < 0.5) */
-        jmp_site = emit_b_arm(c);
+        jb_site = emit_bcond_arm(c, 0x4);    /* b.mi -> pick a (f < 0.5) */
+        jmp_site = emit_b_arm(c);            /* b -> store (keep b, skip linear) */
         e32(c, 0x1E204043u);                 /* fmov s3, s2 (a) */
-        patch_bcond_arm(c, jb_site, c->len);
-        patch_b_arm(c, jmp_site, c->len);
+        patch_bcond_arm(c, jb_site, c->len - 4); /* b.mi -> fmov (pick a) */
+        jmp2_site = emit_b_arm(c);           /* b -> store (picked a) */
     }
     fsub_s(c, 3, 3, 2); fmul_s(c, 3, 3, 0); fadd_s(c, 3, 3, 2);
+    if (L->interp == TOC_INTERP_NEAREST) {
+        size_t store = c->len;
+        patch_b_arm(c, jmp_site, store);
+        patch_b_arm(c, jmp2_site, store);
+    }
     emit_str_s(c, 3, 19, ch * 4);
 }
 
