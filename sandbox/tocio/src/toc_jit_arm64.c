@@ -472,7 +472,7 @@ static void emit_lut1d_channel_arm(toc_jit_code *c, const toc_op *op, unsigned c
     float den = L->domain_max - L->domain_min;
     uint32_t D = (uint32_t)offsetof(toc_op, lut1d.data);
     uint32_t dmin = (uint32_t)offsetof(toc_op, lut1d.domain_min);
-    size_t jl_site, skip_i, jb_site, jmp_site, jmp2_site;
+    size_t jl_site = 0, skip_i = 0, jb_site = 0, jmp_site = 0, jmp2_site = 0;
 
     emit_ldr_s(c, 0, 19, ch * 4);            /* s0 = px[ch] */
     emit_load_imm64(c, 9, jit_addr(op));
