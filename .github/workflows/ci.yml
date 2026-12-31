@@ -2,6 +2,8 @@ name: CI
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
   push:
     branches: ["release", "master"]
   pull_request:
@@ -50,6 +52,24 @@ jobs:
       - name: Run TinyEXR v3 C unit tests
         run: make test-c
 
+      - name: Run allocator-failure (OOM) tests
+        run: make test-oom
+
+      - name: Run randomized round-trip property tests
+        run: make test-prop
+
+      - name: Run result-code contract tests
+        run: make test-errcode
+
+      - name: Run EB1 codec tests
+        run: make test-eb1
+
+      - name: CMake build + install smoke check
+        run: |
+          cmake -S . -B build/cmake -DEXR_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake -j4
+          ctest --test-dir build/cmake --output-on-failure
+
   lean-check:
     name: linux-x64-lean-check
     runs-on: ubuntu-latest
@@ -71,6 +91,9 @@ jobs:
 
       - name: Codec differential check (Lean vs v3 PXR24/B44/RLE/ZIP/PIZ)
         run: make codec-diff
+
+      - name: Mipmap geometry differential check (Lean vs v3 exr_mip)
+        run: make mip-diff
 
       - name: Checkout pinned OpenEXR corpus
         uses: actions/checkout@v6
@@ -353,6 +376,43 @@ jobs:
 
       - name: Replay regression corpus under ASan/UBSan/LSan
         run: make fuzz-corpus
+
+  perf-gate:
+    name: linux-x64-perf-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Hard gate on schedule/push; informational only on pull requests.
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Performance regression gate
+        run: make perf-gate
+
+  rocq-check:
+    name: macos-arm64-rocq
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Rocq
+        run: brew install rocq
+
+      - name: Check Rocq mirror proofs
+        run: make rocq-check
+
+      - name: C vectors vs Rocq mipmap, tile-geometry and budget models
+        run: |
+          make rocq-mip-diff
+          make rocq-tile-diff
+          make rocq-budget-diff
 
   tinyexr-v3-tsan:
     name: linux-x64-tsan-v3-c

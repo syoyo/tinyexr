@@ -643,6 +643,7 @@ exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
     exr_result rc;
     int k;
 
+    if (!exr_jxl_has_decoder()) return EXR_ERROR_UNSUPPORTED;
     if (src_size < JX_HEADER || exr_rd_u32(src) != JX_MAGIC)
         return EXR_ERROR_CORRUPT;
     version = exr_rd_u32(src + 4);

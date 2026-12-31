@@ -26,6 +26,14 @@ int exr_jxl_has_encoder(void) {
 #endif
 }
 
+int exr_jxl_has_decoder(void) {
+#ifdef EXR_ENABLE_JXL_DECODE
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 uint32_t exr_jxl_chunk_version(void) {
 #if defined(EXR_ENABLE_JXL_ENCODE) && defined(EXR_JXL_ENCODE_LIBJXL)
     return 1u;

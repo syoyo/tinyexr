@@ -118,6 +118,7 @@ int exr_lines_per_block(exr_compression c) {
     case EXR_COMPRESSION_ZSTD_LEGACY: return 32;
     case EXR_COMPRESSION_ZSTD: return 1;
     case EXR_COMPRESSION_JXL: return 256;
+    case EXR_COMPRESSION_EB1: return 32;
     case EXR_COMPRESSION_DWAA: return 32;
     case EXR_COMPRESSION_HTJ2K256:
     case EXR_COMPRESSION_DWAB: return 256;

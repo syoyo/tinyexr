@@ -1798,6 +1798,8 @@ void exr_sc_cx_init(exr_codec_ctx *cx,
     cx->num_lines = nl;
     cx->jxl_mantissa_bits = 0;
     cx->jxl_distance = 0.0f;
+    cx->eb1_epsilon = 0.0f;
+    cx->eb1_mode = 0;
     cx->threads = 1;
 
     }

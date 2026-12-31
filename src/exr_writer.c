@@ -624,6 +624,16 @@ void wr_cx_options(exr_codec_ctx *cx, const exr_header *h) {
             distance > 0.0f)
             cx->jxl_distance = distance;
     }
+    if (cx->compression == EXR_COMPRESSION_EB1) {
+        float eps = 0.0f;
+        int32_t mode = 0;
+        if (exr_header_get_float_attribute(h, EXR_ATTR_EB1_EPSILON, &eps) ==
+            EXR_SUCCESS)
+            cx->eb1_epsilon = eps;
+        if (exr_header_get_int_attribute(h, EXR_ATTR_EB1_MODE, &mode) ==
+            EXR_SUCCESS)
+            cx->eb1_mode = mode;
+    }
 }
 
 /* Allocate an n-byte scratch block. */

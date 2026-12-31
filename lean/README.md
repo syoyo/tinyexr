@@ -32,6 +32,7 @@ make header-validate-diff # shared reader/writer header validation: C vs Lean (2
 make reader-state-diff # reader error latch / part ownership: C vs Lean (6 vectors)
 make image-budget-diff # flat-plane byte budget: C vs Lean (240 vectors)
 make tile-geometry-diff # 64-bit tile ceil-div (task.md S4): C vs Lean (104 vectors)
+make mip-diff        # mipmap level dimensions + proved downsample span partition: C vs Lean (36 vectors)
 make spectral-diff   # spectral-EXR layout names/attributes: C vs Lean (537 name vectors, 27 files)
 make zstd-diff       # OpenEXR ZSTD chunk wrapper/header/inner transform: C vs Lean (80 vectors)
 make zstd-layout-diff # ZSTD origin/sampling/deep-count/cumulative/table layouts: C vs Lean (100 vectors)

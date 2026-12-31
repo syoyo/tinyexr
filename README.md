@@ -73,6 +73,14 @@ Build: `make lib` (`build/libtinyexr3.a`), `make test-c`, `make c11-gate`.
 Unit tests live in `test/unit/test_exr_v3.c` (run under ASan/UBSan via `make
 test-c`); `make fuzz-corpus` replays the fuzzer corpus.
 
+CMake is also supported: `cmake -S . -B build/cmake && cmake --build build/cmake`
+builds `libtinyexr3.a`; `cmake --install` installs the headers, a CMake package
+(`find_package(tinyexr)`, target `tinyexr::tinyexr`) and `tinyexr.pc`. Options:
+`EXR_USE_THREADS`, `EXR_ENABLE_JXL_DECODE`, `EXR_ENABLE_JXL_ENCODE`,
+`EXR_BUILD_TESTS`, `EXR_DEFLATE=auto|libdeflate|intree`, `EXR_ZSTD=libzstd|nanozstd`.
+Threading, allocator and ownership contracts are summarized in
+[`doc/threading.md`](doc/threading.md).
+
 The zlib backend for ZIP/ZIPS/PXR24 is selected with `DEFLATE=auto|libdeflate|intree`
 (default `auto` → vendored **libdeflate**, faster on natural-image data). `intree`
 builds the dependency-free pure-C codec only; freestanding and WASM builds always

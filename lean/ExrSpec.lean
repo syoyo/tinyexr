@@ -193,6 +193,7 @@ import Tocio.LowerAll
 import Tocio.ExpLinear
 import Tocio.LogCamera
 import Exr.Version
+import Exr.Mip
 import Exr.Jph
 import Exr.ReaderState
 import Exr.Attribute

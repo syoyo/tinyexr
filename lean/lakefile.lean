@@ -182,6 +182,10 @@ lean_exe spectraltranscendcheck where
 lean_exe tilegeomcheck where
   root := `TileGeomCheck
 
+/-- Mipmap level-dimension differential checker (C vs Lean). -/
+lean_exe mipcheck where
+  root := `MipCheck
+
 /-- Image-budget byte-size differential checker (C vs Lean). -/
 lean_exe imagebudgetcheck where
   root := `ImageBudgetCheck

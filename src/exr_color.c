@@ -255,7 +255,8 @@ static float oetf_one(float L, exr_transfer tf) {
                        ? exr_util_sqrtf(3.0f * L)
                        : 0.17883277f * util_lnf(12.0f * L - 0.28466892f) +
                              0.55991073f;
-        default: /* LINEAR */
+        case EXR_TF_LINEAR:
+        default:
             return L;
     }
 }
@@ -287,6 +288,7 @@ static float eotf_one(float V, exr_transfer tf) {
                        : (util_expf((V - 0.55991073f) / 0.17883277f) +
                           0.28466892f) /
                              12.0f;
+        case EXR_TF_LINEAR:
         default:
             return V;
     }

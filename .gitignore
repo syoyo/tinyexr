@@ -32,5 +32,29 @@ test/v3/__pycache__/
 # Lean-generated differential corpus
 /build/lean-gen/
 
+# Rocq build outputs
+/rocq/*.vo
+/rocq/*.vos
+/rocq/*.vok
+/rocq/*.glob
+/rocq/.*.aux
+/rocq/MipVectorsGen.v
+/rocq/TileVectorsGen.v
+/rocq/BudgetVectorsGen.v
+
+# OS / editor / local scratch artifacts
+.DS_Store
+*.dSYM/
+/test/unit/tester
+/POC
+/POC.zip
+/assert_tinyexr.h_7759_1.input.txt
+/*.exr
+/test.mtl
+/test.obj
+
 # Optional local-only BinomialLLC checkout for `make basis-validate` (not a submodule)
 /deps/basis_universal/
+
+# Rocq tactic caches
+/rocq/.*.cache

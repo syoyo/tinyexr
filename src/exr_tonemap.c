@@ -80,7 +80,8 @@ exr_result exr_tonemap_float(float *__counted_by(pixel_count * (size_t)channels)
                 case EXR_TONEMAP_ACES:
                     y = aces_narkowicz(x);
                     break;
-                default: /* HABLE */
+                case EXR_TONEMAP_HABLE:
+                default:
                     y = hable_curve(x, &p) / hnorm;
                     break;
             }

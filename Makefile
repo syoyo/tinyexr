@@ -16,7 +16,7 @@ NODE ?= node
 
 CFLAGS   ?= -O2
 
-.PHONY: all test clean help lib test-c test-c-threads test-c-tsan math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff spectral-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm viewer-build viewer-smoke freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
+.PHONY: all test clean help lib test-c test-oom test-prop test-errcode test-eb1 test-c-threads test-c-tsan perf-gate rocq-check rocq-mip-diff rocq-tile-diff rocq-budget-diff math-test math-ulp-full math-accurate-ulp math-pow-one-ulp math-diff libm-free-gate c11-gate lean-check lean-diff lean-gen lean-gen-update lean-gen-check codec-diff jph-diff deflate-diff header-validate-diff reader-state-diff image-budget-diff tile-geometry-diff spectral-diff tocio-model-diff tocio-codegen-semantics-diff tocio-bounds-diff texcomp-web texcomp-bc6h-diff texcomp-bc7-diff texcomp-bc135-diff texcomp-etc2-diff texcomp-astc-diff texcomp-astc-ldr-diff texcomp-astc-uastc-diff texcomp-astc-hdrenc-diff texcomp-astc-quant-diff texcomp-astc-hdrimg-diff texcomp-astc-ldrimg-diff texcomp-astc-ldrdec-diff texcomp-uni-diff texcomp-uni-transcode-diff texcomp-etc2-enc-diff texcomp-bc-img-diff texcomp-bc5-enc-img-diff texcomp-float-dec-diff b44-table-diff tocio-diff tocio-yaml-diff tocio-config-diff tocio-proc-diff tocio-codegen-diff tocio-glsl-diff fuzz fuzz-threads tocio-fuzz fuzz-jph fuzz-libdeflate fuzz-corpus fuzz-corpus-asan parse-test wasm viewer-build viewer-smoke freestanding-gate freestanding-zstd-gate examples-c bench bench-compare bench-htj2k arm-smoke host-smoke gpu-test vk-test jph-gpu-test bench-gpu-jph texcomp texcomp-arm texcomp-c11-gate texcomp-test texcomp-bench texcomp-astc-psnr texcomp-astc-arm-smoke texcomp-astc-arm-gate texcomp-astc-hdr-gate texcomp-uni-gate texcomp-bc6h-gate texcomp-wasm texcomp-wasm-simd wasm-texcomp wasm-texcomp-simd ptexatlas-c11-gate
 
 all: lib
 
@@ -374,7 +374,7 @@ vk-test:
 c11-gate: | build
 	@for f in $(V3_SRC); do \
 	  echo "  C11  $$f"; \
-	  $(CC) $(V3_CSTD) $(V3_WARN) $(V3_INC) -O1 -fsyntax-only $$f || exit 1; \
+	  $(CC) $(V3_CSTD) $(V3_WARN) -Wswitch-enum $(V3_INC) -O1 -fsyntax-only $$f || exit 1; \
 	done
 	@echo "pure-C11 gate: OK"
 
@@ -783,6 +783,16 @@ tile-geometry-diff:
 	cd lean && $(LAKE) build tilegeomcheck
 	./lean/.lake/build/bin/tilegeomcheck build/lean-gen/tile_geom_vectors.txt
 	@echo "tile-geometry-diff: OK"
+
+.PHONY: mip-diff
+mip-diff: lib
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) test/v3/mip_vectors.c \
+	  build/libtinyexr3.a $(THREAD_LIBS) -lm -o build/mip_vectors
+	./build/mip_vectors > build/lean-gen/mip_vectors.txt
+	cd lean && $(LAKE) build mipcheck
+	./lean/.lake/build/bin/mipcheck build/lean-gen/mip_vectors.txt
+	@echo "mip-diff: OK"
 
 SPECTRAL_DIFF_FILES = $(sort $(wildcard data/colorchecker_spectral/[0-9]*.exr)) \
   data/colorchecker_spectral/colorchecker_320x224.exr
@@ -2128,6 +2138,89 @@ test-c: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_v3.c |
 	  -ffp-contract=off -DEXR_TEST_VIEWER test/unit/test_exr_streaming.c web/viewer/exr_viewer_wasm.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_streaming
 	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_streaming
 
+# Allocator-failure (OOM) coverage: fail the N-th allocation until each public
+# load/save/reader/writer operation succeeds, under ASan/UBSan/LSan.
+test-oom: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_oom.c | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
+	  -ffp-contract=off test/unit/test_exr_oom.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_oom
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_oom
+
+# Randomized synthetic round-trip property tests across every lossless codec.
+test-prop: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_prop.c | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
+	  -ffp-contract=off test/unit/test_exr_prop.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_prop
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_prop
+
+# Independent Rocq (Coq) mirror proofs under rocq/. Skipped if no toolchain.
+rocq-check:
+	@if command -v rocq >/dev/null 2>&1; then \
+	  cd rocq && for f in Mip.v TileGeom.v ImageBudget.v; do rocq compile $$f || exit 1; done; \
+	elif command -v coqc >/dev/null 2>&1; then \
+	  cd rocq && for f in Mip.v TileGeom.v ImageBudget.v; do coqc $$f || exit 1; done; \
+	else echo "rocq-check: SKIP (no rocq/coqc toolchain)"; exit 0; fi
+	@echo "rocq-check: OK"
+
+# C vectors vs the Rocq Mip model: generate an equality per vector and let
+# Rocq check it by conversion. Skipped if no Rocq toolchain is available.
+rocq-mip-diff: lib rocq-check
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) test/v3/mip_vectors.c \
+	  build/libtinyexr3.a $(THREAD_LIBS) -lm -o build/mip_vectors
+	./build/mip_vectors > build/lean-gen/mip_vectors.txt
+	@if command -v rocq >/dev/null 2>&1; then \
+	  python3 rocq/gen_mip_vectors.py build/lean-gen/mip_vectors.txt > rocq/MipVectorsGen.v && \
+	  (cd rocq && rocq compile MipVectorsGen.v); rc=$$?; \
+	  rm -f rocq/MipVectorsGen.v rocq/MipVectorsGen.vo rocq/MipVectorsGen.vos \
+	    rocq/MipVectorsGen.vok rocq/MipVectorsGen.glob rocq/.MipVectorsGen.aux; \
+	  exit $$rc; \
+	else echo "rocq-mip-diff: SKIP (no rocq)"; exit 0; fi
+	@echo "rocq-mip-diff: OK"
+
+rocq-tile-diff: rocq-check
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) -Iinclude -Isrc test/v3/tile_geom_vectors.c \
+	  -o build/tile_geom_vectors
+	./build/tile_geom_vectors > build/lean-gen/tile_geom_vectors.txt
+	@if command -v rocq >/dev/null 2>&1; then \
+	  python3 rocq/gen_tile_vectors.py build/lean-gen/tile_geom_vectors.txt > rocq/TileVectorsGen.v && \
+	  (cd rocq && rocq compile TileVectorsGen.v); rc=$$?; \
+	  rm -f rocq/TileVectorsGen.v rocq/TileVectorsGen.vo rocq/TileVectorsGen.vos \
+	    rocq/TileVectorsGen.vok rocq/TileVectorsGen.glob rocq/.TileVectorsGen.aux; \
+	  exit $$rc; \
+	else echo "rocq-tile-diff: SKIP (no rocq)"; exit 0; fi
+	@echo "rocq-tile-diff: OK"
+
+# Result-code contract: malformed input vs unsupported feature, and empty
+# outputs on failure.
+test-errcode: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) test/unit/test_exr_errcodes.c | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O1 -g $(SAN) \
+	  -ffp-contract=off test/unit/test_exr_errcodes.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) $(THREAD_LIBS) -lm -o build/test_exr_errcodes
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_errcodes
+
+# EB1 error-bounded float codec: standalone codec tests + EXR end-to-end.
+test-eb1: $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(SAN) -ffp-contract=off -Iinclude -Isrc \
+	  test/unit/test_exr_eb1.c src/exr_eb1.c -lm -o build/test_exr_eb1
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_eb1
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) $(SAN) -ffp-contract=off \
+	  test/unit/test_exr_eb1_exr.c $(V3_TEST_OBJ) $(ZSTD_TEST_OBJ) $(LD_TEST_OBJ) \
+	  $(THREAD_LIBS) -lm -o build/test_exr_eb1_exr
+	ASAN_OPTIONS="$${ASAN_OPTIONS:-detect_leaks=1}" ./build/test_exr_eb1_exr
+
+rocq-budget-diff: rocq-check
+	mkdir -p build/lean-gen
+	$(CC) $(V3_CSTD) $(V3_WARN) $(V3_DEFS) $(V3_INC) test/v3/image_budget_vectors.c \
+	  build/libtinyexr3.a $(THREAD_LIBS) -lm -o build/image_budget_vectors
+	./build/image_budget_vectors > build/lean-gen/image_budget_vectors.txt
+	@if command -v rocq >/dev/null 2>&1; then \
+	  python3 rocq/gen_image_budget_vectors.py build/lean-gen/image_budget_vectors.txt > rocq/BudgetVectorsGen.v && \
+	  (cd rocq && rocq compile BudgetVectorsGen.v); rc=$$?; \
+	  rm -f rocq/BudgetVectorsGen.v rocq/BudgetVectorsGen.vo rocq/BudgetVectorsGen.vos \
+	    rocq/BudgetVectorsGen.vok rocq/BudgetVectorsGen.glob rocq/.BudgetVectorsGen.aux; \
+	  exit $$rc; \
+	else echo "rocq-budget-diff: SKIP (no rocq)"; exit 0; fi
+	@echo "rocq-budget-diff: OK"
+
 # ---- tools/texcomp: pure-C11 BC/ETC/ASTC texture compression --------------
 # One translation unit per codec, plus texcomp.c for the shared core
 # (backend dispatch, options, sizes, DDS/KTX/ASTC containers).
@@ -2583,6 +2676,16 @@ bench: $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) benchmark/bench.c | build
 	  benchmark/bench.c $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(THREAD_LIBS) -lm -o build/bench
 	./build/bench
 
+# Performance regression gate (see benchmark/perf_baseline.txt). Intended as a
+# nightly / release gate; prints throughput per codec and fails below a floor.
+#   make perf-gate                  # build + compare against the baseline
+#   make perf-gate PRINT=1          # just print numbers, no check
+PERF_BASELINE ?= benchmark/perf_baseline.txt
+perf-gate: $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) benchmark/perf_gate.c | build
+	$(CC) $(V3_CSTD) -Wall -Wextra $(V3_DEFS) $(V3_INC) -O3 \
+	  benchmark/perf_gate.c $(V3_OBJ) $(ZSTD_OBJ) $(LD_OBJ) $(THREAD_LIBS) -lm -o build/perf_gate
+	$(if $(PRINT),./build/perf_gate --print,./build/perf_gate $(PERF_BASELINE))
+
 # ---- HTJ2K GPU vs CPU throughput (CUDA backend) ---------------------------
 # Builds a CUDA lib and times whole-image HTJ2K decode/encode CPU vs GPU.
 # Exit 77 = skipped (no CUDA device). Override the image with EXR_BENCH_IMG=...
@@ -2688,6 +2791,14 @@ fuzz-libdeflate: test/fuzzer/fuzz_v3.c | build
 
 # HTJ2K (JPH) encode+decode+round-trip fuzzer.
 #   ./build/fuzz_jph -max_total_time=600 test/fuzzer/corpus_jph
+# Full-format fuzzer with the optional JPEG XL codec compiled in.
+fuzz-v3-jxl: test/fuzzer/fuzz_v3.c | build
+	clang $(V3_CSTD) -DEXR_ENABLE_JXL_DECODE -DEXR_ENABLE_JXL_ENCODE \
+	  $(V3_INC) -Ideps/nanojpxl -O1 -g -w -fsanitize=fuzzer,address,undefined \
+	  test/fuzzer/fuzz_v3.c $(V3_SRC) $(ZSTD_SRC) $(NANOJPXL_SRC) \
+	  -lm -o build/fuzz_v3_jxl
+	@echo "built build/fuzz_v3_jxl"
+
 fuzz-jph: test/fuzzer/fuzz_jph.c | build
 	clang $(V3_CSTD) $(V3_INC) -O1 -g -w -fsanitize=fuzzer,address,undefined \
 	  test/fuzzer/fuzz_jph.c $(V3_SRC) $(ZSTD_SRC) -lm -o build/fuzz_jph

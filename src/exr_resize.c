@@ -56,7 +56,8 @@ static float kern_weight(exr_resize_filter f, float t) {
             return a < 1.0f ? 1.0f - a : 0.0f;
         case EXR_RESIZE_CATMULL_ROM:
             return kern_cubic(a, 0.0f, 0.5f);
-        default: /* EXR_RESIZE_MITCHELL */
+        case EXR_RESIZE_MITCHELL:
+        default:
             return kern_cubic(a, 1.0f / 3.0f, 1.0f / 3.0f);
     }
 }

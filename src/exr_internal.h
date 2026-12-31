@@ -1145,8 +1145,18 @@ exr_result exr_zstd_decompress(const exr_allocator *a, const uint8_t *src,
 /* Compression values a header may hold: OpenEXR's, plus TinyEXR's JPEG XL. */
 static inline int exr_compression_known(int c) {
     return (c >= (int)EXR_COMPRESSION_NONE && c <= (int)EXR_COMPRESSION_ZSTD) ||
-           c == (int)EXR_COMPRESSION_JXL;
+           c == (int)EXR_COMPRESSION_JXL || c == (int)EXR_COMPRESSION_EB1;
 }
+
+/* Error-bounded float codec (exr_eb1.c / exr_eb1_exr.c). */
+exr_result exr_eb1_compress(const exr_codec_ctx *ctx,
+                            const uint8_t *__counted_by(n) block, size_t n,
+                            exr_out_buf *out);
+exr_result exr_eb1_decompress(const exr_codec_ctx *ctx,
+                              const uint8_t *__counted_by(src_size) src,
+                              size_t src_size,
+                              uint8_t *__counted_by(dst_size) dst,
+                              size_t dst_size);
 
 /* JPEG XL chunk layout (exr_jxl.c). */
 exr_result exr_jxl_compress(const exr_codec_ctx *ctx,
@@ -1165,6 +1175,7 @@ exr_result exr_jxl_decompress(const exr_codec_ctx *ctx,
 #define EXR_JXL_FLOAT16 1
 #define EXR_JXL_FLOAT32 2
 int exr_jxl_has_encoder(void);
+int exr_jxl_has_decoder(void);
 /* The chunk version the encoder can write: 2 has float streams, 1 (the libjxl
  * backend, whose float paths are not bit-exact) integer streams only. */
 uint32_t exr_jxl_chunk_version(void);

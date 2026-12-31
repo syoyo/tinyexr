@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=@CMAKE_INSTALL_FULL_LIBDIR@
+includedir=@CMAKE_INSTALL_FULL_INCLUDEDIR@
+
+Name: tinyexr
+Description: Tiny pure-C11 OpenEXR image reader/writer
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -ltinyexr3
+Libs.private: -lm
+Cflags: -I${includedir}

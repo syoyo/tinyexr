@@ -32,6 +32,8 @@ typedef struct _View exr_codec_ctx {
     int32_t num_lines; /* scanlines in this block */
     int32_t jxl_mantissa_bits; /* JPEG XL compression only; 0: lossless */
     float jxl_distance;        /* JPEG XL compression only; > 0: lossy */
+    float eb1_epsilon;         /* EB1 compression only; 0: reversible */
+    int32_t eb1_mode;          /* EB1 compression only; 0/1/2 */
     int32_t threads; /* workers this block may use inside the codec; 0, 1: none */
 } exr_codec_ctx;
 

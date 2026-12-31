@@ -282,7 +282,7 @@ static float load_sample(const uint8_t *__counted_by(bytes) plane, size_t bytes,
             memcpy(&f, plane + 4u * idx, 4);
             return f;
         }
-        default: { /* UINT */
+        case EXR_PIXEL_UINT: {
             uint32_t u;
             memcpy(&u, plane + 4u * idx, 4);
             return (float)u;

@@ -135,6 +135,8 @@ exr_result exr_decompress_block(const exr_codec_ctx *ctx,
 #else
         return exr_zstd_decompress(exr_codec_alloc(ctx->alloc), src, src_size, dst, dst_size);
 #endif
+    case EXR_COMPRESSION_EB1:
+        return exr_eb1_decompress(ctx, src, src_size, dst, dst_size);
     case EXR_COMPRESSION_HTJ2K256:
     case EXR_COMPRESSION_HTJ2K32:
 #ifdef EXR_NO_JPH
@@ -180,6 +182,8 @@ exr_result exr_compress_block_owned(const exr_codec_ctx *ctx,
 #endif
     case EXR_COMPRESSION_JXL:
         return exr_jxl_compress(ctx, block, n, out);
+    case EXR_COMPRESSION_EB1:
+        return exr_eb1_compress(ctx, block, n, out);
     case EXR_COMPRESSION_B44:
     case EXR_COMPRESSION_B44A:
         return exr_b44_compress(ctx, block, n, out, ctx->compression == EXR_COMPRESSION_B44A);
@@ -190,6 +194,13 @@ exr_result exr_compress_block_owned(const exr_codec_ctx *ctx,
     case EXR_COMPRESSION_HTJ2K32:
         return exr_jph_compress(ctx, block, n, out);
 #endif
+    /* Legacy ZSTD (id 12) is read-only: new output uses the current layout. */
+    case EXR_COMPRESSION_ZSTD_LEGACY:
+        return out->status = EXR_ERROR_UNSUPPORTED;
+    /* DWA (lossy DCT) is intentionally unsupported. */
+    case EXR_COMPRESSION_DWAA:
+    case EXR_COMPRESSION_DWAB:
+        return out->status = EXR_ERROR_UNSUPPORTED;
     default:
         return out->status = EXR_ERROR_UNSUPPORTED;
     }

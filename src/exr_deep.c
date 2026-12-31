@@ -181,9 +181,17 @@ static exr_result deep_decompress(const exr_allocator *a, exr_compression comp,
 #else
         return dp_zstd_decompress(a, src, src_size, dst, unpacked);
 #endif
+    /* PIZ/PXR24/B44/B44A/JXL/DWA are not permitted for deep data by the EXR
+     * spec (lossy / fixed-layout codecs); reject them. */
+    case EXR_COMPRESSION_PIZ:
+    case EXR_COMPRESSION_PXR24:
+    case EXR_COMPRESSION_B44:
+    case EXR_COMPRESSION_B44A:
+    case EXR_COMPRESSION_DWAA:
+    case EXR_COMPRESSION_DWAB:
+    case EXR_COMPRESSION_JXL:
+    case EXR_COMPRESSION_EB1:
     default:
-        /* PIZ/PXR24/B44/B44A/DWA are not permitted for deep data by the EXR
-         * spec (lossy / fixed-layout codecs); reject them. */
         return EXR_ERROR_UNSUPPORTED;
     }
 }
@@ -744,6 +752,15 @@ static exr_result deep_compress(const exr_allocator *a, exr_compression comp,
 #else
         return dp_zstd_exr_compress(a, layout, src, n, out);
 #endif
+    case EXR_COMPRESSION_PIZ:
+    case EXR_COMPRESSION_PXR24:
+    case EXR_COMPRESSION_B44:
+    case EXR_COMPRESSION_B44A:
+    case EXR_COMPRESSION_ZSTD_LEGACY:
+    case EXR_COMPRESSION_JXL:
+    case EXR_COMPRESSION_EB1:
+    case EXR_COMPRESSION_DWAA:
+    case EXR_COMPRESSION_DWAB:
     default:
         return EXR_ERROR_UNSUPPORTED;
     }

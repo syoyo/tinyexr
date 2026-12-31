@@ -135,8 +135,21 @@ typedef enum exr_compression {
      * EXR_ENABLE_JXL_DECODE, writing one with EXR_ENABLE_JXL_ENCODE;
      * otherwise EXR_ERROR_UNSUPPORTED. See
      * EXR_ATTR_JXL_MANTISSA_BITS for the lossy (quantised) variant. */
-    EXR_COMPRESSION_JXL = 128
+    EXR_COMPRESSION_JXL = 128,
+    /* Error-bounded float codec (TinyEXR extension, 32 scanlines/block).
+     * Lossy only for FLOAT channels: pointwise |x - x_hat| <= epsilon for
+     * EVERY finite sample (verified at encode; non-finite kept losslessly).
+     * Not valid for deep parts. Configure with EXR_ATTR_EB1_EPSILON (0 or
+     * absent: bit-exact reversible) and EXR_ATTR_EB1_MODE. */
+    EXR_COMPRESSION_EB1 = 129
 } exr_compression;
+
+/* "float" header attribute for EXR_COMPRESSION_EB1: absolute pointwise error
+ * bound (finite, >= 0). 0/absent selects the reversible (lossless) mode. */
+#define EXR_ATTR_EB1_EPSILON "eb1_epsilon"
+/* "int" header attribute for EXR_COMPRESSION_EB1: 0 reversible (default),
+ * 1 absolute bound, 2 relative bound. */
+#define EXR_ATTR_EB1_MODE "eb1_mode"
 
 /* "int" header attribute read by the writer for EXR_COMPRESSION_JXL. Absent or
  * below 1: lossless. n >= 1: HALF and FLOAT samples are rounded to n mantissa
