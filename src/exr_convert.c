@@ -288,6 +288,7 @@ static float load_sample(const uint8_t *__counted_by(bytes) plane, size_t bytes,
             return (float)u;
         }
     }
+    return 0.0f;
 }
 
 /* Plane dimensions and sample anchors refer to absolute EXR coordinates. */

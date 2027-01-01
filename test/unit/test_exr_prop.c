@@ -41,6 +41,11 @@ static size_t elem_size(exr_pixel_type t) {
     return t == EXR_PIXEL_HALF ? 2u : 4u;
 }
 
+static void prop_free(void *user, void *p) {
+    (void)user;
+    free(p);
+}
+
 static exr_image make_image(int w, int h, int nch, exr_compression comp) {
     exr_image img;
     exr_part *p;
@@ -50,6 +55,7 @@ static exr_image make_image(int w, int h, int nch, exr_compression comp) {
                                            EXR_PIXEL_UINT};
 
     memset(&img, 0, sizeof(img));
+    img.alloc.free = prop_free;
     img.num_parts = 1;
     img.parts = (exr_part *)calloc(1, sizeof(exr_part));
     p = &img.parts[0];
