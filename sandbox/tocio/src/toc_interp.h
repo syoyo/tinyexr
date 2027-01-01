@@ -12,7 +12,6 @@
 
 #include "../../../src/safec.h"
 #include "toc_internal.h"
-#include <string.h>
 
 #ifdef __SAFE_C__
 #pragma clang safe_c types

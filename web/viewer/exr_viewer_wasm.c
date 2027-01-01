@@ -253,6 +253,8 @@ static const char *comp_name(exr_compression c) {
         return "zstd";
     case EXR_COMPRESSION_JXL:
         return "jxl";
+    case EXR_COMPRESSION_EB1:
+        return "eb1";
     }
     return "unknown";
 }

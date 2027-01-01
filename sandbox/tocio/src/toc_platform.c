@@ -6,7 +6,6 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 #ifndef TOC_FREESTANDING
 #include <stdlib.h>
 #endif

@@ -11,7 +11,11 @@
 
 #include "safec.h"
 #include "exr.h"
+#ifdef EXR_FREESTANDING
+#include "freestanding/string.h"
+#else
 #include <string.h>
+#endif
 
 #ifdef __SAFE_C__
 #pragma clang safe_c types

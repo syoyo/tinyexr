@@ -15,7 +15,11 @@
 #include "exr_jph_wavelet_trust.h"
 #include "exr_jph_ctx_trust.h"
 
+#ifdef EXR_FREESTANDING
+#include "freestanding/string.h"
+#else
 #include <string.h>
+#endif
 
 /* ---- typed allocation helpers ------------------------------------------- */
 

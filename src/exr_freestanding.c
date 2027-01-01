@@ -92,6 +92,18 @@ EXR_FS_WEAK void *__sized_by(n) memset(void *__sized_by(n) dst, int c, size_t n)
     return dst;
 }
 
+EXR_FS_WEAK void bzero(void *__sized_by(n) dst, size_t n) {
+    if (n == 0) return;
+    size_t nd = n;
+    unsigned char *__counted_by(nd) d;
+    {
+        size_t tmp = nd;
+        d = exr_sc_span_u8_v(dst, nd);
+        nd = tmp;
+    }
+    for (size_t i = 0; i < n; ++i) d[i] = 0;
+}
+
 EXR_FS_WEAK int memcmp(const void *__sized_by(n) a,
                                    const void *__sized_by(n) b, size_t n) {
     if (n == 0) return 0;

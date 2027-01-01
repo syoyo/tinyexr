@@ -17,7 +17,11 @@
 #include "safec.h"
 #include <stddef.h>
 #include <stdint.h>
+#ifdef EXR_FREESTANDING
+#include "freestanding/string.h"
+#else
 #include <string.h>
+#endif
 
 #include <arm_neon.h>
 

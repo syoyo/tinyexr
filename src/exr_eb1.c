@@ -9,7 +9,11 @@
  */
 #include "exr_eb1.h"
 
+#ifdef EXR_FREESTANDING
+#include "freestanding/string.h"
+#else
 #include <string.h>
+#endif
 
 #ifndef EXR_NO_EB1
 

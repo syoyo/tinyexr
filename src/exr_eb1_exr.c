@@ -20,8 +20,6 @@
 #include "exr_out_buf.h"
 #include "exr_eb1.h"
 
-#include <string.h>
-
 #ifndef EXR_NO_EB1
 
 #define EB1X_MAGIC 0x00314258u /* 'XB1\0' LE */

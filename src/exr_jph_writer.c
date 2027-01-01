@@ -6,7 +6,11 @@
 
 #include "exr_jph_writer.h"
 #include "exr_jph_entropy_writer.h"
+#ifdef EXR_FREESTANDING
+#include "freestanding/string.h"
+#else
 #include <string.h>
+#endif
 
 size_t jph_write_cleanup_pass(uint8_t *__counted_by(cap) out, size_t cap,
     const JphMsEnc *ms, const JphMelEnc *mel, const JphVlcEnc *vlc) {
