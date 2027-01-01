@@ -7,6 +7,12 @@ contribution of US$5,000 or more are eligible to submit pull requests.
 
 **Feature history**
 
+- JPEG XL codec (optional TinyEXR extension, `EXR_COMPRESSION_JXL`): lossless,
+  quantised, and lossy scanline blocks via [`deps/nanojpxl`](deps/nanojpxl/README.md)
+  (or libjxl for writing); not readable by OpenEXR.
+- Spectral EXR support (JCGT 2021 / [afichet `spectral-exr`](https://github.com/afichet/spectral-exr)):
+  emissive/reflective/polarised wavelength cubes, multipart selection, and
+  Fourier-compressed spectral parts for HTJ2K.
 - Safe C compile support: a strict per-file Safe C ratchet for the
   v3 core, tocio and texcomp, a mixed Safe C archive with both v3 unit suites
   passing, and libc-free string helpers in the freestanding cores.
