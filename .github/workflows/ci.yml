@@ -393,8 +393,8 @@ jobs:
         run: make perf-gate
 
   rocq-check:
-    name: macos-arm64-rocq
-    runs-on: macos-latest
+    name: linux-x64-rocq
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -403,7 +403,10 @@ jobs:
           submodules: recursive
 
       - name: Install Rocq
-        run: brew install rocq
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew install rocq
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
       - name: Check Rocq mirror proofs
         run: make rocq-check
