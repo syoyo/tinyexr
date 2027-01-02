@@ -79,6 +79,9 @@ int main(void) {
     printf("EXR EB1: raw=%zu encoded=%zu ratio=%.3f\n", n * 4u, enc_size,
            enc_size ? (double)(n * 4u) / (double)enc_size : 0.0);
     exr_writer_destroy(w);
+    /* The header owns its attributes; h.channels points at the stack. */
+    h.channels = NULL;
+    exr_header_free(exr_default_allocator(), &h);
 
     CHECK(EXR_OK(exr_reader_open_memory(enc, enc_size, NULL, &r)), "open_memory");
     CHECK(EXR_OK(exr_reader_read_part(r, 0, &part)), "read_part");
